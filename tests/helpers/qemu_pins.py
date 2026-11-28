@@ -109,9 +109,12 @@ COMMAND_TIMEOUT = 300
 
 # The preallocation comparison makes this many `off` images and masks every
 # byte at which they differ. That catches what is random at create (GUIDs,
-# CIDs, and checksums over them), because four random bytes agree by chance
-# about once in 2**24 runs. It cannot catch a field that changes slowly,
-# such as a clock: those are masked by format instead (`known_volatile`).
+# CIDs, and checksums over them): one byte position agrees by chance across
+# four images about once in 2**24 runs, and with the few dozen random bytes
+# an image holds, some byte escapes in roughly one run in 2**19, which the
+# single retry in `_run_prealloc` absorbs. It cannot catch a field that
+# changes slowly, such as a clock: those are masked by format instead
+# (`known_volatile`).
 OFF_IMAGE_COUNT = 4
 COMPARE_CHUNK = 64 * 1024
 
@@ -121,11 +124,13 @@ COMPARE_CHUNK = 64 * 1024
 # dynamic, :903 for fixed). Three of its fields differ between two runs of
 # one command: the creation time in seconds since 2000 (+24,
 # block/vpc.c:1056), the random UUID (+68, :1069-1070), and the ones'
-# complement checksum over the footer (+64, :1072). They are masked whole. The timestamp is big-endian, so a
-# sample a second or two wide sees only its low byte move; masking what was
-# observed left the next byte exposed, and a run that crossed a 256-second
-# boundary between the `off` images and a mode image read as a mode changing
-# the image's bytes (#939). The checksum's high bytes move as rarely.
+# complement checksum over the footer (+64, :1072).
+#
+# They are masked whole. The timestamp is big-endian, so a sample a second
+# or two wide sees only its low byte move; masking what was observed left
+# the next byte exposed, and a run that crossed a 256-second boundary
+# between the `off` images and a mode image read as a mode changing the
+# image's bytes (#939). The checksum's high bytes move as rarely.
 VHD_COOKIE = b'conectix'
 VHD_FOOTER_SIZE = 512
 VHD_DISK_TYPE_OFFSET = 60
@@ -507,14 +512,15 @@ def _vhd_footer_offsets(path: Path) -> List[int]:
 
 
 def known_volatile(path: Path) -> set:
-    """Every byte offset of `path` that its format says differs between two runs of one command.
+    """The offsets of `path` that its format says differ between two runs.
 
-    `volatile_mask` infers this by observation, which only finds a field
-    that changed within its sample. A field that changes more slowly than
-    that -- a timestamp's high bytes, or a checksum over one -- is named
-    here from the format instead, so the answer does not depend on when the
-    comparison ran. Only VHD writes such a field: VHDX and VMDK record no
-    creation time, and their random fields change completely on every run.
+    That is, two runs of one command. `volatile_mask` infers this by
+    observation, which only finds a field that changed within its sample. A
+    field that changes more slowly than that -- a timestamp's high bytes, or
+    a checksum over one -- is named here from the format instead, so the
+    answer does not depend on when the comparison ran. Only VHD writes such
+    a field: VHDX and VMDK record no creation time, and their random fields
+    change completely on every run.
     """
     return {footer + field + i for footer in _vhd_footer_offsets(path)
             for field, length in VHD_FOOTER_VOLATILE for i in range(length)}

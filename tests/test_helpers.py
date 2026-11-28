@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from helpers import qemu_pins
 from helpers.info_json import (
@@ -513,21 +514,25 @@ class TestQemuPinExtentHelpers(unittest.TestCase):
         self.assertIsNone(qemu_pins._extent_length(self.workdir, None))
 
 
-# A stand-in `qemu-img create` for a fixed VHD. Each measurement makes four
-# off images and then three mode images; within every such group of seven
-# calls the footer's timestamp sits just below a 256-second boundary for the
-# off images (which differ only in its low byte) and just past it for the
-# modes, so the retry in `_run_prealloc` sees the wrap again, as it did in
-# #939's merge-queue occurrence. Each call gets a fresh UUID and checksum.
-_FAKE_VPC_QEMU_IMG = '''#!$PYTHON
+# A stand-in `qemu-img create` for a fixed VHD. It reads the preallocation
+# mode from its own options: an off image's footer timestamp sits just below
+# a 256-second boundary, alternating in its low byte from call to call so
+# the off images are seen to differ there, and every other mode's sits just
+# past the boundary. So the mode images differ from the off images in the
+# timestamp's next byte up, on the first measurement and on the retry in
+# `_run_prealloc`, as in #939's merge-queue occurrence, however many off
+# images or modes the measurement makes. Each call gets a fresh UUID and
+# checksum.
+_FAKE_VPC_QEMU_IMG = '''#!$PYTHON -I
 import os, struct, sys
-counter = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calls')
+counter = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), 'calls')
 calls = int(open(counter).read()) if os.path.exists(counter) else 0
 open(counter, 'w').write(str(calls + 1))
+options = sys.argv[sys.argv.index('-o') + 1].split(',')
 footer = bytearray(512)
 footer[0:8] = b'conectix'
-step = calls % 7
-struct.pack_into('>I', footer, 24, 0x12345FE + min(step, 1) if step < 4 else 0x1234601)
+timestamp = (0x12345FE + calls % 2) if 'preallocation=off' in options else 0x1234601
+struct.pack_into('>I', footer, 24, timestamp)
 struct.pack_into('>Q', footer, 48, 64 * 1024 * 1024)
 struct.pack_into('>I', footer, 60, 2)
 footer[68:84] = os.urandom(16)
@@ -625,7 +630,8 @@ class TestQemuPinVolatileMask(unittest.TestCase):
         # data, not a footer copy; the disk type says so.
         data = bytearray(self._vhd('fixed', 2, 1000).read_bytes())
         data[0:8] = b'conectix'
-        self.assertEqual(min(qemu_pins.known_volatile(self._write('fixed', bytes(data)))), 4096 + 24)
+        fields = set(range(24, 28)) | set(range(64, 68)) | set(range(68, 84))
+        self.assertEqual(qemu_pins.known_volatile(self._write('fixed', bytes(data))), {4096 + i for i in fields})
 
     def test_not_a_vhd_has_no_known_volatile_bytes(self):
         self.assertEqual(qemu_pins.known_volatile(self._offs()[0]), set())
@@ -642,6 +648,9 @@ class TestQemuPinVolatileMask(unittest.TestCase):
                 mode = self._vhd('mode', disk_type, 0x1234601, uuid_byte=9)
                 self.assertFalse(qemu_pins.same_content(offs[0], mode, observed),
                                  'the observed mask alone should miss the wrap, or this test proves nothing')
+                # What `_prealloc_measure` computes: the reference's offsets
+                # alone, since a footer is where it is in both files.
+                self.assertTrue(qemu_pins.same_content(offs[0], mode, observed | qemu_pins.known_volatile(offs[0])))
                 mask = observed | qemu_pins.known_volatile(offs[0]) | qemu_pins.known_volatile(mode)
                 self.assertTrue(qemu_pins.same_content(offs[0], mode, mask))
 
@@ -657,13 +666,24 @@ class TestQemuPinVolatileMask(unittest.TestCase):
         # The whole preallocation measurement, against a stand-in qemu-img
         # that writes a fixed VHD whose clock crosses a 256-second boundary
         # between the four off images and the mode images, as in #939.
-        fake = self.dir / 'qemu-img'
-        fake.write_text(_FAKE_VPC_QEMU_IMG.replace('$PYTHON', sys.executable))
-        fake.chmod(0o755)
-        workdir = self.dir / 'work'
-        workdir.mkdir()
-        result = qemu_pins.run_case(fake, 'prealloc-vpc-fixed', workdir)
-        for mode, entry in result['modes'].items():
+        def measure(name):
+            fakedir = self.dir / name
+            fakedir.mkdir()
+            fake = fakedir / 'qemu-img'
+            fake.write_text(_FAKE_VPC_QEMU_IMG.replace('$PYTHON', sys.executable))
+            fake.chmod(0o755)
+            workdir = fakedir / 'work'
+            workdir.mkdir()
+            return qemu_pins.run_case(fake, 'prealloc-vpc-fixed', workdir)
+
+        # Without the format's mask the stand-in must reproduce #939, or the
+        # assertions below would pass without exercising `known_volatile`.
+        with mock.patch.object(qemu_pins, 'known_volatile', return_value=set()):
+            unmasked = measure('unmasked')
+        self.assertIn(False, [entry['same_bytes_as_off'] for entry in unmasked['modes'].values()],
+                      'the observed mask alone should miss the wrap, or this test proves nothing')
+
+        for mode, entry in measure('masked')['modes'].items():
             with self.subTest(mode=mode):
                 self.assertEqual(entry['rc'], 0, entry['stderr'])
                 self.assertIs(entry['same_bytes_as_off'], True)
