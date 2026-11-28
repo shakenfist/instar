@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -512,6 +513,30 @@ class TestQemuPinExtentHelpers(unittest.TestCase):
         self.assertIsNone(qemu_pins._extent_length(self.workdir, None))
 
 
+# A stand-in `qemu-img create` for a fixed VHD. Each measurement makes four
+# off images and then three mode images; within every such group of seven
+# calls the footer's timestamp sits just below a 256-second boundary for the
+# off images (which differ only in its low byte) and just past it for the
+# modes, so the retry in `_run_prealloc` sees the wrap again, as it did in
+# #939's merge-queue occurrence. Each call gets a fresh UUID and checksum.
+_FAKE_VPC_QEMU_IMG = '''#!$PYTHON
+import os, struct, sys
+counter = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calls')
+calls = int(open(counter).read()) if os.path.exists(counter) else 0
+open(counter, 'w').write(str(calls + 1))
+footer = bytearray(512)
+footer[0:8] = b'conectix'
+step = calls % 7
+struct.pack_into('>I', footer, 24, 0x12345FE + min(step, 1) if step < 4 else 0x1234601)
+struct.pack_into('>Q', footer, 48, 64 * 1024 * 1024)
+struct.pack_into('>I', footer, 60, 2)
+footer[68:84] = os.urandom(16)
+struct.pack_into('>I', footer, 64, (~sum(footer)) & 0xFFFFFFFF)
+with open(sys.argv[-2], 'wb') as f:
+    f.write(bytes(64 * 1024) + bytes(footer))
+'''
+
+
 class TestQemuPinVolatileMask(unittest.TestCase):
     """The preallocation comparison ignores volatile bytes and nothing else."""
 
@@ -568,6 +593,80 @@ class TestQemuPinVolatileMask(unittest.TestCase):
         data[:len(header)] = header
         data[512:512 + len(descriptor)] = descriptor
         return self._write(name, bytes(data))
+
+    # A VHD footer as qemu writes one: the fields at +24 (timestamp), +60
+    # (disk type), +64 (checksum) and +68 (UUID) are the ones that matter here.
+    def _vhd_footer(self, disk_type, timestamp, uuid_byte=0, current_size=64 * 1024 * 1024):
+        footer = bytearray(512)
+        footer[0:8] = b'conectix'
+        struct.pack_into('>I', footer, 24, timestamp)
+        struct.pack_into('>Q', footer, 48, current_size)
+        struct.pack_into('>I', footer, 60, disk_type)
+        footer[68:84] = bytes([uuid_byte]) * 16
+        struct.pack_into('>I', footer, 64, (~sum(footer)) & 0xFFFFFFFF)
+        return bytes(footer)
+
+    def _vhd(self, name, disk_type, timestamp, **kwargs):
+        footer = self._vhd_footer(disk_type, timestamp, **kwargs)
+        if disk_type == 3:
+            # Footer copy, a dynamic header and BAT stand-in, then the footer.
+            return self._write(name, footer + b'\x22' * 1536 + footer)
+        return self._write(name, bytes(4096) + footer)
+
+    def test_vhd_footer_fields_are_known_volatile(self):
+        fields = set(range(24, 28)) | set(range(64, 68)) | set(range(68, 84))
+        dynamic = self._vhd('dynamic', 3, 1000)
+        self.assertEqual(qemu_pins.known_volatile(dynamic), fields | {2048 + i for i in fields})
+        fixed = self._vhd('fixed', 2, 1000)
+        self.assertEqual(qemu_pins.known_volatile(fixed), {4096 + i for i in fields})
+
+    def test_fixed_vhd_leading_data_is_not_a_footer(self):
+        # A fixed image whose first sector happens to hold the cookie is guest
+        # data, not a footer copy; the disk type says so.
+        data = bytearray(self._vhd('fixed', 2, 1000).read_bytes())
+        data[0:8] = b'conectix'
+        self.assertEqual(min(qemu_pins.known_volatile(self._write('fixed', bytes(data)))), 4096 + 24)
+
+    def test_not_a_vhd_has_no_known_volatile_bytes(self):
+        self.assertEqual(qemu_pins.known_volatile(self._offs()[0]), set())
+        self.assertEqual(qemu_pins.known_volatile(self._write('tiny', b'conectix')), set())
+
+    def test_vhd_timestamp_wrap_is_not_a_difference(self):
+        # #939: the off images are made within a second or two, so only the
+        # timestamp's low byte (and the checksum's) is seen to move. A mode
+        # image made after a 256-second boundary differs in the next byte up.
+        for disk_type in (2, 3):
+            with self.subTest(disk_type=disk_type):
+                offs = [self._vhd(f'off{i}', disk_type, 0x12345F0 + min(i, 1), uuid_byte=i) for i in range(4)]
+                observed = qemu_pins.volatile_mask(offs)
+                mode = self._vhd('mode', disk_type, 0x1234601, uuid_byte=9)
+                self.assertFalse(qemu_pins.same_content(offs[0], mode, observed),
+                                 'the observed mask alone should miss the wrap, or this test proves nothing')
+                mask = observed | qemu_pins.known_volatile(offs[0]) | qemu_pins.known_volatile(mode)
+                self.assertTrue(qemu_pins.same_content(offs[0], mode, mask))
+
+    def test_vhd_other_footer_fields_are_still_compared(self):
+        for disk_type in (2, 3):
+            with self.subTest(disk_type=disk_type):
+                off = self._vhd('off', disk_type, 1000)
+                mode = self._vhd('mode', disk_type, 1000, current_size=32 * 1024 * 1024)
+                mask = qemu_pins.known_volatile(off) | qemu_pins.known_volatile(mode)
+                self.assertFalse(qemu_pins.same_content(off, mode, mask))
+
+    def test_prealloc_measure_survives_a_timestamp_wrap(self):
+        # The whole preallocation measurement, against a stand-in qemu-img
+        # that writes a fixed VHD whose clock crosses a 256-second boundary
+        # between the four off images and the mode images, as in #939.
+        fake = self.dir / 'qemu-img'
+        fake.write_text(_FAKE_VPC_QEMU_IMG.replace('$PYTHON', sys.executable))
+        fake.chmod(0o755)
+        workdir = self.dir / 'work'
+        workdir.mkdir()
+        result = qemu_pins.run_case(fake, 'prealloc-vpc-fixed', workdir)
+        for mode, entry in result['modes'].items():
+            with self.subTest(mode=mode):
+                self.assertEqual(entry['rc'], 0, entry['stderr'])
+                self.assertIs(entry['same_bytes_as_off'], True)
 
     def test_vmdk_descriptor_compared_as_text(self):
         a = self._vmdk('a', b'CID=45edb770\nparentCID=ffffffff\ncreateType="monolithicSparse"\n')

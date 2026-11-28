@@ -38,7 +38,6 @@ import shutil
 import struct
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
@@ -108,13 +107,30 @@ CONVERT_SOURCE_FILL = 0x5A
 # largest case writes an 8 MiB BAT; nothing should take more than seconds.
 COMMAND_TIMEOUT = 300
 
-# The preallocation comparison makes four `off` images and sleeps this long
-# after the first, so that a field holding the creation time in seconds
-# (the VPC footer's timestamp, qemu 7.0.0 block/vpc.c:1056) differs between
-# them and is masked rather than mistaken for a mode-dependent byte.
-TIMESTAMP_SLEEP = 1.1
+# The preallocation comparison makes this many `off` images and masks every
+# byte at which they differ. That catches what is random at create (GUIDs,
+# CIDs, and checksums over them), because four random bytes agree by chance
+# about once in 2**24 runs. It cannot catch a field that changes slowly,
+# such as a clock: those are masked by format instead (`known_volatile`).
 OFF_IMAGE_COUNT = 4
 COMPARE_CHUNK = 64 * 1024
+
+# The VHD footer (SPEC(VHD) "Hard Disk Footer Format"; `VHDFooter`, qemu
+# 7.0.0 block/vpc.c:64-98). qemu writes one at the end of every image and,
+# for a dynamic one, a copy at offset 0 as well (block/vpc.c:836-845 for
+# dynamic, :903 for fixed). Three of its fields differ between two runs of
+# one command: the creation time in seconds since 2000 (+24,
+# block/vpc.c:1056), the random UUID (+68, :1069-1070), and the ones'
+# complement checksum over the footer (+64, :1072). They are masked whole. The timestamp is big-endian, so a
+# sample a second or two wide sees only its low byte move; masking what was
+# observed left the next byte exposed, and a run that crossed a 256-second
+# boundary between the `off` images and a mode image read as a mode changing
+# the image's bytes (#939). The checksum's high bytes move as rarely.
+VHD_COOKIE = b'conectix'
+VHD_FOOTER_SIZE = 512
+VHD_DISK_TYPE_OFFSET = 60
+VHD_TYPES_WITH_LEADING_FOOTER = (3, 4)
+VHD_FOOTER_VOLATILE = ((24, 4), (64, 4), (68, 16))
 
 VMDK4_MAGIC = b'KDMV'
 VMDK4_HEADER_READ = 44
@@ -465,6 +481,45 @@ def text_regions(path: Path) -> List[Tuple[int, int]]:
     return [(start, min(desc_size * SECTOR_SIZE, size - start))]
 
 
+def _vhd_footer_offsets(path: Path) -> List[int]:
+    """The offsets in `path` at which qemu wrote a VHD footer, if it is a VHD.
+
+    The trailing footer is always there. Offset 0 holds a copy only in a
+    dynamic or differencing image; in a fixed one it is guest data, which a
+    created image leaves zero, so the cookie alone would almost do, but the
+    disk type says which it is rather than leaving it to what the data holds.
+    """
+    size = os.path.getsize(path)
+    if size < VHD_FOOTER_SIZE:
+        return []
+    with open(path, 'rb') as f:
+        f.seek(size - VHD_FOOTER_SIZE)
+        trailer = f.read(VHD_FOOTER_SIZE)
+        if trailer[:len(VHD_COOKIE)] != VHD_COOKIE:
+            return []
+        offsets = [size - VHD_FOOTER_SIZE]
+        disk_type = struct.unpack_from('>I', trailer, VHD_DISK_TYPE_OFFSET)[0]
+        if disk_type in VHD_TYPES_WITH_LEADING_FOOTER:
+            f.seek(0)
+            if f.read(len(VHD_COOKIE)) == VHD_COOKIE:
+                offsets.append(0)
+    return sorted(offsets)
+
+
+def known_volatile(path: Path) -> set:
+    """Every byte offset of `path` that its format says differs between two runs of one command.
+
+    `volatile_mask` infers this by observation, which only finds a field
+    that changed within its sample. A field that changes more slowly than
+    that -- a timestamp's high bytes, or a checksum over one -- is named
+    here from the format instead, so the answer does not depend on when the
+    comparison ran. Only VHD writes such a field: VHDX and VMDK record no
+    creation time, and their random fields change completely on every run.
+    """
+    return {footer + field + i for footer in _vhd_footer_offsets(path)
+            for field, length in VHD_FOOTER_VOLATILE for i in range(length)}
+
+
 def _region_text(handle, offset: int, length: int) -> str:
     handle.seek(offset)
     return normalise_descriptor(handle.read(length).rstrip(b'\0').decode('utf-8', errors='replace'))
@@ -527,16 +582,15 @@ def _prealloc_create(qemu_img, case: dict, mode: str, label: str, workdir: Path)
 
 
 def _prealloc_measure(qemu_img, case: dict, workdir: Path) -> dict:
-    offs = []
-    for i in range(OFF_IMAGE_COUNT):
-        offs.append(_prealloc_create(qemu_img, case, 'off', f'off{i}', workdir))
-        if i == 0:
-            time.sleep(TIMESTAMP_SLEEP)
+    offs = [_prealloc_create(qemu_img, case, 'off', f'off{i}', workdir) for i in range(OFF_IMAGE_COUNT)]
     for proc, stderr, _ in offs:
         if proc.returncode != 0:
             raise RuntimeError(f'{case["name"]}: preallocation=off failed: {stderr.strip()}')
     reference = offs[0][2]
-    mask = volatile_mask([path for _, _, path in offs])
+    # The reference's known-volatile offsets serve every image compared with
+    # it: `same_content` refuses a length difference first, so a VHD footer
+    # that is in the same place in both is the only one it ever compares.
+    mask = volatile_mask([path for _, _, path in offs]) | known_volatile(reference)
 
     modes = {}
     for mode in PREALLOC_MODES:
@@ -560,10 +614,12 @@ def _run_prealloc(qemu_img, case: dict, workdir: Path) -> dict:
     result = _prealloc_measure(qemu_img, case, workdir)
     if any(entry[field] is False for entry in result['modes'].values()
            for field in ('same_bytes_as_off', 'same_allocation_as_off')):
-        # A mismatch can be a byte that happened to agree across the four
-        # off images (and so escaped the mask) or allocation that the
+        # A mismatch can be a random byte that happened to agree across the
+        # four off images (and so escaped the mask) or allocation that the
         # filesystem had not settled; build everything again once and
-        # believe the second answer.
+        # believe the second answer. Neither is a clock: a field that moves
+        # with time belongs in `known_volatile`, because a retry only
+        # lowers the rate at which a slow field fails, it does not bound it.
         for child in workdir.iterdir():
             shutil.rmtree(child)
         result = _prealloc_measure(qemu_img, case, workdir)
