@@ -258,6 +258,16 @@ refuses read-write open until it is re-repaired, rather than presenting as
 clean while half-written. The leaks tier needs none of this — freeing an
 unreferenced cluster is a single monotonic refcount write.
 
+The leaks tier is not merely excused from the `corrupt` bit; it must not
+set it. Step 4 clears the bit only after a re-validation pass comes back
+clean, and the leaks tier runs on images that have unrelated corruptions
+it does not claim to fix — the structural-overlap case below is exactly
+that. Re-validation would not come back clean, so the bit would be left
+set on an image that opened read-write before the repair ran, which is a
+worse image than the leaky one it started from. Hardening the leaks tier
+by extending the `corrupt`-bit guard to it would therefore regress it.
+The fsync ordering still applies there, for durability.
+
 ### Refuse rather than guess
 
 The lossy `all` tier declines its rebuild — reporting the result incomplete —

@@ -52,6 +52,22 @@ declines its rebuild on compressed, external-data, or already-corrupt images
 See
 [qcow2/qcow2-refcount.md](qcow2/qcow2-refcount.md#repairing-refcount-inconsistencies).
 
+There is no `--dry-run` flag, and there deliberately is not one: plain
+`instar check`, with no `--repair`, *is* the dry run. It walks the image
+and reports every finding without writing a byte, so what a repair would
+target can always be previewed by leaving `--repair` off — the same
+arrangement `qemu-img` uses.
+
+Repair patches the live file in place, through the same sector writes
+`resize`, `commit` and `snapshot` use. It does not copy the image, stage
+to a temporary file and rename, or write a `.bak`. The `all` tier is
+destructive, so **back up an image you care about before running it** —
+a recommendation rather than a requirement, matching `qemu-img`'s
+posture. What protects an interrupted repair is the write ordering
+described above, which no backup can provide; what a backup protects
+against is a repair that completes and produces an outcome you did not
+want.
+
 ## VMDK validation
 
 For VMDK images (monolithicSparse, streamOptimized, and

@@ -3353,8 +3353,8 @@ unsafe fn check_qcow2(
                 // Such a cluster has refcount > 0 but tests `!bmp`, so leak
                 // reclamation would free it and corrupt the snapshot. Refuse
                 // repair on snapshotted images and report it incomplete; a
-                // snapshot-aware recount is not yet implemented (see
-                // PLAN-check-repair.md).
+                // snapshot-aware recount is not yet implemented (instar
+                // issue #993).
                 // This guard takes precedence over the all tier (the all
                 // tier requires nb_snapshots == 0).
                 (call_table.debug_print)(
