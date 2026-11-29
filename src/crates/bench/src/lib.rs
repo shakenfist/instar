@@ -6,10 +6,12 @@
 //! so the math can be unit-tested and fuzzed independently of the vmm
 //! binary.
 //!
-//! This phase implements only parameter validation ([`BenchParams`],
-//! [`BenchParamError`]) and the defaults/bounds constants. The offset
-//! schedule, transfer split, and flush cadence land in later phases of
-//! `docs/plans/PLAN-bench-phase-01-crate.md`.
+//! The crate holds parameter validation ([`BenchParams`],
+//! [`BenchParamError`]) with the defaults and bounds constants, the
+//! offset schedule ([`OffsetSchedule`], [`next_offset`]), the
+//! transfer split ([`TransferSplit`]) that carves a request larger
+//! than one virtio sector into sequential transfers, and the flush
+//! cadence ([`flush_after_completion`], [`total_flushes`]).
 
 #![no_std]
 

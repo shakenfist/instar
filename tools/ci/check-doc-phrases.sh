@@ -75,6 +75,12 @@ fi
 # exact where a list of English words that may follow "work" would be a
 # guess, and it is the same reconstruction a human does when repairing
 # one of these by hand.
+#
+# The test is therefore only as strong as the set of plan files on disk:
+# retiring a plan deletes the file, so a spliced reference to that name
+# stops being confirmable here. That is acceptable because retirement
+# also removes the in-scope prose naming the plan, but if it ever
+# matters, accept a name the plans index lists as retired too.
 if [ "${GREP_STATUS}" -eq 0 ]; then
     while IFS= read -r hit; do
         [ -n "${hit}" ] || continue
