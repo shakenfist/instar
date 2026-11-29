@@ -196,6 +196,7 @@ virtual size rather than its length.
 > is smaller than the source's is therefore converted where qemu-img
 > refuses it. The result is a well-formed image of the source, not a
 > damaged one, which is why this is recorded rather than refused.
+> Tracked as [#995](https://github.com/shakenfist/instar/issues/995).
 
 Before this was fixed, `-n` had never worked for any format: the target
 was opened with `O_CREAT|O_TRUNC`, which emptied it, and the capacity was
