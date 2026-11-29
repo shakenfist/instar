@@ -1,0 +1,177 @@
+"""A finished image with metadata in it is on disk, not in page cache.
+
+`instar convert -O qcow2` and `instar create -f qcow2` exited 0 with
+their output only in page cache: `execute_convert` contained no
+`sync_all`, `sync_data` or `flush` at all, and `create`'s one `sync_all`
+sat inside a block gated on `preallocation=falloc|full`, so the default
+`off` never reached it (#946).
+
+The oracle is `qemu-img`, measured on 10.0.13 with
+`strace -f -e trace=fsync,fdatasync,sync_file_range` over a 1 MiB
+source. The gap was not qcow2-only:
+
+| target | qemu-img convert | instar before | qemu-img create | instar before |
+|---|---|---|---|---|
+| raw   | 0 | 0 | 0 | 1 |
+| qcow2 | 4 | 0 | 4 | 0 |
+| vmdk  | 1 | 0 | 1 | 0 |
+| vpc   | 1 | 0 | 1 | 0 |
+| vhdx  | 3 | 0 | 3 | 0 |
+
+The raw column is parity rather than an oversight, which is why these
+tests assert a raw conversion still issues none: neither tool makes a
+raw conversion durable, so one that exits 0 has always been
+page-cache-only in both, and changing that is a separate decision from
+closing a gap against qemu.
+
+These tests count syscalls rather than pulling the power out, so what
+they prove is that the flush is issued, not that the filesystem honoured
+it. That is the half that regressed, and the half a one-line change can
+take away again.
+"""
+
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+from base import InstarTestBase
+from helpers.scratch import ScratchFile
+from strace_injection import StraceInjectionMixin
+
+#: Formats whose images carry metadata, with the subcommand spelling of
+#: each. Every one of them must be made durable.
+STRUCTURED_FORMATS = ('qcow2', 'vmdk', 'vpc', 'vhdx')
+
+#: A source big enough to allocate something in every target format and
+#: small enough that tracing a guest over ptrace stays quick.
+SOURCE_BYTES = 1024 * 1024
+
+
+class _FlushCounting(StraceInjectionMixin, InstarTestBase):
+    """Count the flush syscalls a run issues, or skip saying why.
+
+    Only tracing is needed here, not the syscall injection the mixin is
+    named for, but its `_missing_strace` gate is exactly the one wanted:
+    a host without strace skips, and an environment that set
+    `INSTAR_REQUIRE_STRACE` to declare tracing available fails instead.
+    A flush test that quietly stops running reads as a pass, which is
+    the shape of the defect it guards.
+    """
+
+    FLUSH_SYSCALLS = 'fsync,fdatasync,sync_file_range'
+    FLUSH_RE = re.compile(r'\b(?:fsync|fdatasync|sync_file_range)\(')
+
+    def require_tracing(self):
+        """Skip (or fail) unless strace can trace a process here."""
+        try:
+            probe = subprocess.run(
+                ['strace', '-o', '/dev/null', 'true'],
+                capture_output=True, text=True, timeout=60)
+        except FileNotFoundError:
+            self._missing_strace('strace is not installed')
+            return
+        except subprocess.TimeoutExpired:
+            self._missing_strace('strace did not finish tracing /bin/true')
+            return
+        if probe.returncode != 0:
+            self._missing_strace(
+                f'strace cannot trace here (rc={probe.returncode}): '
+                f'{probe.stderr.strip()}')
+
+    def count_flushes(self, *argv, timeout=300):
+        """Run instar under strace and count its flush syscalls.
+
+        ptrace over a KVM guest is slow, hence the generous timeout.
+        """
+        self.require_tracing()
+        with ScratchFile(mode='r', suffix='.strace', delete=False) as tf:
+            trace_path = tf.name
+        try:
+            cmd = ['strace', '-f', '-qq', '-e', f'trace={self.FLUSH_SYSCALLS}',
+                   '-o', trace_path, str(self.get_instar_binary()),
+                   *[str(a) for a in argv]]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            self.assertEqual(r.returncode, 0,
+                             f'instar under strace failed: {r.stdout}{r.stderr}')
+            with open(trace_path) as f:
+                return len(self.FLUSH_RE.findall(f.read()))
+        finally:
+            os.unlink(trace_path)
+
+    def make_source(self, directory):
+        source = Path(directory) / 'src.raw'
+        source.write_bytes(bytes(range(256)) * (SOURCE_BYTES // 256))
+        return source
+
+
+class TestConvertFlushesStructuredOutput(_FlushCounting):
+    """`convert` makes an output with metadata durable before exiting 0."""
+
+    def test_structured_targets_are_flushed(self):
+        """Every structured target is flushed; none was before."""
+        flushes = {}
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            for fmt in STRUCTURED_FORMATS:
+                target = Path(td) / f'out.{fmt}'
+                flushes[fmt] = self.count_flushes(
+                    'convert', '-O', fmt, source, target)
+        for fmt, count in flushes.items():
+            self.assertGreaterEqual(
+                count, 1,
+                f'convert -O {fmt} exited 0 with its output unflushed: {flushes}')
+
+    def test_a_raw_target_is_not_flushed(self):
+        """A raw conversion issues none, which is parity with qemu-img.
+
+        Pinned so that "flush the structured formats" cannot quietly
+        become "flush everything": that would be a deliberate divergence
+        from qemu-img rather than a fix, and it belongs to whoever
+        decides it, not to this change.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            count = self.count_flushes(
+                'convert', '-O', 'raw', source, Path(td) / 'out.raw')
+        self.assertEqual(count, 0, 'a raw conversion started flushing')
+
+    def test_a_monolithic_flat_output_flushes_both_of_its_files(self):
+        """The descriptor and the extent are both made durable.
+
+        A flat VMDK is two files, and qemu-img issues two flushes for
+        it. `create`'s own flat writer already flushed both; convert's
+        flushed neither.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            count = self.count_flushes(
+                'convert', '-O', 'vmdk', '--subformat', 'monolithicFlat',
+                source, Path(td) / 'out.vmdk')
+        self.assertGreaterEqual(
+            count, 2,
+            'a flat output must flush its extent and its descriptor')
+
+
+class TestCreateFlushesStructuredOutput(_FlushCounting):
+    """`create` makes the image it wrote durable before exiting 0."""
+
+    def test_structured_formats_are_flushed(self):
+        """Every guest-written format is flushed at the default preallocation.
+
+        The default is `preallocation=off`, which is exactly the case
+        that reached no flush before: the one `sync_all` this path had
+        sat inside the `falloc|full` block, so a created qcow2 was
+        durable only when it was preallocated.
+        """
+        flushes = {}
+        with tempfile.TemporaryDirectory() as td:
+            for fmt in STRUCTURED_FORMATS:
+                target = Path(td) / f'made.{fmt}'
+                flushes[fmt] = self.count_flushes(
+                    'create', '-f', fmt, target, str(SOURCE_BYTES))
+        for fmt, count in flushes.items():
+            self.assertGreaterEqual(
+                count, 1,
+                f'create -f {fmt} exited 0 with its output unflushed: {flushes}')

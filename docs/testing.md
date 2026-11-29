@@ -4119,6 +4119,11 @@ and this section has never named all of them.
   round-trips (create/delete/apply) with `qemu-img check` post-op
   assertions, error paths and qcow2-only enforcement, empty-table
   behaviour. JSON goldens in `tests/golden/snapshot-list/`.
+- `tests/test_output_durability.py` - A finished image with metadata in
+  it must be on disk and not only in page cache, counted as flush
+  syscalls under `strace -e trace=fsync,fdatasync,sync_file_range`; a
+  raw target must still issue none, which is qemu-img parity. See
+  "Durability of a finished output" in `quirks.md`
 - `tests/test_slow_host_read.py` - A host read delayed by three
   seconds must make a conversion slow and not make it fail
   (`strace -e inject=read:delay_enter=`); see "Slow Host Read Tests"

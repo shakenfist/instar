@@ -18317,8 +18317,88 @@ fn execute_convert(
         f.set_len(out_vsize)?;
     }
 
+    // Make a structured output durable before reporting success, which
+    // is what qemu-img does and what this path did not do at all
+    // (issue #946). A raw target is left alone, because qemu-img does
+    // not flush one either: see `output_paths_to_flush` for the
+    // measurements the rule rests on.
+    for path in output_paths_to_flush(is_structured_output, &output_file_path, &flat_extent_path) {
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .map_err(|e| flush_error(&exec.output, "reopening", &path, &e))?;
+        f.sync_all()
+            .map_err(|e| flush_error(&exec.output, "flushing", &path, &e))?;
+    }
+
     output_cleanup.succeeded();
     Ok(())
+}
+
+/// The output files a finished conversion must flush, in write order.
+///
+/// Every image instar writes that has metadata in it is made durable
+/// before the process exits; a raw target is not. The rule is qemu-img's,
+/// measured on 10.0.13 with `strace -f -e
+/// trace=fsync,fdatasync,sync_file_range` over a 1 MiB source:
+///
+/// | target | qemu-img convert | instar before #946 |
+/// |---|---|---|
+/// | raw | 0 | 0 |
+/// | qcow2 | 4 | 0 |
+/// | vmdk (monolithicSparse) | 1 | 0 |
+/// | vpc | 1 | 0 |
+/// | vhdx | 3 | 0 |
+/// | vmdk monolithicFlat | 2 | 0 |
+///
+/// The raw row is parity rather than an oversight, and is why this is
+/// not a blanket "flush everything": neither tool makes a raw conversion
+/// durable, so one that exits 0 has always been page-cache-only in both.
+/// `instar copy`, whose output is always raw, is unchanged for the same
+/// reason.
+///
+/// Two measurements are deliberately not acted on here. `qemu-img dd -O
+/// raw` does issue one flush where `qemu-img convert -O raw` issues
+/// none, and `instar create -f raw` already issues one where `qemu-img
+/// create -f raw` issues none. Neither has been traced to the descriptor
+/// it covers, and a flush added or removed on a guess is worse than a
+/// recorded divergence; both are in docs/quirks.md.
+///
+/// monolithicFlat returns two paths because it is two files: the
+/// descriptor the host wrote and the extent the guest filled. qemu-img
+/// flushes two for the same output, and `create`'s own flat writer
+/// already flushes both.
+fn output_paths_to_flush(
+    is_structured_output: bool,
+    output_file_path: &Path,
+    flat_extent_path: &Option<(std::path::PathBuf, String)>,
+) -> Vec<std::path::PathBuf> {
+    if let Some((flat_path, _)) = flat_extent_path {
+        // `output_file_path` is the extent for a flat output, so the
+        // descriptor has to be named separately. Extent first, as it was
+        // written first.
+        return vec![flat_path.clone(), output_file_path.to_path_buf()];
+    }
+    if is_structured_output {
+        return vec![output_file_path.to_path_buf()];
+    }
+    Vec::new()
+}
+
+/// The message for a failure to make a finished output durable.
+///
+/// `output` is the image as the user named it and `path` is the file
+/// that failed, which differ for a monolithicFlat output: naming both
+/// says which half of a two-file image could not be flushed.
+fn flush_error(output: &str, what: &str, path: &Path, e: &std::io::Error) -> String {
+    if path.as_os_str() == output {
+        format!("convert: {what} the output image, {output}, to flush it failed: {e}")
+    } else {
+        format!(
+            "convert: {what} '{}', part of the output image {output}, to flush it failed: {e}",
+            path.display()
+        )
+    }
 }
 
 /// Parsed values for the size-relevant subset of `-o key=value,...`.
@@ -22205,6 +22285,27 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
                     remove_output_file(output_path);
                     return Err(e);
                 }
+            }
+
+            // Make the created image durable before reporting success.
+            // Every format this function writes has metadata in it, and
+            // qemu-img flushes all of them (4 calls for qcow2, 1 for
+            // vmdk and vpc, 3 for vhdx) where instar flushed none
+            // (issue #946). The one `sync_all` this path had sits inside
+            // the preallocation post-pass above, so until now a created
+            // qcow2 was durable only when it was preallocated -- which
+            // is the default-off case, so never by default.
+            let flushed = std::fs::OpenOptions::new()
+                .write(true)
+                .open(output_path)
+                .and_then(|f| f.sync_all());
+            if let Err(e) = flushed {
+                remove_output_file(output_path);
+                return Err(format!(
+                    "create: flushing the output image, {}, failed: {}",
+                    args.filename, e
+                )
+                .into());
             }
 
             if !args.quiet {

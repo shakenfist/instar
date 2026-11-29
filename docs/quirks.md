@@ -2540,6 +2540,60 @@ relocating old-refcount-table free is now persisted inside
 growth (an extra byte-range write, no extra fsync), because the
 crate's `plan_flush` writes back only its own dirty state.
 
+## Durability of a finished output
+
+An `instar` run that exits 0 has made its output durable, if that output
+is an image with metadata in it. A raw target is the exception, and it is
+qemu-img parity rather than an oversight.
+
+Measured on qemu-img 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1) with
+`strace -f -e trace=fsync,fdatasync,sync_file_range` over a 1 MiB
+source, flush syscalls per run:
+
+| Target | qemu-img convert | instar convert | qemu-img create | instar create |
+|---|---|---|---|---|
+| raw | 0 | 0 | 0 | 1 |
+| qcow2 | 4 | 1 | 4 | 1 |
+| vmdk (monolithicSparse) | 1 | 1 | 1 | 1 |
+| vpc | 1 | 1 | 1 | 1 |
+| vhdx | 3 | 1 | 3 | 1 |
+| vmdk monolithicFlat | 2 | 2 | 2 | 2 |
+
+Before this was fixed ([#946](https://github.com/shakenfist/instar/issues/946)),
+every instar cell except the raw and monolithicFlat rows read 0:
+`execute_convert` contained no flush at all, and `create`'s only
+`sync_all` sat inside a block gated on `preallocation=falloc|full`, so
+"instar flushes a created qcow2 only when it preallocates" was the
+accurate statement -- and the default is `off`.
+
+### One flush where qemu issues several
+
+instar issues a single `fsync` per output file, after the last write;
+qemu issues up to four. That is not a durability difference. `fsync`
+flushes that file's data and its metadata, so one call after the last
+write is what "exit 0 means the image is on disk" requires.
+
+qemu's extra calls are interleaved *during* writing, which buys ordering
+guarantees part way through a conversion -- a crash mid-run leaves a
+prefix qemu can reason about. instar does not claim that property and
+this does not add it; `commit` and `rebase` already rely on write
+ordering alone, because the guest has no flush primitive to reach an
+output device through (see "Flush and durability posture" below for
+bench's own census).
+
+### Two measurements recorded rather than matched
+
+* `qemu-img dd -O raw` issues one flush where `qemu-img convert -O raw`
+  issues none. instar's `dd` issues none, like its `convert`. Which
+  descriptor qemu's single call covers has not been established, and a
+  flush added on a guess is worse than a recorded divergence.
+* `instar create -f raw` issues one flush where `qemu-img create -f raw`
+  issues none, so instar is the stricter of the two here. It predates
+  #946 and is left alone.
+
+`instar copy` writes a raw output and flushes none, on the same
+reasoning as `convert -O raw`.
+
 ## convert subcommand quirks
 
 ### `--snapshot` resolves ID-then-name over a bounded 16-entry table
