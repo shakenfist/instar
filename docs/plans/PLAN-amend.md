@@ -37,7 +37,7 @@ and why.
 
 ## Situation
 
-`PLAN-convert-followups.md` enumerated the `qemu-img` subcommands
+[`PLAN-convert-followups.md`](https://github.com/shakenfist/instar/blob/8871b068fc3a997bf930c5f59509cdd5246aa8df/docs/plans/PLAN-convert-followups.md) enumerated the `qemu-img` subcommands
 deferred from the original convert effort. That roster —
 `measure`, `create`, `resize`, `rebase`, `commit`, `map`,
 `snapshot` — is now **complete** (`PLAN-snapshot.md` closed it),
@@ -48,7 +48,7 @@ the next candidate sibling capability:
 
 > If `qemu-img amend` ever becomes useful (changing image options
 > after creation, e.g. cluster size), add it as a fourth phase.
-> — `PLAN-convert-followups.md:144`
+> — [`PLAN-convert-followups.md`](https://github.com/shakenfist/instar/blob/8871b068fc3a997bf930c5f59509cdd5246aa8df/docs/plans/PLAN-convert-followups.md#L151)
 
 [`PLAN-check-repair.md`](https://github.com/shakenfist/instar/blob/8871b068fc3a997bf930c5f59509cdd5246aa8df/docs/plans/PLAN-check-repair.md#L434)
 likewise lists it as a deferred sibling.
