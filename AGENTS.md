@@ -208,9 +208,10 @@ alongside the work it describes, with phase plans named
 controls the documentation navigation order.
 
 A substantial work item tracked by another plan becomes a master plan of
-its own rather than a phase of the plan tracking it. Items a tracker
-lists share no implementation beyond the scaffolding they all build on,
-so a phase file bundling them would be an artificial unit of review.
+its own rather than a phase of the plan tracking it. This is usually
+because the items a tracker lists share no implementation beyond the
+scaffolding they all build on, so a phase file bundling them would be an
+artificial unit of review.
 
 `PUSH-AUDIT.md` at the repo root is the pre-push audit runbook — two
 waves of build, lint and judgment checks over a change — and it runs as

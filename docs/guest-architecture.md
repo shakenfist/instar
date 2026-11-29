@@ -260,12 +260,12 @@ provides a modular architecture with:
  unknown-incompatible bits, no extended-L2 / external data /
  encryption, not dirty/corrupt, no internal snapshots) run at state
  construction, so a gated image can never yield a write plan. Three
- ops consume it: commit (, 2026-07-13 — the qcow2
- backing-side write path), rebase safe mode including safe
- detach (, 2026-07-13 — the overlay-side copy path, with an
- op-side skip probe against original pre-run L2 state deciding
- which clusters reach the planner at all), and bench `-w` (,
- 2026-07-13 — the qcow2 write-benchmark path). All are planned by
+ ops consume it: commit (2026-07-13 — the qcow2 backing-side
+ write path), rebase safe mode including safe detach (2026-07-13
+ — the overlay-side copy path, with an op-side skip probe
+ against original pre-run L2 state deciding which clusters reach
+ the planner at all), and bench `-w` (2026-07-13 — the qcow2
+ write-benchmark path). All are planned by
  this crate and executed through `crates/qcow2-write-exec`, proven
  byte-invisible by the `scripts/migration-proof.py` before/after
  harness (73/73, 69/69 and — for bench, whose oracle is
@@ -820,10 +820,10 @@ provides a modular architecture with:
  per call), `send_snapshot_result`, and `fsync_input` (the
  guest-visible write barrier the mutating modes use between
  write groups) — bumping CallTable VERSION from 16 to 17, same
- append-at-end discipline. `PLAN-amend.md` and `bitmap`
- each append one more entry (`send_amend_result`,
- `send_bitmap_result`), bumping VERSION 17→18→19; `bench`
- appends two — `send_bench_start` (the timing-bracket start marker)
+ append-at-end discipline. The amend and bitmap work each append one
+ more entry (`send_amend_result`, `send_bitmap_result`), bumping
+ VERSION 17→18→19; bench appends two — `send_bench_start` (the
+ timing-bracket start marker)
  and `send_bench_result` (the terminal result) — bumping VERSION
  from 19 to 20, same append-at-end discipline throughout.
 

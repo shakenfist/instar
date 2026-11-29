@@ -308,10 +308,12 @@ result code. Messages below are verbatim from the source
 
 A flag with no analog in instar's backing store — any `-t` cache mode
 other than qemu's default `writeback`, and all of `-i` and `-n` — is
-**refused** rather than accepted with a warning. `dd` takes the
-opposite posture on its own unsupported flags, and the difference is
-deliberate: bench's whole output is a measurement, so accepting
-`-t none` and then ignoring it would hand back a number that
+**refused** rather than accepted with a warning. The `-f` format hint
+above is the one exception, and warn-then-ignore is right there because
+the guest re-derives the format from the image anyway, so ignoring the
+hint changes nothing about what was measured. A cache mode or an aio
+backend has no such fallback, and bench's whole output is a measurement:
+accepting `-t none` and then ignoring it would hand back a number that
 silently meant something other than what the caller asked for. In a
 measurement tool that is worse than refusing the run.
 
@@ -431,9 +433,8 @@ registered there is treated as a real regression.
  overruns EOF; qemu-img 10.0.8 still ships the older `% image_size`
  rule and can hit `Failed request: Input/output error` near EOF on
  a request that wraps past the last full buffer. Observed on both
- the read path (a 10240-byte image,) and the write path
- (a cluster-straddling schedule wrapping past a 10 MiB raw image,
-).
+ the read path (a 10240-byte image) and the write path (a
+ cluster-straddling schedule wrapping past a 10 MiB raw image).
 - **`cache-modes-refused`.** `-t` with any cache mode other than the
  default `writeback` is refused (`bench: cache mode '<v>' is not
  yet supported`); `qemu-img` runs every valid cache mode (e.g.

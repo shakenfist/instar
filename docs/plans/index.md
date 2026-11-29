@@ -15,6 +15,8 @@ A plan linked by a pinned `blob/<sha>/` URL has been retired, and its
 row is marked `(retired)`. Its reasoning now lives in the `docs/` page
 that owns the topic; the pinned copy is frozen history rather than a
 maintained document, so it may state things a later phase overturned.
+Each file is pinned at the commit that last modified it, so the SHAs
+differ from row to row, and between a master plan and its own phases.
 
 | Date | Plan | Intent | Status | Phases |
 |------|------|--------|--------|--------|
