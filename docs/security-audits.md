@@ -595,8 +595,8 @@ both are complete:
   `scan_allocation` out-of-bounds L2 entries, measure-calculator sum
   overflow, vhd/vhdx/vmdk `allocated_bytes` clamp, and a differential
   external-timeout misclassification).
-- [PLAN-bug-fixes.md](plans/PLAN-bug-fixes.md) — 10 issues resolved to
-  3 root causes (Fixed-VHD `virtual_size` overflow in `plan_vhd`, an
+- `PLAN-bug-fixes.md` (retired; the plans index links its text) — 10
+  issues resolved to 3 root causes (Fixed-VHD `virtual_size` overflow in `plan_vhd`, an
   unchecked VHDX resize sequence-number increment, and qcow2
   `resize --shrink` sub-byte refcount corruption).
 
