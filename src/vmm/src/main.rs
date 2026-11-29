@@ -17252,6 +17252,11 @@ fn remove_empty_output(path: &Path) {
 /// VHDX). The regular-file test is the same one `remove_empty_output`
 /// makes, for the same reason: a device node or a symlink named as the
 /// output is never this run's to unlink.
+///
+/// Every cleanup in `create`'s error paths goes through here as well,
+/// so that one rule covers `convert`, `dd`, `copy` and `create` alike.
+/// `create -f raw /dev/sdX` run as root is the case that made it
+/// necessary: a failed `ftruncate` on the node once removed it.
 fn remove_output_file(path: &Path) {
     if matches!(std::fs::symlink_metadata(path), Ok(meta) if meta.is_file()) {
         let _ = std::fs::remove_file(path);
@@ -22031,7 +22036,7 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
     match result {
         Ok(create_result) => {
             if create_result.error != CREATE_RESULT_ERROR_OK {
-                let _ = std::fs::remove_file(output_path);
+                remove_output_file(output_path);
                 return Err(format!(
                     "create failed: {}",
                     create_error_message(create_result.error, target_format)
@@ -22140,7 +22145,7 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
                         .map_err(|e| format!("create: sync after preallocation failed: {}", e))?;
                     Ok(())
                 })() {
-                    let _ = std::fs::remove_file(output_path);
+                    remove_output_file(output_path);
                     return Err(e);
                 }
             }
@@ -22157,7 +22162,7 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
             Ok(())
         }
         Err(e) => {
-            let _ = std::fs::remove_file(output_path);
+            remove_output_file(output_path);
             Err(e)
         }
     }
@@ -22203,9 +22208,11 @@ fn fixed_vhdx_geometry(
 /// device is then exactly that long, so the guest cannot leave the file
 /// the wrong length, and the guest's own capacity check catches a host
 /// that sized it differently. When the filesystem refuses the length with
-/// `EFBIG` the file is removed again, so a refused open leaves nothing
-/// behind, and the error says what was asked for and why it could not be
-/// stored.
+/// `EFBIG` the file is removed again -- if it is a regular file, which is
+/// `remove_output_file`'s rule -- so a refused open leaves nothing behind,
+/// and the error says what was asked for and why it could not be stored.
+/// A FIFO or a device node cannot reach the removal at all, because
+/// `set_len` on one fails with `EINVAL` rather than `EFBIG`.
 ///
 /// Both create and convert write fixed VHDX output and open it this way;
 /// `op` is the subcommand, which prefixes the message, so the two report
@@ -22218,7 +22225,7 @@ fn open_fixed_vhdx_output(
 ) -> Result<BackingStore, Box<dyn std::error::Error>> {
     BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {
         if e.raw_os_error() == Some(libc::EFBIG) {
-            let _ = std::fs::remove_file(path);
+            remove_output_file(path);
         }
         fixed_vhdx_open_error(op, &e, filename, geometry).into()
     })
@@ -22719,7 +22726,9 @@ fn create_error_detail(code: u32) -> &'static str {
 /// Host-side raw image creation: `open(O_CREAT|O_TRUNC|O_RDWR)` +
 /// `ftruncate(SIZE)`, plus `posix_fallocate` when the user asked
 /// for preallocation=falloc. On any failure the partial output
-/// file is removed before propagating the error.
+/// file is removed before propagating the error, through
+/// `remove_output_file`, so an output path naming a device node or a
+/// FIFO is left where it was.
 fn run_create_raw(args: &CreateArgs) -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -22738,7 +22747,7 @@ fn run_create_raw(args: &CreateArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     if let Err(e) = create_raw_finalize(&file, virtual_size, &args.preallocation) {
         drop(file);
-        let _ = std::fs::remove_file(path);
+        remove_output_file(path);
         return Err(e);
     }
     drop(file);

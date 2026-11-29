@@ -551,6 +551,26 @@ in `block/file-posix.c`), and instar refuses it too, with
 `instar resize --preallocation falloc|full` on these formats does allocate
 the newly appended region (see [format-coverage.md](format-coverage.md)).
 
+## What a failed create leaves behind
+
+A failed `create` cleans up after itself, and only after itself. Only a
+regular file is ever removed: a block device, a character device such as
+`/dev/null`, or a FIFO named as the output is a target the invoking user
+supplied rather than a file this run made, so a failed
+`create -f raw /dev/sdX` run as root leaves the device node where it was.
+An output path that is a symlink is left alone too, along with whatever
+it points at.
+
+This is the rule `convert`, `dd` and `copy` follow -- see "What a failed
+conversion leaves behind" in [convert.md](convert.md) -- and `create`
+now follows it on every one of its paths: the raw writer, the
+guest-written formats, the flat VMDK writers and the up-front sizing of
+a fixed VHDX.
+
+The flat VMDK subformats say more about which files they remove, under
+[monolithicFlat](#monolithicflat) and
+[twoGbMaxExtentFlat](#twogbmaxextentflat).
+
 ## Known divergences from `qemu-img create`
 
 The cross-version baseline matrix passes for the bulk of supported

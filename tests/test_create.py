@@ -19,6 +19,7 @@ import os
 import resource
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import tempfile
@@ -2694,6 +2695,52 @@ class TestCreateVmdkFlat(InstarTestBase):
                 self.assertEqual(self.files_in(directory), [])
             finally:
                 directory.chmod(0o755)
+
+
+class TestCreateOutputIsNotADeviceNode(InstarTestBase):
+    """A create that fails never unlinks an output that is not a regular file.
+
+    An output path naming a FIFO, a block device or a character device is a
+    target the invoking user supplied, not a file this run made, so a failed
+    create has no business removing the node: as root, a failed
+    `create -f raw /dev/sdX` would destroy the device. `convert`, `dd` and
+    `copy` were given that rule in #945; create's own error paths kept
+    unlinking whatever the path named.
+
+    A FIFO is the reproduction because it needs no privileges and no device
+    to spare: `ftruncate` on one fails with `EINVAL`, and a guest write to
+    one fails on its own, so each path refuses for a reason of its own
+    making rather than one injected into it.
+    """
+
+    def run_instar_create(self, *args, cwd=None, timeout=120):
+        cmd = [str(self.get_instar_binary()), 'create', *[str(a) for a in args]]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        return r.stdout, r.stderr, r.returncode
+
+    def assert_fifo_survives(self, *create_args, expect):
+        """Run create against a FIFO output and assert the node is still there."""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'out.img'
+            os.mkfifo(path)
+            _, stderr, rc = self.run_instar_create(*create_args, path, '1M', cwd=td)
+            self.assertEqual(rc, 1, stderr)
+            self.assertIn(expect, stderr)
+            self.assertTrue(path.exists(), f'{path} was unlinked: {stderr}')
+            self.assertTrue(stat.S_ISFIFO(path.stat(follow_symlinks=False).st_mode),
+                            f'{path} is no longer a FIFO: {stderr}')
+
+    def test_raw_create_keeps_a_fifo(self):
+        """`create -f raw` fails at ftruncate and leaves the FIFO alone."""
+        self.assert_fifo_survives('-f', 'raw', expect='ftruncate failed')
+
+    def test_qcow2_create_keeps_a_fifo(self):
+        """`create -f qcow2` fails on the guest's first output write, FIFO intact."""
+        self.assert_fifo_survives('-f', 'qcow2', expect='write to output device failed')
+
+    def test_vmdk_create_keeps_a_fifo(self):
+        """The guest-written VMDK path fails the same way and leaves the node."""
+        self.assert_fifo_survives('-f', 'vmdk', expect='write to output device failed')
 
 
 # ----------------------------------------------------------------------

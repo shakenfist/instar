@@ -400,7 +400,7 @@ impl VmdkCreatedFiles {
     fn remove_created(&self) {
         for (path, created) in &self.opened {
             if *created {
-                let _ = std::fs::remove_file(path);
+                crate::remove_output_file(path);
             }
         }
     }
