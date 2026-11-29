@@ -6999,7 +6999,7 @@ struct AmendArgs {
 /// surface: repeatable action flags applied in CLI order, an
 /// optional `-g/--granularity` (only valid with `--add`), the
 /// target FILENAME + BITMAP positionals, and format/output
-/// selectors. See PLAN-bitmap-phase-05-host-cli.md.
+/// selectors. See docs/bitmap.md for the user-facing reference.
 ///
 /// The action flags use `ArgAction::Count` (bare toggles) and
 /// `ArgAction::Append` (`--merge`) so that `ArgMatches::indices_of`

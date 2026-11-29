@@ -737,7 +737,7 @@ provides a modular architecture with:
  divergences: count=0 vmdk/vhdx edge cases. See
  [docs/dd.md](dd.md) for the full user reference.
 - **operations/bitmap/** - qcow2 persistent-dirty-bitmap management
- operation (PLAN-bitmap, qcow2 v3-only). The host side (`run_bitmap`
+ operation (qcow2 v3-only). The host side (`run_bitmap`
  in `src/vmm/src/main.rs`) validates the CLI surface (the repeatable
  CLI-order actions `--add`/`--remove`/`--clear`/`--enable`/
  `--disable`/`--merge`, the `-g` granularity, rejected qemu-only
@@ -820,7 +820,7 @@ provides a modular architecture with:
  per call), `send_snapshot_result`, and `fsync_input` (the
  guest-visible write barrier the mutating modes use between
  write groups) — bumping CallTable VERSION from 16 to 17, same
- append-at-end discipline. `PLAN-amend.md` and `PLAN-bitmap.md`
+ append-at-end discipline. `PLAN-amend.md` and `bitmap`
  each append one more entry (`send_amend_result`,
  `send_bitmap_result`), bumping VERSION 17→18→19; `bench`
  appends two — `send_bench_start` (the timing-bracket start marker)
