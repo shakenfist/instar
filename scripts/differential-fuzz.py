@@ -1128,6 +1128,12 @@ _VHDX_PIN = None
 # Iterations not compared because they hit a defect already filed, by
 # issue. These are skips, not passes: they are logged and reported in the
 # run summary, because a suppression nobody can see reads as coverage.
+#
+# Empty, and with no writers, since #883 was fixed -- it was the only
+# suppression this ever held. So an empty `known_defect_skips` in a run
+# summary means no suppression is in force, not that the counting broke.
+# The mechanism stays because the next known defect needs it and because
+# the summary key is better stable than appearing and disappearing.
 KNOWN_DEFECT_SKIPS = {}
 
 # What became of each structural comparison, by operation and outcome.
@@ -1276,39 +1282,33 @@ def compare_vhdx_structure(image, subformat, virtual_size, operation, context, b
     try:
         summary = summarise(parse_vhdx(image))
     except (VhdxParseError, OSError) as e:
-        # #883: `convert -O vhdx` ends the output file after the metadata
-        # it wrote rather than after the metadata region it declared, so an
-        # output that allocates no payload block stops inside its own
-        # region table's extent. Both tools' `info` and `check` accept such
-        # a file and its content compares equal, so this comparison is the
-        # only one that sees it -- and it would see it on most of the
-        # dynamic iterations this fuzzer runs, which would bury every other
-        # finding. The condition is established structurally rather than
-        # from the message text, so a reworded error neither silently stops
-        # the skip nor widens it. Remove this when #883 is fixed.
+        # A file that ends inside a region its own region table declares
+        # is reported as that, by name, rather than as a generic parse
+        # failure. This shape used to be issue #883 and was skipped here:
+        # `convert -O vhdx` ended the output after the metadata it wrote
+        # rather than after the metadata region it declared, on every
+        # all-zero or sparse source, which would have buried every other
+        # finding. #883 is fixed -- the conversion now extends the output
+        # to the end of its declared metadata region -- so the shape is a
+        # divergence again.
         #
-        # Scoped to the subformat and operation the defect was measured
-        # on, because the same file shape means something else anywhere
-        # else: a fixed output carries a present entry for every block, so
-        # an all-zero BAT region in one is a finding of its own rather than
-        # this defect, and a caller other than convert reaching this shape
-        # would be a new defect wearing a filed one's clothes.
-        known = None
-        if subformat == 'dynamic' and operation == 'convert':
-            known = truncated_inside_region(image)
+        # The predicate stays rather than going with the suppression. It
+        # is the only thing in the tree that recognises this shape, and
+        # both tools' `info` and `check` accept such a file while its
+        # content compares equal, so nothing else would notice #883
+        # coming back. What it refuses matters as much as what it accepts
+        # and is pinned by `TestVhdxTruncatedInsideRegion`: a fixed
+        # output carries a present entry for every block, so an all-zero
+        # BAT region in one is a finding of its own, and an overrunning
+        # third region is a corrupt region table rather than this shape.
+        known = truncated_inside_region(image)
         if known is not None:
             region, declared_end, file_length = known
-            key = f'{operation}_vhdx_truncated_region_issue_883'
-            KNOWN_DEFECT_SKIPS[key] = KNOWN_DEFECT_SKIPS.get(key, 0) + 1
-            _log_once(
-                key,
-                'skipping the VHDX structural comparison where issue 883 applies: the %s region is '
-                'declared to end at %d but the file is %d bytes, and no payload block is allocated. '
-                'Counted as a skip, not a pass; the total is in the run summary.',
-                region, declared_end, file_length,
-            )
-            _count_structural_outcome(operation, 'skipped_issue_883')
-            return None
+            _count_structural_outcome(operation, 'truncated_inside_region')
+            return dict(context, type=f'{operation}_vhdx_truncated_inside_region',
+                        vhdx_subformat=subformat, region=region,
+                        declared_region_end=declared_end, file_length=file_length,
+                        parse_error=str(e))
         _count_structural_outcome(operation, 'parse_failure')
         return dict(context, type=f'{operation}_vhdx_parse_failure',
                     vhdx_subformat=subformat, parse_error=str(e))

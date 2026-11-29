@@ -18317,6 +18317,44 @@ fn execute_convert(
         f.set_len(out_vsize)?;
     }
 
+    // A dynamic VHDX's file must cover the regions its own region table
+    // declares. instar's dynamic writers pack payload from the end of
+    // the metadata region (`VhdxLayout::data_start`), so a conversion
+    // that allocates no payload block at all -- an all-zero or fully
+    // sparse source -- stopped after the metadata it had written and
+    // left the file ending 917,504 bytes inside the metadata extent it
+    // declared. A reader that reads the region the image declares,
+    // rather than inferring it, gets a short read; `create -f vhdx` has
+    // always ended at `data_start` and was already correct
+    // (issue #883).
+    //
+    // Extending, never truncating: a conversion that did allocate
+    // payload is already past `data_start` and must keep every byte.
+    //
+    // A fixed VHDX is excluded because its file is opened at its final
+    // length before the guest runs, so it cannot be short. The
+    // remaining difference from qemu-img -- which truncates a dynamic
+    // file to `fixed_data_start`, 4 MiB further on -- is instar's own
+    // layout choice and is shared with `create`, so it is not corrected
+    // here; it is recorded in docs/format-internals.md.
+    if is_vhdx_output && !is_vhdx_fixed {
+        if let Ok(geometry) = vhdx::layout(capacity_vsize, exec.output_block_size, false) {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&output_file_path)
+                .map_err(|e| flush_error(&exec.output, "reopening", &output_file_path, &e))?;
+            if f.metadata().map(|m| m.len()).unwrap_or(0) < geometry.data_start {
+                f.set_len(geometry.data_start).map_err(|e| {
+                    format!(
+                        "convert: extending the output image, {}, to the end of its \
+                         metadata region ({} bytes) failed: {}",
+                        exec.output, geometry.data_start, e
+                    )
+                })?;
+            }
+        }
+    }
+
     // Make a structured output durable before reporting success, which
     // is what qemu-img does and what this path did not do at all
     // (issue #946). A raw target is left alone, because qemu-img does

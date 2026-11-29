@@ -2014,25 +2014,26 @@ stated. They are three different kinds of gap.
   it fails from qcow2 while the same geometry passes from raw), and a
   qemu-img bug, where it creates such an image with
   `block_state_zero=off` and then cannot open the file it wrote.
-* **#883 is skipped, visibly.** `convert -O vhdx` ends a dynamic file
-  inside its own declared metadata region when no payload block is
-  allocated. qemu-img `info` accepts such a file and `instar check` reports no
-  errors, so the structural comparison is the only thing that notices. It would fire on
-  most dynamic iterations and bury every other finding, so exactly that
-  shape (a declared region overrunning the file and an all-zero BAT) is
-  skipped. Each skip is counted, logged once with the issue number and
-  printed in the run's summary (`known_defect_skips` in the summary
-  JSON), so a skip is distinguishable from a pass. Dynamic structural
-  coverage is correspondingly thin until #883 is fixed: in one
-  200-iteration run, 113 of 184 dynamic draws were skipped and 14 were
-  structurally compared. Fixed draws are fully compared.
+* **A file ending inside a declared region is a named divergence.** A
+  declared region overrunning the end of the file, with an all-zero BAT,
+  is reported as `<operation>_vhdx_truncated_inside_region` rather than
+  as a generic parse failure. This was instar's own #883 -- `convert -O
+  vhdx` ended a dynamic file inside its own declared metadata region
+  when no payload block was allocated -- and while that was live the
+  shape was *skipped* here, because it fired on most dynamic iterations
+  and would have buried every other finding. #883 is fixed, so the shape
+  is a divergence again. The predicate stayed when the suppression went:
+  qemu-img `info` accepts such a file and `instar check` reports no
+  errors, so this comparison is the only thing in the tree that would
+  notice the defect coming back. What it refuses is pinned by
+  `TestVhdxTruncatedInsideRegion` in `tests/test_vhdx_structure.py`.
 
 Those proportions are reported rather than measured by hand.
 `structural_outcomes` in `summary-<seed>.json` counts every VHDX
 structural comparison by what became of it, keyed `<operation>:<outcome>`:
 `compared`, `no_pin_for_geometry`, `no_virtual_size` (the `qemu-img
 info` probe could not answer), `parse_failure`, and
-`skipped_issue_883`. Only `compared` is coverage. The counts are
+`truncated_inside_region`. Only `compared` is coverage. The counts are
 logged once at the end of a run as well, because an iteration that
 parsed its output and then found no pinned case to judge it against
 returns no divergence, which otherwise reads exactly like a clean
@@ -2041,11 +2042,12 @@ stopped answering, could zero this arm with the summary still saying
 nothing was wrong.
 
 A short mixed-operation run can easily compare nothing at all: 60
-iterations at seed 2024 draw 7 vhdx convert targets, of which 4 are
-skipped for #883 and 3 have no pin. To exercise this arm, run it
-against `--ops convert` with a few hundred iterations -- 150 at seed 7
-gives `compared x34`, `no_pin_for_geometry x44`,
-`skipped_issue_883 x56`.
+iterations at seed 2024 draw 7 vhdx convert targets, of which 3 have no
+pin. The counts quoted here and above were measured while #883 was live,
+when its skip took most of the dynamic draws; now that those draws reach
+the comparison instead, expect `compared` to be correspondingly higher
+and the skip key to be absent. To exercise this arm, run it against
+`--ops convert` with a few hundred iterations.
 
 ### libyal cross-validation
 
