@@ -553,19 +553,37 @@ the newly appended region (see [format-coverage.md](format-coverage.md)).
 
 ## What a failed create leaves behind
 
-A failed `create` cleans up after itself, and only after itself. Only a
-regular file is ever removed: a block device, a character device such as
-`/dev/null`, or a FIFO named as the output is a target the invoking user
-supplied rather than a file this run made, so a failed
-`create -f raw /dev/sdX` run as root leaves the device node where it was.
-An output path that is a symlink is left alone too, along with whatever
-it points at.
+A failed `create` cleans up after itself, and only after itself.
 
-This is the rule `convert`, `dd` and `copy` follow -- see "What a failed
-conversion leaves behind" in [convert.md](convert.md) -- and `create`
-now follows it on every one of its paths: the raw writer, the
+**It removes only files it created.** A file that was already at the
+output path is kept, whatever the failure was:
+
+| The output path | After a failed create |
+|---|---|
+| did not exist | removed |
+| held a file the user already had | kept, truncated to zero bytes |
+| named a device node, a FIFO or a symlink | left exactly as it was |
+
+A file this run truncated and then kept is empty, because opening the
+output truncates it. The guarantee is that `create` does not delete a
+file it did not make, not that it preserves the contents of one it
+overwrote -- that would mean copying the file aside before opening it,
+which is a much larger promise, and not one `qemu-img create` makes
+either: it also leaves a truncated file behind.
+
+**Only a regular file is ever removed.** A block device, a character
+device such as `/dev/null`, or a FIFO named as the output is a target
+the invoking user supplied rather than a file this run made, so a failed
+`create -f raw /dev/sdX` run as root leaves the device node where it
+was. An output path that is a symlink is left alone too, along with
+whatever it points at.
+
+Both halves are one rule for every path: the raw writer, the
 guest-written formats, the flat VMDK writers and the up-front sizing of
-a fixed VHDX.
+a fixed VHDX all open their output through the same bookkeeping and
+clean up through the same helper. `convert`, `dd` and `copy` follow the
+regular-file half as well -- see "What a failed conversion leaves
+behind" in [convert.md](convert.md).
 
 The flat VMDK subformats say more about which files they remove, under
 [monolithicFlat](#monolithicflat) and

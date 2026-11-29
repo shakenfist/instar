@@ -22,6 +22,7 @@
 mod backing;
 mod chain;
 mod config;
+mod created_files;
 mod error;
 mod escape;
 mod fetch;
@@ -22725,29 +22726,28 @@ fn create_error_detail(code: u32) -> &'static str {
 
 /// Host-side raw image creation: `open(O_CREAT|O_TRUNC|O_RDWR)` +
 /// `ftruncate(SIZE)`, plus `posix_fallocate` when the user asked
-/// for preallocation=falloc. On any failure the partial output
-/// file is removed before propagating the error, through
-/// `remove_output_file`, so an output path naming a device node or a
-/// FIFO is left where it was.
+/// for preallocation=falloc. On any failure the output file is removed
+/// before propagating the error -- but only if this run created it, and
+/// only if it is a regular file, which is what
+/// [`created_files::CreatedOutputFiles`] and `remove_output_file`
+/// between them decide. A file the user already had is left where it
+/// was, truncated, which is what the flat VMDK writers do and what
+/// qemu-img leaves behind too.
 fn run_create_raw(args: &CreateArgs) -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::fs::OpenOptionsExt;
-
     let size_str = args.size.as_ref().ok_or("create: -f raw requires SIZE")?;
     let virtual_size = parse_memory_size(size_str)?;
 
     let path = Path::new(&args.filename);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .read(true)
-        .mode(0o644)
-        .open(path)
-        .map_err(|e| format!("create: open '{}' failed: {}", args.filename, e))?;
+    // Opened through the shared bookkeeping, which records whether this
+    // run is what brought the file into existence, so the cleanup below
+    // removes only a file this run made. The error message names the
+    // output as the user spelled it, which is what it has always said.
+    let mut opened = created_files::CreatedOutputFiles::default();
+    let file = opened.open_read_write(path, |_| args.filename.clone())?;
 
     if let Err(e) = create_raw_finalize(&file, virtual_size, &args.preallocation) {
         drop(file);
-        remove_output_file(path);
+        opened.remove_created();
         return Err(e);
     }
     drop(file);

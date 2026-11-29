@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use crate::created_files::CreatedOutputFiles;
 use crate::escape::terminal_safe_path;
 use crate::{parse_memory_size, render_create_success, CreateArgs};
 
@@ -327,85 +328,6 @@ pub(super) fn validate_vmdk_flat_create_args(
     Ok(())
 }
 
-/// The files a flat VMDK create has opened, and which of them it
-/// brought into existence.
-///
-/// Opening the output truncates it, so a create that fails part-way
-/// through has to undo what it did. Removing everything it opened is
-/// the wrong undo: the descriptor is a path the user named, and create
-/// overwrites a file the user named by design, so a failed create
-/// would delete a file the user had before it ran. Removing only the
-/// files that were not there when this run opened them leaves such a
-/// file where it was found -- empty, because the open truncated it,
-/// which is also what qemu-img leaves behind when its own create
-/// fails. The guarantee is that create does not delete a file it did
-/// not make; keeping the contents of one it truncated would mean
-/// copying the file aside before opening it, which is a different and
-/// much larger promise, and not one qemu-img makes either.
-///
-/// Both flat create paths open every file through here, so there is
-/// one answer for the descriptor and for every extent.
-#[derive(Debug, Default)]
-struct VmdkCreatedFiles {
-    /// One entry per file opened, in the order it was opened: the path,
-    /// and whether this run is what created it.
-    opened: Vec<(std::path::PathBuf, bool)>,
-}
-
-impl VmdkCreatedFiles {
-    /// Open `path` the way create opens its output -- created if it is
-    /// absent, truncated if it is not, mode 0644 -- and record whether
-    /// this run created it.
-    ///
-    /// A file is this run's if it was not there when this run went to
-    /// open it, tested immediately before the open with
-    /// `symlink_metadata`, which is the test the derived-extent
-    /// refusal uses. The test is not atomic and is not claimed to be:
-    /// between the stat and the open, anyone who can write to the
-    /// output's directory could put a file at the path, and a later
-    /// failure would then remove a file this run did not create. The
-    /// output path and its directory are the invoking user's own
-    /// choice, which puts that party outside the untrusted-image
-    /// threat model this project defends. A dangling symlink counts as
-    /// the path being taken, so neither the link nor the file the open
-    /// creates through it is removed.
-    ///
-    /// `render` formats the path for the failure message, because the
-    /// two writers quote their paths differently: the split writer's
-    /// derived names are refused for `"`, CR and LF but not for other
-    /// control characters, so it escapes them before they reach a
-    /// terminal.
-    fn open(
-        &mut self,
-        path: &Path,
-        render: impl Fn(&Path) -> String,
-    ) -> Result<std::fs::File, String> {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let existed = std::fs::symlink_metadata(path).is_ok();
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o644)
-            .open(path)
-            .map_err(|e| format!("create: open '{}' failed: {}", render(path), e))?;
-        self.opened.push((path.to_path_buf(), !existed));
-        Ok(file)
-    }
-
-    /// Remove the files this run created, for a create that failed
-    /// after making some of them. Anything that was already there is
-    /// left exactly as the open found it.
-    fn remove_created(&self) {
-        for (path, created) in &self.opened {
-            if *created {
-                crate::remove_output_file(path);
-            }
-        }
-    }
-}
-
 /// Host-side monolithicFlat VMDK creation: a sparse raw extent and the
 /// text descriptor that names it.
 ///
@@ -420,7 +342,7 @@ impl VmdkCreatedFiles {
 /// The arguments were validated before this runs, so nothing is opened
 /// for a refused command. Once a file has been opened (and so
 /// truncated), any failure removes the files this call created, and
-/// leaves the ones that were already there -- see `VmdkCreatedFiles`.
+/// leaves the ones that were already there -- see `CreatedOutputFiles`.
 /// A symlink is followed when opened, and counts as the path being
 /// taken, so the link stays and the file it points at is left
 /// truncated.
@@ -435,7 +357,7 @@ pub(super) fn run_create_vmdk_flat(args: &CreateArgs) -> Result<(), Box<dyn std:
 
     let descriptor_path = Path::new(&args.filename);
     let (extent_path, extent_name) = vmdk_flat_extent_path(descriptor_path, "create")?;
-    let mut opened = VmdkCreatedFiles::default();
+    let mut opened = CreatedOutputFiles::default();
     let result = write_vmdk_flat(
         descriptor_path,
         &extent_path,
@@ -464,7 +386,7 @@ fn write_vmdk_flat(
     extent_path: &Path,
     extent_name: &str,
     virtual_size: u64,
-    opened: &mut VmdkCreatedFiles,
+    opened: &mut CreatedOutputFiles,
 ) -> Result<u64, Box<dyn std::error::Error>> {
     use std::io::Write;
 
@@ -513,7 +435,7 @@ fn write_vmdk_flat(
 /// opened, so nothing is created for a command that will be refused.
 /// Once a file has been opened (and so truncated), any failure removes
 /// the files this call created, and leaves the ones that were already
-/// there -- see `VmdkCreatedFiles`. The plan has already refused a
+/// there -- see `CreatedOutputFiles`. The plan has already refused a
 /// pre-existing extent, so the descriptor is the only file a split
 /// create can find in place.
 pub(super) fn run_create_vmdk_split_flat(
@@ -533,7 +455,7 @@ pub(super) fn run_create_vmdk_split_flat(
     // the extent count, so this is at most 128 GiB and cannot overflow.
     let virtual_size = layout.total_sectors * 512;
 
-    let mut opened = VmdkCreatedFiles::default();
+    let mut opened = CreatedOutputFiles::default();
     let result = write_vmdk_split_flat(descriptor_path, &layout, &paths, &mut opened);
     let descriptor_len = match result {
         Ok(n) => n,
@@ -571,7 +493,7 @@ fn write_vmdk_split_flat(
     descriptor_path: &Path,
     layout: &vmdk::SplitLayout,
     paths: &VmdkExtentPaths,
-    opened: &mut VmdkCreatedFiles,
+    opened: &mut CreatedOutputFiles,
 ) -> Result<u64, Box<dyn std::error::Error>> {
     use std::io::Write;
 
@@ -970,7 +892,7 @@ mod vmdk_split_flat_writer_tests {
         let dir = TempDir::new().unwrap();
         let descriptor = dir.path().join("out.vmdk");
         let (layout, paths) = plan(dir.path(), 5 * GIB);
-        let mut opened = VmdkCreatedFiles::default();
+        let mut opened = CreatedOutputFiles::default();
         write_vmdk_split_flat(&descriptor, &layout, &paths, &mut opened).unwrap();
 
         let lengths: Vec<u64> = paths.extents.iter().map(|(p, _)| apparent_len(p)).collect();
@@ -985,7 +907,7 @@ mod vmdk_split_flat_writer_tests {
         let dir = TempDir::new().unwrap();
         let descriptor = dir.path().join("out.vmdk");
         let (layout, paths) = plan(dir.path(), 5 * GIB);
-        let mut opened = VmdkCreatedFiles::default();
+        let mut opened = CreatedOutputFiles::default();
         let reported = write_vmdk_split_flat(&descriptor, &layout, &paths, &mut opened).unwrap();
 
         let needed = vmdk::build_split_descriptor(&mut [], 0, &layout, b"out", b".vmdk");
@@ -1011,7 +933,7 @@ mod vmdk_split_flat_writer_tests {
         let dir = TempDir::new().unwrap();
         let descriptor = dir.path().join("out.vmdk");
         let (layout, paths) = plan(dir.path(), MAX_BYTES);
-        let mut opened = VmdkCreatedFiles::default();
+        let mut opened = CreatedOutputFiles::default();
         write_vmdk_split_flat(&descriptor, &layout, &paths, &mut opened).unwrap();
 
         assert_eq!(paths.extents.len(), vmdk::MAX_EXTENTS);
@@ -1036,7 +958,7 @@ mod vmdk_split_flat_writer_tests {
         let (layout, paths) = plan(dir.path(), 3 * EXTENT_BYTES);
         std::fs::create_dir(&paths.extents[1].0).unwrap();
 
-        let mut opened = VmdkCreatedFiles::default();
+        let mut opened = CreatedOutputFiles::default();
         let err = write_vmdk_split_flat(&descriptor, &layout, &paths, &mut opened)
             .unwrap_err()
             .to_string();
@@ -1052,71 +974,5 @@ mod vmdk_split_flat_writer_tests {
             vec![(PathBuf::from(&paths.extents[0].0), true)]
         );
         assert_eq!(apparent_len(&paths.extents[0].0), EXTENT_BYTES);
-    }
-}
-
-#[cfg(test)]
-mod vmdk_created_files_tests {
-    //! Unit tests for `VmdkCreatedFiles`, the bookkeeping both flat
-    //! create writers open their files through.
-    //!
-    //! The two halves of its guarantee are tested apart: a file this
-    //! run created is removed when the create fails, and a file that
-    //! was already there is not. End-to-end coverage of both writers'
-    //! failure paths lives with the create tests; these cover what a
-    //! portable failure injection cannot reach through them. A
-    //! directory in the way is the only failure either writer can be
-    //! made to take without permission games or a full filesystem, and
-    //! it fires at an open -- so a monolithicFlat extent and a split
-    //! descriptor, both of which are opened after that point, are
-    //! never truncated-then-kept there.
-    use super::*;
-    use tempfile::TempDir;
-
-    /// Half one: a file that was already there survives the cleanup.
-    #[test]
-    fn a_file_that_was_already_there_is_kept() {
-        let dir = TempDir::new().unwrap();
-        let existing = dir.path().join("extent");
-        std::fs::write(&existing, b"bytes this run did not write").unwrap();
-
-        let mut opened = VmdkCreatedFiles::default();
-        opened
-            .open(&existing, |path| path.display().to_string())
-            .expect("the open truncates what it finds");
-        opened.remove_created();
-
-        assert!(
-            existing.exists(),
-            "the cleanup deleted a file this run did not create"
-        );
-        // Empty, because the open truncated it. Not deleted is the
-        // promise; unchanged would mean copying the file aside first.
-        assert_eq!(std::fs::metadata(&existing).unwrap().len(), 0);
-    }
-
-    /// Half two: a file this run created is removed, told apart from
-    /// one that was already there in the same set of open files.
-    #[test]
-    fn a_file_this_run_created_is_removed() {
-        let dir = TempDir::new().unwrap();
-        let existing = dir.path().join("descriptor");
-        let fresh = dir.path().join("extent");
-        std::fs::write(&existing, b"old").unwrap();
-
-        let mut opened = VmdkCreatedFiles::default();
-        for path in [&existing, &fresh] {
-            opened
-                .open(path, |path| path.display().to_string())
-                .expect("both opens succeed");
-        }
-        assert_eq!(
-            opened.opened,
-            vec![(existing.clone(), false), (fresh.clone(), true)]
-        );
-        opened.remove_created();
-
-        assert!(!fresh.exists(), "the cleanup left a file this run made");
-        assert!(existing.exists());
     }
 }

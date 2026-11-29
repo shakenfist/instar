@@ -2743,6 +2743,75 @@ class TestCreateOutputIsNotADeviceNode(InstarTestBase):
         self.assert_fifo_survives('-f', 'vmdk', expect='write to output device failed')
 
 
+class TestCreateKeepsAFileItDidNotMake(InstarTestBase):
+    """A failed create removes the files it made and keeps the ones it found.
+
+    The guarantee is that create does not delete a file the user already
+    had, not that it preserves its contents: opening the output truncates
+    it, and qemu-img leaves a truncated file behind after its own failed
+    create too. Restoring the contents would mean copying the file aside
+    before opening it, which is a much larger promise.
+
+    The flat VMDK writers were given this rule when they were written;
+    `create -f raw` kept an unconditional unlink, so a failed raw create
+    deleted a pre-existing file (#985). The failure here is `ftruncate`
+    past ext4's 16 TiB maximum file size, which needs no privileges, no
+    full filesystem and no race.
+    """
+
+    #: Past the largest file ext4 can hold, so `ftruncate` fails EFBIG.
+    TOO_LARGE = '100T'
+
+    def run_instar_create(self, *args, cwd=None, timeout=120):
+        cmd = [str(self.get_instar_binary()), 'create', *[str(a) for a in args]]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        return r.stdout, r.stderr, r.returncode
+
+    def test_raw_keeps_a_file_it_found(self):
+        """A raw create that fails leaves a pre-existing output in place."""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'mine.raw'
+            path.write_bytes(b'bytes the user had')
+            _, stderr, rc = self.run_instar_create('-f', 'raw', path, self.TOO_LARGE, cwd=td)
+            self.assertEqual(rc, 1, stderr)
+            self.assertIn('ftruncate failed', stderr)
+            self.assertTrue(path.exists(), f'create deleted a file it did not make: {stderr}')
+            # Truncated by the open, which is the documented limit of the
+            # promise and what qemu-img leaves too.
+            self.assertEqual(path.stat().st_size, 0)
+
+    def test_raw_removes_a_file_it_made(self):
+        """A raw create that fails removes an output it created itself."""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'fresh.raw'
+            _, stderr, rc = self.run_instar_create('-f', 'raw', path, self.TOO_LARGE, cwd=td)
+            self.assertEqual(rc, 1, stderr)
+            self.assertIn('ftruncate failed', stderr)
+            self.assertFalse(path.exists(), f'create left the file it made: {stderr}')
+            self.assertEqual(sorted(p.name for p in Path(td).iterdir()), [])
+
+    def test_raw_matches_the_flat_vmdk_writer(self):
+        """Raw and monolithicFlat answer a pre-existing output the same way.
+
+        The divergence #985 was filed over: the same injected failure, the
+        same shape of pre-existing output, and two different answers.
+        """
+        answers = {}
+        with tempfile.TemporaryDirectory() as td:
+            for label, args, name in (
+                ('raw', ('-f', 'raw'), 'mine.raw'),
+                ('flat', ('-f', 'vmdk', '-o', 'subformat=monolithicFlat'), 'mine.vmdk'),
+            ):
+                directory = Path(td) / label
+                directory.mkdir()
+                path = directory / name
+                path.write_bytes(b'bytes the user had')
+                _, stderr, rc = self.run_instar_create(*args, path, self.TOO_LARGE, cwd=directory)
+                self.assertEqual(rc, 1, stderr)
+                answers[label] = path.exists()
+        self.assertEqual({'raw': True, 'flat': True}, answers)
+
+
 # ----------------------------------------------------------------------
 # Cross-version baseline matrix
 # ----------------------------------------------------------------------
