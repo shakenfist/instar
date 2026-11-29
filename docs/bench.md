@@ -98,7 +98,11 @@ actually represents:
   completed, and only then is the next one submitted. `--output
   json`'s `effective-depth` is always `1`, regardless of `-d`. A
   bench run at `-d 64` does not exercise 64-deep queuing; it
-  exercises serialized, one-at-a-time I/O.
+  exercises serialized, one-at-a-time I/O. The gap is narrower than
+  the flag suggests: `qemu-img bench` at any depth submits every
+  request from the same `qiov[0]` buffer slice, so its own per-slot
+  iovecs are dead code, and what `-d` buys it is overlapped
+  completion rather than independent buffers.
 - **The virtio transport moves data in 64 KiB sectors.** A request
   whose offset or length is not aligned to that sector size works
   through the **covering sectors**: reads fetch them and discard the
@@ -122,6 +126,17 @@ actually represents:
   Nothing else is comparable: not instar-vs-qemu across different
   arguments, not instar-vs-any-other-tool, and not the absolute
   number in isolation.
+
+Every format is benchmarked **inside the guest**, raw included.
+`create` and `resize` carry host-only raw fast paths; bench
+deliberately has none, because here the measurement is the product.
+A host-only raw path would report a number that bypassed the sandbox
+and so was incomparable with every other format's number, which is
+the one comparison bench exists to support. What that costs is a
+guest boot of a few milliseconds, and the bracket excludes it
+anyway. Separating the host's own I/O cost from the sandbox overhead
+needs an explicit mode asking for it, never a silent fast path (see
+"Future work").
 
 ## Sandbox-overhead methodology
 
@@ -290,6 +305,15 @@ launches; guest-side checks are mapped from the guest's structured
 result code. Messages below are verbatim from the source
 (`validate_bench_args`, `run_bench`, and `map_bench_error` in
 `src/vmm/src/main.rs`).
+
+A flag with no analog in instar's backing store — any `-t` cache mode
+other than qemu's default `writeback`, and all of `-i` and `-n` — is
+**refused** rather than accepted with a warning. `dd` takes the
+opposite posture on its own unsupported flags, and the difference is
+deliberate: bench's whole output is a measurement, so accepting
+`-t none` and then ignoring it would hand back a number that
+silently meant something other than what the caller asked for. In a
+measurement tool that is worse than refusing the run.
 
 ### Host-side (rejected before the guest runs)
 

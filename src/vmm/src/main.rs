@@ -8182,7 +8182,7 @@ fn render_bench_completion(secs: f64) -> String {
 /// fixed `1`: requests execute serially regardless of `-d`, because
 /// the guest's virtio driver submits one request and spins until it
 /// completes, and the host services descriptors serially anyway
-/// (true queue depth is Future work in docs/plans/PLAN-bench.md).
+/// (true queue depth is Future work; see docs/bench.md).
 /// Rates divide by `elapsed_seconds`; a `0.0` elapsed value (an
 /// extremely fast, tiny run) produces a non-finite rate exactly like
 /// a bare floating point division would -- no special-casing, since

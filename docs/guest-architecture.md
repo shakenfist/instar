@@ -756,7 +756,7 @@ provides a modular architecture with:
  `tests/test_bitmap.py` integration parity against `qemu-img
  bitmap`, cross-version baselines, and fuzzing. See
  [docs/bitmap.md](bitmap.md).
-- **operations/bench/** - I/O benchmark operation (PLAN-bench), the
+- **operations/bench/** - I/O benchmark operation, the
  sandboxed equivalent of `qemu-img bench`. Measures instar's own
  end-to-end sandboxed path (guest format layer → virtio-block →
  ioeventfd → host I/O thread → file I/O) rather than qemu's block
@@ -822,7 +822,7 @@ provides a modular architecture with:
  write groups) — bumping CallTable VERSION from 16 to 17, same
  append-at-end discipline. `PLAN-amend.md` and `PLAN-bitmap.md`
  each append one more entry (`send_amend_result`,
- `send_bitmap_result`), bumping VERSION 17→18→19; `PLAN-bench.md`
+ `send_bitmap_result`), bumping VERSION 17→18→19; `bench`
  appends two — `send_bench_start` (the timing-bracket start marker)
  and `send_bench_result` (the terminal result) — bumping VERSION
  from 19 to 20, same append-at-end discipline throughout.
