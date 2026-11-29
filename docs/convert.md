@@ -164,6 +164,44 @@ fixture yields the image's own `cxsparse` header as payload -- so
 instar is deliberately stricter here. See `docs/map.md` for the walk
 side and `docs/format-internals.md` for the predicate they share.
 
+## `--no-create`: writing into a target you already have
+
+`-n` / `--no-create` writes into a target the user supplied instead of
+creating one. The target is never created, never truncated and never
+resized: its length is the user's, not the conversion's.
+
+| The target | `instar convert -n` | `qemu-img convert -n` |
+|---|---|---|
+| larger than the source | written into, length unchanged | the same |
+| exactly the source's size | written into | the same |
+| a raw file smaller than the source | refused, target untouched | refused ("output file is smaller than input file") |
+| a structured image whose own file is small | written into, and the file grows | the same |
+| missing | refused, nothing created | refused |
+
+A raw target smaller than the conversion needs is refused rather than
+grown, because `--no-create` is the promise not to make a new target and
+extending the one it was given past the size the user set is the same
+class of surprise as truncating it.
+
+A structured target is a different matter: its file is usually much
+smaller than its virtual size -- a freshly created 1 MiB qcow2 is a
+couple of hundred kilobytes -- so the file has to be allowed to grow,
+and the comparison qemu-img makes is against the target's *declared*
+virtual size rather than its length.
+
+> **Divergence.** instar does not read a structured `-n` target's
+> declared virtual size, so it does not make that comparison: it writes
+> a fresh image over the target from offset zero, which rewrites the
+> header the size would have been read from. A target whose virtual size
+> is smaller than the source's is therefore converted where qemu-img
+> refuses it. The result is a well-formed image of the source, not a
+> damaged one, which is why this is recorded rather than refused.
+
+Before this was fixed, `-n` had never worked for any format: the target
+was opened with `O_CREAT|O_TRUNC`, which emptied it, and the capacity was
+then taken from the resulting zero length, so every run failed at its
+first write with the user's image already gone.
+
 ## What a failed conversion leaves behind
 
 `convert` creates its output file before launching the guest, so a

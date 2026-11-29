@@ -7432,6 +7432,162 @@ class TestConvertDmgToRaw(InstarTestBase):
             shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+class TestConvertNoCreate(InstarTestBase):
+    """`convert --no-create` writes into the target it was given.
+
+    `-n` had never worked for any format: `execute_convert` opened the
+    target through `BackingStore::open`, which is hard-wired to
+    `create(true).truncate(true)`, so the target was emptied and its
+    capacity then read from its now-zero length. Every run died at the
+    first write "exceeds capacity 0" with the user's image already gone
+    (#951). `docs/convert.md` promised the opposite: a target given with
+    `--no-create` is "kept, whatever it holds".
+
+    The oracle is `qemu-img convert -n`, measured on 10.0.13: it writes
+    into the target, leaves the target's own length alone, and refuses a
+    target smaller than the source rather than growing it.
+    """
+
+    #: Source size, and the target sizes either side of it.
+    SOURCE_BYTES = 1024 * 1024
+    LARGER_TARGET = 2 * 1024 * 1024
+    SMALLER_TARGET = 512 * 1024
+
+    def run_convert_n(self, source, target, *extra, cwd=None, preexec_fn=None, timeout=120):
+        cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', 'raw',
+               *[str(a) for a in extra], str(source), str(target)]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           cwd=cwd, preexec_fn=preexec_fn)
+        return r.stdout, r.stderr, r.returncode
+
+    def make_source(self, directory):
+        """A source whose bytes are recognisable and not all zero."""
+        source = Path(directory) / 'src.raw'
+        source.write_bytes(bytes(range(256)) * (self.SOURCE_BYTES // 256))
+        return source
+
+    def test_no_create_writes_into_the_target(self):
+        """A `-n` conversion succeeds and matches `qemu-img convert -n` byte for byte.
+
+        Both tools are given an identically pre-filled target larger than
+        the source, so the comparison covers what each leaves in the tail
+        past the source's end as well as the converted bytes.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            filler = b'\xcd' * self.LARGER_TARGET
+            targets = {}
+            for tool in ('instar', 'qemu'):
+                target = Path(td) / f'{tool}.raw'
+                target.write_bytes(filler)
+                if tool == 'instar':
+                    _, stderr, rc = self.run_convert_n(source, target)
+                else:
+                    r = subprocess.run(
+                        ['qemu-img', 'convert', '-n', '-O', 'raw', str(source), str(target)],
+                        capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+                    stderr, rc = r.stderr, r.returncode
+                self.assertEqual(rc, 0, f'{tool} convert -n failed: {stderr}')
+                targets[tool] = target.read_bytes()
+            self.assertEqual(len(targets['qemu']), self.LARGER_TARGET,
+                             'the oracle changed: qemu-img resized the target')
+            self.assertEqual(len(targets['instar']), len(targets['qemu']),
+                             'instar changed the length of a target it was given')
+            self.assertEqual(targets['instar'], targets['qemu'])
+
+    def test_no_create_keeps_the_target_when_a_write_fails(self):
+        """A `-n` run that fails part-way leaves the target holding bytes.
+
+        The test #945's review asked for, which could not be written until
+        this worked: before the fix the run died at capacity 0 having
+        already emptied the target, so there was nothing to inject into.
+        A file-size limit below the target's size fails the writes past
+        it, so the run fails with the target still there.
+        """
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            half = TestConvertNoCreate.SOURCE_BYTES // 2
+            resource.setrlimit(resource.RLIMIT_FSIZE, (half, half))
+
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            target = Path(td) / 'tgt.raw'
+            target.write_bytes(b'\xcd' * self.LARGER_TARGET)
+            _, stderr, rc = self.run_convert_n(source, target, preexec_fn=limit_file_size)
+            self.assertNotEqual(rc, 0, 'the injected write failure did not fail the run')
+            self.assertTrue(target.exists(), f'the target was removed: {stderr}')
+            self.assertEqual(target.stat().st_size, self.LARGER_TARGET,
+                             f'the target was resized: {stderr}')
+
+    def test_no_create_grows_a_structured_target(self):
+        """A qcow2 `-n` target grows past its own file length.
+
+        The capacity a `-n` run exposes cannot come from the target's
+        current length: a freshly created qcow2 is a couple of hundred
+        kilobytes and the conversion has to write megabytes into it.
+        qemu-img does the same -- measured on 10.0.13, a 196,616-byte
+        target comes back 1,376,256 bytes -- so the capacity is the one a
+        created target would get, floored at the file's own length.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            target = Path(td) / 'tgt.qcow2'
+            create = subprocess.run(
+                ['qemu-img', 'create', '-q', '-f', 'qcow2', str(target),
+                 str(self.SOURCE_BYTES)],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(create.returncode, 0, create.stderr)
+            before = target.stat().st_size
+
+            cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', 'qcow2',
+                   str(source), str(target)]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, f'convert -n -O qcow2 failed: {r.stderr}')
+            self.assertGreater(target.stat().st_size, before,
+                               'the target did not grow, so the capacity was its old length')
+
+            check = subprocess.run(['qemu-img', 'check', str(target)],
+                                   capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+            # The bytes, read back through qemu rather than through the
+            # writer that just produced them.
+            flat = Path(td) / 'readback.raw'
+            back = subprocess.run(
+                ['qemu-img', 'convert', '-O', 'raw', str(target), str(flat)],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(back.returncode, 0, back.stderr)
+            self.assertEqual(flat.read_bytes(), source.read_bytes())
+
+    def test_no_create_refuses_a_target_smaller_than_the_source(self):
+        """A target too small is refused by name, not grown.
+
+        qemu-img refuses the same case with "output file is smaller than
+        input file" and leaves the target untouched.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            target = Path(td) / 'small.raw'
+            target.write_bytes(b'\xcd' * self.SMALLER_TARGET)
+            _, stderr, rc = self.run_convert_n(source, target)
+            self.assertNotEqual(rc, 0, 'a short target was accepted')
+            self.assertIn('--no-create will not grow it', stderr)
+            self.assertIn(str(self.SMALLER_TARGET), stderr)
+            self.assertEqual(target.stat().st_size, self.SMALLER_TARGET)
+            self.assertEqual(target.read_bytes(), b'\xcd' * self.SMALLER_TARGET,
+                             'a refused run wrote to the target')
+
+    def test_no_create_refuses_a_missing_target(self):
+        """`-n` never creates: a target that is not there is refused."""
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            target = Path(td) / 'absent.raw'
+            _, stderr, rc = self.run_convert_n(source, target)
+            self.assertNotEqual(rc, 0, 'a missing target was created')
+            self.assertIn('No such file or directory', stderr)
+            self.assertFalse(target.exists(), '--no-create created the target')
+
+
 class TestConvertDetectOnlyRefusal(InstarTestBase):
     """convert refuses detect-only input formats instead of reading raw.
 

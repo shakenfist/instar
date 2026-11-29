@@ -17582,7 +17582,56 @@ fn execute_convert(
     };
 
     let output_backing = if exec.no_create {
-        BackingStore::open(&output_file_path, false, None, false)?
+        // `--no-create` writes into a target the user supplied, so the
+        // target has to be opened as it stands. `BackingStore::open` is
+        // hard-wired to `create(true).truncate(true)`: it emptied the
+        // target, then -- with `capacity: None` -- took the capacity from
+        // the file's now-zero length, so the very first write was refused
+        // for exceeding a capacity of 0 and the user's image was already
+        // gone (issue #951). `open_rw_existing` neither creates nor
+        // truncates, which is why `resize` uses it.
+        //
+        // The capacity is the one a created target would get, which
+        // `open_rw_existing` floors at the file's own length. A target
+        // must be allowed to grow: measured against qemu-img 10.0.13,
+        // `convert -n -O qcow2` into a 196,616-byte target leaves a
+        // 1,376,256-byte one. Taking the capacity from the file's current
+        // length instead would refuse every write past it.
+        let capacity = if is_structured_output {
+            output_capacity
+        } else {
+            out_vsize.div_ceil(exec.sector_size as u64) * exec.sector_size as u64
+        };
+        // A raw target shorter than the conversion needs is refused,
+        // as qemu-img refuses it ("output file is smaller than input
+        // file"), rather than grown. The target is the user's file and
+        // `--no-create` is the promise not to make a new one; silently
+        // extending it past the size they set is the same class of
+        // surprise as truncating it. For a raw target the file's length
+        // is its virtual size, so the comparison can be made here; a
+        // structured target's declared virtual size is not read, which
+        // is recorded in docs/convert.md.
+        //
+        // A target that is not there at all is left to the open below,
+        // which names it with the operating system's own ENOENT. It is
+        // not a short file, and calling it 0 bytes would say the wrong
+        // thing about it.
+        if !is_structured_output {
+            if let Ok(meta) = std::fs::symlink_metadata(&output_file_path) {
+                if meta.len() < capacity {
+                    return Err(
+                        no_create_short_target_error(&exec.output, meta.len(), capacity).into(),
+                    );
+                }
+            }
+        }
+        BackingStore::open_rw_existing(&output_file_path, Some(capacity)).map_err(|e| {
+            format!(
+                "convert: open '{}' for write failed: {}",
+                output_file_path.display(),
+                e
+            )
+        })?
     } else if is_vhdx_fixed {
         // A fixed VHDX's file is as long as qemu-img's from the start, so
         // the device is exactly that long and the file is extended to it
@@ -18243,7 +18292,14 @@ fn execute_convert(
     // rounded up so the write was accepted. Truncate to the rounded size
     // (not the exact out_vsize) so the result is byte- and size-identical to
     // qemu-img dd. An empty window (out_vsize == 0) rounds to 0 -> 0-byte file.
-    if !is_structured_output && flat_extent_path.is_none() {
+    //
+    // Never under `--no-create`: the target's length is the user's, not
+    // this run's, and qemu-img leaves it alone too -- measured on
+    // 10.0.13, a 1 MiB source converted into a 2 MiB target with `-n`
+    // leaves a 2 MiB file. Truncating here would shrink the target to
+    // the source's virtual size, which is the same class of damage as
+    // the truncate-on-open this path used to do (issue #951).
+    if !is_structured_output && flat_extent_path.is_none() && !exec.no_create {
         if exec.window.is_some() {
             let rounded = out_vsize.div_ceil(exec.sector_size as u64) * exec.sector_size as u64;
             let f = std::fs::OpenOptions::new().write(true).open(&exec.output)?;
@@ -22230,6 +22286,24 @@ fn open_fixed_vhdx_output(
         }
         fixed_vhdx_open_error(op, &e, filename, geometry).into()
     })
+}
+
+/// The refusal for a `--no-create` target too short for the conversion.
+///
+/// `qemu-img convert -n` refuses the same case with "output file is
+/// smaller than input file", measured on 10.0.13 against both a raw and
+/// a qcow2 target. This names the file and both sizes instead, because
+/// the number the user needs is how much larger the target has to be.
+///
+/// Growing the target is the alternative, and it is the wrong one:
+/// `--no-create` is the promise not to make a new target, and extending
+/// the one it was given past the size the user set is the same class of
+/// surprise as truncating it, which is what this path used to do.
+fn no_create_short_target_error(output: &str, have: u64, needed: u64) -> String {
+    format!(
+        "convert: the output image, {output}, is {have} bytes, smaller than the \
+         {needed} bytes this conversion needs; --no-create will not grow it"
+    )
 }
 
 /// The message for a failure to open a fixed VHDX's output at its final
