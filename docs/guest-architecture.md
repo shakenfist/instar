@@ -648,7 +648,7 @@ provides a modular architecture with:
  qemu-img gaps so `KNOWN_MAP_DIVERGENCES` doesn't go stale.
  Current baseline: 95 active tests + 91 documented skips.
 - **operations/snapshot/** - Internal-snapshot operation
- (PLAN-snapshot, qcow2-only like `qemu-img snapshot`). Reads a
+ (qcow2-only, like `qemu-img snapshot`). Reads a
  `SnapshotConfig` (mode discriminator, argument bytes, flags,
  and for create the host-stamped `date_sec`/`date_nsec`) from
  `OPERATION_CONFIG_ADDR`, opens the image RW as input device 0,
@@ -822,7 +822,7 @@ provides a modular architecture with:
  guest read from the same device it writes to — the first
  in-place-mutation primitive, reusable by `rebase` / `commit`
  / snapshot-delete) and `send_resize_result`. Same
- append-at-end discipline. The `PLAN-snapshot.md` work adds
+ append-at-end discipline. snapshot adds
  `SnapshotConfig` (magic `b"SNAP"`, carrying the mode, the
  snapshot name/needle argument, and the create-mode
  `date_sec`/`date_nsec` wall-clock fields) / `SnapshotResult` /

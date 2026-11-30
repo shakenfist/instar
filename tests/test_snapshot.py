@@ -817,7 +817,8 @@ class TestSnapshotApply(TestSnapshotSmoke):
 
         snap-qcow2-namecollision has: ID=1 name="2", ID=2 name="x".
         ``instar snapshot -a 2`` matches ID 2 on the first pass (ID-then-
-        name matching, documented in PLAN-snapshot-phase-08-apply.md).
+        name matching, documented in docs/snapshot.md's matcher-semantics
+        section).
         After apply, check clean.
         """
         src = self._testdata_root / _image_path_for_id('snap-qcow2-namecollision')

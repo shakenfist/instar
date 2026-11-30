@@ -43,8 +43,15 @@ build_tree() {
     # and deliberately not what a legitimate "PLAN-differencing workflow"
     # would rejoin to (PLAN-differencingflow.md; audit-ok: plan-reference),
     # because that phrase must rejoin to nothing.
+    #
+    # These names are fixture data, not references to live plans: the
+    # tree below is built from scratch each run, so a case keeps working
+    # after its namesake is retired out of docs/plans/. A name may be
+    # dropped from this list only together with every case that uses it,
+    # or the case stops testing what it says it tests.
     local plan
     for plan in PLAN-map PLAN-commit PLAN-differencing PLAN-snapshot \
+                PLAN-format-coverage PLAN-qcow2-write-infrastructure \
                 PLAN-distro-matrix-ci; do
         echo "# ${plan}" > "${dir}/docs/plans/${plan}.md"
     done

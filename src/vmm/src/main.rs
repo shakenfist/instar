@@ -21621,8 +21621,8 @@ fn format_qemu_snapshot_clock_legacy(vm_clock_nsec: u64) -> String {
 /// A zero `date_sec` is fed through `localtime_r` like any other
 /// value and renders the Unix epoch in local time, exactly as
 /// qemu does. (An earlier early-return rendered a blank DATE
-/// column for this hand-crafted-only input; PLAN-snapshot phase
-/// 14 removed it for byte-parity — see docs/quirks.md.)
+/// column for this hand-crafted-only input; it was removed for
+/// byte-parity — see docs/quirks.md.)
 fn format_qemu_snapshot_date_local(date_sec: u64) -> String {
     // SAFETY: `localtime_r` writes a fully-initialised `tm` into
     // the stack-allocated buffer when given a valid time_t; we
@@ -25977,7 +25977,7 @@ Offset          Length          Mapped to       File
     fn snapshot_human_single_snapshot_byte_exact() {
         // Reference fixture captured from `TZ=UTC qemu-img snapshot
         // -l` against a freshly-created qcow2 with one snapshot
-        // (see PLAN-snapshot-phase-04-list-host.md smoke test):
+        // (captured by a list-mode smoke test):
         // qemu-img 10.0.8 columns: 7/16/8/19/15/10 with single
         // space separators, VM_SIZE/VM_CLOCK underscores, 4-digit
         // hours, `--` for absent icount.

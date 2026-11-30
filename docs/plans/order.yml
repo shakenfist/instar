@@ -13,7 +13,6 @@
 - PLAN-measure.md: instar measure subcommand
 - PLAN-create.md: instar create subcommand
 - PLAN-map.md: instar map subcommand
-- PLAN-snapshot.md: instar snapshot subcommand
 - PLAN-fuzzing-bugs.md: Fuzzing bug backlog
 - PLAN-amend.md: instar amend subcommand
 - PLAN-bench-refcount-growth.md: bench qcow2 refcount growth

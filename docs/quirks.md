@@ -2552,7 +2552,7 @@ full pass over the snapshot table comparing **IDs**, then — only
 if no ID matched — a second full pass comparing **names**. A
 later entry matching by ID beats an earlier entry matching by
 name; see the `snapshot -a` matcher-asymmetry table below for
-the collision example. (Before the PLAN-snapshot work, instar
+the collision example. (instar once
 returned the first per-entry id-or-name hit, which picked the
 wrong snapshot on ID/name-collision images.)
 
@@ -2667,7 +2667,7 @@ qemu's `qemu-img snapshot -l` renders rows with C
 multibyte UTF-8 names (`snäp-名前` is 7 chars but 12 bytes).
 instar's renderer pads the ID and TAG columns by byte length so
 the row layout is byte-identical to qemu's for any name. Found
-by the PLAN-snapshot differential fuzzer on its first
+by the snapshot differential fuzzer on its first
 smoke run — the fixture names were all ASCII, where
 the two semantics agree.
 
@@ -2696,7 +2696,7 @@ snapshot -l` does (qemu `printf`s them raw). A hostile image can
 therefore embed terminal control characters (ANSI escapes,
 carriage returns, newlines) in a snapshot name and have them
 reach the operator's terminal — a cosmetic output-spoofing
-vector, noted by the PLAN-snapshot pre-push security review and
+vector, raised by a pre-push security review and
 **accepted deliberately as qemu-img parity**: sanitizing would
 break the byte-identical `-l` contract the cross-version
 baselines and harnesses pin. The JSON output path escapes per
@@ -2711,8 +2711,8 @@ snapshot -l` renders the Unix epoch in local time
 (`1970-01-01 00:00:00` under `TZ=UTC`), byte-identical to
 `qemu-img snapshot -l`, which feeds 0 through `localtime` like
 any other value. instar originally early-returned a blank
-`DATE` column here; the PLAN-snapshot work resolved the
-divergence in favour of parity (the project's standing
+`DATE` column here; the divergence was resolved
+in favour of parity (the project's standing
 principle) and removed the early return — the `localtime_r`
 path handles 0 fine, and the JSON output path carries raw
 numeric date fields either way.
@@ -2721,7 +2721,7 @@ The input is degenerate: it is unreachable via qemu-created
 images — both `qemu-img snapshot -c` and `instar snapshot -c`
 always stamp the wall-clock creation time, so a zero `date_sec`
 requires a hand-crafted table. The original divergence was
-found by the PLAN-snapshot date-normalization probes,
+found by the date-normalization probes,
 which is why the differential fuzzer's comparator normalizes
 `date_sec`/`date_nsec` to a fixed **nonzero** sentinel
 (`0x60000000`/`0`): with the nonzero value both tools rendered
@@ -2776,8 +2776,7 @@ create path refuses 256+ byte names with an error.
 
 ### `snapshot -c` (create) quirks
 
-The following apply to `instar snapshot -c NAME` (create mode,
-landed during the PLAN-snapshot work).
+The following apply to `instar snapshot -c NAME` (create mode).
 
 - **Duplicate names are allowed.** Creating two snapshots with the
   same `NAME` succeeds and yields two distinct entries (IDs `1`
@@ -2862,7 +2861,7 @@ landed during the PLAN-snapshot work).
 ### `snapshot -d` (delete) quirks
 
 The following apply to `instar snapshot -d SNAPSHOT` (delete
-mode, landed during the PLAN-snapshot work). The feature gates
+mode). The feature gates
 (`refcount_bits != 16`, compressed clusters, encryption, external
 data file, bitmaps, dirty/corrupt) are the same uniform set as
 `-c` above.
@@ -2913,7 +2912,7 @@ data file, bitmaps, dirty/corrupt) are the same uniform set as
 ### `snapshot -a` (apply) quirks
 
 The following apply to `instar snapshot -a SNAPSHOT` (apply /
-"goto" mode, landed during the PLAN-snapshot work). The feature gates
+"goto" mode). The feature gates
 are the same uniform set as `-c` / `-d` above.
 
 - **Snapshot argument matching is asymmetric between `-d` and

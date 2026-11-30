@@ -40,7 +40,7 @@ and why.
 [`PLAN-convert-followups.md`](https://github.com/shakenfist/instar/blob/8871b068fc3a997bf930c5f59509cdd5246aa8df/docs/plans/PLAN-convert-followups.md) enumerated the `qemu-img` subcommands
 deferred from the original convert effort. That roster —
 `measure`, `create`, `resize`, `rebase`, `commit`, `map`,
-`snapshot` — is now **complete** (`PLAN-snapshot.md` closed it),
+`snapshot` — is now **complete** ([`PLAN-snapshot.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-snapshot.md) closed it),
 and `check --repair` shipped on top
 ([`PLAN-check-repair.md`](https://github.com/shakenfist/instar/blob/8871b068fc3a997bf930c5f59509cdd5246aa8df/docs/plans/PLAN-check-repair.md)). The
 convert-followups "Future work" section names `qemu-img amend` as
