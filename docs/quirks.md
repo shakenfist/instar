@@ -1999,7 +1999,7 @@ the old.
 
 ### Safe-mode rebase copy-on-writes snapshot-bearing overlays
 
-Since the phase-7 copy-on-write work (issue #421 resolved),
+Since copy-on-write landed (issue #421 resolved),
 safe-mode rebase of an overlay that carries internal
 snapshots no longer refuses — it succeeds by copying. Where
 the safe-mode allocator would previously have mutated a
@@ -2044,7 +2044,7 @@ tighter bound is recorded follow-up work.
 
 ### Overlays with extended L2 entries or unknown/compression feature bits are refused
 
-Since the phase-5 migration onto `crates/qcow2-write`,
+Since rebase's migration onto `crates/qcow2-write`,
 safe-mode rebase (including safe detach) refuses an overlay
 whose header carries the extended-L2 incompatible bit, the
 zstd compression-type bit, or any unknown
@@ -2059,8 +2059,7 @@ the safe-mode walk misread the 16-byte extended-L2 entries
 as 8-byte classic entries and silently corrupted the
 overlay's virtual content — exit 0, damage visible only on
 read-back (issue
-[#431](https://github.com/shakenfist/instar/issues/431),
-identified during the PLAN-qcow2-write-infrastructure work). The
+[#431](https://github.com/shakenfist/instar/issues/431)). The
 zstd/unknown-bit half is spec-mandated (the qcow2 spec
 requires refusing unknown incompatible bits) and is a
 narrowing: the zstd bit is inert when the image contains no
@@ -2094,9 +2093,8 @@ entries and indexed them as if dense — silently writing
 refcounts into the wrong refblocks (1092 check errors plus
 32 leaked clusters at exit 0 in the probe that found it;
 the overlay-side rebase sibling of #428; issue
-[#430](https://github.com/shakenfist/instar/issues/430),
-identified during the PLAN-qcow2-write-infrastructure work). qemu-img rebases the same
-shape check-clean. The
+[#430](https://github.com/shakenfist/instar/issues/430)). qemu-img
+rebases the same shape check-clean. The
 refusal fires at staging time, before any mutation, and is
 byte-idempotent
 (`tests/test_rebase.py:TestRebaseOverlayClassification`).
@@ -2129,13 +2127,13 @@ the master plan's refcount-growth generalization.
 When the old backing chain is LARGER than the overlay's
 virtual size and the tail cluster diverges, safe-mode
 rebase copies the tail cluster with bytes beyond
-end-of-virtual-size zero-filled. Both pre-phase-5 instar
+end-of-virtual-size zero-filled. Both the pre-migration instar
 and `qemu-img rebase` instead carry the old chain's
 beyond-EOV bytes into the overlay's raw file. Virtual
 content is identical either way (bytes past EOV are not
 virtual content, and no tool reads them back); this is the
-one sanctioned raw-level divergence from the phase-5
-migration proof (divergence D9 — the only non-byte-identical
+one sanctioned raw-level divergence from the migration
+proof (the only non-byte-identical
 row in the 69-combo matrix, isolated to this shape by its
 byte-identical plain-unaligned twin).
 
@@ -2145,7 +2143,7 @@ A compressed cluster in an old-chain member surfaces
 `ERROR_PARSE_FAILED` (error 12) mid-loop — the rebase
 binary does not enable the decompress feature — where
 `qemu-img rebase` succeeds. Pre-existing divergence,
-unchanged by the phase-5 migration (lifting it means
+unchanged by the migration (lifting it means
 enabling decompression in the rebase binary, a size and
 scope question tracked as future work). Compressed entries
 in the OVERLAY itself are skipped, before and subsequently: the skip probe treats any non-zero L2 entry as
@@ -2162,11 +2160,11 @@ to the backing (`host_offset == 0`) or as stale data bytes
 corruption. Blast radius: every consumer of the chain
 reader — rebase, convert, compare and bench. Pre-existing
 `crates/qcow2` defect
-([#432](https://github.com/shakenfist/instar/issues/432)),
-identified during the PLAN-qcow2-write-infrastructure work and explicitly NOT fixed by
-it.
+([#432](https://github.com/shakenfist/instar/issues/432)), found
+while migrating rebase onto the shared write crate and deliberately
+left out of that migration's scope.
 
-**Fixed** as step 7z of that plan (the standalone read-path
+**Fixed** separately, fix-first (the standalone read-path
 fix landed before any COW work): `cluster_lookup` now
 returns a dedicated `ClusterLookup::Zero` verdict whenever
 bit 0 is set on a classic entry — for both `host_offset ==
@@ -2181,7 +2179,7 @@ avoid `write -z` seeds.
 ### Deep-allocation safe rebase refuses on refcount exhaustion instead of hanging
 
 Issue #422's apparent 512-byte-cluster livelock was a guest
-panic spinning in the panic handler, fixed during the PLAN-qcow2-write-infrastructure work (the staged-L2 lookup slice
+panic spinning in the panic handler (the staged-L2 lookup slice
 went stale after arena growth; the growth arena could also
 clobber the refblock staging regions). Safe-mode rebases
 that allocate deeply no longer hang: shapes that exceed the
@@ -2251,9 +2249,9 @@ extensions plus a cluster-size translation layer.
 
 ### Snapshot-bearing images copy-on-write (backing preserved)
 
-Since the phase-7 copy-on-write work (issues #420 and #423
+Since copy-on-write landed (issues #420 and #423
 resolved), `instar commit` succeeds on snapshot-bearing
-images by copying instead of refusing. The phase-2 interim
+images by copying instead of refusing. The earlier interim
 refusal gates (backing-side error 14, overlay-side error 15)
 are lifted.
 
@@ -2296,7 +2294,7 @@ are correct either way.
 
 ### Backings with unknown or compression feature bits are refused
 
-Since the phase-4 migration onto `crates/qcow2-write`,
+Since commit's migration onto `crates/qcow2-write`,
 commit refuses a backing whose header carries the zstd
 compression-type bit or any unknown incompatible-features
 bit (`CommitResult` error 16): ``the backing file uses
@@ -2321,9 +2319,8 @@ overwrote it in place, destroying the deflate streams of
 every virtual cluster packed into that host cluster —
 exit 0, `qemu-img check` clean, damage visible only on
 read-back (issue
-[#427](https://github.com/shakenfist/instar/issues/427),
-identified during the PLAN-qcow2-write-infrastructure work). qemu-img handles the
-same shape correctly: it allocates a fresh uncompressed
+[#427](https://github.com/shakenfist/instar/issues/427)). qemu-img
+handles the same shape correctly: it allocates a fresh uncompressed
 cluster and leaves the other packed streams intact. The
 refusal is a classification refusal: clusters committed
 earlier in the same run remain written (unreferenced
@@ -2350,8 +2347,7 @@ cleanly, and previously instar's staging compacted the
 nonzero table entries and indexed them as if dense —
 silently writing refcounts into the wrong refblocks (2654
 check errors in the probe that found it; issue
-[#428](https://github.com/shakenfist/instar/issues/428),
-identified during the PLAN-qcow2-write-infrastructure work). qemu-img
+[#428](https://github.com/shakenfist/instar/issues/428)). qemu-img
 commits into the same shape check-clean. The sparse-table
 refusal fires at staging time, before any mutation; the
 other error-17 shapes are classification refusals with the
@@ -2436,7 +2432,7 @@ plug in without an ABI change.
 
 ## bench subcommand quirks
 
-Since the phase-6 migration (PLAN-qcow2-write-infrastructure),
+Since its migration onto the shared write crate,
 `instar bench -w` on a qcow2 image runs its allocate-on-write
 path on the shared `crates/qcow2-write` planner and
 `crates/qcow2-write-exec` executor — bench is the third
@@ -2504,7 +2500,7 @@ cluster reached through the COW read (Variant B) was, at, still mis-filled: a re
 ([#432](https://github.com/shakenfist/instar/issues/432)), not
 since fixed.
 
-**Fixed** in step 7z (the standalone read-path fix landed
+**Fixed** fix-first (the standalone read-path fix landed
 before the COW work): `cluster_lookup` now returns
 `ClusterLookup::Zero` for a classic zero-flag entry and the
 chain reader zero-fills it, so Variant B no longer corrupts.
@@ -3033,9 +3029,9 @@ the two tools' `leaks` tiers have deliberately different scope.
 
 **Classification: Safe behaviour** (qemu-parity, not a divergence).
 
-Since the PLAN-qcow2-write-infrastructure work, writes into a
-snapshot-bearing qcow2 image **copy-on-write** the shared clusters
-instead of refusing (the phase-2 interim gates) or corrupting them.
+Writes into a snapshot-bearing qcow2 image **copy-on-write** the
+shared clusters, where they once corrupted them and then, under an
+interim gate, refused.
 This cross-cutting change lifts the snapshot caveats from `commit`
 (issues #420 / #423), `rebase` safe mode (issue #421) and `bench -w`,
 so all three now succeed on images that carry internal snapshots.
@@ -3112,7 +3108,7 @@ The chain reader previously ignored `QCOW_OFLAG_ZERO` on classic
 (non-extended) L2 entries, so a v3 zero-flagged backing cluster read as
 the wrong bytes (host == 0 fell through to a lower backing; host != 0
 read stale host bytes) — silent active-view corruption with blast
-radius rebase / convert / compare / bench. Fixed fix-first (step 7z):
+radius rebase / convert / compare / bench. Fixed fix-first:
 `cluster_lookup` gained a `ClusterLookup::Zero` verdict and the chain
 reader zero-fills for it (both host == 0 and host != 0). See also the
 "qcow2 v3 standard-L2 `QCOW_OFLAG_ZERO` honoured (fixed)" entry in the
@@ -3133,9 +3129,10 @@ map section for the parser-side twin.
 
 Verified check-clean and read-back-parity against pinned qemu-img
 6.2.0 / 7.2.0 / 8.2.0 / 9.2.0 / 10.2.0 by
-`tests/test_cow_cross_version.py`, and across 50 randomized
-snapshot-bearing iterations (0 divergences) by `scripts/cow-soak.py`;
-`tests/helpers/snapshot_readback.py` is the reusable read-back oracle.
+`tests/test_cow_cross_version.py`, and at scale by the differential
+fuzzer, whose snapshot-bearing `commit`/`rebase`/`bench` fixtures carry
+the same oracle; `tests/helpers/snapshot_readback.py` is the reusable
+read-back oracle both use.
 
 ## Parallels, Bochs, cloop and DMG detection
 

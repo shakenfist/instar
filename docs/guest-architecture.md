@@ -225,7 +225,7 @@ provides a modular architecture with:
 - **crates/qcow2-write/** - Shared qcow2 write-planner crate (`no_std`,
  no I/O, no guest addresses): the windowed step-program planner for
  "write N bytes at virtual offset X into an existing qcow2, allocating
- as needed" (the PLAN-qcow2-write-infrastructure work). `plan_write`
+ as needed". `plan_write`
  classifies each touched cluster from staged metadata (owned in-place
  overwrite with zero metadata churn / fresh allocation with
  sub-cluster zero-fill, including a fresh L2 table when the L1 slot is
@@ -315,8 +315,7 @@ provides a modular architecture with:
  byte-identical to bench's prior execution (the #433 materialization
  fix and the single-fsync census are preserved).
 - **crates/qcow2-write-exec/** - Shared guest-side step executor for
- `crates/qcow2-write` step programs (`no_std`,
- the PLAN-qcow2-write-infrastructure work): a literal interpreter of
+ `crates/qcow2-write` step programs (`no_std`): a literal interpreter of
  the `StepKind` doc contracts with zero planning logic —
  `execute(steps, regions, devices)` applies one planned window in
  emission order and aborts on the first failure with the step index
@@ -331,8 +330,10 @@ provides a modular architecture with:
  read-modify-write on a caller-provided bounce sector — and is
  exposed as the shared replacement for the byte-range helpers the
  commit / rebase / bench / bitmap ops each hand-roll. `Regions`
- maps each planner `RegionId` to a caller-carved scratch slice
- (never `static`) plus the two executor service sectors (one shared
+ maps each planner `RegionId` to a caller-carved scratch slice --
+ never a `static`, which would land in `.bss` and count against the
+ operation's 768 KiB window instead of coming out of the 12.9 MiB
+ scratch region -- plus the two executor service sectors (one shared
  RMW bounce — safe because all call-table I/O is synchronous and
  steps execute serially — and a fill-synthesis sector). Barrier
  policy: `Ordering` is a no-op (issue order is completion order,
@@ -771,7 +772,7 @@ provides a modular architecture with:
  terminal `send_bench_result`. Reads all five formats; write tests
  (`-w`) are supported on raw and qcow2 only (including qcow2
  overlays); a mid-run crash leaves at worst a repairable leak. Since
- the phase-6 migration (PLAN-qcow2-write-infrastructure), the qcow2
+ its migration onto the shared write crate, the qcow2
  `-w` allocate-on-write path runs on the shared `crates/qcow2-write`
  planner and `crates/qcow2-write-exec` executor — bench is the third
  consumer after commit and rebase — staging metadata and writing it

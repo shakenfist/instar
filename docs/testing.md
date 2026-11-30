@@ -253,7 +253,7 @@ structures via binary manipulation.
 
 ### Repair Tests (`test_check_repair.py`)
 
-Tests for `instar check --repair`, codifying the phase-7-verified
+Tests for `instar check --repair`, codifying the empirically verified
 behaviour against the corrupt-fixture matrix (each on a tempdir
 copy, never the committed fixture):
 
@@ -1942,7 +1942,7 @@ The `op_commit`, `op_rebase` and `op_bench` arms draw a snapshot flag
 exercises the copy-on-write paths opened — commit over a
 backing- or overlay-snapshot span, safe rebase of a snapshot-bearing
 overlay, and `bench -w` over a snapshot-shared span. For those fixtures
-the oracle gains the phase-7 read-back triple: active-view `qemu-img
+the oracle gains the read-back triple: active-view `qemu-img
 compare` identical + `qemu-img check` clean (with a `refcount=1
 reference=2` scan) + per-carrier snapshot read-back `instar == qemu
 twin` (via `tests/helpers/snapshot_readback.py`), the last of which the

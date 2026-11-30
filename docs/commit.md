@@ -229,8 +229,8 @@ behaviour.
  via `backing_file`. Tracked separately under
  PLAN-info's vmdk follow-ups.
 - **Snapshot-bearing images copy-on-write (backing
- snapshots preserved).** Since the PLAN-qcow2-write-infrastructure work (issues #420 and #423
- resolved), commit no longer refuses images with internal
+ snapshots preserved).** Since issues #420 and #423 were
+ resolved, commit no longer refuses images with internal
  snapshots — it copies the shared clusters instead (the
  shared allocate-on-write and copy-on-write machinery is
  documented in
@@ -258,7 +258,7 @@ behaviour.
  zeroed. Full byte-emptying parity would need an
  overlay-side COW-clear primitive (recorded follow-up).
 - **Backings with unknown or compression feature bits
- refused.** Since the phase-4 migration onto
+ refused.** Since commit's migration onto
  `crates/qcow2-write`, a backing whose header carries the
  zstd compression-type bit or any unknown
  incompatible-features bit refuses (error 16): ``the
@@ -303,7 +303,9 @@ behaviour.
  existing refcount blocks provide refuse (error 11);
  qemu-img grows the refcount table and completes. v1
  never appends refblocks; retiring the ceiling is the
- refcount-growth generalization (the PLAN-qcow2-write-infrastructure work). Backing staging
+ refcount-growth generalization, tracked as
+ [#1004](https://github.com/shakenfist/instar/issues/1004).
+ Backing staging
  capacity itself is byte-driven now:
  `min(2048, 3 MiB / cluster_size)` staged refblocks
  (formerly a flat 32) and a windowed backing-L2 model
