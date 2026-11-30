@@ -517,8 +517,8 @@ Future work (qemu has no implementation to mirror).
 #### QED
 
 Not supported. qemu-img can resize QED but instar's parser
-is read-only. (Note, corrected by PLAN-format-coverage
-phase 6: qemu does NOT deprecate QED — the read-only-parser
+is read-only. (Note, corrected by
+[`PLAN-format-coverage-phase-06-qed.md`](https://github.com/shakenfist/instar/blob/0d637f09533fb01e3b2b2325273c503806332c48/docs/plans/PLAN-format-coverage-phase-06-qed.md): qemu does NOT deprecate QED — the read-only-parser
 decision is instar's own scope choice, not a response to
 qemu sunsetting the format.) Add to Future work.
 
@@ -1224,7 +1224,8 @@ We will know this plan has been successfully implemented when:
   data above the new size adds complexity.
 * **QED resize.** instar's QED parser is read-only; defer
   unless a user requests it. (Not because qemu deprecates
-  QED — see PLAN-format-coverage phase 6.)
+  QED — see
+  [`PLAN-format-coverage-phase-06-qed.md`](https://github.com/shakenfist/instar/blob/0d637f09533fb01e3b2b2325273c503806332c48/docs/plans/PLAN-format-coverage-phase-06-qed.md).)
 * **LUKS / encrypted resize.** Pair with encrypted-create
   support; needs the same passphrase-through-config
   plumbing convert already has, plus per-format

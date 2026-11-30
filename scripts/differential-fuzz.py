@@ -130,7 +130,7 @@ def write_mbr_header(path):
 
 
 # ---------------------------------------------------------------------------
-# DMG mini-builder (PLAN-format-coverage-phase-05-dmg-read.md, "Fuzzing")
+# DMG mini-builder
 #
 # qemu-img CANNOT create DMG images (block/dmg.c is read-only), so unlike
 # every other FORMATS entry, dmg images are synthesised directly here
@@ -444,8 +444,8 @@ def _maybe_compress_qcow1(rng, image_path, iteration, workdir):
     (still `image_path`-named) compressed file; `compressed` records
     whether that happened, for attrs/log diagnostics.
 
-    Verified qemu quirk (PLAN-format-coverage-phase-04-qcow1-read.md,
-    "Fuzzing" / "Other subcommands"): this command writes a fully valid
+    Verified qemu quirk (docs/quirks.md, "QCOW1 convert-from"): this
+    command writes a fully valid
     compressed qcow image but exits 1 with empty stderr, on every
     spot-checked qemu version. Tolerating rc 0 *or* 1 for exactly this
     call is safe because the result isn't trusted on rc alone — the
@@ -1740,20 +1740,15 @@ def op_measure(instar_bin, instar_copy, qemu_copy, fmt,
     or instar convert's actual output size (vmdk/vpc/vhdx).
 
     VDI, Parallels, and qcow (v1) sources are gated out: `measure` is
-    out of scope for all three read paths
-    (PLAN-format-coverage-phase-02-vdi-read.md,
-    PLAN-format-coverage-phase-03-parallels-read.md, and
-    PLAN-format-coverage-phase-04-qcow1-read.md, all "Out of scope" —
-    measure isn't one of the reader-linking ops those phases graduated),
-    so instar refuses a VDI, Parallels, or qcow source while qemu-img
-    measure succeeds. Comparing would be a spurious exit_code_divergence
+    not one of the reader-linking ops those formats were graduated for
+    (shakenfist/instar#1002), so instar refuses a VDI, Parallels, or
+    qcow source while qemu-img measure succeeds. Comparing would be a spurious exit_code_divergence
     (a deliberate, documented divergence), not a real instar defect.
 
     DMG is gated out too, for a DIFFERENT reason: instar's measure never
     wires in the koly-trailer probe and treats a dmg source as raw bytes
-    (PLAN-format-coverage-phase-05-dmg-read.md, "map/measure/resize keep
-    their raw-pass-through behaviour" — a deliberate, documented,
-    retained divergence, not something 5f's graduation touches), while
+    (shakenfist/instar#1001 — a deliberate, documented, retained
+    divergence rather than a gap the read path left behind), while
     qemu-img measure opens it as a real dmg and reports the koly virtual
     size. Both sides succeed (rc 0), so this would surface as a spurious
     measure_numeric_divergence rather than an exit-code divergence, but
@@ -4260,22 +4255,19 @@ def op_map(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
 
     DMG is gated out for the SAME reason as raw, not a new one: instar's
     map never wires in the koly-trailer probe and treats a dmg source as
-    raw bytes (PLAN-format-coverage-phase-05-dmg-read.md, "map/measure/
-    resize keep their raw-pass-through behaviour" — a deliberate,
-    documented, retained divergence 5f's graduation does not touch), so
+    raw bytes (shakenfist/instar#1001 — a deliberate, documented,
+    retained divergence rather than a gap the read path left behind), so
     it emits the same one-fully-allocated-extent shape while qemu-img's
     dmg map walks the real chunk table (with its own compressed-cluster
-    JSON-field drift across versions, per the plan's "Other subcommands"
-    notes) — the identical raw-vs-SEEK_HOLE-shaped divergence as above,
-    just reached via a different source format.
+    JSON-field drift across versions) — the identical
+    raw-vs-SEEK_HOLE-shaped divergence as above, just reached via a
+    different source format.
 
     VDI, Parallels, and qcow (v1) are gated out too: instar refuses
     `map` on VDI, Parallels, and qcow sources (guest-side
-    ERROR_INVALID_SOURCE — map is out of scope for all three read
-    paths, PLAN-format-coverage-phase-02-vdi-read.md,
-    PLAN-format-coverage-phase-03-parallels-read.md, and
-    PLAN-format-coverage-phase-04-qcow1-read.md, all "Out of scope")
-    while qemu-img map succeeds, which would be a spurious
+    ERROR_INVALID_SOURCE — map is not one of the reader-linking ops
+    those formats were graduated for, shakenfist/instar#1002) while
+    qemu-img map succeeds, which would be a spurious
     exit_code_divergence on every VDI/Parallels/qcow iteration rather
     than a real instar defect. This is a deliberate, documented
     divergence (master-plan future-work item), not a bug.

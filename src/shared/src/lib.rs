@@ -1877,7 +1877,7 @@ pub enum ImageFormat {
     /// "Redolog" / "Growing" NUL-terminated fields, version at
     /// offset 64). Detection and info only; no read path.
     Bochs = 14,
-    /// cloop compressed loopback image (87-byte V2.0 shell-script
+    /// cloop compressed loopback image (83-byte V2.0 shell-script
     /// magic at offset 0). Detection and info only; no read path.
     Cloop = 15,
     /// Apple disk image (UDIF), identified by a "koly" trailer near

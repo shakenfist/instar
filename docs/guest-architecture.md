@@ -153,7 +153,7 @@ provides a modular architecture with:
  block I/O (`init`/`block_lookup`, mirroring `vhd::VhdState`).
  Read-only: no write/output support. Linked into the qcow2 crate's
  chain reader behind the `vdi-input` feature and used by convert,
- compare, bench, and rebase (the PLAN-format-coverage work).
+ compare, bench, and rebase.
 - **crates/parallels/** - Shared Parallels Disk Image format crate:
  header parsing and validation against qemu's RO `parallels_open`
  rules (both magics, version check, `tracks`/`bat_entries` limits,
@@ -164,7 +164,7 @@ provides a modular architecture with:
  (`init`/`block_lookup`, mirroring `vdi::VdiState`). Read-only: no
  write/output support. Linked into the qcow2 crate's chain reader
  behind the `parallels-input` feature and used by convert, compare,
- bench, and rebase (the PLAN-format-coverage work).
+ bench, and rebase.
 - **crates/qcow1/** - Shared QCOW1 ("qcow", qemu's original
  copy-on-write format, superseded by qcow2 but not formally
  deprecated by qemu) crate: header parsing and validation against qemu's exact
@@ -183,7 +183,7 @@ provides a modular architecture with:
  convert, compare, bench, and rebase; the reader arm is the first
  non-QCOW2 format to support backing-chain fall-through, mirroring
  the QCOW2 arm's own unallocated-cluster recursion instead of the
- VDI/Parallels arms' zero-fill (the PLAN-format-coverage work).
+ VDI/Parallels arms' zero-fill.
 - **crates/dmg/** - Shared DMG (Apple UDIF) format crate: koly-trailer
  parsing (reusing the phase-1 shared trailer helpers), chunk-table
  assembly from either the XML-plist path (string-scanned `<data>`
@@ -204,9 +204,8 @@ provides a modular architecture with:
  this crate. Linked into the qcow2 crate's chain reader behind the
  `dmg-input` feature (which also pulls in the `decompress` feature)
  and used by convert, compare, bench, and rebase; unlike every other
- format-coverage reader, DMG reads a missing/truncated span as an
- ERROR rather than zero-filling, matching qemu exactly
- (the PLAN-format-coverage work).
+ read-only input format, DMG reads a missing/truncated span as an
+ ERROR rather than zero-filling, matching qemu exactly.
 - **crates/luks/** - Shared LUKS format crate: LUKS v1/v2 header
  constants, header parsing, PBKDF2 key derivation, Argon2id key
  derivation (behind `kdf-argon2` feature), AFsplitter key recovery,
@@ -836,6 +835,58 @@ non-zero virtual size, and QCOW2 header integrity (magic, version,
 cluster_bits, L1/refcount table bounds, corrupt feature flag). Backing file
 paths are validated against the security allowlist before being opened. Chain
 errors are reported separately from primary image errors.
+
+**Giving the chain reader a new input format:**
+A format instar can detect but not read is refused centrally, in
+`discover_backing_chain`: the guest `info` op names the format, and a
+name that maps to `chain::ImageFormat::Unknown` and is not `raw`,
+`unknown` or `iso` is refused with a typed error naming it. Everything
+that reads image content — convert, compare, dd, bench, rebase — funnels
+through that one gate, which is why it catches a mid-chain backing
+position as well as the top-level image. Graduating a format therefore
+means removing it from that refusal, and the removal is the dangerous
+half of the change: the chain reader's default arm reads an
+unrecognised device as raw sectors, so a format that is named but has
+no reader arm is read as its own container bytes, zero-padded to the
+header-declared virtual size, with no error. That was issue #444, and
+re-opening it is a two-line mistake.
+
+Four places have to agree, and only the first is obvious:
+
+- `chain::ImageFormat` gains the variant plus its `from_str`,
+  `to_shared_format_u32` and `Display` arms (`src/vmm/src/chain.rs`).
+  The `to_shared_format_u32` value must equal the format's
+  `shared::ImageFormat` discriminant.
+- The qcow2 crate gains an optional dependency and a `<fmt>-input`
+  feature, a `ChainStates` slot, an `init_chain_states` arm and a
+  `read_chain_virtual_cluster` arm.
+- Every operation that links the chain reader — convert, compare,
+  bench and rebase — enables that feature in its own `Cargo.toml`.
+  Enabling it for convert alone leaves the other three reading the
+  format as raw.
+- `bench` keeps a second, independent guest-side allowlist, the
+  `read_family` match in `src/operations/bench/src/main.rs`. The
+  feature flag does not reach it, so bench refuses the format while
+  every other consumer reads it until the arm is added there too.
+
+Order the commits so the guest can read the format before anything
+says it can: reader arm first, detection or `chain.rs` last. QCOW1 is
+the worst case of getting this wrong, because its magic is
+byte-identical to QCOW2's — until detection became version-aware, real
+QCOW1 images were parsed as QCOW2 and `chain.rs` already mapped
+`"qcow1"` past the gate with no arm behind it, so a lone detection fix
+would have turned a wrong-info bug into a silent raw read.
+
+The arms are not interchangeable, and the choice follows the format
+rather than convenience: one lookup per chunk is only safe where the
+format's block size is fixed and every chunk size divides it, as VDI's
+1 MiB does, and a format whose cluster size the image controls has to
+be walked one cluster at a time against the header-derived size.
+Whether an unallocated cluster zero-fills or descends to the next
+device likewise follows from whether the format can have a device
+beneath it at all. Each arm in `read_chain_virtual_cluster` states
+which precedent it follows and why; read the arm nearest the new
+format's shape before writing another.
 
 The rust-vmm project provides crates that reduce implementation effort by 70%+:
 - `kvm-ioctls` - Safe KVM API wrappers

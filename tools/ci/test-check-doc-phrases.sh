@@ -45,8 +45,7 @@ build_tree() {
     # because that phrase must rejoin to nothing.
     local plan
     for plan in PLAN-map PLAN-commit PLAN-differencing PLAN-snapshot \
-                PLAN-format-coverage PLAN-qcow2-write-infrastructure \
-                PLAN-distro-matrix-ci; do
+                PLAN-qcow2-write-infrastructure PLAN-distro-matrix-ci; do
         echo "# ${plan}" > "${dir}/docs/plans/${plan}.md"
     done
 
