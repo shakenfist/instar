@@ -3208,7 +3208,7 @@ impl Qcow2State {
     /// stream covering `[0, virtual_size)`.
     ///
     /// Reports the active layer only; backing-chain composition is
-    /// the caller's responsibility (deferred — see PLAN-map.md).
+    /// the caller's responsibility (deferred — see docs/map.md).
     ///
     /// The walker mirrors `Qcow2State::scan_allocation` for sector
     /// reading and L1/L2 traversal but classifies each L2 entry via

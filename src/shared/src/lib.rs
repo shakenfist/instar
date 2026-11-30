@@ -843,7 +843,7 @@ impl AllocationSummary {
 /// Mirrors the qemu-img map output classification minus the
 /// backing-chain `depth` / `filename` fields, which the host
 /// emits and the parser does not know. Single-image v1 only;
-/// chain composition is deferred (see PLAN-map.md).
+/// chain composition is deferred (see docs/map.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapExtentState {
     /// Region holds data and is backed by the source file at

@@ -605,7 +605,7 @@ provides a modular architecture with:
  vmdk multi-extent layouts fail the binary-header parse
  naturally), and dispatches to the matching
  per-format `<Format>State::map_extents` walker from the
- PLAN-map work. `map` refuses a differencing source outright, like
+ differencing work. `map` refuses a differencing source outright, like
  `measure` and `check`; `convert`, `dd`, `compare`, `bench` and
  `rebase` compose one against its parent instead. What is
  particular to `map` is the signalling — it reports the refusal
@@ -620,18 +620,27 @@ provides a modular architecture with:
  window (with file-offset adjustment for front-trimmed Data
  extents) and signals walker abort once the window is
  exhausted. Single-image v1; chain composition is a follow-up.
- Binary builds at ~28 KiB / 384 KiB (7%). Host CLI (the PLAN-map work) wires `instar map [-f FMT] [--output={human,json}]
+ Binary builds at ~28 KiB / 384 KiB (7%). The host CLI wires `instar map [-f FMT] [--output={human,json}]
  [--start-offset=OFFSET] [--max-length=LEN] [--sector-size=N]
  FILENAME`: `run_map` in `src/vmm/src/main.rs` parses args
  (refusing `--image-opts`, VMDK monolithicFlat sources via
  `peek_is_vmdk_descriptor`, and `--start-offset >= file_size`
  on the host before launching the guest), writes `MapConfig`
  per-field at `OPERATION_CONFIG_ADDR`, attaches the source
- read-only as input device 0, and runs the vCPU loop. The PLAN-map work ships the streaming `MapRenderer<'a, W: Write>`
- that writes each extent to stdout (via a `BufWriter` over
- `stdout().lock()`) as the `MapExtentMessage` arrives in the
- vCPU loop; host memory stays O(1) regardless of how
- fragmented the source is. Human and JSON output match
+ read-only as input device 0, and runs the vCPU loop. The
+ streaming `MapRenderer<'a, W: Write>` writes each extent to
+ stdout (via a `BufWriter` over `stdout().lock()`) as the
+ `MapExtentMessage` arrives in the vCPU loop; host memory stays
+ O(1) regardless of how fragmented the source is. Streaming is
+ not an optimisation: `qemu-img map`'s output is unbounded, and
+ a maximally fragmented 1 TiB qcow2 at the default 64 KiB
+ cluster can emit on the order of 17 million extents, which
+ neither the guest's 384 KiB binary nor the host can hold. The
+ cost of the trade is channel traffic, at roughly 50 bytes per
+ encoded extent, which the same worst case turns into hundreds
+ of megabytes: bounded memory was judged worth that, and a
+ fuzz corpus that reaches such sizes is capped by virtual size
+ rather than by changing the design. Human and JSON output match
  `qemu-img map` byte-for-byte modulo the divergences
  documented in `docs/quirks.md` (raw `SEEK_HOLE` not
  implemented, qcow2 compressed clusters reported as

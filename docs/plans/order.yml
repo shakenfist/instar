@@ -11,7 +11,6 @@
 - PLAN-fuzz-autofix.md: Fuzz autofix workflow
 - PLAN-measure.md: instar measure subcommand
 - PLAN-create.md: instar create subcommand
-- PLAN-map.md: instar map subcommand
 - PLAN-fuzzing-bugs.md: Fuzzing bug backlog
 - PLAN-differencing.md: VHD and VHDX differencing output
 - PLAN-bat-population.md: Populated BAT output

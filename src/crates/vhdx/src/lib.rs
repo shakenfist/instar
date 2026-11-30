@@ -1816,7 +1816,7 @@ pub fn count_allocated_in_bat(
 /// with `PAYLOAD_BLOCK_PARTIALLY_PRESENT` treated as `Data` for v1
 /// (matches `scan_allocation`'s allocated-overcount posture; the
 /// per-sector-bitmap walk that qemu-img map performs for this state
-/// is listed as future work in PLAN-map.md).
+/// is listed as future work in docs/map.md).
 ///
 /// State decoding (low 3 bits of `entry`):
 /// - `NOT_PRESENT (0)`, `UNDEFINED (1)`, `UNMAPPED (3)`: `Hole`.

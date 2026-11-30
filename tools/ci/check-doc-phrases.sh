@@ -4,7 +4,8 @@
 #
 # A bad automated replace once spliced the word "work" into the middle
 # of a plan filename mentioned in prose, turning a sentence naming, say,
-# PLAN-map into one naming PLAN-m and workap either side of the space.
+# PLAN-http-input into one naming PLAN-h and workttp-input either
+# side of the space.
 # The result reads like a minor typo, not a clear breakage -- a reader
 # skimming the page does not stumble, they just come away slightly
 # confused, so nothing forces a human to notice and report it. Seven
@@ -70,7 +71,7 @@ fi
 
 # A candidate is corruption when rejoining the text either side of
 # " work" names a plan file that actually exists: "PLAN-m workap"
-# rejoins to PLAN-map, which is real, whereas "PLAN-differencing
+# rejoins to PLAN-http-input, which is real, whereas "PLAN-differencing
 # workflow" rejoins to PLAN-differencingflow, which is not. That test is
 # exact where a list of English words that may follow "work" would be a
 # guess, and it is the same reconstruction a human does when repairing

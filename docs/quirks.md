@@ -1091,8 +1091,8 @@ that resolve through a parent image. instar's walkers report the active layer on
 that carry a backing/parent reference (qcow2
 `backing_file_offset != 0`, vhd `disk_type ==
 DISK_TYPE_DIFFERENCING`, vhdx `has_parent`). Chain
-composition is tracked as a follow-up under
-[PLAN-map.md](plans/PLAN-map.md). In v1 the `depth` JSON
+composition is tracked as a follow-up in
+[docs/map.md](map.md)'s future-work list. Today the `depth` JSON
 field is always `0`.
 
 ### Raw source sparseness is not detected
@@ -5172,8 +5172,8 @@ formats this way at the time of this record, exiting 1 and leaving no
 output file. `check`'s exit code for a differencing image moved from 2
 (corrupt) to 1 (refused) as part of this — it is not corrupt, it is
 unsupported, and 2 would say otherwise. `map` kept its own, older refusal
-(`map: source has a backing/parent reference; chain composition is
-deferred (see PLAN-map.md)`, guest error code 3); its VHD wording
+(guest error code 3, whose wording at the time deferred chain
+composition to a plan that has since been retired); its VHD wording
 predates commit `10ab838`, and its VHDX arm was added by that commit
 using the same message rather than migrated onto the new channel,
 because it already worked and was already tested.
@@ -5213,7 +5213,7 @@ choice on top of it.
 | Op | VHD (differencing) | VHDX (differencing) |
 |----|---------------------|----------------------|
 | info | Succeeds, rc 0, no parent mentioned | Succeeds, rc 0, no parent mentioned (`info` does not route through `VhdxState::init`'s rejection) |
-| map | **Refuses**, rc 1: `"map: source has a backing/parent reference; chain composition is deferred (see PLAN-map.md)"` (the `DISK_TYPE_DIFFERENCING` check in the `ImageFormat::Vhd` arm of `_start()` in `src/operations/map/src/main.rs` returns `MapResult::ERROR_HAS_BACKING`, and the host's `map_error_message()` in `src/vmm/src/main.rs` renders it; that message now ends "map reads an image on its own rather than composing a parent into it") | Refuses, rc 1: `"map: source format unrecognised"` — a generic message, because `VhdxState::init` already returned `None` before map's own differencing check ever runs |
+| map | **Refuses**, rc 1, with the wording of the day (the `DISK_TYPE_DIFFERENCING` check in the `ImageFormat::Vhd` arm of `_start()` in `src/operations/map/src/main.rs` returns `MapResult::ERROR_HAS_BACKING`, and the host's `map_error_message()` in `src/vmm/src/main.rs` renders it; that message now ends "map reads an image on its own rather than composing a parent into it") | Refuses, rc 1: `"map: source format unrecognised"` — a generic message, because `VhdxState::init` already returned `None` before map's own differencing check ever runs |
 | check | **Does not refuse.** rc 0, `"No errors were found on the image."` — validates the child as an ordinary dynamic disk | **Refuses**, rc 2: `"1 errors were found on the image."` (debug trace before `10ab838`: `"check: VHDX differencing disk unsupported"`, from `check_vhdx()` in `src/operations/check/src/main.rs`; today `check_vhdx()` calls `refuse_differencing()`, which traces `"check: differencing source refused"`) |
 | convert | Does not refuse. rc 0, silently composes without the parent (shown above) | Refuses, rc 1: `Error: "convert operation failed"` |
 | compare | Does not refuse. rc 0, `"Images are identical."` when compared against itself | Refuses, rc 1: `"Content mismatch at offset 0!"` even comparing the file against itself, because both reads fail to parse and the comparison falls through to raw bytes |
@@ -5253,7 +5253,7 @@ with no output file left behind:
 | Op | VHD (differencing) | VHDX (differencing) |
 |----|---------------------|----------------------|
 | info | Succeeds, rc 0, **now reports the parent** as a backing file (decision 4 — `info` composes nothing, so it has no wrong answer to give) | Succeeds, rc 0, now reports the parent (with the "actual path" caveat below) |
-| map | Refuses, rc 1, same message as before: `"map: source has a backing/parent reference; chain composition is deferred (see PLAN-map.md)"`, guest error code 3 | **Newly** refuses, rc 1, the *same* message and error code — VHDX's old blanket `VhdxState::init` rejection was removed, so `map` needed its own VHDX arm added, using its existing `ERROR_HAS_BACKING` rather than the new channel |
+| map | Refuses, rc 1, guest error code 3, now reading `"map: source has a backing/parent reference; map reads an image on its own rather than composing a parent into it"` | **Newly** refuses, rc 1, the *same* message and error code — VHDX's old blanket `VhdxState::init` rejection was removed, so `map` needed its own VHDX arm added, using its existing `ERROR_HAS_BACKING` rather than the new channel |
 | check | **Newly refuses**, rc 1: `"check: source is a differencing VHD image whose parent instar cannot yet compose; composition is deferred (see PLAN-differencing.md)"`; the corruption exit code (2) does not apply, since the image is not corrupt | **Changed message and exit code**: same refusal sentence naming VHDX, rc 1 (was rc 2, `"1 errors were found on the image."`) |
 | convert | **Newly refuses**, rc 1, no longer silently composes without the parent; leaves no output file | Refuses, rc 1, now with the named sentence instead of the generic `"convert operation failed"` |
 | compare | **Newly refuses**, rc 1, no longer reports `"Images are identical."` against itself | Refuses, rc 1, now with the named sentence instead of `"Content mismatch at offset 0!"` — the string #548 was filed over |
