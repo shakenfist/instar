@@ -5514,7 +5514,7 @@ def write_divergence_report(log_dir, seed, iteration, attrs, divergence):
 # how much: the format converted to, the libyal tool, the measure or map
 # field, the convert or resize option in play, whether a rebase detaches,
 # the snapshot scenario, the repair corruption class and tier, the VHDX
-# subformat and the pin case refereeing a structural comparison, and the
+# subformat, the region a truncated one ends inside, the pin case refereeing a structural comparison, and the
 # fixed wording some checks give their finding. Everything else a divergence carries is in
 # PER_ITERATION_FIELDS: values that change every iteration (sizes,
 # hashes, option strings, outputs), which would stop any two matching.
@@ -5524,7 +5524,7 @@ SHAPE_FIELDS = (
     'target_format', 'format', 'tool', 'field', 'compress',
     'preallocation', 'apply_shrink', 'note', 'reason',
     'shape', 'corruption', 'tier', 'is_detach',
-    'vhdx_subformat', 'pin_case',
+    'vhdx_subformat', 'pin_case', 'region',
     # Which side or image of a multi-image scenario differed, and whether
     # a commit named its base explicitly. A scenario's `shape` says what
     # was built; these say where in it the finding is.
@@ -5546,7 +5546,7 @@ PER_ITERATION_FIELDS = frozenset({
     'window_args', 'extent_index', 'start_size', 'end_spec', 'size', 'vsize', 'out_vsize',
     'overlay_size', 'new_backing_name', 'new_backing_size', 'rebase_flags', 'bs',
     'count', 'skip', 'cluster_size', 'snaps', 'chain', 'element_index', 'element', 'iteration',
-    'vhdx_block_size', 'virtual_size', 'block_size',
+    'vhdx_block_size', 'virtual_size', 'block_size', 'declared_region_end', 'file_length',
     # A snapshot scenario's generated tag and the carrier its `shape`
     # already fixes, the outputs of the per-image check and compare
     # passes, the read-back hashes, a JSON parse error's text, and the
