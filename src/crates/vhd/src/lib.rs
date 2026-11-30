@@ -2116,10 +2116,10 @@ impl VhdState {
     // decoder (a placement-checked per-entry count here, the vhdx
     // chunk_ratio-aware `count_allocated_in_bat_chunk` there) and one cache-invalidation line. Extracting a shared
     // `walk_table_sectors(call_table, byte_offset, byte_len, ...,
-    // FnMut(&[u8]))` helper into `shared` is captured as future work
-    // in PLAN-measure.md; deferred because the FnMut + &mut self
-    // borrow interaction adds non-trivial complexity for marginal
-    // line-count reduction.
+    // FnMut(&[u8]))` helper into `shared` has been considered and
+    // deferred: the FnMut + &mut self borrow interaction adds
+    // non-trivial complexity for marginal line-count reduction, and
+    // both loops are test-covered and fuzz-exercised as they stand.
     pub unsafe fn scan_allocation(
         &mut self,
         call_table: &CallTable,

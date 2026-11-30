@@ -605,7 +605,7 @@ rather than left as one phase to be split later, the way
   than anything differencing introduced. `map` has refused a backing
   pointer since `eb6e23f`, before this plan began, as phase 4's
   survey already recorded. Both were deferred by [`PLAN-map.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-map.md) and
-  `PLAN-measure.md`, which are now `Status: Complete`, so the
+  [`PLAN-measure.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-measure.md), which are now `Status: Complete`, so the
   "which plan owns it" question this section posed had no answer:
   neither candidate owner is open. They leave this plan as issues
   #641 and #642, to be taken together by whichever plan picks them
@@ -966,7 +966,7 @@ true.** #641 (`map` refuses a chain qemu-img composes), #642
 `check` and `measure` should still refuse a differencing child at
 all); phase 15 established by measurement against qemu-img
 10.0.13 that the first two are qcow2-chain parity work which
-[`PLAN-map.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-map.md) and `PLAN-measure.md` each deferred before reaching
+[`PLAN-map.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-map.md) and [`PLAN-measure.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-measure.md) each deferred before reaching
 Complete, rather than differencing work. Then #628 (`create -b`
 refuses a differencing backing file for a reason that is no
 longer true) and #632 (safe-mode `rebase` onto a raw new backing
