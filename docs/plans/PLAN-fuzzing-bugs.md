@@ -42,7 +42,7 @@ explaining what changed and why.
 
 ## Situation
 
-The coverage-guided fuzzing (`PLAN-coverage-fuzzing.md`),
+The coverage-guided fuzzing ([`PLAN-coverage-fuzzing.md`](https://github.com/shakenfist/instar/blob/5ceeb44ef286b7d4cdd158c0d49c83f970c8275d/docs/plans/PLAN-coverage-fuzzing.md)),
 differential fuzzing (`measure` phase 9, `create` phase 10,
 `resize` phase 12), and fuzz-autofix workflow (`PLAN-fuzz-autofix.md`)
 have together filed **44 open GitHub issues** labelled

@@ -6,7 +6,6 @@
 # execution table.
 
 - index.md: Plans index
-- PLAN-coverage-fuzzing.md: Coverage-guided fuzzing
 - PLAN-fuzz-autofix.md: Fuzz autofix workflow
 - PLAN-measure.md: instar measure subcommand
 - PLAN-fuzzing-bugs.md: Fuzzing bug backlog

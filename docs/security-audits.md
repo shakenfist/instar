@@ -606,6 +606,16 @@ issues rather than in this document, so that CI can file and update
 them without merge conflicts. As of 2026-08-19, 258 `security-audit`
 issues have been closed and 3 are open.
 
+Read a non-zero open count as the normal state of a fuzzer that runs
+every night, not as a defect backlog to be driven to zero before
+something else can happen. "No unresolved crashes" is not a milestone
+a nightly campaign reaches and holds; a quiet night means the budget
+found nothing new, not that nothing is left to find. What matters is
+that each finding becomes an issue, that duplicates collapse onto one
+crash signature, and that a finding which turns out to be a real
+defect is fixed at its root -- not the instantaneous value of the
+count.
+
 Two backlog drains were large enough to warrant their own plans, and
 both are complete:
 
