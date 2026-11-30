@@ -57,10 +57,10 @@ jobs:
       # off the merge commit onto the raw PR head, so alerts are
       # computed against code that was never going to be merged.
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: ${{ matrix.language }}
 
@@ -68,6 +68,6 @@ jobs:
       # autobuild on a toolchain-less runner is exactly how this job
       # would come to analyse nothing while reporting success.
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: /language:${{ matrix.language }}
