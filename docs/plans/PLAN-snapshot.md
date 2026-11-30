@@ -100,7 +100,7 @@ The relevant existing infrastructure this plan builds on:
   oneof, next free tag is 17 after `map_extent`=15 /
   `map_result`=16).
 - **Two-device-RW open path**: `open_chain_devices_rw` from
-  PLAN-rebase-commit phase 1, which opens the input device RW
+  [`PLAN-rebase-commit-phase-01-abi.md`](https://github.com/shakenfist/instar/blob/e9566fdfcb90a94625f5cd0cf2e0b6aa1c8c79f7/docs/plans/PLAN-rebase-commit-phase-01-abi.md), which opens the input device RW
   so the guest can use `write_input_sector(0, …)`. Snapshot
   uses the single-device variant (no chain): one image opened
   RW on input slot 0, no output device.

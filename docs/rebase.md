@@ -390,8 +390,7 @@ For the per-format rebase planners, see
 whitelist applied during cross-version baseline comparison, see
 [`tests/helpers/info_json.py`](https://github.com/shakenfist/instar/blob/develop/tests/helpers/info_json.py).
 
-Tracked under the [PLAN-rebase-commit
-master plan](plans/PLAN-rebase-commit.md):
+Still to do:
 
 - Long-path relocation in qcow2 unsafe-mode rebase (planner +
   guest scratch budget for the appended path cluster).

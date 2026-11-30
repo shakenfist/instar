@@ -894,7 +894,7 @@ status becomes `Complete`.
   parent-locator update path this plan builds
   (`docs/resize.md:215`).
 * `rebase` for differencing VHD/VHDX -- repointing a child at a
-  new parent -- which `PLAN-rebase-commit.md:236` deferred for
+  new parent -- which [`PLAN-rebase-commit.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-rebase-commit.md) deferred for
   want of exactly this parse and emit layer.
 * The other two leaves of the same 2026 goal: multi-extent VMDK
   output, blocked on multi-output-device support in the call

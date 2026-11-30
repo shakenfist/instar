@@ -39,7 +39,7 @@ developed in parallel.
 
 The pattern is well-established. The most recent comparable
 work — phase 1 of `PLAN-map.md` and phase 1 of
-`PLAN-rebase-commit.md` — followed the exact same shape:
+[`PLAN-rebase-commit.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-rebase-commit.md) — followed the exact same shape:
 
 - `*Config` and `*Result` structs live in
   `src/shared/src/lib.rs`, are `#[repr(C)]`, carry a 4-byte
@@ -405,7 +405,7 @@ pub send_snapshot_result: unsafe extern "C" fn(*const SnapshotResult),
 // Mutating snapshot modes use this between the data-write
 // pass and the header-pointer-flip to enforce qemu's
 // "old table still valid until header updated" durability
-// contract. Commit (added in PLAN-rebase-commit phase 8) is
+// contract. Commit (added later) is
 // expected to migrate from process-exit fsync to an explicit
 // `fsync_input` call as a follow-up.
 pub fsync_input: unsafe extern "C" fn(u32) -> bool,

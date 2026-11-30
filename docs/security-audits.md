@@ -259,6 +259,25 @@ These architectural properties are verified during every audit:
    checked arithmetic (`checked_mul`, `checked_add`) to prevent
    integer overflow.
 
+8. **No advisory locking -- a deliberate gap, not a property to
+   rely on.** `qemu-img` takes an OFD lock (`fcntl(F_OFD_SETLKW)`)
+   on every image it opens and refuses to write to one another
+   process holds; that is what stops it resizing a running VM's
+   disk. instar takes no lock of any kind, so every mutating
+   subcommand will write to an image QEMU has open, and two
+   concurrent instar runs against one image interleave their
+   writes. The sandbox does not cover this: it protects the host
+   from an image's contents, not an image from a concurrent
+   writer. The decision was a v1 scope choice -- matching what
+   `resize` already did -- on the reasoning that a lock held by
+   some commands and not others is close to worthless, because the
+   operator cannot then reason about which commands are safe. It
+   is therefore worth doing once across every mutating subcommand,
+   and is tracked as
+   [#1006](https://github.com/shakenfist/instar/issues/1006).
+   Until then, callers that care must serialise access
+   themselves.
+
 ## CVE reproduction
 
 **Date:** 2026-03-16

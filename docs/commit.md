@@ -220,14 +220,13 @@ behaviour.
  message. qemu-img walks the chain and merges every
  layer between the overlay and BASE into BASE. Lifting
  the gap requires the chain-walking helper from
- the PLAN-rebase-commit work to be promoted to a shared
- crate.
+ rebase's chain walk to be promoted to a shared crate.
 - **vmdk implicit-`-b` blocked.** The host pre-check
  refuses every vmdk commit without explicit `-b`
  because the host info operation doesn't currently
  expose vmdk monolithicSparse's `parentFileNameHint`
- via `backing_file`. Tracked separately under
- PLAN-info's vmdk follow-ups.
+ via `backing_file`. Tracked as
+ [#1007](https://github.com/shakenfist/instar/issues/1007).
 - **Snapshot-bearing images copy-on-write (backing
  snapshots preserved).** Since issues #420 and #423 were
  resolved, commit no longer refuses images with internal
@@ -347,8 +346,7 @@ For the per-format commit planners, see
 whitelist applied during cross-version baseline comparison, see
 [`tests/helpers/info_json.py`](https://github.com/shakenfist/instar/blob/develop/tests/helpers/info_json.py).
 
-Tracked under the [PLAN-rebase-commit
-master plan](plans/PLAN-rebase-commit.md):
+Still to do:
 
 - `-d` (drop overlay after commit). A post-success
  `std::fs::remove_file(overlay_path)` call in
@@ -362,10 +360,9 @@ master plan](plans/PLAN-rebase-commit.md):
  into the guest's per-cluster loop.
 - `-t` (cache mode). Backing-store layer needs to
  expose cache-mode knobs first.
-- Intermediate-image commit. Needs the chain-walking
- helper from the PLAN-rebase-commit work step 3f
- promoted to a shared crate plus planner extensions to
- merge through intermediates.
+- Intermediate-image commit. Needs rebase's chain-walking
+ helper promoted to a shared crate plus planner extensions
+ to merge through intermediates.
 - Cross-format commit (qcow2 ↔ vmdk). Needs planner
  extensions plus the cluster-size mismatch resolution.
 - Cluster-size-mismatch commit. Needs cluster-size
@@ -373,7 +370,8 @@ master plan](plans/PLAN-rebase-commit.md):
 - Implicit-`-b` for vmdk. Needs the host info operation
  to surface vmdk monolithicSparse's
  `parentFileNameHint` via the `backing_file` field
- (tracked under PLAN-info's vmdk follow-ups).
+ (tracked as
+ [#1007](https://github.com/shakenfist/instar/issues/1007)).
 - Tighter `OVERLAY_RT_LIMIT` / `BACKING_RT_LIMIT` so
  large-cluster-size overlays don't surface
  `ERROR_SCRATCH_TOO_SMALL`.

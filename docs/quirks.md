@@ -1972,7 +1972,7 @@ instar's safe-mode planner refuses vmdk with
 `ERROR_UNSUPPORTED_FORMAT`; qemu-img refuses vmdk rebase
 entirely. Lifting the gap (cluster comparison loop +
 descriptor rewrite atomicity for vmdk grain tables) is
-tracked under PLAN-rebase-commit Future work.
+tracked in [docs/rebase.md](rebase.md)'s future-work list.
 
 ### Long-path relocation is rejected
 
@@ -1982,7 +1982,7 @@ refuses with `ERROR_BACKING_PATH_TOO_LONG`. qemu-img
 silently relocates the path string to a fresh cluster and
 updates the header offset. Lifting the gap (planner +
 guest scratch budget for the appended path cluster) is
-tracked under PLAN-rebase-commit Future work; until then,
+tracked in [docs/rebase.md](rebase.md)'s future-work list; until then,
 keep the new backing path's length ≤ the overlay's
 existing slot.
 
@@ -2227,9 +2227,9 @@ monolithicSparse's `parentFileNameHint` via the
 `backing_file` field, so the host's `-b`-against-
 recorded-parent check refuses every vmdk commit without
 an explicit `-b`. The matrix and round-trip vmdk
-cases all pass an explicit `-b base.vmdk`. Tracked
-separately under PLAN-info's vmdk follow-ups; once the
-info-side gap lifts, the implicit form will work too.
+cases all pass an explicit `-b base.vmdk`. Tracked as
+[#1007](https://github.com/shakenfist/instar/issues/1007); once
+the info-side gap lifts, the implicit form will work too.
 
 ### Cluster-size mismatch is refused up-front
 
@@ -2407,7 +2407,7 @@ qemu-img commit's `-d` (drop overlay after commit), `-p`
 flags are not implemented in instar v1. The user can
 manually `rm` the overlay after a successful commit when
 the equivalent of `-d` is needed. All four are tracked
-under PLAN-rebase-commit Future work.
+in [docs/commit.md](commit.md)'s future-work list.
 
 ### `Image committed.` output matches qemu byte-for-byte
 
@@ -2425,10 +2425,8 @@ and the backing attached as the output device opened
 RW. The backing's own ancestor chain occupies input
 slots [1..N) read-only — v1 doesn't consult them, but
 the slots are populated so the future "skip when chain
-provides this data" mode (see
-[PLAN-rebase-commit-phase-08-commit-host.md](
-plans/PLAN-rebase-commit-phase-08-commit-host.md)) can
-plug in without an ABI change.
+provides this data" mode can plug in without an ABI
+change.
 
 ## bench subcommand quirks
 

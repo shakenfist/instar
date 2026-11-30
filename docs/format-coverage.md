@@ -491,9 +491,9 @@ For vmdk monolithicSparse, the implicit-`-b` resolution
 path is blocked because the host info operation doesn't
 currently expose vmdk monolithicSparse's
 `parentFileNameHint` via the `backing_file` field. The matrix and round-trip tests use explicit `-b base.vmdk` to
-sidestep this; once the info-side gap lifts (tracked under
-PLAN-info's vmdk follow-ups), the implicit form will work
-too. See [docs/commit.md](commit.md) and the "commit
+sidestep this; once the info-side gap lifts (tracked as
+[#1007](https://github.com/shakenfist/instar/issues/1007)), the
+implicit form will work too. See [docs/commit.md](commit.md) and the "commit
 subcommand quirks" section of
 [docs/quirks.md](quirks.md).
 

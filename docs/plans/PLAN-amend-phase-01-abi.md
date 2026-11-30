@@ -39,7 +39,7 @@ in a single PR and unblock phase 2 (the qcow2 amend planner) and
 phase 3 (the guest op) to be developed against a frozen ABI.
 
 The pattern is well-established by every prior subcommand's ABI
-phase — most recently `PLAN-rebase-commit-phase-01-abi.md` (which
+phase — most recently [`PLAN-rebase-commit-phase-01-abi.md`](https://github.com/shakenfist/instar/blob/e9566fdfcb90a94625f5cd0cf2e0b6aa1c8c79f7/docs/plans/PLAN-rebase-commit-phase-01-abi.md) (which
 added `RebaseConfig`/`RebaseResult`/`CommitConfig`/`CommitResult`,
 the `write_input_sector` call-table pointer, and the two new proto
 messages). amend is *simpler* than rebase/commit: it needs no

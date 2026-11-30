@@ -6906,7 +6906,7 @@ struct ResizeArgs {
 }
 
 /// Arguments for `instar rebase`. Mirrors `qemu-img rebase`'s
-/// surface (see PLAN-rebase-commit-phase-04-rebase-host.md).
+/// surface (see `docs/rebase.md`).
 #[derive(Args, Debug)]
 struct RebaseArgs {
     /// Overlay image file to rebase.
@@ -7140,7 +7140,7 @@ fn parse_amend_o_options(raw: &[String]) -> Result<AmendOOptions, Box<dyn std::e
 }
 
 /// Arguments for `instar commit`. Mirrors `qemu-img commit`'s
-/// surface (see PLAN-rebase-commit-phase-08-commit-host.md).
+/// surface (see `docs/commit.md`).
 #[derive(Args, Debug)]
 struct CommitArgs {
     /// Overlay image file to commit.
