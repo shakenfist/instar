@@ -6,7 +6,6 @@
 # execution table.
 
 - index.md: Plans index
-- PLAN-release.md: First public release of instar
 - PLAN-coverage-fuzzing.md: Coverage-guided fuzzing
 - PLAN-fuzz-autofix.md: Fuzz autofix workflow
 - PLAN-measure.md: instar measure subcommand

@@ -556,6 +556,21 @@ instar/
 
 ## Releases
 
+### What the version number promises
+
+instar is on `0.x.y`, and the leading zero is the promise: the CLI
+surface and the format handling may still change between minor
+versions. A minor bump carries new features or subcommands, a patch
+bump carries fixes. `1.0.0` is for when both the command-line
+interface and the format behaviour have settled enough that changing
+them would need a deprecation rather than a release note -- it is not
+a maturity badge to be awarded once the feature list looks long
+enough.
+
+The one version that does not fit the scheme is `v0.1`, tagged in
+January 2026 as an internal pre-release with only `info` and `copy`
+and no published binary. The first public release was `v0.2.0`.
+
 Release notes live on each
 [GitHub release](https://github.com/shakenfist/instar/releases), not
 in the tree. instar keeps no `CHANGELOG.md`: a file that every pull
