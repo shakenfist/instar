@@ -26,7 +26,10 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-cd "${REPO_ROOT}"
+cd "${REPO_ROOT}" || {
+    echo "ERROR: cannot enter the repository root ${REPO_ROOT}." >&2
+    exit 1
+}
 
 BACKUP="$(mktemp -d)"
 TEST_TIMEOUT="${TEST_TIMEOUT:-900}"
