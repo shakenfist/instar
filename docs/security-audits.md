@@ -619,7 +619,8 @@ count.
 Two backlog drains were large enough to warrant their own plans, and
 both are complete:
 
-- [PLAN-fuzzing-bugs.md](plans/PLAN-fuzzing-bugs.md) — 44 issues
+- [PLAN-fuzzing-bugs.md](https://github.com/shakenfist/instar/blob/8871b068fc3a997bf930c5f59509cdd5246aa8df/docs/plans/PLAN-fuzzing-bugs.md)
+  (retired) — 44 issues
   resolved to 5 root causes (`plan_vmdk` capacity overflow, qcow2
   `scan_allocation` out-of-bounds L2 entries, measure-calculator sum
   overflow, vhd/vhdx/vmdk `allocated_bytes` clamp, and a differential

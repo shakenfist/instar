@@ -8,7 +8,6 @@
 - index.md: Plans index
 - PLAN-fuzz-autofix.md: Fuzz autofix workflow
 - PLAN-measure.md: instar measure subcommand
-- PLAN-fuzzing-bugs.md: Fuzzing bug backlog
 - PLAN-differencing.md: VHD and VHDX differencing output
 - PLAN-bat-population.md: Populated BAT output
 - PLAN-multi-extent-vmdk.md: Multi-extent VMDK output

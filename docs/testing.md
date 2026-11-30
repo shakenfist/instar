@@ -1951,6 +1951,13 @@ existing oracle. This folds in and retires the standalone
 `scripts/cow-soak.py` soak; a 300-iteration local soak ran
 0 divergences.
 
+A timeout on either side is recorded as `inconclusive_external_timeout`
+rather than counted as a divergence. qemu-img hangs on some adversarial
+qcow2 shrink inputs, and a hang against a clean instar exit says
+nothing about instar; the iteration still appears in the summary, so
+the information is not lost, but it neither inflates the divergence
+count nor files an issue.
+
 Known quirks (see [quirks.md](quirks.md)) are excluded from comparison:
 disk size fields and format-specific metadata.
 

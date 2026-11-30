@@ -3197,6 +3197,11 @@ impl Qcow2State {
         // out-of-bounds L2 entries, so `allocated_bytes` is naturally
         // bounded — `clamp` here is defensive and reasserts the
         // AllocationSummary invariant at the scanner's return site.
+        // Clamping rather than refusing is the deliberate choice: a
+        // run of coverage-fuzz panics on this invariant could have
+        // been answered either way, and qemu-img caps the reading for
+        // the same image, so capping keeps differential fuzz agreeing
+        // with it instead of trading a panic for a divergence.
         Some(AllocationSummary::clamp(
             virtual_size,
             allocated_bytes,
