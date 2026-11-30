@@ -216,6 +216,14 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   `tests/helpers/scratch.py`, which tolerates instar removing a failed
   run's empty output on every Python; the reason is in
   [testing.md](testing.md). The `ci-tooling` job runs the same script.
+- `mutation-patterns`, which runs
+  `tools/mutate-differencing.sh --check-patterns`: every mutation case
+  pins its target to a byte-for-byte literal from `src/`, so a refactor
+  of the code a case mutates can leave that case with nowhere to land.
+  It runs on any `.rs` change and takes a couple of seconds, because it
+  counts occurrences without mutating, building or running anything.
+  The `ci-tooling` job runs the same check, but a refactor should not
+  have to learn this from CI; see [testing.md](testing.md).
 - `source-size-ratchet`, which fails when a source file over 1,500
   lines has grown past its entry in `tools/source-size-baseline`, or
   has crossed 1,500 without one. See "Source file size" below.

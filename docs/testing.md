@@ -3513,7 +3513,10 @@ no run of the harness itself would have revealed.
 `--check-patterns` exists because every search string is pinned to
 `src/` byte for byte, indentation included. A `rustfmt` change that
 moves a space turns a case `BROKEN`, and without this nothing would
-say so until someone spent the full run. It reports `LANDS` and
+say so until someone spent the full run. It runs as the
+`mutation-patterns` pre-commit hook on any `.rs` change, and as a step
+of the `ci-tooling` job, which is the backstop for a commit made with
+the hooks uninstalled. It reports `LANDS` and
 `DRIFT` rather than `PASS` and `BROKEN`, because it applies no
 mutation and runs no test and those words are defined above as facts
 about a run that did both.
