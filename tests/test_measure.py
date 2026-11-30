@@ -737,11 +737,9 @@ KNOWN_SOURCE_SCANNER_DIVERGENCES = {
     # multi-extent / non-trivial layouts.
     'vmdk-multi-partition': ('qcow2', 'instar vmdk scanner sparse-detection differs'),
 
-    # VHD reports a slightly different virtual_size for legacy CHS-only
-    # VHDs (no current_size field). ~2 MiB delta in the raw-target case.
-    # instar's own info and measure disagree here too, because only
-    # info applies the footer's creator-app size rule: instar#1015.
-    'virtualpc-vhd': ('*', 'instar vhd scanner reports different virtual_size for CHS-only VHD'),
+    # ~2 MiB delta in the raw-target case. instar's own info and measure
+    # disagree here too: only info applies the creator-app size rule.
+    'virtualpc-vhd': ('*', 'info and measure disagree on a CHS-only VHD virtual_size; instar#1015'),
 }
 
 
