@@ -131,7 +131,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # Nothing here pushes, and the build runs in a container over
           # this working tree, so the default of writing the job token
@@ -163,7 +163,7 @@ jobs:
           ls -la dist/
 
       - name: Upload packages
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: instar-packages
           path: dist/
@@ -258,7 +258,7 @@ jobs:
 
     steps:
       - name: Checkout instar
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: instar
           fetch-depth: 0
@@ -299,7 +299,7 @@ jobs:
         run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh jq
 
       - name: Download packages
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: instar-packages
           path: ${{ github.workspace }}/packages
@@ -341,7 +341,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-${{ matrix.distro.pkg_kind }}-${{ strategy.job-index }}-logs
           path: ${{ github.workspace }}/matrix.log
@@ -412,7 +412,7 @@ jobs:
 
     steps:
       - name: Checkout instar
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: instar
           # This working tree is mounted into the container that runs
@@ -441,7 +441,7 @@ jobs:
         run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh jq
 
       - name: Download packages
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: instar-packages
           path: ${{ github.workspace }}/packages
@@ -476,7 +476,7 @@ jobs:
       # anyone wondering where the suite's time goes.
       - name: Upload the measured timings
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: stestr-timing
           path: ${{ github.workspace }}/timing/stestr-timing.txt
@@ -504,7 +504,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-measure-logs
           path: ${{ github.workspace }}/matrix.log
@@ -608,7 +608,7 @@ jobs:
 
     steps:
       - name: Checkout instar
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: instar
           # Full history: the timing refresh commits and pushes a
@@ -630,7 +630,7 @@ jobs:
         id: download
         if: needs.measure.result == 'success'
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: stestr-timing
           path: ${{ github.workspace }}/timing
@@ -799,7 +799,7 @@ jobs:
 
       - name: Upload the publisher log
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-timing-publish-log
           path: ${{ github.workspace }}/timing-publish.log
