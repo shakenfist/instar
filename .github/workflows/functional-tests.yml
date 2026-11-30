@@ -209,19 +209,34 @@ jobs:
           tools/ci/apt-get.sh update
           tools/ci/apt-get.sh install -y python3 python3-venv python3-pip
 
+      # Identifies the setup steps as a group for the guard steps below:
+      # the two before it are what this one depends on, so if either fails
+      # this step is skipped and its conclusion is not `success` either.
       - name: Ensure jq is available
+        id: setup
         run: command -v jq || tools/ci/apt-get.sh install -y jq
 
+      # Every step from here down is an independent guard, so stopping at
+      # the first failure hides the rest: one drifted mutation literal
+      # left forty guards reported as `skipped` on #997, and each round
+      # trip to a self-hosted runner only ever revealed one more. These
+      # run whatever their predecessors did, and the job still fails if
+      # any of them does. They are skipped as a group when the setup
+      # above did not succeed, where a guard could only fail for want of
+      # python3 or jq.
       - name: Check CI test partition
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-test-partition.sh
 
       # A guard rather than a test: nothing in the pull-request gate runs
       # a guest, so a vCPU created without a guest CPUID would reach the
       # merge queue before anything noticed.
       - name: Check every vCPU is given a guest CPUID
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 tools/ci/check-vcpu-cpuid.py
 
       - name: Test the vCPU CPUID guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-vcpu-cpuid.sh
 
       # Steps of this job rather than a job of their own: together they
@@ -229,24 +244,31 @@ jobs:
       # runner slot and repeat the checkout and the apt refresh to run
       # them.
       - name: Test the fuzz crash reporter
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-report-fuzz-crash.sh
 
       - name: Test the fuzz artifact picker
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-pick-fuzz-artifact.sh
 
       - name: Test the fuzz duration planner
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-fuzz-tier.sh
 
       - name: Test the fuzz corpus pusher
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-push-fuzz-corpus.sh
 
       - name: Test the glibc floor check
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-glibc-floor.sh
 
       - name: Test the devcontainer pin check
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-devcontainer-pins.sh
 
       - name: Test the Claude result parser
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-claude-result.sh
 
       # The mutation harness classifies every case it runs, so nothing
@@ -255,6 +277,7 @@ jobs:
       # harness would have revealed. --self-test needs no docker, venv
       # or testdata and takes milliseconds.
       - name: Test the mutation harness verdicts
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/mutate-differencing.sh --self-test
 
       # Every search string is pinned to src/ byte for byte,
@@ -266,15 +289,19 @@ jobs:
       # numbers deliberately do not appear here: a count in a comment
       # is one more place to go stale, which is what it did.
       - name: Check the mutation patterns still land
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/mutate-differencing.sh --check-patterns
 
       - name: Test the literal replace helper
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-replace-once.sh
 
       - name: Test the apt lock wrapper
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-apt-get.sh
 
       - name: Test the dnf metadata retry wrapper
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-dnf.sh
 
       # The resparsify script runs ahead of every testdata job here, and
@@ -285,6 +312,7 @@ jobs:
       # is only a slower job, so the test measures allocated blocks
       # before and after rather than trusting the exit status.
       - name: Test the testdata resparsifier
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-resparsify-testdata.sh
 
       # prepare-testdata.sh decides two things a passing job cannot
@@ -293,6 +321,7 @@ jobs:
       # merely looks slow, which is invisible for weeks. git is stubbed
       # in the test, so it needs no token, no network and no testdata.
       - name: Test the testdata preparation
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-prepare-testdata.sh
 
       # The premise under the step above, against a real git rather
@@ -305,6 +334,7 @@ jobs:
       # passed. Local bare repositories only: no network, no token, no
       # testdata.
       - name: Test the testdata changed-file list against real git
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-testdata-changed-files.sh
 
       # The step between prepare-testdata.sh and resparsify-testdata.sh:
@@ -315,6 +345,7 @@ jobs:
       # the test measures allocated blocks on the files a run was not
       # supposed to touch as well as the ones it was.
       - name: Test the prepared-testdata resparsify step
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-resparsify-prepared-testdata.sh
 
       # tools/test-package-functional.sh seeds stestr's per-run
@@ -328,6 +359,7 @@ jobs:
       # venv from tests/requirements.txt, so it needs no docker or
       # testdata.
       - name: Test the stestr timing seed
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-seed-stestr-timing.sh
 
       # tests/stestr-timing.txt (the file the step above seeds from)
@@ -342,6 +374,7 @@ jobs:
       # against stestr's own recorded numbers, not a value this test
       # invents.
       - name: Test the stestr timing generator
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-generate-stestr-timing.sh
 
       # The nightly matrix refreshes that same timing file and decides
@@ -355,6 +388,7 @@ jobs:
       # reaching it. Nothing is pushed anywhere outside the test's own
       # temp directory and no API is called.
       - name: Test the stestr timing publisher
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-publish-stestr-timing.sh
 
       # The publisher's persistence check compares tonight's measurement
@@ -366,6 +400,7 @@ jobs:
       # make a fast failure the baseline. Failing on an API error would
       # file a failure issue over a scheduling hint.
       - name: Test the previous-measurement fetcher
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-fetch-previous-stestr-timing.sh
 
       # The nightly matrix's issue reporter only runs when a leg fails,
@@ -374,6 +409,7 @@ jobs:
       # without anyone being told. The test stubs `gh` and drives both
       # the filing and the comment-instead-of-duplicate paths.
       - name: Test the nightly matrix failure reporter
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-report-nightly-matrix-failure.sh
 
       # A new fuzz target has to be added to fuzz_targets/, Cargo.toml's
@@ -382,9 +418,11 @@ jobs:
       # -- silently, while docs/testing.md keeps a row claiming it is.
       # Pure text parsing: no docker, no cargo, no testdata.
       - name: Check the fuzz target registration lists
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-fuzz-targets.sh
 
       - name: Test the fuzz target registration guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-fuzz-targets.sh
 
       # Five operations compose a differencing image, so anything in
@@ -397,15 +435,18 @@ jobs:
       # ever been run against a clean tree has not been shown to catch
       # anything.
       - name: Check for false capability claims
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 tools/check-no-capability-claims.py
 
       - name: Test the capability-claim lint
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 tools/check-no-capability-claims.py --self-test
 
       # A green stestr run can be a partial one. These are the tests
       # for the guard that both the integration-core job and the
       # package matrix now use to tell the difference.
       - name: Test the stestr run-integrity guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-stestr-run.sh
 
       # A bad automated replace once spliced the word "work" into plan
@@ -414,9 +455,11 @@ jobs:
       # docs/testing.md, and 17 more had already spread before anything
       # looked. Pure text parsing: no docker, no cargo, no testdata.
       - name: Check for mangled plan-filename phrases
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-doc-phrases.sh
 
       - name: Test the mangled plan-filename phrase guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-doc-phrases.sh
 
       # Every test_*.py in tools/ci, which is two unattended things: the
@@ -426,9 +469,11 @@ jobs:
       # comparison, which decides whether the nightly opens a pull
       # request.
       - name: Test the tools/ci Python helpers
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 -m unittest discover -s tools/ci -t tools/ci -v
 
       - name: Test the inline-script audit check
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/audit/test-inline-script-check.sh
 
       # The audit scripts' file scope. Before the differencing push
@@ -439,6 +484,7 @@ jobs:
       # test builds its own fixture repository, so it needs no history
       # and runs at this job's fetch-depth of 1.
       - name: Test the audit scope library
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/audit/test-audit-scope.sh
 
       # The file:line attribution wave 2's unsafe, unwrap and dead-code
@@ -451,6 +497,7 @@ jobs:
       # where a history-dependent case would skip -- and a skip that
       # always fires is a pass standing in for a check that never ran.
       - name: Test the diff line attribution
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/audit/test-diff-added-lines.sh
 
       # The push auditor's by-hand stand-in for the source-size ratchet.
@@ -460,6 +507,7 @@ jobs:
       # clean "(none)". Fixture-based, so it runs at this job's
       # fetch-depth of 1.
       - name: Test the source size audit check
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/audit/test-source-size.sh
 
       # A test that makes a LUKS image at runtime flakes in the merge
@@ -467,14 +515,17 @@ jobs:
       # so the pre-commit hook alone is too late and too easy to skip.
       # Pure text parsing: no docker, no cargo, no testdata.
       - name: Check no test makes a LUKS image at runtime
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-no-runtime-luks-create.sh
 
       - name: Test the runtime LUKS create guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-no-runtime-luks-create.sh
 
       # The guard itself runs in check_paths, which every pull request
       # runs; its test needs only a change to the script, which is code.
       - name: Test the changelog guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-no-changelog.sh
 
       # A test whose NamedTemporaryFile instar removes passes on the PR
@@ -482,9 +533,11 @@ jobs:
       # legs, ejecting unrelated pull requests (#959), so this has to
       # run where the PR gate can see it. Pure text parsing.
       - name: Check no test uses NamedTemporaryFile
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-no-named-temporary-file.sh
 
       - name: Test the NamedTemporaryFile guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-no-named-temporary-file.sh
 
       # A test that reaches out of tests/ into the repository passes on
@@ -494,9 +547,11 @@ jobs:
       # #968 from the queue after a green PR. Pure text parsing: no
       # docker, no cargo, no testdata.
       - name: Check tests build no path outside tests/
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-tests-relocatable.sh
 
       - name: Test the relocatable tests guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-tests-relocatable.sh
 
       # The split VMDK descriptor literals against the qemu pin. This is
@@ -504,15 +559,18 @@ jobs:
       # fixture half needs a testdata clone, which this job does not have,
       # so that half runs in integration-core.
       - name: Check the split VMDK descriptor literals
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-vmdk-split-pins.py --no-fixture
 
       - name: Test the split VMDK pin guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-vmdk-split-pins.sh
 
       # The testdata fixture guard. Every test that reads these
       # fixtures skips rather than fails when its file is absent, so a
       # partial checkout used to shrink the suite with CI still green.
       - name: Test the testdata fixture check
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-testdata-fixtures.sh
 
   build-and-test:
