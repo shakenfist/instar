@@ -791,7 +791,7 @@ provides a modular architecture with:
  preemptively grows the image's refcount structures to the
  schedule's worst-case coverage before the timing bracket opens (new
  refblocks at the file end; refcount-table relocation with an
- fsync-ordered header flip — `PLAN-bench-refcount-growth`); the pure
+ fsync-ordered header flip); the pure
  growth planner moved into `crates/qcow2-write`'s `growth` module, though growth execution stays op-side. bench keeps its own
  fsync census (the executor's fsync is disabled; the op issues one
  `fsync_input(0)` per `--flush-interval` cadence point). The pure

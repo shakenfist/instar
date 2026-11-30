@@ -24,7 +24,7 @@
 /// `cluster_size == 0`, which no parsed qcow2 header produces). The guest
 /// op maps this to `BenchResult::ERROR_ALLOC_EXHAUSTED`, preserving the
 /// refusal envelope described in
-/// `docs/plans/PLAN-bench-refcount-growth.md`.
+/// `docs/qcow2/qcow2-write-planner.md`, "Refcount growth".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrowthOverflow;
 
@@ -49,8 +49,8 @@ pub struct GrowthCaps {
 /// The preemptive refcount-growth plan for one bench write run, from
 /// [`plan_refcount_growth`]. All cluster indices are host-file cluster
 /// numbers; new structures are placed contiguously at the cluster-aligned
-/// current file end (`docs/plans/PLAN-bench-refcount-growth.md`, "Growth
-/// layout"):
+/// current file end (`docs/qcow2/qcow2-write-planner.md`,
+/// "Refcount growth"):
 ///
 /// ```text
 /// [ existing file ... E ) [ new RT (only if relocating) ) [ new refblocks ... )

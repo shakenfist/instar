@@ -294,6 +294,17 @@ silent wrap and never a free of a live cluster.
 Allocation can exhaust the on-disk refcount structures. Rather than grow
 mid-run, the ops provision the whole run's worst case once, up front.
 
+Over-provisioning is legal rather than merely convenient, and that was
+established by measurement before the design was committed to: an image
+given a relocated, enlarged refcount table at the file end, its new
+refblocks pre-allocated all-zero, refcounts set for the new structures,
+the old table's clusters freed and the header patched, was
+`qemu-img check`-clean, readable, and still writable by `qemu-io` with a
+clean check afterwards (probed against qemu-img 10.0.8). So a plan may
+over-estimate: refblocks the run never allocates into stay at
+all-zero refcounts and cost nothing but file space, provided every one
+of them is actually written (see #433 below).
+
 ### Planning — `qcow2_write::growth::plan_refcount_growth`
 
 Pure saturating `u64` arithmetic over caller geometry and staging caps;

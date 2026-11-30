@@ -14,7 +14,6 @@
 - PLAN-create.md: instar create subcommand
 - PLAN-map.md: instar map subcommand
 - PLAN-fuzzing-bugs.md: Fuzzing bug backlog
-- PLAN-bench-refcount-growth.md: bench qcow2 refcount growth
 - PLAN-differencing.md: VHD and VHDX differencing output
 - PLAN-bat-population.md: Populated BAT output
 - PLAN-multi-extent-vmdk.md: Multi-extent VMDK output

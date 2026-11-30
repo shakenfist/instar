@@ -443,7 +443,8 @@ pub fn total_flushes(count: u32, flush_interval: u32) -> u32 {
 /// have to be allocated). These are deliberate over-estimates: the growth
 /// planner ([`plan_refcount_growth`]) pre-provisions refcount coverage
 /// from them, and unused pre-grown refblocks are `qemu-img check`-clean
-/// (empirical probe, `docs/plans/PLAN-bench-refcount-growth.md`).
+/// (established by an empirical probe against qemu-img; see
+/// `docs/bench.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TouchedBound {
     /// Distinct data clusters any request's bytes can overlap.
