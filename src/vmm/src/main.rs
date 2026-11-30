@@ -21939,7 +21939,7 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
         // that this still has a small TOCTOU window vs the subsequent
         // BackingStore::open — eliminating that would require a
         // BackingStore::is_regular_file() helper that fstats the
-        // opened fd. Tracked as shakenfist/instar#1014.
+        // opened fd. Tracked as shakenfist/instar#660.
         let backing_md_opt = std::fs::metadata(&resolved).ok();
         if !args.backing_unsafe {
             let md = backing_md_opt.as_ref().ok_or_else(|| {
