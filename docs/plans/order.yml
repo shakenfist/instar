@@ -6,7 +6,6 @@
 # execution table.
 
 - index.md: Plans index
-- PLAN-distro-matrix-ci.md: Distro matrix CI
 - PLAN-release.md: First public release of instar
 - PLAN-coverage-fuzzing.md: Coverage-guided fuzzing
 - PLAN-fuzz-autofix.md: Fuzz autofix workflow

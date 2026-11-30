@@ -500,9 +500,8 @@ produce one either, because it stamps `qem2` (see below).
 This is documented rather than fixed because the size rule is evaluated
 **guest-side** (`src/operations/info`), so gating it on the output profile
 would mean widening the guest ABI to carry the emulated version. That is a
-disproportionate change for a case with no demonstrated real-world image; see
-`docs/plans/PLAN-distro-matrix-ci-phase-02b-qemu-output-parity.md` (step 2b-F)
-for the measurements and the decision.
+disproportionate change for a case with no demonstrated real-world image; the
+measurements behind it are the table above.
 
 ### instar's own VHD output uses `qem2`
 

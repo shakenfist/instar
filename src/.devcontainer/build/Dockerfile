@@ -19,7 +19,7 @@
 # It deliberately does NOT carry the test/fuzz tooling (qemu-utils, the
 # libyal *-utils parsers, cargo-fuzz, cargo-audit, gh) — that lives on
 # the separate dev/test image (src/.devcontainer/Dockerfile). See
-# docs/plans/PLAN-distro-matrix-ci-phase-01-glibc-build.md.
+# the container sections of docs/development.md.
 #
 # NOTE: debian:bullseye is minimal and ships no compiler, unlike the
 # devcontainers base image the dev image builds on — build-essential is

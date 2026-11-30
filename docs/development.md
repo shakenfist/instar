@@ -141,9 +141,8 @@ and Rocky 9.
 
 - **Move to bookworm and narrow the promise** to glibc 2.36. This drops
   Debian 11, Ubuntu 22.04 LTS and Rocky/RHEL 9 — the last of which is
-  in the matrix CI and, per
-  [PLAN-distro-matrix-ci.md](plans/PLAN-distro-matrix-ci.md) decision
-  D1, was the reason the floor was set this low. It needs
+  in the matrix CI and was the reason the floor was set this low in
+  the first place. It needs
   `installation.md`, `README.md`, `MAX_GLIBC` in
   `check-glibc-floor.sh`, and the matrix distro list all updated
   together.

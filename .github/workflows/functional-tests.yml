@@ -76,7 +76,7 @@ permissions:
 # only by the aggregates.
 #
 # If you are here to "fix" the gating so everything runs everywhere,
-# read docs/plans/PLAN-distro-matrix-ci-phase-04-workflow.md first.
+# read the merge-queue section of docs/development.md first.
 jobs:
   # Detect docs-only changes so the heavy jobs can skip them. This
   # replaces the trigger-level `paths:` filter this workflow used to
@@ -781,7 +781,7 @@ jobs:
   # coverage -- it is floor coverage, the one packaging signal a pull
   # request cannot otherwise have. Per-distro behaviour across all
   # seven entries stays in the merge queue matrix, which remains the
-  # acceptance gate; see docs/plans/PLAN-distro-matrix-ci.md for the
+  # acceptance gate; see docs/development.md for the
   # full design.
   package-smoke:
     needs: [check_paths, build-and-test]
@@ -848,7 +848,7 @@ jobs:
   # debian:bullseye (glibc 2.31, symbol floor GLIBC_2.30), so a single
   # artifact set installs on every distro in the matrix -- down to Rocky
   # 9's glibc 2.34. That was the entire point of the build/dev container
-  # split; see docs/plans/PLAN-distro-matrix-ci-phase-01-glibc-build.md.
+  # split; see the container sections of docs/development.md.
   #
   # Consequence worth knowing when reading a red matrix: if an entry
   # fails while *installing* the package, that is a glibc-floor
