@@ -6863,7 +6863,7 @@ enum Commands {
 }
 
 /// Arguments for `instar resize`.  Mirrors qemu-img resize's
-/// surface (see PLAN-resize-phase-08-host-cli.md).
+/// surface (see `docs/resize.md`).
 #[derive(Args, Debug)]
 struct ResizeArgs {
     /// Image file to resize.

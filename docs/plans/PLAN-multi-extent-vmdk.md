@@ -60,7 +60,7 @@ table*. Closing both turns the whole waypoint green.
 
 Three earlier plans deferred to that prerequisite by name and none of
 them built it: `PLAN-create-phase-05-backing-file.md` ("Future work;
-requires multi-output-device call-table support"), `PLAN-resize.md`
+requires multi-output-device call-table support"), [`PLAN-resize.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-resize.md)
 (multi-file resize, twice), and `PLAN-bat-population.md`, which put it
 out of scope because nothing in that plan needed it -- monolithicFlat
 create is host-only and the convert path that writes it already uses

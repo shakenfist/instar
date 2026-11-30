@@ -97,7 +97,7 @@ provides a modular architecture with:
  validation. The chain reader honours the `QCOW_OFLAG_ZERO` (bit 0)
  flag on classic (non-extended) L2 entries: `cluster_lookup` returns
  a `ClusterLookup::Zero` verdict and the chain reader zero-fills for
- it, for both host == 0 and host != 0 (the phase-7 step-7z fix for
+ it, for both host == 0 and host != 0 (the fix for
  issue #432; previously a zero-flagged chain cluster read as
  fall-through or stale host bytes — silent active-view corruption
  affecting rebase / convert / compare / bench). Supports cluster
@@ -185,7 +185,7 @@ provides a modular architecture with:
  the QCOW2 arm's own unallocated-cluster recursion instead of the
  VDI/Parallels arms' zero-fill.
 - **crates/dmg/** - Shared DMG (Apple UDIF) format crate: koly-trailer
- parsing (reusing the phase-1 shared trailer helpers), chunk-table
+ parsing (reusing the shared trailer helpers), chunk-table
  assembly from either the XML-plist path (string-scanned `<data>`
  blocks, decoded with a byte-for-byte port of glib's lenient base64)
  or the old resource-fork path, mish/BLKX chunk-entry parsing into a
@@ -433,7 +433,7 @@ provides a modular architecture with:
  target and backing are both vmdk, the guest also reads the
  parent's descriptor via `vmdk::read_and_parse_descriptor` and
  plumbs the real `parentCID` into the new image's descriptor
- (no longer the phase-1d deadbeef sentinel). A `vpc` or `vhdx`
+ (no longer the deadbeef sentinel it first shipped with). A `vpc` or `vhdx`
  target with a backing reference is not merely a backing pointer
  but a *differencing child*, and the planner emits it as one:
  `crates/create::plan_vhd`'s Dynamic arm stamps
@@ -538,9 +538,19 @@ provides a modular architecture with:
  `crates/resize::plan_resize_*` to build a `ResizePlan` of up
  to 128 `ResizePatch` entries (`Write` / `Append` / `ZeroFill`),
  then applies each patch via `write_output_sector` plus the
- new phase-7 `read_output_sector` call-table primitive (the
- resize op is the first reader of the output device — future
- in-place operations like `rebase` / `commit` will reuse it).
+ `read_output_sector` call-table primitive, which resize
+ introduced as the first reader of the output device and
+ `rebase`, `commit`, `snapshot` and `amend` all now reuse.
+ Adding one function pointer was chosen over the two
+ alternatives -- attaching the file twice, as input device 0
+ read-only and the output device read-write, or giving input
+ device 0 a read-write mode -- because the double attachment
+ spends a device slot on an fd whose read-only label is a lie
+ (it observes writes through the page cache) and leaves input
+ device 0 mutable by accident, while a device mode bit changes
+ device setup for every operation to serve one of them. Reading
+ from what you write to because they are the same file is what
+ the extra pointer says.
  Per-format support: raw is host-only (`open(O_RDWR) +
  ftruncate` plus optional preallocation post-pass; no guest
  launch); qcow2 grows and shrinks (L1 + refcount-table
@@ -561,7 +571,7 @@ provides a modular architecture with:
  the device at slot 1; the stub-input-at-slot-0 pattern
  satisfies core's unconditional input-device probe, mirroring
  `run_create_nonraw`), launches `resize.bin`, and applies
- the phase-9 preallocation post-pass via the shared op-agnostic
+ the preallocation post-pass via the shared op-agnostic
  `apply_preallocation` helper (`falloc` ⇒ `posix_fallocate` on
  the newly-appended file region; `full` ⇒ `fill_zeros`
  on the same range). Deliberate divergence from qemu: instar
@@ -806,7 +816,8 @@ provides a modular architecture with:
  The `PLAN-create.md` work adds `CreateConfig` / `CreateResult` /
  `GUEST_CREATE_SCRATCH_LIMIT` here and a new `send_create_result`
  CallTable function pointer (appended at the end of the struct so
- existing operation binaries keep working unchanged). The `PLAN-resize.md` work adds `ResizeConfig` / `ResizeResult` plus two
+ existing operation binaries keep working unchanged). resize
+ adds `ResizeConfig` / `ResizeResult` plus two
  more CallTable function pointers: `read_output_sector` (lets a
  guest read from the same device it writes to — the first
  in-place-mutation primitive, reusable by `rebase` / `commit`

@@ -108,8 +108,9 @@ fuzz_target!(|data: &[u8]| {
     //   validation gap this fuzzer found (returning Ok with
     //   corrupt total_file_size when the host passes mutually
     //   inconsistent values).  Keep the 40-bit / 1 TiB clamp
-    //   until those planners are hardened (future work in
-    //   PLAN-resize.md).
+    //   until those planners are hardened. The shapes are not
+    //   reachable from the host, which derives current_file_size
+    //   from stat() on the real file.
     //
     // The qcow2 branch is selected by `format_sel == 1`.
     const SIZE_MASK_TIGHT: u64 = (1 << 40) - 1;

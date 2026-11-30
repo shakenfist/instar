@@ -1835,10 +1835,8 @@ qemu-resized 1 GiB qcow2 with `--preallocation=full` writes
 ~1 GiB of zeros to disk; an instar-resized one writes only
 the new L1 region. This is a deliberate divergence — closing
 it requires per-format walk-and-populate logic comparable to
-a `dd if=/dev/zero` over the data region. Documented in
-[docs/plans/PLAN-resize-phase-09-preallocation.md](
-plans/PLAN-resize-phase-09-preallocation.md) and queued under
-PLAN-resize.md's Future-work section.
+a `dd if=/dev/zero` over the data region. Queued under
+[docs/resize.md](resize.md)'s future-work section.
 
 ### `--preallocation=falloc|full` + `--shrink` is rejected
 
@@ -1903,8 +1901,8 @@ yet thread the existing backing reference through the
 header-rewrite path, so without this guard the rewritten
 header would have `backing_file_offset = 0` and the overlay
 would lose its parent. The rejection mirrors VHDX's
-`has_parent` guard. Lifting it is queued under PLAN-resize.md
-Future work — see the "Planner gaps" section.
+`has_parent` guard. Lifting it is tracked as
+[#1009](https://github.com/shakenfist/instar/issues/1009).
 
 ### Same file is exposed as input device 0 and output device 1
 
@@ -1915,7 +1913,7 @@ satisfies the probe with a 1-sector tempfile stub that the
 resize op never reads, then attaches the real read-write
 output backing at slot 1. Mirrors the same pattern
 `run_create_nonraw` uses for the same reason. The first
-phase-11 integration run surfaced this contract: an earlier
+integration run surfaced this contract: an earlier
 revision attached the output at slot 0, which broke the
 guest's `init stage=probe device=output address=0x10001000`
 walk. Caught and fixed during development.
@@ -1936,8 +1934,8 @@ covering `cluster_size² / 2` bytes of file. At the default
 at 1 MiB it's ~512 TiB (no practical limit). Lifting it
 requires a two-phase shrink pre-pass that walks the L2 tables
 first to identify which clusters are discarded, then stages
-only the refcount blocks containing those clusters; queued
-under PLAN-resize.md Future-work as a separate followup.
+only the refcount blocks containing those clusters; tracked as
+[#1010](https://github.com/shakenfist/instar/issues/1010).
 
 Raw / vmdk / vpc / vhdx grow and shrink have no analogous
 metadata-staging step and are bounded only by filesystem

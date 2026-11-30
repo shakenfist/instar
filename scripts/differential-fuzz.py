@@ -2200,7 +2200,7 @@ def _resize_option_picker(rng):
         widths qemu accepts are differential-comparable.
       * No qcow2 compat=0.10 (instar hardcodes compat=1.1).
       * No qcow2 + preallocation=metadata (a planner gap; not yet
-        implemented, see future work in PLAN-resize.md).
+        implemented; see docs/resize.md's future-work list).
       * No qcow2 cluster_size=2097152 — the qcow2 resize planner's
         worst-case scratch buffer (QCOW2_MAX_RESIZE_SCRATCH = 32M)
         is sized for default-cluster-size images; 2 MiB cluster
