@@ -1352,8 +1352,8 @@ or zero-fills via `fallocate(FALLOC_FL_ZERO_RANGE)` with a
 `pwrite` fallback (`--preallocation full`). No KVM guest is
 launched — raw has no metadata to emit, so the single-code-path
 principle yields to a pure host-side shortcut. Every other target
-format runs `create.bin` in the sandbox. See open question 6 in
-`docs/plans/PLAN-create.md` for the design rationale.
+format runs `create.bin` in the sandbox, and `resize` takes the same
+shortcut for the same reason.
 
 ### Backing-file path is written verbatim
 

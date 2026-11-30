@@ -508,8 +508,8 @@ provides a modular architecture with:
  `--sector-size=512` because the `crates/create` MetadataPlan
  entries are 512-byte aligned but not always to larger sector
  sizes — relaxing this needs a planner-side change to emit
- coalesced sector-sized writes; tracked in PLAN-create.md's
- Future-work section. The binary builds at ~36 KiB / 384 KiB
+ coalesced sector-sized writes; tracked in
+ [docs/create.md](create.md)'s future-work list. The binary builds at ~36 KiB / 384 KiB
  and is excluded from `cargo test --workspace` like the
  other `no_main` operation binaries. Integration tests in
  `tests/test_create.py` cross-validate the create writer on
@@ -823,7 +823,7 @@ provides a modular architecture with:
  subcommand. `MeasureConfig` and `MeasureResult` structs carry
  options and results across OPERATION_CONFIG_ADDR and the
  `send_measure_result` CallTable callback (CallTable VERSION 14).
- The `PLAN-create.md` work adds `CreateConfig` / `CreateResult` /
+ create adds `CreateConfig` / `CreateResult` /
  `GUEST_CREATE_SCRATCH_LIMIT` here and a new `send_create_result`
  CallTable function pointer (appended at the end of the struct so
  existing operation binaries keep working unchanged). resize

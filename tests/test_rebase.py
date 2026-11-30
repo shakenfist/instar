@@ -12,7 +12,7 @@ Structurally a sibling of `test_resize.py`'s layout:
   create`` to build the fixtures; the vmdk path uses
   ``qemu-img create`` because instar's vmdk-with-backing
   create doesn't yet emit matching CIDs (out-of-scope for the
-  rebase plan; tracked under PLAN-create's vmdk follow-ups).
+  rebase plan; tracked in docs/create.md's future-work list).
 - ``TestRebaseRoundTrip`` runs ``instar rebase``
   and ``qemu-img rebase`` against identically-seeded
   fixtures and asserts the resulting ``qemu-img info
@@ -293,7 +293,7 @@ class TestRebaseSuccessPaths(TestRebaseSmoke):
         which makes the post-rebase ``backing-filename`` field
         absent from ``qemu-img info``. Using ``qemu-img create``
         for the fixture isolates this from the rebase test — the
-        instar vmdk-create gap is a separate item under PLAN-create's
+        instar vmdk-create gap is a separate item in docs/create.md's
         vmdk follow-ups.
         """
         self._require_qemu_img()

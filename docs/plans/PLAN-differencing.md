@@ -49,7 +49,7 @@ built from `d59cc40` and qemu-img 10.0.11:
   `plan_vhd` (`src/crates/create/src/lib.rs:767`) and `plan_vhdx`
   (`:919`) both return `CreateError::BackingFileUnsupported` when
   a backing reference is present, each with a comment deferring
-  the work as "too complex for phase 1" of `PLAN-create.md`.
+  the work as "too complex for phase 1" of [`PLAN-create.md`](https://github.com/shakenfist/instar/blob/b250894a9053e2296baf7de37c28b73e96b62502/docs/plans/PLAN-create.md).
 * `src/crates/vhd/src/lib.rs` knows `DISK_TYPE_DIFFERENCING = 4`
   (`:93`) and `VhdState::init` accepts it (`:578`), but nothing
   in the crate parses the dynamic header's parent fields or its
