@@ -17,6 +17,7 @@ after it), and every way that shape can stop being there is a way for
 "nothing to report" to mean "nothing was looked at".
 """
 
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,13 @@ REPO_ROOT = HERE.parent.parent
 WORKFLOW = REPO_ROOT / '.github/workflows/functional-tests.yml'
 
 GUARD = "if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}"
+
+# The check is a script with a hyphen in its name, so the two cases that
+# examine its step bounding directly load it by path, as
+# tools/ci/test_check_test_partition.py does for its own subject.
+_spec = importlib.util.spec_from_file_location('check_ci_guard_steps', CHECK)
+guard_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(guard_module)
 
 
 def workflow(*steps, job='ci-tooling', setup_id='setup'):
@@ -153,6 +161,50 @@ class CiGuardStepsTestCase(unittest.TestCase):
             ('Check something', [GUARD, 'run: tools/ci/check-something.sh'])))
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
         self.assertNotIn('another job', r.stderr)
+
+    def test_a_script_line_quoting_the_condition_does_not_satisfy_it(self):
+        """A step that talks about the condition is not a step that carries it.
+
+        The check is a text scan, so before the condition was recognised
+        only as the step's own key, any line of the step answered for
+        it. A guard step that writes the condition into a file, or
+        quotes it the way docs/development.md does, would have reported
+        itself guarded while GitHub Actions still stopped the job at it.
+        """
+        r = self.run_check(workflow(
+            ('Check something', [GUARD, 'run: tools/ci/check-something.sh']),
+            ('Explain the condition', ['run: |',
+                                       '  cat <<EOF',
+                                       f'  {GUARD}',
+                                       '  EOF'])))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn('Explain the condition', r.stderr)
+
+    def test_a_comment_block_belongs_to_the_step_below_it(self):
+        """Bounding a step at its own marker would hand its comments to the step above.
+
+        Nothing in the check's verdict rests on this now that the
+        condition is read only from a step's own key, which is why it is
+        asserted on the bounding directly rather than through an exit
+        status: the attribution is what decides which lines can answer
+        for a step, so a later line-scanning rule inherits it.
+        """
+        block = [
+            '    steps:',
+            '      - name: First',
+            '        run: "true"',
+            '',
+            '      # This comment introduces the second step,',
+            '      # and is not a trailing note on the first.',
+            '      - name: Second',
+            '        run: "true"',
+        ]
+        found = guard_module.steps(block)
+        names = [name for name, _ in found]
+        self.assertEqual(['First', 'Second'], names)
+        first, second = (lines for _, lines in found)
+        self.assertNotIn('      # This comment introduces the second step,', first)
+        self.assertIn('      # This comment introduces the second step,', second)
 
 
 if __name__ == '__main__':

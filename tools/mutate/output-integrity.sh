@@ -192,6 +192,31 @@ case_ 'fixed-vhdx-efbig-removes-any-regular-file' "${VMM_MAIN}" \
     '            remove_output_file(path); // MUTATED' \
     "${KEEPS}.test_fixed_vhdx_keeps_a_file_it_found"
 
+# --- #946/#883: a post-pass that assumes the output is a regular file --
+
+DEVICE='test_convert.TestStructuredOutputToADeviceNode'
+
+# The VHDX extension running on a device node again. A device's
+# `st_size` is 0, so the length test always asks for the extension, and
+# `ftruncate` on a character device fails with EINVAL: the conversion
+# died at the very end with the whole image already written.
+case_ 'vhdx-extension-ignores-a-device-node' "${VMM_MAIN}" \
+    'if is_vhdx_output && !is_vhdx_fixed && output_is_flushable_file(&output_file_path) {' \
+    'if is_vhdx_output && !is_vhdx_fixed { // MUTATED' \
+    "${DEVICE}.test_vhdx_to_a_character_device" \
+    "${DEVICE}.test_no_create_vhdx_to_a_character_device"
+
+# The flush treating an unflushable target as a failed conversion again.
+# `/dev/null` defines no `fsync`, so the VFS refuses with EINVAL for a
+# reason that has nothing to do with this run. The errno list is what
+# decides, so narrowing it to one that cannot occur here is the mutation
+# that removes the tolerance without removing the arm.
+case_ 'flush-reports-an-unflushable-node' "${VMM_MAIN}" \
+    'matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOTSUP))' \
+    'matches!(e.raw_os_error(), Some(libc::EDQUOT)) // MUTATED' \
+    "${DEVICE}.test_qcow2_to_a_character_device" \
+    'test_create.TestCreateOutputToADeviceNode.test_qcow2_create_to_a_character_device'
+
 restore
 timeout 1800 make instar > "${BACKUP}/build.log" 2>&1 || {
     echo 'ERROR: the restored tree does not build.' >&2

@@ -48,6 +48,15 @@ JOB_INDENT = 2
 STEPS_INDENT = 4
 STEP_INDENT = 6
 
+#: A step's own keys sit two further in, past the `- `. The condition is
+#: only recognised at this indent, which is what keeps a line of a
+#: `run: |` script from standing in for it: such a line is indented
+#: deeper, and this check is a text scan, so without the test any line
+#: of the step's text that read like the condition would satisfy it. A
+#: step that echoes the condition into a file, or quotes it the way
+#: docs/development.md does, is the plausible way that happens.
+STEP_KEY_INDENT = STEP_INDENT + 2
+
 
 class Shape(Exception):
     """The file does not have the shape this check scans for."""
@@ -75,9 +84,16 @@ def job_lines(lines, job):
 def steps(block):
     """The job block's steps, as (name, [lines]) pairs in file order.
 
-    A step is a `- ` item at `STEP_INDENT`; its block runs to the next
-    one. The comment lines above a step belong to it, which does not
-    matter here because only `if:` and `name:` are read.
+    A step is a `- ` item at `STEP_INDENT`, and the comment lines
+    immediately above it belong to it -- which is how the file reads,
+    since a comment block in this workflow introduces the step under it
+    rather than trailing the one above.
+
+    Bounding a step from its own `- ` marker to the next would do the
+    opposite, handing each comment block to the step before it. That is
+    worth getting right rather than documenting away: this is a text
+    scan, so every line attributed to a step is a line that can answer
+    for it.
     """
     for i, line in enumerate(block):
         if line == f'{" " * STEPS_INDENT}steps:':
@@ -90,15 +106,46 @@ def steps(block):
     bounds = [i for i in range(start, len(block)) if block[i].startswith(marker)]
     if not bounds:
         raise Shape(f'the {JOB!r} job lists no steps')
-    bounds.append(len(block))
+
+    def with_leading_comments(marker_at, floor):
+        """`marker_at`, moved back over the comment block introducing it."""
+        at = marker_at
+        while at > floor:
+            above = block[at - 1].strip()
+            if above.startswith('#') or not above:
+                at -= 1
+            else:
+                break
+        return at
+
+    starts = []
+    floor = start
+    for marker_at in bounds:
+        begin = with_leading_comments(marker_at, floor)
+        starts.append(begin)
+        floor = marker_at
+    starts.append(len(block))
+
     found = []
-    for begin, end in zip(bounds, bounds[1:]):
+    for begin, end in zip(starts, starts[1:]):
         lines = block[begin:end]
         name = next((line.split('name:', 1)[1].strip()
                      for line in lines if line.strip().startswith(('- name:', 'name:'))),
                     '<unnamed>')
         found.append((name, lines))
     return found
+
+
+def carries_guard(lines):
+    """Whether the step's own `if:` key is the guard condition, exactly.
+
+    Only a line at `STEP_KEY_INDENT` can answer. Any line of the step's
+    text would otherwise do it -- the body of a `run: |` script that
+    quotes the condition, most plausibly -- and a step that talks about
+    the condition is not a step that carries it.
+    """
+    return any(len(line) - len(line.lstrip()) == STEP_KEY_INDENT and line.strip() == GUARD
+               for line in lines)
 
 
 def does_work(lines):
@@ -129,7 +176,7 @@ def main(argv):
     for name, step in found:
         if after_setup and does_work(step):
             checked += 1
-            if not any(line.strip() == GUARD for line in step):
+            if not carries_guard(step):
                 missing.append(name)
         if any(re.fullmatch(rf'\s*-?\s*id:\s*{SETUP_ID}', line) for line in step):
             after_setup = True

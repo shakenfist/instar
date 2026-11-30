@@ -11,7 +11,7 @@
 # Comments here are not preserved when the tool rewrites this file.
 
 2006 scripts/create-vhd-testdata.sh
-6050 scripts/differential-fuzz.py
+6061 scripts/differential-fuzz.py
 3042 src/crates/create/src/lib.rs
 3301 src/crates/create/tests/round_trip.rs
 3564 src/crates/measure/src/lib.rs
@@ -34,7 +34,7 @@
 2212 src/operations/snapshot/src/main.rs
 8820 src/shared/src/lib.rs
 2975 src/vmm/src/chain.rs
-27424 src/vmm/src/main.rs
+27537 src/vmm/src/main.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
 2253 tests/test_bench.py
@@ -42,8 +42,8 @@
 2583 tests/test_check_formats.py
 1822 tests/test_commit.py
 1831 tests/test_compare.py
-7874 tests/test_convert.py
-3477 tests/test_create.py
+7942 tests/test_convert.py
+3514 tests/test_create.py
 2047 tests/test_dd.py
 5182 tests/test_differencing.py
 1623 tests/test_measure.py

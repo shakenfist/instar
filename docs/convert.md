@@ -228,6 +228,20 @@ virtual size rather than its length.
 > damaged one, which is why this is recorded rather than refused.
 > Tracked as [#995](https://github.com/shakenfist/instar/issues/995).
 
+> **Divergence.** A structured `-n` target longer than the image this
+> run writes keeps its trailing bytes, which are the previous image's.
+> instar writes from offset zero and never truncates a structured
+> target, so converting a 1 MiB source into a pre-existing 100 MiB
+> qcow2 leaves about 99 MiB of the old image past the end of the new
+> one. The file is a well-formed image of the source and a reader
+> ignores the tail, so this is recorded rather than refused -- but it is
+> a difference in kind from qemu-img, which opens the target as an image
+> and writes guest data through the target's own metadata, and so never
+> leaves a file that is part new image and part old. Anyone who assumed
+> `-n` into a structured target overwrote the whole file should size the
+> target, or create it fresh, rather than relying on the tail being
+> gone.
+
 Before this was fixed, `-n` had never worked for any format: the target
 was opened with `O_CREAT|O_TRUNC`, which emptied it, and the capacity was
 then taken from the resulting zero length, so every run failed at its

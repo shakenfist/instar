@@ -3475,3 +3475,40 @@ for _target, _cases in CREATE_CASES.items():
         )
         setattr(TestCreateRoundTripCheck, _name,
                 _make_check_test(_target, _case))
+
+
+class TestCreateOutputToADeviceNode(InstarTestBase):
+    """`create` into a character device finishes instead of failing at the flush.
+
+    The final flush this change adds (#946) makes a created image
+    durable before success is reported. It is defined in terms of a
+    cache this process dirtied, and a device node has none: `fsync` on
+    `/dev/null` fails with `EINVAL`, because its `null_fops` defines no
+    `fsync`, so flushing unconditionally failed the create at the very
+    end with the image already written.
+
+    `TestCreateOutputIsNotADeviceNode` covers the nodes that fail
+    *before* the flush -- a FIFO refuses the `ftruncate` or the guest's
+    first write -- so it never reaches this code. `/dev/null` accepts
+    both and is the only node on a stock host that gets this far.
+    """
+
+    def run_instar_create(self, *args, cwd=None, timeout=120):
+        cmd = [str(self.get_instar_binary()), 'create', *[str(a) for a in args]]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        return r.stdout, r.stderr, r.returncode
+
+    def assert_device_create_succeeds(self, *create_args):
+        with tempfile.TemporaryDirectory() as td:
+            _, stderr, rc = self.run_instar_create(
+                *create_args, Path('/dev/null'), '1M', cwd=td)
+            self.assertEqual(rc, 0, f'a device-node output was refused: {stderr}')
+            self.assertNotIn('to flush it failed', stderr)
+
+    def test_qcow2_create_to_a_character_device(self):
+        """A structured create reaches the flush, so /dev/null must not fail it."""
+        self.assert_device_create_succeeds('-f', 'qcow2')
+
+    def test_vmdk_create_to_a_character_device(self):
+        """The guest-written VMDK path takes the same flush."""
+        self.assert_device_create_succeeds('-f', 'vmdk')

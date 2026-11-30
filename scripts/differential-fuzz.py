@@ -1297,10 +1297,21 @@ def compare_vhdx_structure(image, subformat, virtual_size, operation, context, b
         # both tools' `info` and `check` accept such a file while its
         # content compares equal, so nothing else would notice #883
         # coming back. What it refuses matters as much as what it accepts
-        # and is pinned by `TestVhdxTruncatedInsideRegion`: a fixed
-        # output carries a present entry for every block, so an all-zero
-        # BAT region in one is a finding of its own, and an overrunning
-        # third region is a corrupt region table rather than this shape.
+        # and is pinned by `TestVhdxTruncatedInsideRegion`: a readable
+        # BAT with anything in it, and a region other than the metadata
+        # one running past the end of the file, are each a finding of
+        # their own rather than this shape.
+        #
+        # The subformat and operation scoping went with the suppression,
+        # because a suppression has to be narrow and a divergence does
+        # not. The predicate reads the BAT bytes and cannot tell a fixed
+        # output from a dynamic one, so a fixed output that somehow ended
+        # inside its metadata region with an empty BAT -- which would be
+        # a defect of its own, since a fixed image carries a present
+        # entry for every block -- is reported under this same type name.
+        # `vhdx_subformat` is what separates the two, and it is a key
+        # field, so they are counted and filed as different divergences
+        # rather than deduplicating into one.
         known = truncated_inside_region(image)
         if known is not None:
             region, declared_end, file_length = known

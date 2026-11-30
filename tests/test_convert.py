@@ -7872,3 +7872,71 @@ class TestConvertDetectOnlyRefusal(InstarTestBase):
             )
             self.assertEqual(rc, 0, f'iso convert should succeed; stderr={stderr!r}')
             self.assertEqual(os.path.getsize(out.name), 376832)
+
+
+class TestStructuredOutputToADeviceNode(InstarTestBase):
+    """A structured conversion into a device node finishes instead of failing at the end.
+
+    The two post-passes that finish an output -- extending a dynamic
+    VHDX to the end of its declared metadata region (#883) and flushing
+    a structured image before reporting success (#946) -- are both
+    defined in terms of a file this run sized and dirtied. A device node
+    is neither. `ftruncate` on a character device fails with `EINVAL`,
+    and so does `fsync` on `/dev/null`, whose `null_fops` defines no
+    `fsync` at all, so running either unconditionally failed the
+    conversion at the very end, after the whole image had been written.
+
+    That contradicted two tables this change added: `docs/convert.md`
+    says a device target is "written into, not measured as a file", and
+    the failed-conversion table treats a node as the user's to leave
+    alone. `test_no_create_accepts_a_character_device_target` covers the
+    same ground for `-O raw`, which takes neither post-pass, so these
+    are the cases that reach them.
+
+    `/dev/null` is the device every host has and no test can damage. A
+    block device takes the flush branch for real -- it can be flushed,
+    and is -- but needs a loop device and privileges this suite does not
+    have.
+    """
+
+    DEVICE = Path('/dev/null')
+    SOURCE_BYTES = 1024 * 1024
+
+    def make_source(self, directory):
+        """A source with recognisable, non-zero bytes."""
+        source = Path(directory) / 'src.raw'
+        source.write_bytes(bytes(range(256)) * (self.SOURCE_BYTES // 256))
+        return source
+
+    def convert_to_device(self, *args, timeout=120):
+        cmd = [str(self.get_instar_binary()), 'convert', *[str(a) for a in args]]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def assert_device_conversion_succeeds(self, *args):
+        """Convert into /dev/null and require a clean exit."""
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            _, stderr, rc = self.convert_to_device(*args, source, self.DEVICE)
+            self.assertEqual(rc, 0, f'a device-node target was refused: {stderr}')
+            # The two failures this guards against are named, so a
+            # future refusal for one of these reasons is reported as
+            # itself rather than as a bare exit status.
+            self.assertNotIn('to flush it failed', stderr)
+            self.assertNotIn('end of its metadata region', stderr)
+
+    def test_qcow2_to_a_character_device(self):
+        """`convert -O qcow2` into /dev/null reaches the flush and survives it."""
+        self.assert_device_conversion_succeeds('-O', 'qcow2')
+
+    def test_vhdx_to_a_character_device(self):
+        """`convert -O vhdx` takes the #883 extension branch as well as the flush."""
+        self.assert_device_conversion_succeeds('-O', 'vhdx')
+
+    def test_no_create_qcow2_to_a_character_device(self):
+        """The `-n` path documents a device target as written into, so it must finish."""
+        self.assert_device_conversion_succeeds('-n', '-O', 'qcow2')
+
+    def test_no_create_vhdx_to_a_character_device(self):
+        """`-n -O vhdx` is the case both post-passes and the `-n` docs meet."""
+        self.assert_device_conversion_succeeds('-n', '-O', 'vhdx')

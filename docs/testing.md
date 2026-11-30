@@ -2041,13 +2041,29 @@ comparison -- so a pin set that stopped matching, or a probe that
 stopped answering, could zero this arm with the summary still saying
 nothing was wrong.
 
-A short mixed-operation run can easily compare nothing at all: 60
-iterations at seed 2024 draw 7 vhdx convert targets, of which 3 have no
-pin. The counts quoted here and above were measured while #883 was live,
-when its skip took most of the dynamic draws; now that those draws reach
-the comparison instead, expect `compared` to be correspondingly higher
-and the skip key to be absent. To exercise this arm, run it against
-`--ops convert` with a few hundred iterations.
+A short mixed-operation run can easily compare nothing at all, and the
+numbers below say how little. Both were measured on this tree, with
+#883 fixed:
+
+| Run (seed 2024, 60 iterations) | `convert:compared` | `convert:no_pin_for_geometry` |
+|---|---|---|
+| every operation | absent | 7 |
+| `--ops convert` | 10 | 51 |
+
+So a mixed run at this seed draws seven vhdx convert targets and
+structurally compares none of them: every draw lands on a geometry with
+no pin, and `convert:compared` does not appear in `structural_outcomes`
+at all. Restricting the same seed and count to `--ops convert` yields 61
+outcomes, of which 10 are comparisons. Both runs report no divergence
+and an empty `known_defect_skips`, which is what the #883 fix looks
+like from here: the skip key is gone rather than merely smaller.
+
+To exercise this arm, run `--ops convert` -- and read
+`structural_outcomes` out of `summary-<seed>.json` for the run you
+actually did, rather than relying on the table above. These proportions
+are a property of the pin set and of what the draws ask for, so they
+move whenever either changes, and a count quoted in prose goes stale
+without anything failing.
 
 ### libyal cross-validation
 

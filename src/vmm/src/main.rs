@@ -17128,9 +17128,7 @@ fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // from offset zero, metadata included, so a range the writer leaves
     // unallocated reads as zero through the new header rather than as
     // whatever the old file held there.
-    let target_is_structured =
-        (is_qcow2_output || is_vmdk_output || is_vhd_output || is_vhdx_output)
-            && !is_vmdk_flat_output;
+    let target_is_structured = structured_convert_target(target_format, is_vmdk_flat_output);
     let skip_zeros = requested_skip_zeros && !(args.no_create && !target_is_structured);
 
     // QCOW2 output cluster size as a bit shift (0 for non-qcow2 output).
@@ -17607,9 +17605,7 @@ fn execute_convert(
         (target_format, None)
     };
 
-    let is_structured_output =
-        (is_qcow2_output || is_vmdk_output || is_vhd_output || is_vhdx_output)
-            && !is_vmdk_flat_output;
+    let is_structured_output = structured_convert_target(target_format, is_vmdk_flat_output);
     // The guest VHD writer declares a CHS-rounded virtual size for a
     // windowed dd copy (it stamps `chs_rounded_size(out_vsize)`, matching
     // qemu-img dd; see convert/main.rs ImageFormat::Vhd). That rounding can
@@ -18468,7 +18464,18 @@ fn execute_convert(
     // file to `fixed_data_start`, 4 MiB further on -- is instar's own
     // layout choice and is shared with `create`, so it is not corrected
     // here; it is recorded in docs/format-internals.md.
-    if is_vhdx_output && !is_vhdx_fixed {
+    //
+    // A target that is not a regular file is skipped. Its length is the
+    // device's, not this run's: `set_len` on a device node or a FIFO
+    // fails with `EINVAL` rather than extending it, and a device's
+    // `st_size` is 0, so the length test below would always ask for the
+    // extension that cannot be done. docs/convert.md promises such a
+    // target is "written into, not measured as a file", and the
+    // failed-conversion table already treats a node as the user's to
+    // leave alone. The test follows symlinks, as the open below does and
+    // as the `--no-create` measurement does, rather than refusing a
+    // symlink to a file on the strength of the link's own `st_size`.
+    if is_vhdx_output && !is_vhdx_fixed && output_is_flushable_file(&output_file_path) {
         // The layout error is propagated rather than swallowed, as the
         // fixed branch above propagates its own. Swallowing it exits 0
         // having written exactly the short file #883 was filed over,
@@ -18484,8 +18491,34 @@ fn execute_convert(
         let f = std::fs::OpenOptions::new()
             .write(true)
             .open(&output_file_path)
-            .map_err(|e| flush_error(&exec.output, "reopening", &output_file_path, &e))?;
-        if f.metadata().map(|m| m.len()).unwrap_or(0) < geometry.data_start {
+            .map_err(|e| {
+                flush_error(
+                    "convert",
+                    &exec.output,
+                    "reopening",
+                    " to flush it",
+                    &output_file_path,
+                    &e,
+                )
+            })?;
+        // The stat is propagated for the same reason the layout error
+        // above is: `unwrap_or(0)` would turn "cannot tell how long this
+        // file is" into "it is empty", and the only use of the answer is
+        // to decide whether to extend the file -- so the one reading
+        // that cannot be acted on is the one it would act on hardest.
+        // This is an output this process has just written and holds
+        // open, so a failure here is a host problem worth naming.
+        let written_len = f
+            .metadata()
+            .map_err(|e| {
+                format!(
+                    "convert: measuring the output image, {}, before extending it \
+                     to the end of its metadata region failed: {}",
+                    exec.output, e
+                )
+            })?
+            .len();
+        if written_len < geometry.data_start {
             f.set_len(geometry.data_start).map_err(|e| {
                 format!(
                     "convert: extending the output image, {}, to the end of its \
@@ -18507,12 +18540,7 @@ fn execute_convert(
         Path::new(&exec.output),
         &flat_extent_path,
     ) {
-        let f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .map_err(|e| flush_error(&exec.output, "reopening", &path, &e))?;
-        f.sync_all()
-            .map_err(|e| flush_error(&exec.output, "flushing", &path, &e))?;
+        flush_one_output("convert", &exec.output, &path)?;
     }
 
     output_cleanup.succeeded();
@@ -18645,14 +18673,105 @@ mod output_flush_path_tests {
 /// `output` is the image as the user named it and `path` is the file
 /// that failed, which differ for a monolithicFlat output: naming both
 /// says which half of a two-file image could not be flushed.
-fn flush_error(output: &str, what: &str, path: &Path, e: &std::io::Error) -> String {
+/// `purpose` is the clause saying why the step was taken, for the step
+/// whose own name does not say it: reopening an output is worth
+/// explaining, flushing one is not. It is a parameter rather than
+/// derived from `what`, so a new step states its own purpose instead of
+/// matching a string here.
+fn flush_error(
+    op: &str,
+    output: &str,
+    what: &str,
+    purpose: &str,
+    path: &Path,
+    e: &std::io::Error,
+) -> String {
     if path.as_os_str() == output {
-        format!("convert: {what} the output image, {output}, to flush it failed: {e}")
+        format!("{op}: {what} the output image, {output},{purpose} failed: {e}")
     } else {
         format!(
-            "convert: {what} '{}', part of the output image {output}, to flush it failed: {e}",
+            "{op}: {what} '{}', part of the output image {output},{purpose} failed: {e}",
             path.display()
         )
+    }
+}
+
+/// Whether a conversion's target is a structured image: one that carries
+/// its own metadata, as opposed to raw or a VMDK flat extent.
+///
+/// This is the single derivation of a rule two separate decisions in
+/// `convert` depend on, and they have to agree. `run_convert` uses it to
+/// decide whether zero-skipping is safe under `--no-create` -- skipping
+/// a hole in the source leaves the target's old bytes showing through on
+/// a non-structured target, which is a different image rather than a
+/// sparser one. `execute_convert` uses it to decide whether a `-n`
+/// target is measured as a file and held to its original length.
+///
+/// They were two copies of the same expression. A format added to one
+/// and not the other would re-open [#951] for that format -- the target
+/// damaged rather than written into -- with nothing in the suite to show
+/// it, because each copy on its own looks right.
+///
+/// A flat VMDK is excluded: its descriptor is structured but the bytes
+/// the conversion writes go to the flat extent, which is raw. The
+/// flat-insensitive variant inside the size calculation is a third,
+/// deliberately different question -- what the output's length will be,
+/// which the descriptor does not change -- so it is not this.
+///
+/// [#951]: https://github.com/shakenfist/instar/issues/951
+fn structured_convert_target(target_format: u32, is_vmdk_flat_output: bool) -> bool {
+    matches!(
+        target_format,
+        IMAGE_FORMAT_QCOW2 | IMAGE_FORMAT_VMDK4 | IMAGE_FORMAT_VHD | IMAGE_FORMAT_VHDX
+    ) && !is_vmdk_flat_output
+}
+
+/// Whether a finished output is a file whose length and durability are
+/// this run's to manage.
+///
+/// A regular file is; a device node, a FIFO and a socket are not. Both
+/// post-passes that finish an output -- extending a dynamic VHDX to the
+/// end of its metadata region, and flushing a structured image -- are
+/// defined in terms of a length this process chose and a cache this
+/// process dirtied, and a node has neither.
+///
+/// Symlinks are followed, because the question is what the path the
+/// post-pass opens resolves to. `remove_output_file` deliberately does
+/// not follow them -- a removal must act on the link, not its target --
+/// so the two tests differ on purpose.
+fn output_is_flushable_file(path: &Path) -> bool {
+    matches!(std::fs::metadata(path), Ok(meta) if meta.is_file())
+}
+
+/// Flush one finished output file, or establish that it cannot be flushed.
+///
+/// `sync_all` is the durability the caller is promising, so a failure on
+/// a regular file is a failure of the whole operation: the image was
+/// reported written and is not on the disk yet. A target that is not a
+/// regular file is different in kind. `/dev/null`'s `null_fops` defines
+/// no `fsync`, so the VFS refuses the call with `EINVAL` for a reason
+/// that has nothing to do with this run; a device that cannot be flushed
+/// is not a conversion failure.
+///
+/// The refusal is tolerated only for a non-regular target, and only for
+/// the two errnos that mean "this file cannot do that" -- `EINVAL` and
+/// `ENOTSUP`. A block device *can* be flushed and is flushed, so a real
+/// `-n` conversion into `/dev/sdX` keeps the durability this code was
+/// added for; anything else from a regular file is still reported.
+fn flush_one_output(op: &str, output: &str, path: &Path) -> Result<(), String> {
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| flush_error(op, output, "reopening", " to flush it", path, &e))?;
+    match f.sync_all() {
+        Ok(()) => Ok(()),
+        Err(e)
+            if matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOTSUP))
+                && !output_is_flushable_file(path) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(flush_error(op, output, "flushing", "", path, &e)),
     }
 }
 
@@ -22564,17 +22683,11 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
             // the preallocation post-pass above, so until now a created
             // qcow2 was durable only when it was preallocated -- which
             // is the default-off case, so never by default.
-            let flushed = std::fs::OpenOptions::new()
-                .write(true)
-                .open(output_path)
-                .and_then(|f| f.sync_all());
-            if let Err(e) = flushed {
-                return Err(format!(
-                    "create: flushing the output image, {}, failed: {}",
-                    args.filename, e
-                )
-                .into());
-            }
+            //
+            // A target that is not a regular file takes the same rule
+            // as convert's: a node that cannot be flushed is not a
+            // failed create. `flush_one_output` carries it for both.
+            flush_one_output("create", &args.filename, output_path)?;
 
             if !args.quiet {
                 render_create_success(
