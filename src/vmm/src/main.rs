@@ -6973,7 +6973,7 @@ struct BitmapRunResult {
 
 /// Arguments for `instar amend`. Mirrors `qemu-img amend`'s
 /// surface for the v1 supported keys (compat / lazy_refcounts);
-/// see PLAN-amend-phase-04-host-cli.md.
+/// see `docs/amend.md`.
 #[derive(Args, Debug)]
 struct AmendArgs {
     /// Image file to amend (qcow2 only).
