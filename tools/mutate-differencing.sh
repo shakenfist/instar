@@ -2906,7 +2906,7 @@ rust_case 'create-host-vhdx-fixed-backing-refusal-removed' "${VMM_MAIN}" \
 # serves convert as well, so the convert case below mutates the same
 # lines against its own test.
 integration_case 'create-host-vhdx-fixed-efbig-mapping-removed' "${VMM_MAIN}" \
-    $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            let _ = std::fs::remove_file(path);\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
+    $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            remove_output_file(path);\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
     $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
     'test_create.TestCreateVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
 
@@ -2962,7 +2962,7 @@ integration_case 'convert-host-vhdx-fixed-output-sized-as-dynamic' "${VMM_MAIN}"
 # sharing the helper would otherwise have left convert's ceiling
 # refusal resting on create's test.
 integration_case 'convert-host-vhdx-fixed-efbig-mapping-removed' "${VMM_MAIN}" \
-    $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            let _ = std::fs::remove_file(path);\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
+    $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            remove_output_file(path);\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
     $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
     'test_convert.TestConvertVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
 
@@ -3131,8 +3131,14 @@ rust_case 'vmdk-split-descriptor-put-truncates-a-line' "${VMDK_LIB}" \
 # turn a refusal into a plan that succeeds, which the named test sees
 # as `unwrap_err` on an `Ok`; the fourth is caught by an assertion on
 # the surviving file.
+#
+# The cleanup's bookkeeping is no longer the split writer's own: one
+# CreatedOutputFiles now serves every create path, so its case mutates
+# created_files.rs while the refusals above stay in vmdk_create.rs.
+# Its test moved with it and kept its name.
 
 VMM_VMDK_CREATE='src/vmm/src/vmdk_create.rs'
+VMM_CREATED_FILES='src/vmm/src/created_files.rs'
 
 rust_case 'vmdk-split-create-extent-ceiling-off-by-one' "${VMM_VMDK_CREATE}" \
     '    if layout.extent_count > vmdk::MAX_EXTENTS as u64 {' \
@@ -3149,7 +3155,7 @@ rust_case 'vmdk-split-create-existing-extent-not-refused' "${VMM_VMDK_CREATE}" \
     '        if false && std::fs::symlink_metadata(path).is_ok() { // MUTATED' \
     instar 'a_derived_extent_that_exists_is_refused_by_name'
 
-rust_case 'vmdk-create-cleanup-removes-every-opened-file' "${VMM_VMDK_CREATE}" \
+rust_case 'vmdk-create-cleanup-removes-every-opened-file' "${VMM_CREATED_FILES}" \
     '        self.opened.push((path.to_path_buf(), !existed));' \
     '        self.opened.push((path.to_path_buf(), true)); // MUTATED' \
     instar 'a_file_that_was_already_there_is_kept'
