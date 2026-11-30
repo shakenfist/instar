@@ -51,8 +51,8 @@ KNOWN_CREATE_CHECK_FAILURES = {
 #    test_create.py), so the post-resize info reports that value
 #    rather than what the -o flag requested. The resize case names
 #    differ from the create case names, so we re-list them here.
-# 2. **Resize-time planner gaps.** Documented Future-work items
-#    in PLAN-resize.md; the resize op rejects rather than
+# 2. **Resize-time planner gaps.** Documented future-work items
+#    in docs/resize.md; the resize op rejects rather than
 #    silently producing the wrong layout.
 #
 # A case NOT in this dict that fails the diff is a real
@@ -68,7 +68,7 @@ KNOWN_RESIZE_DIVERGENCES = {
     # -o compat=0.10 flag is silently ignored.
     ('qcow2', '1M-to-64M-compat-v2'): 'instar hardcodes compat=1.1',
 
-    # Resize-time planner gap (Future work in PLAN-resize.md)
+    # Resize-time planner gap (future work in docs/resize.md)
     # ----------------------------------------
     # qcow2 + preallocation=metadata on resize is rejected by
     # the planner (PreallocationUnsupported: the metadata-mode
@@ -762,7 +762,7 @@ class TestResizeErrorPaths(TestResizeSmoke):
         without this guard the resize would rewrite the header with
         `backing_file_offset = 0` and orphan the chain. Lifting the
         rejection requires plumbing the backing reference through
-        `ResizeConfig` (queued under PLAN-resize.md Future work).
+        `ResizeConfig` (tracked as shakenfist/instar#1009).
         """
         with tempfile.TemporaryDirectory() as td:
             parent = Path(td) / 'parent.qcow2'

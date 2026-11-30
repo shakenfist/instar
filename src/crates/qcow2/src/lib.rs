@@ -3197,6 +3197,11 @@ impl Qcow2State {
         // out-of-bounds L2 entries, so `allocated_bytes` is naturally
         // bounded — `clamp` here is defensive and reasserts the
         // AllocationSummary invariant at the scanner's return site.
+        // Capping rather than refusing is deliberate: a run of
+        // coverage-fuzz panics on this invariant could have been
+        // answered either way, and qemu-img caps for the same image,
+        // so capping keeps differential fuzz agreeing with it rather
+        // than trading a panic for a divergence.
         Some(AllocationSummary::clamp(
             virtual_size,
             allocated_bytes,
@@ -3208,7 +3213,7 @@ impl Qcow2State {
     /// stream covering `[0, virtual_size)`.
     ///
     /// Reports the active layer only; backing-chain composition is
-    /// the caller's responsibility (deferred — see PLAN-map.md).
+    /// the caller's responsibility (deferred — see docs/map.md).
     ///
     /// The walker mirrors `Qcow2State::scan_allocation` for sector
     /// reading and L1/L2 traversal but classifies each L2 entry via

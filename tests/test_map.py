@@ -181,13 +181,13 @@ KNOWN_MAP_DIVERGENCES = {
     # instar refuses with ERROR_HAS_BACKING; qemu-img walks the
     # chain (depth > 0 extents).
     'qcow2-overlay-chain':
-        ('*', 'chain composition deferred; see PLAN-map.md'),
+        ('*', 'chain composition deferred; see docs/map.md'),
     'chain-middle-qcow2':
-        ('*', 'chain composition deferred; see PLAN-map.md'),
+        ('*', 'chain composition deferred; see docs/map.md'),
     'chain-top-qcow2':
-        ('*', 'chain composition deferred; see PLAN-map.md'),
+        ('*', 'chain composition deferred; see docs/map.md'),
     'sf-vda':
-        ('*', 'chain composition deferred; see PLAN-map.md'),
+        ('*', 'chain composition deferred; see docs/map.md'),
     'sf-vda-backing':
         ('*', 'chain composition deferred; '
               'instar walks all clusters but qemu-img reports '
@@ -204,8 +204,8 @@ KNOWN_MAP_DIVERGENCES = {
     # nb_sectors-1 in bits 54-61 which our L2_OFFSET_MASK
     # doesn't strip, so file offsets for compressed clusters
     # are wrong on top of the compressed: false divergence.
-    # See docs/quirks.md "map subcommand quirks" + PLAN-map.md
-    # future work.
+    # See docs/quirks.md "map subcommand quirks" + docs/map.md's
+    # future-work list.
     # Note: qcow2-zstd was a candidate divergence (compressed-
     # cluster reporting deferred), but the actual fixture happens
     # to be 1 MiB of zeros with no compressed clusters actually

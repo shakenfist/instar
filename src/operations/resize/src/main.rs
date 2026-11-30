@@ -14,7 +14,7 @@
 //!    applies it after the guest returns (`apply_preallocation`).
 //!  - `Preallocation::Metadata`: not yet implemented; the planner
 //!    rejects it with `PreallocationUnsupported` (see
-//!    docs/plans/PLAN-resize.md).
+//!    docs/resize.md's future-work list).
 //!  - Backing-chain composition (resize doesn't touch backing
 //!    references; matches qemu).
 
@@ -412,8 +412,8 @@ unsafe fn run_qcow2(
     //   The targeted approach for shrink would need the L2 walk
     //   to decide which clusters are discarded; doing that here
     //   would duplicate planner logic.  Shrink retains the
-    //   per-cluster-size image-size ceiling pending a separate
-    //   follow-up (PLAN-resize.md Future work).
+    //   per-cluster-size image-size ceiling; lifting it is
+    //   tracked as shakenfist/instar#1010.
     let rt_slice = core::slice::from_raw_parts(state_base.add(rt_off), rt_bytes);
     let is_grow = config.new_virtual_size >= config.current_virtual_size;
 

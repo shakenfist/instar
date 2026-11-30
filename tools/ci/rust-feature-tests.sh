@@ -12,8 +12,9 @@
 #
 # This script mirrors the feature-gated tail of the Makefile's
 # test-rust target exactly. If you add a feature-gated test invocation
-# to the Makefile, add it here too (structural drift-proofing is
-# tracked in PLAN-format-coverage.md future work).
+# to the Makefile, add it here too (the two lists are hand-mirrored;
+# drift-proofing them is tracked in shakenfist/instar#940, which was
+# filed for a real omission this coupling let through).
 #
 # Expects the instar-build dev/test image to exist (the workflow builds
 # it via `make instar-devcontainer` earlier in the job).

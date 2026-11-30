@@ -6,21 +6,7 @@
 # execution table.
 
 - index.md: Plans index
-- PLAN-distro-matrix-ci.md: Distro matrix CI
-- PLAN-release.md: First public release of instar
-- PLAN-coverage-fuzzing.md: Coverage-guided fuzzing
 - PLAN-fuzz-autofix.md: Fuzz autofix workflow
-- PLAN-measure.md: instar measure subcommand
-- PLAN-create.md: instar create subcommand
-- PLAN-resize.md: instar resize subcommand
-- PLAN-rebase-commit.md: instar rebase and commit subcommands
-- PLAN-map.md: instar map subcommand
-- PLAN-snapshot.md: instar snapshot subcommand
-- PLAN-fuzzing-bugs.md: Fuzzing bug backlog
-- PLAN-amend.md: instar amend subcommand
-- PLAN-bench-refcount-growth.md: bench qcow2 refcount growth
-- PLAN-qcow2-write-infrastructure.md: qcow2 write infrastructure
-- PLAN-format-coverage.md: Format coverage expansion
 - PLAN-differencing.md: VHD and VHDX differencing output
 - PLAN-bat-population.md: Populated BAT output
 - PLAN-multi-extent-vmdk.md: Multi-extent VMDK output

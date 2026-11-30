@@ -1,5 +1,7 @@
-//! Step-3d simulation harness for the qcow2-write planner
-//! (`docs/plans/PLAN-qcow2-write-infrastructure-phase-03-crate.md`).
+//! Crash-ordering simulation harness for the qcow2-write planner
+//! (the contract it proves is documented in
+//! `docs/qcow2/qcow2-write-planner.md`, "The crash-ordering
+//! contract").
 //!
 //! A `Sim` executor (Vec<u8>-backed `SimDisk` per device) applies
 //! emitted step programs literally — the full `StepKind`

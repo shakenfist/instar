@@ -1955,7 +1955,7 @@
             "format": "parallels",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "2 MiB Parallels v2 ('WithouFreSpacExt', 64 KiB clusters) with data in guest clusters 1/3/5/7; two BAT entries and their data clusters are swapped so content is unchanged but the BAT is non-contiguous/non-monotonic (PLAN-format-coverage-phase-03-parallels-read.md)",
+            "description": "2 MiB Parallels v2 ('WithouFreSpacExt', 64 KiB clusters) with data in guest clusters 1/3/5/7; two BAT entries and their data clusters are swapped so content is unchanged but the BAT is non-contiguous/non-monotonic (docs/quirks.md, Parallels convert-from)",
             "tags": ["parallels", "format-coverage"],
             "sha256": "981e2625d769fcad5ebafaee4e0de7fca9a6894b39ac48d8035d3e1847ea870a",
             "generated_by": "instar-testdata/scripts/generate-parallels-fixtures.py"
@@ -1966,7 +1966,7 @@
             "format": "parallels",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "The parallels-data-v2 base rewritten to the v1 'WithoutFreeSpace' magic with every nonzero BAT entry multiplied by tracks (cluster indices become sector numbers); qemu reads it identically to the v2 twin, pinning off_multiplier==1 and the v1 32-bit nb_sectors mask (PLAN-format-coverage-phase-03-parallels-read.md)",
+            "description": "The parallels-data-v2 base rewritten to the v1 'WithoutFreeSpace' magic with every nonzero BAT entry multiplied by tracks (cluster indices become sector numbers); qemu reads it identically to the v2 twin, pinning off_multiplier==1 and the v1 32-bit nb_sectors mask (docs/quirks.md, Parallels convert-from)",
             "tags": ["parallels", "format-coverage"],
             "sha256": "60e05c52301acff67d42e5c2a3b5cbdd6df87717c0e851c5bb4724fac1e21986",
             "generated_by": "instar-testdata/scripts/generate-parallels-fixtures.py"
@@ -1977,7 +1977,7 @@
             "format": "parallels",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "The parallels-data-v2 image with inuse (offset 44) set to 0x746f6e59 (opened-dirty); read-only opens still succeed and convert output matches the clean twin, pinning never-refuse-on-dirty (PLAN-format-coverage-phase-03-parallels-read.md)",
+            "description": "The parallels-data-v2 image with inuse (offset 44) set to 0x746f6e59 (opened-dirty); read-only opens still succeed and convert output matches the clean twin, pinning never-refuse-on-dirty (docs/quirks.md, Parallels convert-from)",
             "tags": ["parallels", "format-coverage"],
             "sha256": "cfd26130aeae44736a820f76ddbd33d8137ce2b72b4134345f761ca2b7bd0394",
             "generated_by": "instar-testdata/scripts/generate-parallels-fixtures.py"
@@ -1988,7 +1988,7 @@
             "format": "parallels",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "2 MiB Parallels v2 with an intact data cluster and a second guest cluster whose BAT entry points ~64 GiB past EOF; qemu opens, convert exits 0 and the past-EOF cluster zero-fills (PLAN-format-coverage-phase-03-parallels-read.md)",
+            "description": "2 MiB Parallels v2 with an intact data cluster and a second guest cluster whose BAT entry points ~64 GiB past EOF; qemu opens, convert exits 0 and the past-EOF cluster zero-fills (docs/quirks.md, Parallels convert-from)",
             "tags": ["parallels", "format-coverage"],
             "sha256": "91bce7283a14ce8d031a39ce4667dab46cf184baad8d2cbd4401f9af13d91d72",
             "generated_by": "instar-testdata/scripts/generate-parallels-fixtures.py"
@@ -1999,7 +1999,7 @@
             "format": "parallels",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "256 KiB Parallels v2 created with -o cluster_size=4096 (tracks==8), data in scattered guest clusters 2/9/20/50; pins small-cluster chunk-boundary handling and round-trips byte-identically (PLAN-format-coverage-phase-03-parallels-read.md)",
+            "description": "256 KiB Parallels v2 created with -o cluster_size=4096 (tracks==8), data in scattered guest clusters 2/9/20/50; pins small-cluster chunk-boundary handling and round-trips byte-identically (docs/quirks.md, Parallels convert-from)",
             "tags": ["parallels", "format-coverage"],
             "sha256": "fabc43d389b862c36fb6d18724e52756a1e01299d7243aec600f45f5640118cb",
             "generated_by": "instar-testdata/scripts/generate-parallels-fixtures.py"
@@ -2012,7 +2012,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "Invalid image: Zero sectors per track",
-            "description": "Parallels header with tracks (offset 28) patched to 0; qemu refuses at open (PLAN-format-coverage-phase-03-parallels-read.md)",
+            "description": "Parallels header with tracks (offset 28) patched to 0; qemu refuses at open (docs/quirks.md, Parallels convert-from)",
             "tags": ["parallels", "corrupt", "malformed", "format-coverage"],
             "sha256": "bac3540e070be102baaa176cc79588be41bdbfefc842f5c30d0473b710c175f0",
             "generated_by": "instar-testdata/scripts/generate-parallels-fixtures.py"
@@ -2025,7 +2025,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "Invalid image: Too big cluster",
-            "description": "Parallels header with tracks (offset 28) patched to 4186128 (> INT32_MAX/513); qemu refuses at open with 'Too big cluster' (PLAN-format-coverage-phase-03-parallels-read.md)",
+            "description": "Parallels header with tracks (offset 28) patched to 4186128 (> INT32_MAX/513); qemu refuses at open with 'Too big cluster' (docs/quirks.md, Parallels convert-from)",
             "tags": ["parallels", "corrupt", "malformed", "format-coverage"],
             "sha256": "9682be53031f22085f8ed45f3cfb3fa2de2b700cb96ef1891defb76bc53ffb94",
             "generated_by": "instar-testdata/scripts/generate-parallels-fixtures.py"
@@ -2038,7 +2038,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "Catalog too large",
-            "description": "Parallels header with bat_entries (offset 32) patched to 0x40000000 (> INT_MAX/4); qemu refuses at open with 'Catalog too large' (PLAN-format-coverage-phase-03-parallels-read.md)",
+            "description": "Parallels header with bat_entries (offset 32) patched to 0x40000000 (> INT_MAX/4); qemu refuses at open with 'Catalog too large' (docs/quirks.md, Parallels convert-from)",
             "tags": ["parallels", "corrupt", "malformed", "format-coverage"],
             "sha256": "6909e3359b8f65989ff7fedbbd1efdcfc1d1a5e589ede8fbf45471847f314765",
             "generated_by": "instar-testdata/scripts/generate-parallels-fixtures.py"
@@ -2051,7 +2051,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "Wrong parallels Format Extension magic: 0x0, expected: 0xab234cef23dcea87",
-            "description": "Parallels header with ext_off (offset 56) pointing at a zeroed in-file sector; qemu parses the format extension and refuses on the bad magic (PLAN-format-coverage-phase-03-parallels-read.md)",
+            "description": "Parallels header with ext_off (offset 56) pointing at a zeroed in-file sector; qemu parses the format extension and refuses on the bad magic (docs/quirks.md, Parallels convert-from)",
             "tags": ["parallels", "corrupt", "malformed", "format-coverage"],
             "sha256": "f55f6ca927141331e42f95fecf3b7031c27069e560a8035fd2fed1a67bcd04df",
             "generated_by": "instar-testdata/scripts/generate-parallels-fixtures.py"
@@ -2062,7 +2062,7 @@
             "format": "qcow",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "2 MiB QCOW1 (v1 'qcow', default 4 KiB clusters) with data in scattered guest clusters 0/5/17/100/300/511 (distinct byte fills and holes); pins the two-level uncompressed L1/L2 lookup (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "2 MiB QCOW1 (v1 'qcow', default 4 KiB clusters) with data in scattered guest clusters 0/5/17/100/300/511 (distinct byte fills and holes); pins the two-level uncompressed L1/L2 lookup (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "format-coverage"],
             "sha256": "af4fd6515a7da7b8bd1923706a7ebddec84c2621870920d733ff4c03efb6d906",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2073,7 +2073,7 @@
             "format": "qcow",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "Compressed (convert -c) twin of qcow1-data, same raw content; raw-DEFLATE clusters, compare-identical to qcow1-data and round-trips to the same raw md5. qemu-img convert -c -O qcow exits 1 despite writing a valid image (verified quirk); validated by roundtrip (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "Compressed (convert -c) twin of qcow1-data, same raw content; raw-DEFLATE clusters, compare-identical to qcow1-data and round-trips to the same raw md5. qemu-img convert -c -O qcow exits 1 despite writing a valid image (verified quirk); validated by roundtrip (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "compressed", "format-coverage"],
             "sha256": "bc9180bb912f1b5f5be62bda9af641722d0a03ef1ca7ad39f06cb92a9fb0f415",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2084,7 +2084,7 @@
             "format": "qcow",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "1 MiB QCOW1 backing base (default 4 KiB clusters, guest clusters 0..4 filled 0xAA..0xEE, no backing file); the base of the qcow1-backing overlay pair (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "1 MiB QCOW1 backing base (default 4 KiB clusters, guest clusters 0..4 filled 0xAA..0xEE, no backing file); the base of the qcow1-backing overlay pair (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "backing-file", "base", "format-coverage"],
             "sha256": "1053e04df014157a64cecb03cde65d8f5cc1e88d41e32dde6be6f0553707ace0",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2095,7 +2095,7 @@
             "format": "qcow",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "QCOW1 overlay created with -b qcow1-backing-base.qcow -F qcow (relative backing name, same directory); create-with-backing uses cluster_bits=9 (512-byte clusters) so this doubles as small-cluster coverage. Two overlay clusters mask the base at guest offsets 0/4096, every other offset reads through (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "QCOW1 overlay created with -b qcow1-backing-base.qcow -F qcow (relative backing name, same directory); create-with-backing uses cluster_bits=9 (512-byte clusters) so this doubles as small-cluster coverage. Two overlay clusters mask the base at guest offsets 0/4096, every other offset reads through (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "backing-file", "overlay", "small-cluster", "format-coverage"],
             "sha256": "b78444c86829816630df810f57e9e0a9b1cfc389f4ec4e7302acaaa70bd965a7",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2106,7 +2106,7 @@
             "format": "qcow",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "qcow1-data byte-patched crypt_method=1 (AES-128-CBC). qemu info works and prints 'encrypted: yes'; any data-reading op refuses at open ('Parameter encrypt.key-secret is required for cipher') -- first baseline to carry the encrypted line (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "qcow1-data byte-patched crypt_method=1 (AES-128-CBC). qemu info works and prints 'encrypted: yes'; any data-reading op refuses at open ('Parameter encrypt.key-secret is required for cipher') -- first baseline to carry the encrypted line (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "encrypted", "format-coverage"],
             "sha256": "e5142c175dfbc7339255a5e58d2de2c9e9d5ebdfdae37e300a91bf8f879144df",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2117,7 +2117,7 @@
             "format": "qcow",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "qcow1-data with guest cluster 300's L2 data-cluster entry redirected ~4 GiB past EOF (BE u64, bit 63 clear); qemu zero-fills that cluster on all versions (no 8.1.x window, verified 6.0.0/8.1.0/10.2.0) while other clusters stay intact (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "qcow1-data with guest cluster 300's L2 data-cluster entry redirected ~4 GiB past EOF (BE u64, bit 63 clear); qemu zero-fills that cluster on all versions (no 8.1.x window, verified 6.0.0/8.1.0/10.2.0) while other clusters stay intact (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "past-eof", "format-coverage"],
             "sha256": "d4c5daae7ded259102e69c95166db23cbde14a7dfae585eb7cb569ee5c9d953c",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2128,7 +2128,7 @@
             "format": "qcow",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "1 MiB data-bearing QCOW1 whose header size u64 (offset 24) is byte-patched to the ODD value 1048577; qemu computes total_sectors = size/512 and reports total_sectors*512 = 1048576 for both info virtual size and convert output -- a truncate-DOWN (verified version-stable on 6.0.0/8.2.0/10.2.0), contrasting with VDI's round-UP of an odd disk_size (vdi-odd-size 1048577 -> 1049088). oslo.utils reads the size u64 verbatim (1048577), pinning a real vsize divergence (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "1 MiB data-bearing QCOW1 whose header size u64 (offset 24) is byte-patched to the ODD value 1048577; qemu computes total_sectors = size/512 and reports total_sectors*512 = 1048576 for both info virtual size and convert output -- a truncate-DOWN (verified version-stable on 6.0.0/8.2.0/10.2.0), contrasting with VDI's round-UP of an odd disk_size (vdi-odd-size 1048577 -> 1049088). oslo.utils reads the size u64 verbatim (1048577), pinning a real vsize divergence (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "odd-size", "format-coverage"],
             "sha256": "e2c975a548a1ed3950afba4a59ad2e530e0e8f3bbda5d323dc71cfed46179695",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2141,7 +2141,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "Cluster size must be between 512 and 64k",
-            "description": "QCOW1 header with cluster_bits (offset 32) patched to 17 (outside [9,16]); qemu refuses at open under -f qcow (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "QCOW1 header with cluster_bits (offset 32) patched to 17 (outside [9,16]); qemu refuses at open under -f qcow (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "corrupt", "malformed", "format-coverage"],
             "sha256": "b13e5195b6af479b679986140a50b6d113524b2b836de08f3aafec0e80e1c0f3",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2154,7 +2154,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "L2 table size must be between 512 and 64k",
-            "description": "QCOW1 header with l2_bits (offset 33) patched to 14 (outside [6,13]); qemu refuses at open under -f qcow (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "QCOW1 header with l2_bits (offset 33) patched to 14 (outside [6,13]); qemu refuses at open under -f qcow (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "corrupt", "malformed", "format-coverage"],
             "sha256": "4660446286fc0443937e9ba2563356e2c65592f28e67926635ed855a69589db8",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2167,7 +2167,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "Image too large",
-            "description": "QCOW1 header with size (offset 24) patched to 562949951324161, the smallest value that trips qcow_open's L1-size cap (l1_size > INT_MAX/8) for the default cluster_bits=12/l2_bits=9 geometry; qemu refuses at open under -f qcow with 'Image too large' (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "QCOW1 header with size (offset 24) patched to 562949951324161, the smallest value that trips qcow_open's L1-size cap (l1_size > INT_MAX/8) for the default cluster_bits=12/l2_bits=9 geometry; qemu refuses at open under -f qcow with 'Image too large' (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "corrupt", "malformed", "format-coverage"],
             "sha256": "8fdcb47fa90a9c5fff07eb8de930128234dca3fceeb6dfe581c77909ddf00bbc",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2180,7 +2180,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "invalid encryption method in qcow header",
-            "description": "QCOW1 header with crypt_method (offset 36) patched to 2 (>= 2 unsupported); qemu refuses at open under -f qcow (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "QCOW1 header with crypt_method (offset 36) patched to 2 (>= 2 unsupported); qemu refuses at open under -f qcow (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "corrupt", "malformed", "format-coverage"],
             "sha256": "96d79b6222549a04f195968e54e6aa737f6f6c9503cd853276708de90719ee59",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2193,7 +2193,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "Backing file name too long",
-            "description": "QCOW1 header with backing_file_offset (offset 8) set nonzero (0x100) and backing_file_size (offset 16) patched to 1024 (> 1023); qemu refuses at open under -f qcow. The offset must be nonzero because qcow_open's length check lives inside its 'if backing_file_offset != 0' block (PLAN-format-coverage-phase-04-qcow1-read.md)",
+            "description": "QCOW1 header with backing_file_offset (offset 8) set nonzero (0x100) and backing_file_size (offset 16) patched to 1024 (> 1023); qemu refuses at open under -f qcow. The offset must be nonzero because qcow_open's length check lives inside its 'if backing_file_offset != 0' block (docs/quirks.md, QCOW1 convert-from)",
             "tags": ["qcow", "qcow1", "corrupt", "malformed", "backing-file", "format-coverage"],
             "sha256": "bdb55cdf43a802e847cbc7dd9f02a431ffdb5917d1344f6a7f778b198ba00af9",
             "generated_by": "instar-testdata/scripts/generate-qcow1-fixtures.py"
@@ -2278,7 +2278,7 @@
             "format": "dmg",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "Valid ~2 MiB UDIF (DMG) mixing zero + raw + zlib + ignore chunks plus a comment (0x7FFFFFFE) and terminator entry in one mish (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "Valid ~2 MiB UDIF (DMG) mixing zero + raw + zlib + ignore chunks plus a comment (0x7FFFFFFE) and terminator entry in one mish (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "format-coverage"],
             "sha256": "8139126d1bafd079617e8c92f449788797db56e72f37b77e65860709ba6c3e6d",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2289,7 +2289,7 @@
             "format": "dmg",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "Valid 1 MiB UDIF composed of two mish blocks at absolute sectors (out_offset); convert equals the concatenation of the two zlib parts (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "Valid 1 MiB UDIF composed of two mish blocks at absolute sectors (out_offset); convert equals the concatenation of the two zlib parts (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "multipart", "format-coverage"],
             "sha256": "cb26367ba3b20036cf8e71638eb502c26e6f52c31c43014441ae9fe0332da9e6",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2300,7 +2300,7 @@
             "format": "dmg",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "Valid 512 KiB UDIF using the OLD resource-fork chunk-table path (RsrcForkLength != 0, XMLLength = 0) with zlib data chunks (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "Valid 512 KiB UDIF using the OLD resource-fork chunk-table path (RsrcForkLength != 0, XMLLength = 0) with zlib data chunks (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "resource-fork", "format-coverage"],
             "sha256": "5fc62843c6b9c76779e4603cb21cf06b8d8e965f11914bf93917aba421b77d5a",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2311,7 +2311,7 @@
             "format": "dmg",
             "safety": "safe",
             "run_in_ci": true,
-            "description": "Valid UDIF whose koly SectorCount (16) exceeds mish coverage (8 sectors): error-parity fixture. info succeeds (virtual size 8192) on both qemu and instar; convert FAILS on both (qemu EIO on the uncovered tail, instar a clean gap refusal) -- byte-parity is never expected (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "Valid UDIF whose koly SectorCount (16) exceeds mish coverage (8 sectors): error-parity fixture. info succeeds (virtual size 8192) on both qemu and instar; convert FAILS on both (qemu EIO on the uncovered tail, instar a clean gap refusal) -- byte-parity is never expected (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "gap", "error-parity", "format-coverage"],
             "sha256": "e6db45014212d89c8d2d19558fdb5ddef08f2c8d3d5542e16c2cab5c8440d17e",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2324,7 +2324,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "length 67108865 for chunk 0 is larger than max (67108864)",
-            "description": "UDIF with one zlib chunk whose comp_len is 64 MiB + 1. qemu refuses at open on every version with the recorded string; instar refuses typed at reader init. expected_error records qemu's verbatim open-refusal string; the instar-typed message is guest-side debug output (the user-facing failure is the generic convert wrapper) (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "UDIF with one zlib chunk whose comp_len is 64 MiB + 1. qemu refuses at open on every version with the recorded string; instar refuses typed at reader init. expected_error records qemu's verbatim open-refusal string; the instar-typed message is guest-side debug output (the user-facing failure is the generic convert wrapper) (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "corrupt", "malformed", "format-coverage"],
             "sha256": "395832931394ed3e5bce573f5786ab564aa387a48b825365511cbe2ec9e48a61",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2337,7 +2337,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "sector count 131073 for chunk 0 is larger than max (131072)",
-            "description": "UDIF with one RAW chunk whose sector_count is 131073 (> 131072; raw is not exempt from the sector cap). qemu refuses at open on every version with the recorded string; instar refuses typed at reader init. expected_error records qemu's verbatim open-refusal string; the instar-typed message is guest-side debug output (the user-facing failure is the generic convert wrapper) (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "UDIF with one RAW chunk whose sector_count is 131073 (> 131072; raw is not exempt from the sector cap). qemu refuses at open on every version with the recorded string; instar refuses typed at reader init. expected_error records qemu's verbatim open-refusal string; the instar-typed message is guest-side debug output (the user-facing failure is the generic convert wrapper) (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "corrupt", "malformed", "format-coverage"],
             "sha256": "bbb6b9e85b263c7b65805d6c4a368be71f1b8a0cf9ab16c1913645ce81c6073a",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2350,7 +2350,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "dmg: unsupported chunk codec 0x80000006",
-            "description": "UDIF with a real bzip2 (UDBZ, 0x80000006) chunk. qemu behaviour is BUILD-DEPENDENT: static qemu-img 6.0.0 and host 10.0.11 ship the bzip2 module and convert it (md5 3b4c90d4a1a30682b7ec51174fb6928d); static 8.2.0/10.2.0 lack the module, open with a 'dmg-bzip2 module is missing' warning then read EIO. instar issues a typed UDBZ codec refusal. skip_qemu_img because there is no single qemu parity target. expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "UDIF with a real bzip2 (UDBZ, 0x80000006) chunk. qemu behaviour is BUILD-DEPENDENT: static qemu-img 6.0.0 and host 10.0.11 ship the bzip2 module and convert it (md5 3b4c90d4a1a30682b7ec51174fb6928d); static 8.2.0/10.2.0 lack the module, open with a 'dmg-bzip2 module is missing' warning then read EIO. instar issues a typed UDBZ codec refusal. skip_qemu_img because there is no single qemu parity target. expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "codec", "bzip2", "malformed", "format-coverage"],
             "sha256": "50cd85adb183c216c515be094b6796fd03fda6f4230ddcf5ef115624b3c57d27",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2363,7 +2363,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "dmg: unsupported chunk codec 0x80000007",
-            "description": "UDIF with an lzfse (ULFO, 0x80000007) chunk carrying arbitrary payload bytes. No qemu build in the matrix ships the lzfse module, so the chunk is dropped at open and reads EIO on every version (8.2.0+ emit a 'dmg-lzfse module is missing' warning first; 6.0.0 emits none). instar issues a typed ULFO codec refusal. expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "UDIF with an lzfse (ULFO, 0x80000007) chunk carrying arbitrary payload bytes. No qemu build in the matrix ships the lzfse module, so the chunk is dropped at open and reads EIO on every version (8.2.0+ emit a 'dmg-lzfse module is missing' warning first; 6.0.0 emits none). instar issues a typed ULFO codec refusal. expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "codec", "lzfse", "malformed", "format-coverage"],
             "sha256": "08f285489ad22bff4dd6be8db87cdd2820f1cdb73cc6cedc8666b5ec8469eded",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2376,7 +2376,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "dmg: unsupported chunk codec 0x80000004",
-            "description": "UDIF with an ADC (UDCO, 0x80000004) chunk carrying arbitrary payload bytes. qemu enum-names ADC but never implements it, so the chunk is dropped at open and reads EIO on every version (8.2.0+ emit an 'unknown type 80000004' warning first; 6.0.0 emits none). instar issues a typed UDCO codec refusal. expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "UDIF with an ADC (UDCO, 0x80000004) chunk carrying arbitrary payload bytes. qemu enum-names ADC but never implements it, so the chunk is dropped at open and reads EIO on every version (8.2.0+ emit an 'unknown type 80000004' warning first; 6.0.0 emits none). instar issues a typed UDCO codec refusal. expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "codec", "adc", "malformed", "format-coverage"],
             "sha256": "a6532c91c2f144a9aa45535a23da2efb1cfbacc3ea126ae230975d2e3af72455",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2389,7 +2389,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "dmg: chunk exceeds staging cap",
-            "description": "Deliberate capacity-divergence fixture: a qemu-LEGAL UDIF with one zlib chunk of sector_count 8192 (4 MiB uncompressed) -- under qemu's 131072-sector cap but over instar's 4096-sector (2 MiB) per-chunk staging cap. qemu CONVERTS it fine on every version (md5 dd8d16c0893059dd98d1a3bf1f8675bd); instar issues a typed staging-cap refusal. skip_qemu_img because instar cannot byte-parity it by design. expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (PLAN-format-coverage-phase-05-dmg-read.md)",
+            "description": "Deliberate capacity-divergence fixture: a qemu-LEGAL UDIF with one zlib chunk of sector_count 8192 (4 MiB uncompressed) -- under qemu's 131072-sector cap but over instar's 4096-sector (2 MiB) per-chunk staging cap. qemu CONVERTS it fine on every version (md5 dd8d16c0893059dd98d1a3bf1f8675bd); instar issues a typed staging-cap refusal. skip_qemu_img because instar cannot byte-parity it by design. expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (docs/quirks.md, DMG convert-from)",
             "tags": ["dmg", "udif", "capacity-divergence", "malformed", "format-coverage"],
             "sha256": "204f035cb459f8b8af663ef324f52518a0e8bf5cc398e5ef39ec48cd0d0eda8f",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"
@@ -2402,7 +2402,7 @@
             "run_in_ci": true,
             "skip_qemu_img": true,
             "expected_error": "dmg: empty chunk table",
-            "description": "UDIF with a well-formed koly and XML plist whose single <data> block decodes to a mish with a corrupted magic (0xDEADBEEF), so qemu parses ZERO chunks and leaves a NULL sectors[] table. info succeeds (rc 0, never touches the table) but any read/convert dereferences the NULL table and SIGSEGVs (rc 139) on static 6.0.0, static 10.2.0, and host 10.0.11 alike. This is the true qemu zero-parsed-chunks crash shape, distinct from dmg-no-chunk-table (no XML/rsrc source at all -> clean EINVAL). Shipped upstream-report reproducer; instar's pin target for a clean empty-table refusal at reader init. skip_qemu_img because qemu crashes on convert (no baselines despite info succeeding). expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (PLAN-format-coverage-phase-05-dmg-read.md and the master-plan qemu-zero-chunk-segfault upstream-report note)",
+            "description": "UDIF with a well-formed koly and XML plist whose single <data> block decodes to a mish with a corrupted magic (0xDEADBEEF), so qemu parses ZERO chunks and leaves a NULL sectors[] table. info succeeds (rc 0, never touches the table) but any read/convert dereferences the NULL table and SIGSEGVs (rc 139) on static 6.0.0, static 10.2.0, and host 10.0.11 alike. This is the true qemu zero-parsed-chunks crash shape, distinct from dmg-no-chunk-table (no XML/rsrc source at all -> clean EINVAL). Shipped upstream-report reproducer; instar's pin target for a clean empty-table refusal at reader init. skip_qemu_img because qemu crashes on convert (no baselines despite info succeeding). expected_error records instar's guest-side debug string; the user-facing failure is the generic convert wrapper (docs/quirks.md, DMG convert-from; the shipped reproducer for the qemu zero-chunk NULL-deref)",
             "tags": ["dmg", "udif", "corrupt", "malformed", "empty-table", "segfault", "format-coverage"],
             "sha256": "c96fe4488515af162d370d9b3b9ddd121485198544e605c1fea2d3c60bd0ec58",
             "generated_by": "instar-testdata/scripts/generate-dmg-fixtures.py"

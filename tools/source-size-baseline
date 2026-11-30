@@ -11,14 +11,14 @@
 # Comments here are not preserved when the tool rewrites this file.
 
 2006 scripts/create-vhd-testdata.sh
-6057 scripts/differential-fuzz.py
+6049 scripts/differential-fuzz.py
 3042 src/crates/create/src/lib.rs
 3301 src/crates/create/tests/round_trip.rs
 3564 src/crates/measure/src/lib.rs
 1937 src/crates/qcow2-write-exec/src/lib.rs
 4426 src/crates/qcow2-write/src/lib.rs
 1711 src/crates/qcow2-write/tests/ordering.rs
-21316 src/crates/qcow2/src/lib.rs
+21321 src/crates/qcow2/src/lib.rs
 2297 src/crates/resize/src/qcow2.rs
 3280 src/crates/snapshot/src/qcow2.rs
 5424 src/crates/vhd/src/lib.rs

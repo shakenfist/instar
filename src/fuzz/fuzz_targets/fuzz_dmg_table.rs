@@ -7,10 +7,10 @@ use std::cell::RefCell;
 // device content, so every byte the koly-trailer tail scan, XML/resource-
 // fork region staging, lenient base64 decode, and mish chunk-table parse
 // touch is driven directly by the fuzz corpus -- mirroring
-// fuzz_qcow1_table's "raw bytes are the device" approach (this is the
-// priority surface per PLAN-format-coverage-phase-05-dmg-read.md's
-// Fuzzing section: "the plist scanner and lenient base64 are the juicy
-// attack surface"). DmgState::init's path selection is
+// fuzz_qcow1_table's "raw bytes are the device" approach. The plist
+// scanner and the lenient base64 decoder are the priority surface:
+// both consume attacker-controlled bytes with no structural gate
+// ahead of them. DmgState::init's path selection is
 // `RsrcForkLength != 0 -> resource-fork path` else `XMLLength != 0 ->
 // plist path`, and both koly fields (bytes 0x30 and 0xE0 of the located
 // trailer) come straight from fuzz bytes, so ordinary mutation naturally

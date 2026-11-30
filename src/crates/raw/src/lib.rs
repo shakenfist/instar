@@ -65,7 +65,7 @@ pub fn scan_allocation(virtual_size: u64, target_unit_size: u64) -> shared::Allo
 /// raw inputs to split sparse files into multiple extents; the
 /// no_std raw parser cannot do this from inside the guest. The
 /// host-side SEEK_HOLE prepass is tracked as future work in
-/// PLAN-map.md.
+/// docs/map.md's future-work list.
 ///
 /// Returns `Some(())` on a successful walk (including early
 /// termination via `emit` returning `false`). Raw is infallible:

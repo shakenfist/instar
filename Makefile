@@ -117,7 +117,7 @@ LINT_IMAGE := instar-rust-lint
 # name (full Debian with qemu-utils, libyal parsers, fuzz/audit tools)
 # and runs everything else, so the many CI `docker run instar-build`
 # test/fuzz invocations stay correct without change. See
-# docs/plans/PLAN-distro-matrix-ci-phase-01-glibc-build.md.
+# the container sections of docs/development.md.
 INSTAR_BUILD_IMAGE := instar-release
 INSTAR_DEV_IMAGE := instar-build
 

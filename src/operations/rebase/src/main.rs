@@ -1646,8 +1646,8 @@ unsafe fn buffers_eq(a: *const u8, b: *const u8, len: usize) -> bool {
 /// v1 only supports unsafe mode. `crates/rebase` has a vmdk
 /// safe-mode planner and grain allocator, but this guest has no
 /// vmdk safe-mode comparison loop yet, so safe mode returns
-/// `ERROR_UNSUPPORTED_FORMAT` (not yet implemented; see Future
-/// work in PLAN-rebase-commit.md).
+/// `ERROR_UNSUPPORTED_FORMAT` (not yet implemented; see
+/// `docs/rebase.md`'s future-work list).
 unsafe fn run_vmdk(call_table: &CallTable, config: &RebaseConfig) -> RebaseResult {
     if config.is_unsafe() {
         run_vmdk_unsafe(call_table, config)

@@ -418,7 +418,7 @@ pub(crate) fn plan_grow<'a>(
     }
     if opts.preallocation == Preallocation::Metadata {
         // Metadata preallocation on grow is not yet implemented
-        // (see PLAN-resize.md's future-work list).
+        // (see docs/resize.md's future-work list).
         return Err(ResizeError::PreallocationUnsupported);
     }
     if opts.extended_l2 && opts.preallocation != Preallocation::Off {

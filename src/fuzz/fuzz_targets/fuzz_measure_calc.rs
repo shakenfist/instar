@@ -25,7 +25,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    // Byte layout (see PLAN-measure-phase-08-fuzz-coverage.md):
+    // Byte layout:
     let target_sel   = data[0] % 5;
     let rcb_sel      = data[1] % 8;
     let flag_bits    = data[2];

@@ -843,7 +843,7 @@ impl AllocationSummary {
 /// Mirrors the qemu-img map output classification minus the
 /// backing-chain `depth` / `filename` fields, which the host
 /// emits and the parser does not know. Single-image v1 only;
-/// chain composition is deferred (see PLAN-map.md).
+/// chain composition is deferred (see docs/map.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapExtentState {
     /// Region holds data and is backed by the source file at
@@ -1877,7 +1877,7 @@ pub enum ImageFormat {
     /// "Redolog" / "Growing" NUL-terminated fields, version at
     /// offset 64). Detection and info only; no read path.
     Bochs = 14,
-    /// cloop compressed loopback image (87-byte V2.0 shell-script
+    /// cloop compressed loopback image (83-byte V2.0 shell-script
     /// magic at offset 0). Detection and info only; no read path.
     Cloop = 15,
     /// Apple disk image (UDIF), identified by a "koly" trailer near

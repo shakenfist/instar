@@ -213,7 +213,7 @@ fn durability(devices: &mut impl DeviceIo, device: TargetDevice) -> Result<(), G
 }
 
 /// Grow the staged refcount coverage to `plan.needed_slots` refblocks,
-/// pre-bracket (PLAN-bench-refcount-growth). New structures are placed
+/// pre-bracket. New structures are placed
 /// contiguously at the cluster-aligned current file end. Write ordering
 /// (mirroring snapshot create's grouped fsync discipline): staged
 /// refblocks → refcount table → fsync → header pointer flip (relocation

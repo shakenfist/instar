@@ -6863,7 +6863,7 @@ enum Commands {
 }
 
 /// Arguments for `instar resize`.  Mirrors qemu-img resize's
-/// surface (see PLAN-resize-phase-08-host-cli.md).
+/// surface (see `docs/resize.md`).
 #[derive(Args, Debug)]
 struct ResizeArgs {
     /// Image file to resize.
@@ -6906,7 +6906,7 @@ struct ResizeArgs {
 }
 
 /// Arguments for `instar rebase`. Mirrors `qemu-img rebase`'s
-/// surface (see PLAN-rebase-commit-phase-04-rebase-host.md).
+/// surface (see `docs/rebase.md`).
 #[derive(Args, Debug)]
 struct RebaseArgs {
     /// Overlay image file to rebase.
@@ -6973,7 +6973,7 @@ struct BitmapRunResult {
 
 /// Arguments for `instar amend`. Mirrors `qemu-img amend`'s
 /// surface for the v1 supported keys (compat / lazy_refcounts);
-/// see PLAN-amend-phase-04-host-cli.md.
+/// see `docs/amend.md`.
 #[derive(Args, Debug)]
 struct AmendArgs {
     /// Image file to amend (qcow2 only).
@@ -7140,7 +7140,7 @@ fn parse_amend_o_options(raw: &[String]) -> Result<AmendOOptions, Box<dyn std::e
 }
 
 /// Arguments for `instar commit`. Mirrors `qemu-img commit`'s
-/// surface (see PLAN-rebase-commit-phase-08-commit-host.md).
+/// surface (see `docs/commit.md`).
 #[derive(Args, Debug)]
 struct CommitArgs {
     /// Overlay image file to commit.
@@ -21621,8 +21621,8 @@ fn format_qemu_snapshot_clock_legacy(vm_clock_nsec: u64) -> String {
 /// A zero `date_sec` is fed through `localtime_r` like any other
 /// value and renders the Unix epoch in local time, exactly as
 /// qemu does. (An earlier early-return rendered a blank DATE
-/// column for this hand-crafted-only input; PLAN-snapshot phase
-/// 14 removed it for byte-parity — see docs/quirks.md.)
+/// column for this hand-crafted-only input; it was removed for
+/// byte-parity — see docs/quirks.md.)
 fn format_qemu_snapshot_date_local(date_sec: u64) -> String {
     // SAFETY: `localtime_r` writes a fully-initialised `tm` into
     // the stack-allocated buffer when given a valid time_t; we
@@ -21939,7 +21939,7 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
         // that this still has a small TOCTOU window vs the subsequent
         // BackingStore::open — eliminating that would require a
         // BackingStore::is_regular_file() helper that fstats the
-        // opened fd. Tracked as a follow-up in PLAN-create.md.
+        // opened fd. Tracked as shakenfist/instar#660.
         let backing_md_opt = std::fs::metadata(&resolved).ok();
         if !args.backing_unsafe {
             let md = backing_md_opt.as_ref().ok_or_else(|| {
@@ -25977,7 +25977,7 @@ Offset          Length          Mapped to       File
     fn snapshot_human_single_snapshot_byte_exact() {
         // Reference fixture captured from `TZ=UTC qemu-img snapshot
         // -l` against a freshly-created qcow2 with one snapshot
-        // (see PLAN-snapshot-phase-04-list-host.md smoke test):
+        // (captured by a list-mode smoke test):
         // qemu-img 10.0.8 columns: 7/16/8/19/15/10 with single
         // space separators, VM_SIZE/VM_CLOCK underscores, 4-digit
         // hours, `--` for absent icount.

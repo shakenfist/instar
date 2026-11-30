@@ -80,6 +80,22 @@ Per-format feature detail is in
   an omission silently spends deep-tier budget instead of failing. See
   `docs/testing.md`.
 
+- **Giving the chain reader a new input format is a lock-step change,
+  and the detection switch goes last.** Adding a variant to
+  `chain::ImageFormat` lifts the detect-only refusal for every
+  operation that calls `discover_backing_chain`, so one whose guest
+  binary lacks the format's `<fmt>-input` feature drops into the chain
+  reader's default arm and reads the image as raw bytes instead of
+  refusing it. Enable the feature for convert, compare, bench and
+  rebase in the same commit, and add the arm to `bench`'s own
+  `read_family` allowlist, which the feature flag does not reach.
+  Land the reader arm before the detection or `chain.rs` change, never
+  after: until it lands the format is merely refused, and the moment
+  detection names a format with no arm behind it the silent raw read
+  goes live. No lint or CI job catches any of this. See "Giving the
+  chain reader a new input format" in
+  [docs/guest-architecture.md](docs/guest-architecture.md).
+
 - **Never call `.unwrap()` in production code.** The workspace enables
   clippy's `unwrap_used` lint and CI runs `-D warnings`, so a new unwrap
   fails lint. Use `?` and proper error propagation, or

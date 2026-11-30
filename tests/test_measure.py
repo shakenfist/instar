@@ -686,7 +686,7 @@ class TestMeasureBaselineSource(TestMeasureSmoke):
 # is `image_id -> (target_pattern, reason)`. The test factory skips matching
 # (image, target) pairs with the documented reason rather than failing.
 # Most of these are real gaps in instar's parser scanners — see the Future
-# work section of PLAN-measure.md for follow-up. Some are not: where an
+# work section of docs/measure.md for follow-up. Some are not: where an
 # entry says so, instar is the more precise reader and the entry exists
 # only because the baseline records qemu-img's number. Read the entry
 # before setting out to close one.
@@ -737,9 +737,9 @@ KNOWN_SOURCE_SCANNER_DIVERGENCES = {
     # multi-extent / non-trivial layouts.
     'vmdk-multi-partition': ('qcow2', 'instar vmdk scanner sparse-detection differs'),
 
-    # VHD reports a slightly different virtual_size for legacy CHS-only
-    # VHDs (no current_size field). ~2 MiB delta in the raw-target case.
-    'virtualpc-vhd': ('*', 'instar vhd scanner reports different virtual_size for CHS-only VHD'),
+    # ~2 MiB delta in the raw-target case. instar's own info and measure
+    # disagree here too: only info applies the creator-app size rule.
+    'virtualpc-vhd': ('*', 'info and measure disagree on a CHS-only VHD virtual_size; instar#1015'),
 }
 
 

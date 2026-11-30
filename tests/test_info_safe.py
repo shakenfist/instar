@@ -87,7 +87,8 @@ def _generate_scenarios():
                     # diverge. First case: parallels-bat-past-eof, which qemu
                     # 8.1.0-8.1.5 refuse at open while every other version
                     # (and instar, uniformly) zero-fills — see
-                    # docs/plans/PLAN-format-coverage-phase-03-parallels-read.md.
+                    # "A profile where qemu-img itself refused the image" in
+                    # docs/testing.md.
                     meta_path = baseline_path.with_name(f'{image_id}.meta.json')
                     if meta_path.exists():
                         with open(meta_path) as mf:

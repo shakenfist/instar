@@ -10,9 +10,8 @@
 //!
 //! Commit only allocates grains in GTs the backing already has.
 //! Allocating a fresh GT (and bumping the backing's GD entry)
-//! when the covering GDE is zero on the backing is a follow-up
-//! tracked under "Future work" in
-//! `PLAN-rebase-commit-phase-06-commit-planners.md`.
+//! when the covering GDE is zero on the backing is unbuilt; see
+//! the vmdk entries in `docs/commit.md`'s future-work list.
 
 use vmdk::{Vmdk4HeaderFull, FLAG_COMPRESSED};
 
@@ -93,7 +92,7 @@ pub struct VmdkCommitContext<'a> {
     pub backing_allocated_gt_count: u32,
     /// Staged backing GD bytes. Nothing writes a GDE here yet:
     /// allocating a fresh GT and flipping its GDE is unbuilt
-    /// ("Future work" in `PLAN-rebase-commit.md`).
+    /// (see `docs/commit.md`'s future-work list).
     pub backing_grain_directory: &'a mut [u8],
     /// Concatenated backing GT bytes; the guest updates the
     /// matching entry after [`allocate_backing_grain_vmdk`]
@@ -300,8 +299,8 @@ pub fn plan_commit_vmdk<'a>(
 /// allocator cursor. It does not extend the backing's GD or
 /// allocate new GTs — if the caller encounters a backing GDE
 /// of zero it must skip the grain rather than calling this
-/// allocator. The GD-extension follow-up is tracked under
-/// "Future work" in `PLAN-rebase-commit.md`.
+/// allocator. The GD-extension follow-up is tracked in
+/// `docs/commit.md`'s future-work list.
 pub fn allocate_backing_grain_vmdk(
     context: &mut VmdkCommitContext<'_>,
     state: &mut BackingGrainAllocationState,
