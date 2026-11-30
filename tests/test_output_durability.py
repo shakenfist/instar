@@ -62,6 +62,12 @@ class _FlushCounting(StraceInjectionMixin, InstarTestBase):
 
     FLUSH_SYSCALLS = 'fsync,fdatasync,sync_file_range'
     FLUSH_RE = re.compile(r'\b(?:fsync|fdatasync|sync_file_range)\(')
+    #: The same calls, with the path `strace -y` annotates the file
+    #: descriptor with: `fsync(7</tmp/x/out-flat.vmdk>)`. Counting calls
+    #: cannot tell two flushes of one file from one flush of each, which
+    #: is exactly the mistake a two-file output can make.
+    FLUSH_PATH_RE = re.compile(
+        r'\b(?:fsync|fdatasync|sync_file_range)\(\d+<([^>]*)>')
 
     def require_tracing(self):
         """Skip (or fail) unless strace can trace a process here."""
@@ -80,8 +86,12 @@ class _FlushCounting(StraceInjectionMixin, InstarTestBase):
                 f'strace cannot trace here (rc={probe.returncode}): '
                 f'{probe.stderr.strip()}')
 
-    def count_flushes(self, *argv, timeout=300):
-        """Run instar under strace and count its flush syscalls.
+    def flush_trace(self, *argv, timeout=300):
+        """Run instar under strace and return its flush syscall lines.
+
+        `-y` annotates each file descriptor with the path it was opened
+        on, so a caller can ask which files were flushed rather than
+        only how many calls were issued.
 
         ptrace over a KVM guest is slow, hence the generous timeout.
         """
@@ -89,16 +99,35 @@ class _FlushCounting(StraceInjectionMixin, InstarTestBase):
         with ScratchFile(mode='r', suffix='.strace', delete=False) as tf:
             trace_path = tf.name
         try:
-            cmd = ['strace', '-f', '-qq', '-e', f'trace={self.FLUSH_SYSCALLS}',
+            cmd = ['strace', '-f', '-qq', '-y', '-e', f'trace={self.FLUSH_SYSCALLS}',
                    '-o', trace_path, str(self.get_instar_binary()),
                    *[str(a) for a in argv]]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             self.assertEqual(r.returncode, 0,
                              f'instar under strace failed: {r.stdout}{r.stderr}')
             with open(trace_path) as f:
-                return len(self.FLUSH_RE.findall(f.read()))
+                return f.read()
         finally:
             os.unlink(trace_path)
+
+    def count_flushes(self, *argv, timeout=300):
+        """How many flush syscalls a run issued."""
+        return len(self.FLUSH_RE.findall(self.flush_trace(*argv, timeout=timeout)))
+
+    def flushed_paths(self, *argv, timeout=300):
+        """The distinct paths a run flushed, as `strace -y` names them.
+
+        A path strace could not resolve comes back as the empty string
+        rather than being dropped, so a trace without `-y` support fails
+        the assertion that names the files instead of passing quietly.
+        """
+        trace = self.flush_trace(*argv, timeout=timeout)
+        self.assertEqual(
+            len(self.FLUSH_RE.findall(trace)),
+            len(self.FLUSH_PATH_RE.findall(trace)),
+            'this strace did not annotate the flushed descriptors with their paths, '
+            'so which file was flushed cannot be told')
+        return {Path(p).name for p in self.FLUSH_PATH_RE.findall(trace)}
 
     def make_source(self, directory):
         source = Path(directory) / 'src.raw'
@@ -143,14 +172,23 @@ class TestConvertFlushesStructuredOutput(_FlushCounting):
         A flat VMDK is two files, and qemu-img issues two flushes for
         it. `create`'s own flat writer already flushed both; convert's
         flushed neither.
+
+        Which files were flushed, not how many calls were issued: the
+        first version of this test counted calls, and two flushes of the
+        extent and none of the descriptor count the same as one of each.
+        That is what convert did -- it derived the descriptor's path from
+        the output device's path, which for a flat output *is* the
+        extent -- and the count-based assertion passed anyway. The set is
+        compared exactly rather than for containment, so a flush of some
+        third file would fail here too.
         """
         with tempfile.TemporaryDirectory() as td:
             source = self.make_source(td)
-            count = self.count_flushes(
+            flushed = self.flushed_paths(
                 'convert', '-O', 'vmdk', '--subformat', 'monolithicFlat',
                 source, Path(td) / 'out.vmdk')
-        self.assertGreaterEqual(
-            count, 2,
+        self.assertEqual(
+            {'out.vmdk', 'out-flat.vmdk'}, flushed,
             'a flat output must flush its extent and its descriptor')
 
 

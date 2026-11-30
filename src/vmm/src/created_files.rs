@@ -2,10 +2,19 @@
 //! existence.
 //!
 //! Shared by every `create` path -- the raw writer, the flat VMDK
-//! writers -- so that "a create does not delete a file it did not make"
-//! is one rule with one implementation rather than one per writer. It
-//! lives in its own module because `main.rs` and `vmdk_create.rs` both
-//! need it and neither is the natural owner.
+//! writers, the guest-written formats and the up-front sizing of a
+//! fixed VHDX -- so that "a create does not delete a file it did not
+//! make" is one rule with one implementation rather than one per
+//! writer. It lives in its own module because `main.rs` and
+//! `vmdk_create.rs` both need it and neither is the natural owner.
+//!
+//! Two of those paths do not open the output here, because the file has
+//! to become a virtio device the guest writes through:
+//! `run_create_nonraw` opens it with `BackingStore::open` and
+//! `open_fixed_vhdx_output` opens and extends it. They call
+//! [`CreatedOutputFiles::record_open`] immediately before that open
+//! instead, which is the same test on the same side of the same open,
+//! so the cleanup rule is still decided in one place.
 
 use std::path::Path;
 
@@ -105,8 +114,33 @@ impl CreatedOutputFiles {
             .mode(0o644)
             .open(path)
             .map_err(|e| format!("create: open '{}' failed: {}", render(path), e))?;
-        self.opened.push((path.to_path_buf(), !existed));
+        self.record(path, existed);
         Ok(file)
+    }
+
+    /// Record a file that another opener is about to open with
+    /// create-and-truncate semantics, so a path this module does not
+    /// open itself still gets the one cleanup rule.
+    ///
+    /// Call it immediately before that open, never after: it is the
+    /// same `symlink_metadata` test [`CreatedOutputFiles::open`] makes,
+    /// with the same window and the same reasoning about who could
+    /// exploit it, and a stat taken after the open would call every
+    /// output a file that was already there.
+    ///
+    /// The guest-written formats need it because their output becomes a
+    /// virtio device: `BackingStore::open` hands back a store the I/O
+    /// thread writes through, so the open cannot move in here without
+    /// moving the device with it.
+    pub fn record_open(&mut self, path: &Path) {
+        let existed = std::fs::symlink_metadata(path).is_ok();
+        self.record(path, existed);
+    }
+
+    /// The one place a file is written into the record, so "which files
+    /// did this run create" has one answer whoever opened them.
+    fn record(&mut self, path: &Path, existed: bool) {
+        self.opened.push((path.to_path_buf(), !existed));
     }
 
     /// Remove the files this run created, for a create that failed
@@ -210,6 +244,31 @@ mod created_output_files_tests {
 
         assert!(!fresh.exists(), "the cleanup left a file this run made");
         assert!(existing.exists(), "the cleanup deleted a file it found");
+    }
+
+    /// `record_open` answers a path the same way the open does, which
+    /// is what lets the guest-written formats share the rule without
+    /// sharing the open.
+    #[test]
+    fn a_recorded_open_keeps_what_it_found_and_removes_what_it_made() {
+        let dir = TempDir::new().unwrap();
+        let existing = dir.path().join("mine.qcow2");
+        let fresh = dir.path().join("fresh.qcow2");
+        std::fs::write(&existing, b"bytes the user had").unwrap();
+
+        let mut opened = CreatedOutputFiles::default();
+        opened.record_open(&existing);
+        opened.record_open(&fresh);
+        // The caller's own open would have created it by now.
+        std::fs::write(&fresh, b"what this run wrote").unwrap();
+        assert_eq!(
+            opened.opened,
+            vec![(existing.clone(), false), (fresh.clone(), true)]
+        );
+        opened.remove_created();
+
+        assert!(existing.exists(), "the cleanup deleted a file it found");
+        assert!(!fresh.exists(), "the cleanup left a file this run made");
     }
 
     /// The read+write open really is readable, which is what

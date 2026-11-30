@@ -5514,8 +5514,9 @@ def write_divergence_report(log_dir, seed, iteration, attrs, divergence):
 # how much: the format converted to, the libyal tool, the measure or map
 # field, the convert or resize option in play, whether a rebase detaches,
 # the snapshot scenario, the repair corruption class and tier, the VHDX
-# subformat, the region a truncated one ends inside, the pin case refereeing a structural comparison, and the
-# fixed wording some checks give their finding. Everything else a divergence carries is in
+# subformat, the region a truncated one ends inside, the pin case
+# refereeing a structural comparison, and the fixed wording some checks
+# give their finding. Everything else a divergence carries is in
 # PER_ITERATION_FIELDS: values that change every iteration (sizes,
 # hashes, option strings, outputs), which would stop any two matching.
 # test_differential_fuzz_issues.py fails on a divergence field that is in

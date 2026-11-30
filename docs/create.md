@@ -561,14 +561,16 @@ output path is kept, whatever the failure was:
 | The output path | After a failed create |
 |---|---|
 | did not exist | removed |
-| held a file the user already had | kept, truncated to zero bytes |
+| held a file the user already had | kept, holding nothing it held before |
 | named a device node, a FIFO or a symlink | left exactly as it was |
 
-A file this run truncated and then kept is empty, because opening the
-output truncates it. The guarantee is that `create` does not delete a
-file it did not make, not that it preserves the contents of one it
-overwrote -- that would mean copying the file aside before opening it,
-which is a much larger promise, and not one `qemu-img create` makes
+A file this run truncated and then kept holds none of what it held
+before, because opening the output truncates it: it is empty if the
+create failed before writing, and holds the part of the new image the
+run wrote if it failed later. The guarantee is that `create` does not
+delete a file it did not make, not that it preserves the contents of one
+it overwrote -- that would mean copying the file aside before opening
+it, which is a much larger promise, and not one `qemu-img create` makes
 either: it also leaves a truncated file behind.
 
 **Only a regular file is ever removed.** A block device, a character
@@ -584,6 +586,21 @@ a fixed VHDX all open their output through the same bookkeeping and
 clean up through the same helper. `convert`, `dd` and `copy` follow the
 regular-file half as well -- see "What a failed conversion leaves
 behind" in [convert.md](convert.md).
+
+The rule holds however the create failed, not only where it failed. The
+guest-written formats open their output before they resolve a `-b`
+backing file or build the guest's stub input, and both of those can fail
+on their way out rather than through the error path at the end, so
+`create -f qcow2 -b /nonexistent fresh.qcow2` used to leave the empty
+output it had just created. The cleanup is armed when the output is
+opened and disarmed as the run's last act instead, so there is no exit
+it can be left out of. (`convert` learned the same thing from
+[#849](https://github.com/shakenfist/instar/issues/849).)
+
+A create that wrote its image and then could not flush it removes the
+output, where a conversion keeps it: the two subcommands' rules differ
+on that case and both are deliberate -- see "A flush that fails" in
+[quirks.md](quirks.md).
 
 The flat VMDK subformats say more about which files they remove, under
 [monolithicFlat](#monolithicflat) and

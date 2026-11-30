@@ -592,6 +592,8 @@ class TestConvertVhdxCoversItsDeclaredRegions(_VhdxTestCase):
         metadata region, and `set_len` would discard the payload if it
         were applied unconditionally.
         """
+        self._require_qemu_img()
+        self.skip_unless_qemu_supports('vhdx')
         source = self.raw_source('data.raw', 64 * MiB, payload=b'\x5a' * (4 * MiB))
         image = self.convert('data.vhdx', source)
         size = os.path.getsize(image)

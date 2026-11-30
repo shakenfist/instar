@@ -2204,6 +2204,36 @@ VHDX_FIXED_2_TIB_OPTIONS = ('subformat=fixed,block_size=1M', 'subformat=fixed,bl
 VHDX_FIXED_TOO_LARGE_FOR_EXT4 = 16 * TiB
 VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH = VHDX_FIXED_TOO_LARGE_FOR_EXT4 + 12 * 1024 * 1024
 
+
+def skip_unless_the_filesystem_refuses(case, directory, length):
+    """Skip unless `directory`'s filesystem refuses a sparse file of `length` bytes.
+
+    A test that needs an `ftruncate` to fail with `EFBIG` is really a
+    test about a filesystem's largest file, and only some filesystems
+    have one small enough to reach: ext4's is 16 TiB less 4 KiB, XFS's
+    is 8 EiB, and tmpfs is bounded by memory instead. Naming ext4 in a
+    comment and hoping makes the test fail for an unrelated reason
+    wherever the scratch directory is something else -- and wherever it
+    *succeeds*, the failure the test wants to inject never happens.
+
+    So ask the filesystem rather than assuming which one it is: truncate
+    a probe to the length the test needs refused, and skip if it is
+    given one. The probe allocates nothing (it is a hole), so it costs a
+    create and an unlink wherever it does succeed.
+    """
+    probe = Path(directory) / 'filesystem-ceiling-probe'
+    try:
+        with open(probe, 'wb') as f:
+            f.truncate(length)
+    except OSError as e:
+        if e.errno != errno.EFBIG:
+            raise
+    else:
+        case.skipTest(f'the filesystem holding {directory} stores a sparse file of '
+                      f'{length} bytes, so it has no ceiling to refuse')
+    finally:
+        probe.unlink(missing_ok=True)
+
 # How instar refuses a fixed VHDX whose file the filesystem cannot store, up to the OS error that follows it.
 VHDX_FIXED_FILE_TOO_LARGE_MESSAGE = ("create: a fixed VHDX of {size} bytes needs a {length}-byte file, which the "
                                      "filesystem holding '{path}' cannot store: ")
@@ -2279,18 +2309,7 @@ class TestCreateVhdxFixedLarge(InstarTestBase):
         test first asks the directory's filesystem for a sparse file of that length, and skips if it is given one.
         """
         with tempfile.TemporaryDirectory() as td:
-            probe = Path(td) / 'probe'
-            try:
-                with open(probe, 'wb') as f:
-                    f.truncate(VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH)
-            except OSError as e:
-                if e.errno != errno.EFBIG:
-                    raise
-            else:
-                self.skipTest(f'the filesystem holding {td} stores a sparse file of '
-                              f'{VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH} bytes, so it has no ceiling to refuse')
-            finally:
-                probe.unlink(missing_ok=True)
+            skip_unless_the_filesystem_refuses(self, td, VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH)
 
             path = Path(td) / 'big.vhdx'
             _, stderr, rc = self.run_instar_create('-f', 'vhdx', '-o', 'subformat=fixed', path,
@@ -2753,23 +2772,37 @@ class TestCreateKeepsAFileItDidNotMake(InstarTestBase):
     before opening it, which is a much larger promise.
 
     The flat VMDK writers were given this rule when they were written;
-    `create -f raw` kept an unconditional unlink, so a failed raw create
-    deleted a pre-existing file (#985). The failure here is `ftruncate`
-    past ext4's 16 TiB maximum file size, which needs no privileges, no
-    full filesystem and no race.
+    `create -f raw` kept an unconditional unlink, and the guest-written
+    formats and the fixed-VHDX sizing removed any regular file, so a
+    failed create of any of them deleted a pre-existing file (#985).
+
+    The failure injected is an `ftruncate` past the filesystem's largest
+    file, which needs no privileges, no full filesystem and no race --
+    but only some filesystems have a ceiling low enough to reach, so
+    every test here asks the scratch filesystem for the file first and
+    skips if it is given one (`skip_unless_the_filesystem_refuses`).
+    `-f qcow2` cannot be failed that way, because the guest writes its
+    file rather than the host sizing it up front; the ceiling it is
+    failed against is `RLIMIT_FSIZE`, which fails the guest's first
+    output write.
     """
 
     #: Past the largest file ext4 can hold, so `ftruncate` fails EFBIG.
+    #: Whether the scratch filesystem has such a ceiling is asked, not
+    #: assumed.
     TOO_LARGE = '100T'
+    TOO_LARGE_BYTES = 100 * (1 << 40)
 
-    def run_instar_create(self, *args, cwd=None, timeout=120):
+    def run_instar_create(self, *args, cwd=None, timeout=120, preexec_fn=None):
         cmd = [str(self.get_instar_binary()), 'create', *[str(a) for a in args]]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd,
+                           preexec_fn=preexec_fn)
         return r.stdout, r.stderr, r.returncode
 
     def test_raw_keeps_a_file_it_found(self):
         """A raw create that fails leaves a pre-existing output in place."""
         with tempfile.TemporaryDirectory() as td:
+            skip_unless_the_filesystem_refuses(self, td, self.TOO_LARGE_BYTES)
             path = Path(td) / 'mine.raw'
             path.write_bytes(b'bytes the user had')
             _, stderr, rc = self.run_instar_create('-f', 'raw', path, self.TOO_LARGE, cwd=td)
@@ -2783,6 +2816,7 @@ class TestCreateKeepsAFileItDidNotMake(InstarTestBase):
     def test_raw_removes_a_file_it_made(self):
         """A raw create that fails removes an output it created itself."""
         with tempfile.TemporaryDirectory() as td:
+            skip_unless_the_filesystem_refuses(self, td, self.TOO_LARGE_BYTES)
             path = Path(td) / 'fresh.raw'
             _, stderr, rc = self.run_instar_create('-f', 'raw', path, self.TOO_LARGE, cwd=td)
             self.assertEqual(rc, 1, stderr)
@@ -2798,6 +2832,7 @@ class TestCreateKeepsAFileItDidNotMake(InstarTestBase):
         """
         answers = {}
         with tempfile.TemporaryDirectory() as td:
+            skip_unless_the_filesystem_refuses(self, td, self.TOO_LARGE_BYTES)
             for label, args, name in (
                 ('raw', ('-f', 'raw'), 'mine.raw'),
                 ('flat', ('-f', 'vmdk', '-o', 'subformat=monolithicFlat'), 'mine.vmdk'),
@@ -2810,6 +2845,81 @@ class TestCreateKeepsAFileItDidNotMake(InstarTestBase):
                 self.assertEqual(rc, 1, stderr)
                 answers[label] = path.exists()
         self.assertEqual({'raw': True, 'flat': True}, answers)
+
+    def test_qcow2_keeps_a_file_it_found(self):
+        """A guest-written create that fails leaves a pre-existing output in place.
+
+        `run_create_nonraw` opened its output with no record of whether
+        the file had been there and removed any regular file on every
+        error path, so a failed `create -f qcow2 over-a-file-the-user-had`
+        deleted it -- while docs/create.md promised the opposite.
+
+        The injected failure is a file-size limit below what the guest
+        must write, which fails the guest's first output write. It is the
+        same injection `TestCreateKeepsAFifo`'s qcow2 case uses.
+        """
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'mine.qcow2'
+            path.write_bytes(b'bytes the user had')
+            _, stderr, rc = self.run_instar_create(
+                '-f', 'qcow2', path, '64M', cwd=td, preexec_fn=limit_file_size)
+            self.assertNotEqual(rc, 0, 'the injected write failure did not fail the create')
+            self.assertTrue(path.exists(), f'create deleted a file it did not make: {stderr}')
+            # Emptied by the open and then holding whatever the guest
+            # managed to write before the limit bit -- at most the limit
+            # itself. Not deleted is the promise; the contents of a file
+            # this run overwrote are not preserved either way.
+            self.assertLessEqual(path.stat().st_size, 4096)
+
+    def test_qcow2_removes_a_file_it_made(self):
+        """The other half: a guest-written create removes an output it created."""
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'fresh.qcow2'
+            _, stderr, rc = self.run_instar_create(
+                '-f', 'qcow2', path, '64M', cwd=td, preexec_fn=limit_file_size)
+            self.assertNotEqual(rc, 0, 'the injected write failure did not fail the create')
+            self.assertFalse(path.exists(), f'create left the file it made: {stderr}')
+
+    def test_fixed_vhdx_keeps_a_file_it_found(self):
+        """A fixed VHDX refused by the filesystem keeps a pre-existing output.
+
+        `open_fixed_vhdx_output` sizes the file up front and removed it
+        again on `EFBIG`, which is the same gap: the file it removed may
+        be one the user already had.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            skip_unless_the_filesystem_refuses(
+                self, td, VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH)
+            path = Path(td) / 'mine.vhdx'
+            path.write_bytes(b'bytes the user had')
+            _, stderr, rc = self.run_instar_create(
+                '-f', 'vhdx', '-o', 'subformat=fixed', path,
+                VHDX_FIXED_TOO_LARGE_FOR_EXT4, cwd=td)
+            self.assertEqual(rc, 1, stderr)
+            self.assertIn('cannot store', stderr)
+            self.assertTrue(path.exists(), f'create deleted a file it did not make: {stderr}')
+            self.assertEqual(path.stat().st_size, 0)
+
+    def test_fixed_vhdx_removes_a_file_it_made(self):
+        """The other half, so the fixed-VHDX opener is pinned on both sides."""
+        with tempfile.TemporaryDirectory() as td:
+            skip_unless_the_filesystem_refuses(
+                self, td, VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH)
+            path = Path(td) / 'fresh.vhdx'
+            _, stderr, rc = self.run_instar_create(
+                '-f', 'vhdx', '-o', 'subformat=fixed', path,
+                VHDX_FIXED_TOO_LARGE_FOR_EXT4, cwd=td)
+            self.assertEqual(rc, 1, stderr)
+            self.assertFalse(path.exists(), f'create left the file it made: {stderr}')
+
 
 
 # ----------------------------------------------------------------------

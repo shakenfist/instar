@@ -681,8 +681,9 @@ class TruncatedRegionReportingTestCase(unittest.TestCase):
 
         self.assertNotEqual(df.divergence_key(record(region='metadata')),
                             df.divergence_key(record(region='bat')))
-        self.assertEqual(df.divergence_key(record(region='metadata', declared_region_end=4 * MiB, file_length=3 * MiB)),
-                         df.divergence_key(record(region='metadata', declared_region_end=8 * MiB, file_length=5 * MiB)))
+        small = record(region='metadata', declared_region_end=4 * MiB, file_length=3 * MiB)
+        large = record(region='metadata', declared_region_end=8 * MiB, file_length=5 * MiB)
+        self.assertEqual(df.divergence_key(small), df.divergence_key(large))
 
 
 class ArguableClassificationsTestCase(unittest.TestCase):

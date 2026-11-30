@@ -103,10 +103,28 @@ repos:
         entry: ./tools/mutate-differencing.sh --check-patterns
         language: script
         pass_filenames: false
-        # Any .rs file can hold a pinned literal, docs/testing.md holds
-        # the counts the check asserts, and the script holds the
+        # Any .rs file can hold a pinned literal, and so can a
+        # Cargo.toml: `rebase-cargo-missing-vhd-vhdx-features` pins a
+        # feature list in src/operations/rebase/Cargo.toml, and a commit
+        # that edits only that file could drift it. docs/testing.md
+        # holds the counts the check asserts, and the script holds the
         # patterns themselves.
-        files: ^(src/.*\.rs|docs/testing\.md|tools/mutate-differencing\.sh)$
+        files: ^(src/.*\.(rs|toml)|docs/testing\.md|tools/mutate-differencing\.sh)$
+
+      # The ci-tooling job is a pile of independent guards, and GitHub
+      # Actions stops a job at its first failing step -- which is how
+      # one drifted mutation literal left forty guards reported as
+      # `skipped` on #997. Every step after `id: setup` therefore
+      # carries a condition that makes it run anyway. Forty copies of
+      # one line is a rule nothing enforces, so this is the
+      # enforcement: a step added later without it would silently
+      # reinstate stop-at-first-failure for everything after it.
+      - id: ci-guard-steps
+        name: Every ci-tooling guard step runs whatever came before it
+        entry: ./tools/ci/check-ci-guard-steps.py
+        language: script
+        pass_filenames: false
+        files: ^(\.github/workflows/functional-tests\.yml|tools/ci/check-ci-guard-steps\.py)$
 
       # A line number in documentation goes stale on the next edit to the
       # code it points into, in a change that never touches the document;

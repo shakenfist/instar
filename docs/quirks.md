@@ -2594,6 +2594,34 @@ bench's own census).
 `instar copy` writes a raw output and flushes none, on the same
 reasoning as `convert -O raw`.
 
+### A flush that fails
+
+A run whose final flush fails exits non-zero with a complete,
+structurally valid image already written -- and `convert` and `create`
+then do opposite things with it.
+
+| Subcommand | After a failed flush |
+|---|---|
+| `convert` and `dd` (both run `execute_convert`) | the image is kept |
+| `create` | the image is removed, if this run created the file |
+
+`copy` writes a raw output and issues no flush, so it has no flush to
+fail.
+
+Neither is an oversight: each follows the rule its own subcommand
+states. `convert`'s cleanup removes an output it left *empty* and keeps
+one holding bytes, because those bytes are the only record of how far
+the run got (see "What a failed conversion leaves behind" in
+[convert.md](convert.md)). `create`'s removes a file it brought into
+existence, whatever that file holds, and keeps one the user already had
+(see "What a failed create leaves behind" in [create.md](create.md)).
+A finished-but-unflushed image is "holding bytes" to one rule and "a
+file this run made" to the other.
+
+What both guarantee is the exit status: a run that exits 0 has flushed
+the image, so a caller that checks the status is never told an
+unflushed output succeeded.
+
 ## convert subcommand quirks
 
 ### `--snapshot` resolves ID-then-name over a bounded 16-entry table

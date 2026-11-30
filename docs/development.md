@@ -1352,6 +1352,23 @@ guard (see "Cargo tool pinning" above). It is
 also the job named in `automated_reviewer`'s `needs` list, which is
 required to list every job that can fail a PR.
 
+Every step in the job after the one with `id: setup` is an independent
+guard, and GitHub Actions stops a job at its first failing step -- which
+is how one drifted mutation literal left forty guards reported as
+`skipped`. Each of those steps therefore carries
+
+```yaml
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+```
+
+so it runs whatever its predecessors did, and the job still fails if any
+of them does. **A step added to this job needs that line.** Forty copies
+of one condition is a rule nothing enforces on its own, so
+`tools/ci/check-ci-guard-steps.py` enforces it, in pre-commit and as a
+guard step in the job itself; `tools/ci/test_ci_guard_steps.py` holds
+the check against its own omissions, including the ones that would make
+it scan nothing and report clean.
+
 Integration tests are split across several CI jobs by stestr regex
 selectors (the `test-container-*` Makefile targets).
 `tools/ci/check-test-partition.sh` fails if

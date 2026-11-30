@@ -3416,6 +3416,19 @@ trusted.
 
 None of them needs docker, a venv, testdata or a build.
 
+`tools/mutate/output-integrity.sh` is a second, smaller harness, for
+the output-integrity guards (#883, #946, #951, #985): which files a
+finished conversion flushes, what a `--no-create` target is measured
+against and whether its length and its zero ranges survive, and which
+files a failed `create` removes. Nine cases, each breaking one guard,
+rebuilding and requiring a named integration test to fail; it needs
+docker, a venv and `/dev/kvm`, so like a full differencing run it is a
+developer tool rather than a CI job. It is kept rather than improvised
+per round because a guard whose mutant was never run is a guard nobody
+has shown can fail -- and one of these nine did survive its first run,
+which is how `convert -n` into a symlink to a too-small target turned
+out to be accepted rather than refused.
+
 `tools/check-no-capability-claims.py` is a related but separate tool,
 not one of the three above: it fails, naming the line, if anything in
 the tree says instar cannot read or compose a differencing image — a

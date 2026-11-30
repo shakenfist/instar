@@ -573,6 +573,17 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-testdata-fixtures.sh
 
+      # This job's own guards. Every step above carries the condition
+      # that makes it run whatever its predecessors did; a step added
+      # without it would silently put the stop-at-first-failure
+      # behaviour back, which is an omission with no symptom of its
+      # own. Checked here as well as in pre-commit, because pre-commit
+      # is not what the next contributor's push runs. Its unit tests
+      # are discovered by "Test the tools/ci Python helpers" above.
+      - name: Check every ci-tooling guard step is independent
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/check-ci-guard-steps.py
+
   build-and-test:
     needs: check_paths
     if: needs.check_paths.outputs.code_changed != 'false'

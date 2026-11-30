@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Unit tests for the ci-tooling guard-step check.
+
+Runs with plain `python3 -m unittest` (stdlib only, no venv).
+
+The check's job is to notice an omission, and an omission has no
+symptom: a step added without the guard condition makes the job stop at
+the first failing guard again, which looks like a job that failed.
+Every case here therefore breaks a fixture in one way and demands the
+exit status and the message that name it -- a guard with only a passing
+test would be worth nothing, since a check that could never fail reads
+exactly like a clean workflow.
+
+The three exit-2 cases are the ones that matter most: this check scans
+for a shape (a job named ci-tooling, a step with `id: setup`, steps
+after it), and every way that shape can stop being there is a way for
+"nothing to report" to mean "nothing was looked at".
+"""
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CHECK = HERE / 'check-ci-guard-steps.py'
+REPO_ROOT = HERE.parent.parent
+WORKFLOW = REPO_ROOT / '.github/workflows/functional-tests.yml'
+
+GUARD = "if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}"
+
+
+def workflow(*steps, job='ci-tooling', setup_id='setup'):
+    """A minimal workflow whose ci-tooling job has `steps`.
+
+    Each step is a (name, body-lines) pair; the setup step is written
+    first, with the id the guards key off.
+    """
+    lines = [
+        'name: Functional tests',
+        'on: [pull_request]',
+        'jobs:',
+        '  check_paths:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - name: Nothing',
+        '        run: "true"',
+        f'  {job}:',
+        '    name: "CI tooling guards"',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - name: Ensure jq is available',
+    ]
+    if setup_id is not None:
+        lines.append(f'        id: {setup_id}')
+    lines.append('        run: command -v jq')
+    for name, body in steps:
+        lines.append(f'      - name: {name}')
+        lines.extend(f'        {line}' for line in body)
+    lines.append('  build-and-test:')
+    lines.append('    runs-on: ubuntu-latest')
+    lines.append('    steps:')
+    lines.append('      - name: Unguarded, and in another job')
+    lines.append('        run: "true"')
+    return '\n'.join(lines) + '\n'
+
+
+class CiGuardStepsTestCase(unittest.TestCase):
+    def run_check(self, text=None):
+        """Run the check over `text`, or over the real workflow."""
+        if text is None:
+            argv = [sys.executable, str(CHECK), str(WORKFLOW)]
+            return subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'functional-tests.yml'
+            path.write_text(text)
+            argv = [sys.executable, str(CHECK), str(path)]
+            return subprocess.run(argv, capture_output=True, text=True, timeout=120)
+
+    def test_the_real_workflow_passes(self):
+        """The workflow in the tree carries the condition on every guard."""
+        r = self.run_check()
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn('carry the condition', r.stdout)
+
+    def test_a_guarded_step_passes(self):
+        r = self.run_check(workflow(
+            ('Check something', [GUARD, 'run: tools/ci/check-something.sh'])))
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+    def test_an_unguarded_step_after_setup_fails_and_is_named(self):
+        """The failure the check exists for: a step added without the line."""
+        r = self.run_check(workflow(
+            ('Check something', [GUARD, 'run: tools/ci/check-something.sh']),
+            ('Check the new thing', ['run: tools/ci/check-new.sh'])))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn('Check the new thing', r.stderr)
+        self.assertNotIn('Check something"', r.stderr)
+
+    def test_every_unguarded_step_is_named(self):
+        r = self.run_check(workflow(
+            ('First omission', ['run: tools/ci/a.sh']),
+            ('Guarded', [GUARD, 'run: tools/ci/b.sh']),
+            ('Second omission', ['uses: actions/checkout@v7'])))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn('First omission', r.stderr)
+        self.assertIn('Second omission', r.stderr)
+
+    def test_a_nearly_right_condition_fails(self):
+        """The condition has to be the one the other guards use, not a near miss."""
+        r = self.run_check(workflow(
+            ('Check something',
+             ["if: ${{ !cancelled() && steps.setup.conclusion == \"success\" }}",
+              'run: tools/ci/check-something.sh'])))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn('Check something', r.stderr)
+
+    def test_a_uses_step_needs_the_guard_too(self):
+        """An action, not just a `run:`, can fail and stop the job."""
+        r = self.run_check(workflow(('Upload something', ['uses: actions/upload-artifact@v4'])))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+
+    def test_the_setup_steps_themselves_are_not_required_to_carry_it(self):
+        """Only the steps after `id: setup` are guards; it cannot guard itself."""
+        r = self.run_check(workflow())
+        self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+        self.assertIn('no steps after', r.stderr)
+
+    def test_a_renamed_job_is_an_error_not_a_clean_pass(self):
+        r = self.run_check(workflow(
+            ('Check something', [GUARD, 'run: tools/ci/check-something.sh']),
+            job='ci-guards'))
+        self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+        self.assertIn('no job named', r.stderr)
+
+    def test_a_missing_setup_id_is_an_error_not_a_clean_pass(self):
+        r = self.run_check(workflow(
+            ('Check something', ['run: tools/ci/check-something.sh']),
+            setup_id=None))
+        self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+        self.assertIn('id: setup', r.stderr)
+
+    def test_a_missing_file_is_an_error(self):
+        argv = [sys.executable, str(CHECK), str(REPO_ROOT / 'no-such-workflow.yml')]
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+        self.assertIn('cannot read', r.stderr)
+
+    def test_another_jobs_unguarded_steps_are_not_reported(self):
+        """The rule is ci-tooling's; build-and-test stops at its first failure by design."""
+        r = self.run_check(workflow(
+            ('Check something', [GUARD, 'run: tools/ci/check-something.sh'])))
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertNotIn('another job', r.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

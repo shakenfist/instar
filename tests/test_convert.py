@@ -7473,6 +7473,7 @@ class TestConvertNoCreate(InstarTestBase):
         the source, so the comparison covers what each leaves in the tail
         past the source's end as well as the converted bytes.
         """
+        self._require_qemu_img()
         with tempfile.TemporaryDirectory() as td:
             source = self.make_source(td)
             filler = b'\xcd' * self.LARGER_TARGET
@@ -7493,7 +7494,8 @@ class TestConvertNoCreate(InstarTestBase):
                              'the oracle changed: qemu-img resized the target')
             self.assertEqual(len(targets['instar']), len(targets['qemu']),
                              'instar changed the length of a target it was given')
-            self.assertEqual(targets['instar'], targets['qemu'])
+            self.assert_bytes_identical(targets['instar'], targets['qemu'],
+                                        'instar convert -n differs from qemu-img convert -n')
 
     def test_no_create_keeps_the_target_when_a_write_fails(self):
         """A `-n` run that fails part-way leaves the target holding bytes.
@@ -7529,6 +7531,7 @@ class TestConvertNoCreate(InstarTestBase):
         target comes back 1,376,256 bytes -- so the capacity is the one a
         created target would get, floored at the file's own length.
         """
+        self._require_qemu_img()
         with tempfile.TemporaryDirectory() as td:
             source = self.make_source(td)
             target = Path(td) / 'tgt.qcow2'
@@ -7557,7 +7560,8 @@ class TestConvertNoCreate(InstarTestBase):
                 ['qemu-img', 'convert', '-O', 'raw', str(target), str(flat)],
                 capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
             self.assertEqual(back.returncode, 0, back.stderr)
-            self.assertEqual(flat.read_bytes(), source.read_bytes())
+            self.assert_bytes_identical(flat.read_bytes(), source.read_bytes(),
+                                        'the qcow2 target does not read back as the source')
 
     def test_no_create_refuses_a_target_smaller_than_the_source(self):
         """A target too small is refused by name, not grown.
@@ -7574,8 +7578,185 @@ class TestConvertNoCreate(InstarTestBase):
             self.assertIn('--no-create will not grow it', stderr)
             self.assertIn(str(self.SMALLER_TARGET), stderr)
             self.assertEqual(target.stat().st_size, self.SMALLER_TARGET)
-            self.assertEqual(target.read_bytes(), b'\xcd' * self.SMALLER_TARGET,
-                             'a refused run wrote to the target')
+            self.assert_bytes_identical(target.read_bytes(), b'\xcd' * self.SMALLER_TARGET,
+                                        'a refused run wrote to the target')
+
+    def test_no_create_matches_qemu_on_a_source_with_interior_zeros(self):
+        """A source with zero ranges leaves the target as qemu-img leaves it.
+
+        The zero-skipping write path and a target that already holds
+        bytes are the two halves of the question this test asks: a zero
+        range the conversion declines to write leaves the target's old
+        bytes showing through, where qemu-img may zero them. Every other
+        `-n` case here uses a fully non-zero source, so the two paths
+        never met.
+
+        Both tools get an identically pre-filled target, so the
+        comparison covers the interior zero range, the data either side
+        of it, and the tail past the source's end.
+        """
+        self._require_qemu_img()
+        source_bytes = (bytes(range(256)) * (256 * 1024 // 256)
+                        + bytes(512 * 1024)
+                        + bytes(range(255, -1, -1)) * (256 * 1024 // 256))
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / 'holes.raw'
+            source.write_bytes(source_bytes)
+            filler = b'\xcd' * (len(source_bytes) + 64 * 1024)
+            results = {}
+            for tool in ('instar', 'qemu'):
+                target = Path(td) / f'{tool}.raw'
+                target.write_bytes(filler)
+                if tool == 'instar':
+                    _, stderr, rc = self.run_convert_n(source, target)
+                else:
+                    r = subprocess.run(
+                        ['qemu-img', 'convert', '-n', '-O', 'raw', str(source), str(target)],
+                        capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+                    stderr, rc = r.stderr, r.returncode
+                self.assertEqual(rc, 0, f'{tool} convert -n failed: {stderr}')
+                results[tool] = target.read_bytes()
+            self.assertEqual(len(results['instar']), len(results['qemu']),
+                             'instar changed the length of a target it was given')
+            self.assert_bytes_identical(results['instar'], results['qemu'],
+                                        'a source with interior zeros left a different target')
+
+    def test_no_create_accepts_a_target_of_exactly_the_source_size(self):
+        """A target exactly the source's size is written into, not refused.
+
+        `docs/convert.md` promises it, and the refusal measured the
+        target against the sector-rounded capacity virtio exposes rather
+        than against the source's virtual size. `--sector-size` defaults
+        to 65536, so any source whose virtual size is not a multiple of
+        64 KiB had its exactly-sized target refused.
+
+        The length is checked as well: the guest writes whole sectors
+        and the capacity is rounded up, so the same rounding could leave
+        the target longer than the user set it.
+        """
+        self._require_qemu_img()
+        exact = 1024 * 1024 + 512
+        self.assertNotEqual(exact % 65536, 0,
+                            'the default sector size has to round this size up')
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / 'src.raw'
+            source.write_bytes((bytes(range(256)) * (exact // 256 + 1))[:exact])
+            results = {}
+            for tool in ('instar', 'qemu'):
+                target = Path(td) / f'{tool}.raw'
+                target.write_bytes(b'\xcd' * exact)
+                if tool == 'instar':
+                    _, stderr, rc = self.run_convert_n(source, target)
+                else:
+                    r = subprocess.run(
+                        ['qemu-img', 'convert', '-n', '-O', 'raw', str(source), str(target)],
+                        capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+                    stderr, rc = r.stderr, r.returncode
+                self.assertEqual(rc, 0, f'{tool} convert -n refused an exactly-sized target: {stderr}')
+                self.assertEqual(target.stat().st_size, exact,
+                                 f'{tool} changed the length of an exactly-sized target')
+                results[tool] = target.read_bytes()
+            self.assert_bytes_identical(results['instar'], results['qemu'],
+                                        'an exactly-sized target came back different')
+
+    def test_no_create_follows_a_symlinked_target(self):
+        """A symlink to a large enough target is written through, not refused.
+
+        The refusal stat'ed the path without following the link, so it
+        measured the length of the path the link holds -- a few bytes --
+        and refused every symlinked target as short. qemu-img follows
+        the link, and so does the open that writes the image.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            real = Path(td) / 'real.raw'
+            real.write_bytes(b'\xcd' * self.LARGER_TARGET)
+            link = Path(td) / 'link.raw'
+            link.symlink_to(real)
+            _, stderr, rc = self.run_convert_n(source, link)
+            self.assertEqual(rc, 0, f'a symlinked target was refused: {stderr}')
+            self.assertTrue(link.is_symlink(), 'the link was replaced with a file')
+            self.assertEqual(real.stat().st_size, self.LARGER_TARGET,
+                             'the length of the file behind the link changed')
+            self.assert_bytes_identical(real.read_bytes()[:self.SOURCE_BYTES],
+                                        source.read_bytes(),
+                                        'the image was not written through the link')
+
+    def test_no_create_refuses_a_symlink_to_a_short_target(self):
+        """Following the link cuts both ways: a link to a short file is refused.
+
+        This is the assertion that tells following the link from not
+        measuring it at all. With `symlink_metadata` a symlinked target
+        is not a regular file, so the refusal never looks at it and a
+        link to a file far too small is accepted -- and then written
+        past its end, growing the user's file. Measuring the file the
+        link points at refuses it with the same message a direct target
+        gets.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            real = Path(td) / 'real.raw'
+            real.write_bytes(b'\xcd' * self.SMALLER_TARGET)
+            link = Path(td) / 'link.raw'
+            link.symlink_to(real)
+            _, stderr, rc = self.run_convert_n(source, link)
+            self.assertNotEqual(rc, 0, 'a link to a short target was accepted')
+            self.assertIn('--no-create will not grow it', stderr)
+            self.assertIn(str(self.SMALLER_TARGET), stderr)
+            self.assertEqual(real.stat().st_size, self.SMALLER_TARGET,
+                             'a refused run resized the file behind the link')
+
+    def test_no_create_accepts_a_character_device_target(self):
+        """A device node is not measured as a file, so `-n` into one works.
+
+        A device's `st_size` is 0 and its capacity is not its `st_size`,
+        so measuring it as a file refused `convert -n -O raw src
+        /dev/sdX` -- the canonical use of `-n` -- as "0 bytes".
+        `/dev/null` is the device every host has and no test can damage;
+        the block-device case needs a loop device and privileges this
+        suite does not have, and takes the same branch.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            _, stderr, rc = self.run_convert_n(source, Path('/dev/null'))
+            self.assertEqual(rc, 0, f'a device-node target was refused: {stderr}')
+            self.assertNotIn('--no-create will not grow it', stderr)
+
+    def test_no_create_into_an_existing_vhdx_target(self):
+        """A dynamic VHDX `-n` target comes back covering its own regions.
+
+        The #883 extension runs on a `-n` target too, where the file
+        being extended is the user's. Growing a structured target is
+        documented and is what qemu-img does; ending inside a region the
+        image declares is the defect, so both are pinned here.
+        """
+        self._require_qemu_img()
+        self.skip_unless_qemu_supports('vhdx')
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / 'zero.raw'
+            with open(source, 'wb') as f:
+                f.truncate(64 * 1024 * 1024)
+            target = Path(td) / 'tgt.vhdx'
+            create = subprocess.run(
+                ['qemu-img', 'create', '-q', '-f', 'vhdx', '-o', 'subformat=dynamic',
+                 str(target), str(64 * 1024 * 1024)],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(create.returncode, 0, create.stderr)
+
+            cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', 'vhdx',
+                   str(source), str(target)]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            self.assertEqual(r.returncode, 0, f'convert -n -O vhdx failed: {r.stderr}')
+
+            structure = vhdx_structure.parse_vhdx(target)
+            declared_end = max(region.offset + region.length
+                               for region in structure.region_table_1)
+            self.assertGreaterEqual(
+                target.stat().st_size, declared_end,
+                'the target ends inside a region its own region table declares')
+            info = subprocess.run(['qemu-img', 'info', '--output=json', str(target)],
+                                  capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(info.returncode, 0, info.stderr)
 
     def test_no_create_refuses_a_missing_target(self):
         """`-n` never creates: a target that is not there is refused."""

@@ -173,15 +173,45 @@ resized: its length is the user's, not the conversion's.
 | The target | `instar convert -n` | `qemu-img convert -n` |
 |---|---|---|
 | larger than the source | written into, length unchanged | the same |
-| exactly the source's size | written into | the same |
+| exactly the source's size | written into, length unchanged | the same |
 | a raw file smaller than the source | refused, target untouched | refused ("output file is smaller than input file") |
 | a structured image whose own file is small | written into, and the file grows | the same |
+| a symlink to a target large enough | followed, written through, link kept | the same |
+| a block or character device | written into, not measured as a file | the same |
 | missing | refused, nothing created | refused |
 
 A raw target smaller than the conversion needs is refused rather than
 grown, because `--no-create` is the promise not to make a new target and
 extending the one it was given past the size the user set is the same
-class of surprise as truncating it.
+class of surprise as truncating it. The comparison is against the
+source's virtual size and is made only for a regular file. A device
+node's length is not its capacity -- `st_size` on one is 0 -- so
+`convert -n -O raw src /dev/sdX`, which is the canonical use of `-n`, is
+not measured here at all; and a symlink is followed, as the open that
+writes the image follows it, rather than measured as the few bytes of
+path it holds.
+
+**Zero ranges of the source are written, not skipped.** `convert`
+normally leaves a zero range of the source unwritten, which gives a
+sparse output and the same image, because a file it created reads as
+zero wherever nothing was written. A `-n` target is the user's file and
+reads as whatever it held, so skipping a hole in the source leaves the
+target's old bytes showing through it -- not a sparser copy of the
+source but a different image. Zero-skipping is therefore off for a
+non-structured `-n` target, whatever `-S` or `convert.sparse` ask for,
+which is what `qemu-img convert -n` does. A structured target is
+rewritten from offset zero, metadata included, so a range left
+unallocated reads as zero through the new header and the optimisation
+still holds there.
+
+The length the conversion writes and the length the file keeps are also
+two different numbers. The guest addresses the output in whole sectors,
+so the capacity exposed to it is the virtual size rounded up to
+`--sector-size` (65536 by default) and its last write can be a
+zero-padded sector past the end of the image. A `-n` target between
+those two lengths is truncated back to the length it had before the run,
+discarding only that padding: its length is the user's, not the
+conversion's.
 
 A structured target is a different matter: its file is usually much
 smaller than its virtual size -- a freshly created 1 MiB qcow2 is a
@@ -213,6 +243,7 @@ there depends on how far the run got:
 |---|---|
 | wrote nothing | removed |
 | wrote some of the image | kept, holding what was written |
+| wrote the whole image but could not flush it | kept, holding the image |
 | was given the target with `--no-create` | kept, whatever it holds |
 
 An output holding bytes is kept because `qemu-img convert` keeps its
@@ -236,6 +267,16 @@ length of zero as well, but an output path naming one is a target the
 user supplied, so a failed `convert in.qcow2 /dev/sdb` leaves the
 device node where it was; an output path that is a symlink is left
 alone too, along with whatever it points at.
+
+A conversion that wrote a complete, structurally valid image and then
+failed to make it durable falls under the same "holding bytes" rule: the
+image is kept and the run exits non-zero. The file is a conversion of
+the source and may well be on disk already -- the failure is that
+nothing was able to confirm it -- so the bytes are worth more to the
+caller than a removal would be. The exit status is what says not to
+trust the file yet. `create` answers the same failure the other way,
+because its own rule is about files it made rather than bytes it wrote;
+see "A flush that fails" in [quirks.md](quirks.md), which states both.
 
 `instar copy` follows the same rule.
 
