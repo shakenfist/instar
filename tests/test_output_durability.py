@@ -30,6 +30,7 @@ it. That is the half that regressed, and the half a one-line change can
 take away again.
 """
 
+import errno
 import os
 import re
 import subprocess
@@ -213,3 +214,134 @@ class TestCreateFlushesStructuredOutput(_FlushCounting):
             self.assertGreaterEqual(
                 count, 1,
                 f'create -f {fmt} exited 0 with its output unflushed: {flushes}')
+
+
+class TestAFailedFlushIsReported(StraceInjectionMixin, InstarTestBase):
+    """A flush that fails is reported, and each subcommand's rule decides the file.
+
+    The other classes here count the flush a run issues. This one fails
+    it. `flush_one_output` returning `Err` for a regular file is new
+    behaviour -- it changes the exit status, and for `create` it deletes
+    the output -- and docs/quirks.md's "A flush that fails" states a
+    deliberately *opposite* outcome per subcommand:
+
+    | Subcommand | After a failed flush |
+    |---|---|
+    | `convert` and `dd` | the finished image is kept |
+    | `create` | the image is removed, if this run created the file |
+
+    Neither is an oversight; each follows the rule its own subcommand
+    states for a failed run, and a finished-but-unflushed image is
+    "holding bytes" to one rule and "a file this run made" to the other.
+    Documented is not measured, though, and by this change's own standard
+    -- a guard whose mutant was never run is a guard nobody has shown can
+    fail -- the strictness of the regular-file arm was unproven until
+    these ran.
+
+    The failure is injected with `strace -e inject=fsync:error=EIO`, the
+    same rig `TestCopyReadFailure` and `TestFailedOutputFile` use for a
+    failing read. Injecting into every `fsync` is unambiguous here
+    because the flush is the only one in the run: that is what
+    `TestConvertFlushesStructuredOutput` measures, against a tree where
+    the count was zero.
+
+    What proves the injection landed is the errno in the message. `EIO`
+    cannot arise from a conversion into a `TemporaryDirectory`, so a run
+    that reports it reports the injected failure and not one of its own.
+    """
+
+    #: Small: each of these runs a guest under ptrace, and the image's
+    #: size is irrelevant to whether its flush was reported.
+    SIZE_BYTES = 1024 * 1024
+
+    def make_source(self, directory):
+        source = Path(directory) / 'src.raw'
+        source.write_bytes(bytes(range(256)) * (self.SIZE_BYTES // 256))
+        return source
+
+    def run_with_a_failing_flush(self, *argv, timeout=300):
+        """Run instar with every `fsync` failing EIO; return the process.
+
+        `-e trace=fsync` keeps the trace to the calls being injected
+        into, which is what injection needs: strace can only inject into
+        a syscall it traces.
+
+        The capability probe gets a directory of its own rather than the
+        caller's: it writes a trace file, and two of these tests assert
+        on exactly which files are left in the output's directory.
+        """
+        with tempfile.TemporaryDirectory() as probe_dir:
+            self._require_strace_injection(probe_dir)
+        cmd = ['strace', '-f', '-qq', '-e', 'trace=fsync',
+               '-e', 'inject=fsync:error=EIO', '-o', '/dev/null',
+               str(self.get_instar_binary()), *[str(a) for a in argv]]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+    def assert_reported_the_failed_flush(self, result, name):
+        """The run failed, and said that flushing *name* is what failed."""
+        self.assertNotEqual(
+            result.returncode, 0,
+            f'a run whose flush failed exited 0: {result.stdout}{result.stderr}')
+        self.assertIn('flushing the output image', result.stderr)
+        self.assertIn(name, result.stderr)
+        # The injected errno, which is also the proof the injection
+        # landed: nothing else in these runs can produce EIO.
+        self.assertIn(os.strerror(errno.EIO), result.stderr)
+
+    def test_convert_keeps_the_image_whose_flush_failed(self):
+        """`convert`'s rule keeps an output holding bytes, unflushed or not.
+
+        Those bytes are the only record of how far the run got, which is
+        what "What a failed conversion leaves behind" in convert.md
+        promises -- and here the run got all the way to the end.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            target = Path(td) / 'out.qcow2'
+            r = self.run_with_a_failing_flush(
+                'convert', '-O', 'qcow2', source, target)
+            self.assert_reported_the_failed_flush(r, 'out.qcow2')
+            self.assertTrue(
+                target.exists(),
+                'convert removed a finished image because only its flush failed')
+            self.assertGreater(
+                target.stat().st_size, 0,
+                'the image convert kept is empty, so it is not the finished one')
+
+    def test_create_removes_an_image_it_made_whose_flush_failed(self):
+        """`create`'s rule removes a file this run brought into existence.
+
+        Whatever that file holds, which here is a complete image. The
+        opposite answer to convert's, from the same failure, on purpose:
+        create.md's promise is about which *file* existed before the
+        run, not about how much of it was written.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / 'made.qcow2'
+            r = self.run_with_a_failing_flush(
+                'create', '-f', 'qcow2', target, str(self.SIZE_BYTES))
+            self.assert_reported_the_failed_flush(r, 'made.qcow2')
+            self.assertFalse(
+                target.exists(),
+                'create kept an image it made after the run failed')
+            self.assertEqual(
+                sorted(p.name for p in Path(td).iterdir()), [],
+                'create left something behind in the output directory')
+
+    def test_create_keeps_an_image_it_found_whose_flush_failed(self):
+        """A file the user already had is theirs, however the run ends.
+
+        The half of #985 that a failed flush can reach: the flush is the
+        last thing `create` does, so before this change it was the one
+        failure that could not happen there, and it is now the one that
+        most plausibly does.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / 'mine.qcow2'
+            target.write_bytes(b'bytes the user had')
+            r = self.run_with_a_failing_flush(
+                'create', '-f', 'qcow2', target, str(self.SIZE_BYTES))
+            self.assert_reported_the_failed_flush(r, 'mine.qcow2')
+            self.assertTrue(
+                target.exists(),
+                'create deleted a file it did not make because a flush failed')

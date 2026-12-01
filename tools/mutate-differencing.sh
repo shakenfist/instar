@@ -80,13 +80,12 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HELPER="${REPO_ROOT}/tools/replace-once.py"
 SCRATCH="$(mktemp -d)"
 
-# The repository root as git sees it. This may be a worktree, so ask
-# git rather than assuming REPO_ROOT is a clone.
-GIT_ROOT="$(git -C "${REPO_ROOT}" rev-parse --show-toplevel 2>/dev/null || echo "${REPO_ROOT}")"
-
-# Per-case backups of the mutated file. Inside the repository and
-# gitignored, so that they outlive a `kill -9` and can be found again.
-BACKUP_DIR="${GIT_ROOT}/.mutation-backups"
+# Where a pristine copy lives and how a leftover one is found, shared
+# with tools/mutate/output-integrity.sh so the two harnesses cannot
+# disagree about either. Defines GIT_ROOT, BACKUP_DIR, backup_path_for,
+# leftover_backups, discard_backup and report_leftover_backups.
+# shellcheck source=tools/mutate/backups.sh
+. "${REPO_ROOT}/tools/mutate/backups.sh"
 
 # Logs of cases that did not pass. SCRATCH dies with the process, and
 # the one moment the cargo or unittest output is actually wanted is
@@ -125,35 +124,6 @@ declare -A MATCHED
 
 rebuild_instar() {
     make -C "${REPO_ROOT}" instar >"${SCRATCH}/build.log" 2>&1
-}
-
-backup_path_for() {
-    # backup_path_for RELATIVE -- where the pristine copy of a source
-    # file is kept. The relative path is encoded into the file name (`/`
-    # becomes `%`) so that one leftover file names both the backup and
-    # the thing it restores, with no sidecar to get out of step with it.
-    printf '%s/%s.orig\n' "${BACKUP_DIR}" "${1//\//%}"
-}
-
-leftover_backups() {
-    # Print "RELATIVE<tab>BACKUP" for each backup an earlier run left
-    # behind. Silent when there are none.
-    local backup base
-    [ -d "${BACKUP_DIR}" ] || return 0
-    for backup in "${BACKUP_DIR}"/*.orig; do
-        [ -f "${backup}" ] || continue
-        base="$(basename -- "${backup}" .orig)"
-        printf '%s\t%s\n' "${base//%//}" "${backup}"
-    done
-}
-
-discard_backup() {
-    # discard_backup RELATIVE -- the file is back to its original
-    # contents, so the copy has no further job to do.
-    local backup
-    backup="$(backup_path_for "$1")"
-    rm -f -- "${backup}"
-    rmdir -- "${BACKUP_DIR}" 2>/dev/null || true
 }
 
 # shellcheck disable=SC2329  # invoked by the EXIT trap below.
@@ -876,19 +846,6 @@ if [ "${LIST_ONLY}" = 'no' ] && [ "${CHECK_PATTERNS}" = 'no' ] \
     echo '         skip without it rather than running.' >&2
     echo >&2
 fi
-
-report_leftover_backups() {
-    # Print the restore command for every backup an earlier run left
-    # behind. Returns 0 if it printed anything.
-    local relative backup printed='no'
-    while IFS=$'\t' read -r relative backup; do
-        [ -n "${relative}" ] || continue
-        printed='yes'
-        echo "  a pristine copy of ${relative} was kept by an earlier run; restore it with:" >&2
-        echo "    cp -- ${backup} ${GIT_ROOT}/${relative}" >&2
-    done < <(leftover_backups)
-    [ "${printed}" = 'yes' ]
-}
 
 check_src_is_clean() {
     # A mutation is a small, deliberate, COMPILING change: pre-commit

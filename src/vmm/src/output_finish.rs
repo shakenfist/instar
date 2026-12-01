@@ -208,6 +208,58 @@ pub(crate) fn structured_convert_target(target_format: u32, is_vmdk_flat_output:
     ) && !is_vmdk_flat_output
 }
 
+/// A virtual size rounded up to a whole output sector.
+///
+/// The guest addresses the output in whole sectors and writes a
+/// zero-padded final sector when `vsize` is not a multiple of
+/// `sector_size`, so this is the capacity the virtio device advertises,
+/// the length a windowed `dd` truncates its output to, and -- because
+/// `docs/convert.md` promises a `--no-create` target gets "the capacity
+/// a created target would get" -- the capacity a non-structured `-n`
+/// target is opened with.
+///
+/// Those three had the expression written out three times. The first two
+/// *must* agree, and nothing said so; this is the same hazard
+/// [`structured_convert_target`] exists for, one derivation of a rule
+/// several decisions depend on, rather than copies that a change can
+/// reach one of.
+pub(crate) fn sector_rounded(vsize: u64, sector_size: u32) -> u64 {
+    vsize.div_ceil(sector_size as u64) * sector_size as u64
+}
+
+#[cfg(test)]
+mod sector_rounding_tests {
+    //! The one derivation of a sector-rounded capacity.
+    //!
+    //! Three sites wrote this expression out, two of which must agree,
+    //! and nothing said so. The cases here are the properties those
+    //! sites depend on, so a reimplementation that happens to compile
+    //! cannot quietly change one of them.
+    use super::*;
+
+    #[test]
+    fn a_size_already_on_a_sector_boundary_is_unchanged() {
+        assert_eq!(sector_rounded(65536, 65536), 65536);
+        assert_eq!(sector_rounded(1024 * 1024, 65536), 1024 * 1024);
+    }
+
+    #[test]
+    fn a_partial_final_sector_rounds_up_to_a_whole_one() {
+        assert_eq!(sector_rounded(1, 65536), 65536);
+        assert_eq!(sector_rounded(65537, 65536), 131072);
+        // The windowed `dd` case the round-up was added for: qemu-img dd
+        // rounds a 1000-byte window up to a 512-byte boundary.
+        assert_eq!(sector_rounded(1000, 512), 1024);
+    }
+
+    #[test]
+    fn an_empty_output_rounds_to_nothing() {
+        // An empty `dd` window yields a 0-byte file rather than one
+        // padded sector.
+        assert_eq!(sector_rounded(0, 65536), 0);
+    }
+}
+
 /// What a reopened output turned out to be, with the descriptor to act
 /// on it through.
 ///

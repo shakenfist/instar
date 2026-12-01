@@ -3435,9 +3435,12 @@ None of them needs docker, a venv, testdata or a build.
 `tools/mutate/output-integrity.sh` is a second, smaller harness, for
 the output-integrity guards (#883, #946, #951, #985): which files a
 finished conversion flushes, what a `--no-create` target is measured
-against and whether its length and its zero ranges survive, which
-files a failed `create` removes, and what the three passes that finish
-an output do when the output is not a regular file. Each case breaks
+against -- a regular file by the stat before the open, a device by a
+seek to the end of the descriptor -- and whether its length and its
+zero ranges survive, which files a failed `create` removes, what a
+failed flush does to each subcommand's output, and what the three
+passes that finish an output do when the output is not a regular file.
+Each case breaks
 one guard, rebuilds and requires a named test to fail -- an integration
 test for most, and `make test-rust-one` for the one mutant only a Rust
 unit test can reach: a reopen that waits for a FIFO reader is not a
@@ -3445,6 +3448,17 @@ state the integration suite can arrive at, because a FIFO refuses a
 structured writer's first non-sequential write long before any
 post-pass. That case is killed by its timeout rather than by an
 assertion, which is why every case runs under one.
+
+Where it keeps the pristine copy of a file it is about to corrupt is
+`tools/mutate/backups.sh`, shared with the differencing harness rather
+than written twice: a copy inside the repository, gitignored so it
+outlives a `kill -9`, named by the file's full relative path, and found
+again at the start of the next run, which refuses to start on top of
+one. Both properties were learned the hard way in the older harness --
+a mutation compiles and passes pre-commit, so a tree left mutated is a
+tree nothing else in the workflow objects to, and a run that backs the
+mutant up as pristine turns a crash into a guard that silently stopped
+being checked.
 
 A full run needs docker, a venv and `/dev/kvm`, so like a full
 differencing run it is a developer tool rather than a CI job.
@@ -4175,8 +4189,11 @@ and this section has never named all of them.
 - `tests/test_output_durability.py` - A finished image with metadata in
   it must be on disk and not only in page cache, counted as flush
   syscalls under `strace -e trace=fsync,fdatasync,sync_file_range`; a
-  raw target must still issue none, which is qemu-img parity. See
-  "Durability of a finished output" in `quirks.md`
+  raw target must still issue none, which is qemu-img parity. A flush
+  that *fails* must be reported, with `convert` keeping the finished
+  image and `create` removing one it made and keeping one it found
+  (`strace -e inject=fsync:error=EIO`). See "Durability of a finished
+  output" and "A flush that fails" in `quirks.md`
 - `tests/test_slow_host_read.py` - A host read delayed by three
   seconds must make a conversion slow and not make it fail
   (`strace -e inject=read:delay_enter=`); see "Slow Host Read Tests"
@@ -4194,7 +4211,7 @@ and this section has never named all of them.
   (`strace -e inject=write:error=ENOSPC`); see "Failed Host Read Tests"
   above
 - `tests/strace_injection.py` - The shared syscall-injection rig: the
-  capability probe all four modules above use, and the read-line
+  capability probe the modules above use, and the read-line
   parsers (`_READ_LINE`, `_busiest_thread`) the read-injecting modules
   build on. Each module derives its own injection index and checks its
   own injection landed, because each aims at a different syscall or a

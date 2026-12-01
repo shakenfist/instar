@@ -16,8 +16,13 @@
 #
 # Every file is restored from a copy taken before the run, never with
 # `git checkout`, which would discard uncommitted work in the same
-# directory. Each test runs under `timeout`, and a timeout counts as
-# the mutant being killed.
+# directory. Where those copies live, how they are named and how one an
+# interrupted run left behind is found again are
+# tools/mutate/backups.sh's, shared with tools/mutate-differencing.sh:
+# this harness first kept them in a `mktemp -d` keyed by basename, which
+# meant nothing looked for them after a hard kill and two files sharing
+# a basename would have been restored over each other. Each test runs
+# under `timeout`, and a timeout counts as the mutant being killed.
 #
 # Usage: tools/mutate/output-integrity.sh [--check-patterns] [CASE_NAME...]
 # Exits 0 when every case's test failed as it should, 1 naming the
@@ -57,28 +62,77 @@ done
 
 TEST_TIMEOUT="${TEST_TIMEOUT:-900}"
 RUST_TEST_TIMEOUT="${RUST_TEST_TIMEOUT:-180}"
-RESTORED=0
+
+# Where a pristine copy lives and how a leftover one is found. Defines
+# GIT_ROOT, BACKUP_DIR, backup_path_for, leftover_backups,
+# discard_backup and report_leftover_backups.
+# shellcheck source=tools/mutate/backups.sh
+. "${REPO_ROOT}/tools/mutate/backups.sh"
+
+# Build and test output. Dies with the process: the logs are wanted only
+# while the run is still going, unlike the pristine copies, which have
+# to survive it.
+SCRATCH="$(mktemp -d)"
+
+# Whether any case has built `instar` from mutated source. A run that
+# exits through the trap after that leaves a binary built from code
+# nothing in the tree explains, so the trap rebuilds rather than letting
+# the next `make test-integration` test a mutant.
+BINARY_DIRTY='no'
+
+# Set when a copy back failed, so a run cannot exit 0 over a tree it
+# left mutated.
+RESTORE_FAILED='no'
 
 VMM_MAIN='src/vmm/src/main.rs'
 CREATED_FILES='src/vmm/src/created_files.rs'
+BACKING='src/vmm/src/backing.rs'
 # The three post-passes that finish an output, and the rules they
 # share, moved out of main.rs into their own module in review round
 # three (#997). A case landing in one of them names this file.
 OUTPUT_FINISH='src/vmm/src/output_finish.rs'
 
-FILES=("${VMM_MAIN}" "${CREATED_FILES}" "${OUTPUT_FINISH}")
+FILES=("${VMM_MAIN}" "${CREATED_FILES}" "${OUTPUT_FINISH}" "${BACKING}")
 
 restore() {
-    local f
+    # Every file, not just the mutated one: a case that failed between
+    # the mutation and the restore is exactly the case that cannot say
+    # which file it left changed, and copying back a file that was never
+    # touched costs nothing.
+    #
+    # A failed copy back is recorded rather than ignored. The backup is
+    # not discarded here either -- `cleanup` does that, after the last
+    # restore -- because discarding it is throwing away the one pristine
+    # copy at the moment it is needed.
+    local f backup
     for f in "${FILES[@]}"; do
-        cp "${BACKUP}/$(basename "${f}")" "${f}"
+        backup="$(backup_path_for "${f}")"
+        if ! cp -- "${backup}" "${f}"; then
+            printf 'ERROR: could not restore %s from %s\n' "${f}" "${backup}" >&2
+            RESTORE_FAILED='yes'
+        fi
     done
-    RESTORED=1
 }
 
+# shellcheck disable=SC2329  # invoked by the EXIT trap below.
 cleanup() {
-    [ "${RESTORED}" -eq 1 ] || restore
-    rm -rf "${BACKUP}"
+    local status=$?
+    restore
+    local f
+    for f in "${FILES[@]}"; do
+        discard_backup "${f}"
+    done
+    if [ "${BINARY_DIRTY}" = 'yes' ]; then
+        echo 'rebuilding instar from restored source'
+        timeout 1800 make instar > "${SCRATCH}/build.log" 2>&1 \
+            || echo 'WARNING: the final rebuild failed; run make instar by hand' >&2
+        BINARY_DIRTY='no'
+    fi
+    rm -rf -- "${SCRATCH}"
+    if [ "${RESTORE_FAILED}" = 'yes' ] && [ "${status}" -eq 0 ]; then
+        status=1
+    fi
+    exit "${status}"
 }
 
 # Only a run that mutates takes a backup, and only such a run installs
@@ -86,13 +140,36 @@ cleanup() {
 # changes nothing, and it is what pre-commit runs -- over the very files
 # being committed -- so it must not be able to write one of them back
 # from a copy taken a second earlier.
-BACKUP=''
 if [ "${CHECK_PATTERNS}" = 'no' ]; then
-    BACKUP="$(mktemp -d)"
-    trap cleanup EXIT
+    # A run killed hard leaves its copies behind and its mutation in the
+    # tree, and a mutation compiles and passes pre-commit. Starting on
+    # top of that would back the mutant up as if it were the original,
+    # which is how a crashed run becomes a guard that silently stopped
+    # being checked -- so a leftover copy stops the run instead.
+    if report_leftover_backups; then
+        printf '\nrefusing to start: an earlier mutation run did not finish, so the tree may\n' >&2
+        printf 'hold a mutation and the copies above are the only pristine ones. Restore each\n' >&2
+        printf 'file with the command shown -- or delete the copy if you have established the\n' >&2
+        printf 'file is already right -- and re-run.\n' >&2
+        exit 2
+    fi
+    if ! mkdir -p -- "${BACKUP_DIR}"; then
+        printf 'ERROR: cannot create %s to keep pristine copies in.\n' "${BACKUP_DIR}" >&2
+        exit 2
+    fi
     for f in "${FILES[@]}"; do
-        cp "${f}" "${BACKUP}/$(basename "${f}")"
+        if ! cp -- "${f}" "$(backup_path_for "${f}")"; then
+            printf 'ERROR: cannot copy %s aside; nothing was mutated.\n' "${f}" >&2
+            for g in "${FILES[@]}"; do discard_backup "${g}"; done
+            exit 2
+        fi
     done
+    # Installed only now that there is something to restore from, and
+    # `exit 130` on a signal so the EXIT trap runs the restore: an
+    # interrupt is exactly when a mutated main.rs is sitting in the
+    # working tree.
+    trap cleanup EXIT
+    trap 'exit 130' INT TERM
 fi
 
 SURVIVORS=()
@@ -138,12 +215,15 @@ text = open(path).read()
 open(path, 'w').write(text.replace(search, replace, 1))
 PY
 
-    if ! timeout 1800 make instar > "${BACKUP}/build.log" 2>&1; then
+    BINARY_DIRTY='yes'
+    if ! timeout 1800 make instar > "${SCRATCH}/build.log" 2>&1; then
         # A mutant that will not compile is killed by the compiler,
-        # which is a stronger answer than a failing test.
+        # which is a stronger answer than a failing test. The binary is
+        # whatever the last successful build left, so the rebuild below
+        # is still owed.
         printf '    killed (does not compile)\n'
         KILLED=$((KILLED + 1))
-        restore; RESTORED=0
+        restore
         return 0
     fi
 
@@ -162,10 +242,10 @@ PY
             # that passes it on, so the timeout stops the test rather
             # than orphaning a container that runs on for days.
             timeout -k 60 "${RUST_TEST_TIMEOUT}" make test-rust-one \
-                RUST_TEST_FILTER="${t#RUST:}" > "${BACKUP}/test.log" 2>&1
+                RUST_TEST_FILTER="${t#RUST:}" > "${SCRATCH}/test.log" 2>&1
         else
             ( cd tests && timeout "${TEST_TIMEOUT}" ./.venv/bin/python -m unittest "${t}" \
-                > "${BACKUP}/test.log" 2>&1 )
+                > "${SCRATCH}/test.log" 2>&1 )
         fi
         status=$?
         if [ "${status}" -ne 0 ]; then
@@ -175,13 +255,13 @@ PY
                 printf '    killed by %s\n' "${t}"
             fi
             KILLED=$((KILLED + 1))
-            restore; RESTORED=0
+            restore
             return 0
         fi
     done
     printf '    SURVIVED: %s all passed against the mutant\n' "${tests[*]}" >&2
     SURVIVORS+=("${name}")
-    restore; RESTORED=0
+    restore
 }
 
 NO_CREATE='test_convert.TestConvertNoCreate'
@@ -228,6 +308,47 @@ case_ 'no-create-skips-the-sources-zero-ranges' "${VMM_MAIN}" \
     'let skip_zeros = requested_skip_zeros && !(args.no_create && !target_is_structured);' \
     'let skip_zeros = requested_skip_zeros; // MUTATED' \
     "${NO_CREATE}.test_no_create_matches_qemu_on_a_source_with_interior_zeros"
+
+# A failed flush reported as a success again. The strictness of the
+# regular-file arm is what changes the exit status, and for `create` what
+# removes the output; the mutant exits 0 with the image unflushed, which
+# is #946 itself. All three tests are named because one mutation reaches
+# both subcommands and both of create's rules.
+case_ 'a-failed-flush-is-reported-as-a-success' "${OUTPUT_FINISH}" \
+    '        Err(e) => Err(flush_error(op, output, "flushing", "", path, &e)),' \
+    '        Err(_) => Ok(()), // MUTATED' \
+    'test_output_durability.TestAFailedFlushIsReported.test_convert_keeps_the_image_whose_flush_failed' \
+    'test_output_durability.TestAFailedFlushIsReported.test_create_removes_an_image_it_made_whose_flush_failed' \
+    'test_output_durability.TestAFailedFlushIsReported.test_create_keeps_an_image_it_found_whose_flush_failed'
+
+# --- #951: a `-n` device measured by its capacity ----------------------
+
+# A seek answering 0 taken for a capacity of 0 rather than for the
+# absence of one. `/dev/null` answers 0, so the mutant refuses every `-n`
+# conversion into it as "0 bytes" -- which is exactly what measuring a
+# device as a file did, arriving by the other route.
+#
+# The refusal of a genuinely short *block* device is the half no case
+# here can reach: making one needs a loop device and privileges the suite
+# does not have, which is why `seek_end_capacity`'s and
+# `device_capacity`'s own Rust unit tests pin the measurement and its
+# gate, and this pins the fallback.
+case_ 'a-device-with-no-size-is-measured-as-zero' "${BACKING}" \
+    '            Ok(0) | Err(_) => None,' \
+    '            Err(_) => None, // MUTATED' \
+    "${NO_CREATE}.test_no_create_accepts_a_character_device_target" \
+    'RUST:backing::tests::seek_end_capacity_measures_a_length_and_refuses_to_invent_one'
+
+# A device's capacity measured for a regular file too, which makes this
+# a second guard on the property the stat before the open already holds:
+# with both in place the first can be removed and nothing fails, which is
+# how a guard stops being checked. The `-n` symlink case is what notices
+# -- its mutant makes the stat see a symlink rather than a file, and the
+# refusal then has to come from the arm that was removed.
+case_ 'a-regular-file-is-measured-twice' "${BACKING}" \
+    '        if !(meta.file_type().is_block_device() || meta.file_type().is_char_device()) {' \
+    '        if false { // MUTATED' \
+    'RUST:backing::tests::device_capacity_answers_only_for_a_device_with_a_size'
 
 # --- #985: which files a failed create removes -------------------------
 
@@ -324,10 +445,13 @@ if [ "${CHECK_PATTERNS}" = 'yes' ]; then
 fi
 
 restore
-timeout 1800 make instar > "${BACKUP}/build.log" 2>&1 || {
+timeout 1800 make instar > "${SCRATCH}/build.log" 2>&1 || {
     echo 'ERROR: the restored tree does not build.' >&2
     exit 1
 }
+# The binary is the restored tree's again, so the trap has no rebuild
+# left to do.
+BINARY_DIRTY='no'
 
 printf '\n%d cases run, %d killed.\n' "${RAN}" "${KILLED}"
 if [ "${#SURVIVORS[@]}" -ne 0 ]; then

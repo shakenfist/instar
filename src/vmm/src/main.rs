@@ -65,7 +65,7 @@ use escape::{json_escape, terminal_safe, terminal_safe_path};
 use io_thread::{DeviceRole, IoDevice};
 use ioevent::IoEvent;
 use output_finish::{
-    flush_error, flush_one_output, open_finished_output, output_paths_to_flush,
+    flush_error, flush_one_output, open_finished_output, output_paths_to_flush, sector_rounded,
     structured_convert_target, FinishedOutput,
 };
 use stats::VmmStats;
@@ -17708,7 +17708,7 @@ fn execute_convert(
         let capacity = if is_structured_output {
             output_capacity
         } else {
-            out_vsize.div_ceil(exec.sector_size as u64) * exec.sector_size as u64
+            sector_rounded(out_vsize, exec.sector_size)
         };
         // A raw target shorter than the conversion needs is refused,
         // as qemu-img refuses it ("output file is smaller than input
@@ -17730,8 +17730,11 @@ fn execute_convert(
         //   capacity that is not its `st_size`, so measuring it as a
         //   file refuses `convert -n -O raw src /dev/sdX` -- the
         //   canonical use of `-n` -- as "0 bytes". Only a regular file
-        //   is measured; a device node is let through to the open, which
-        //   is the same rule `remove_output_file` applies to a node.
+        //   is measured here; a device node is let through to the open
+        //   and then measured from the descriptor, below, because a
+        //   device's capacity can only be had from the open file. That
+        //   is the same rule `remove_output_file` applies to a node:
+        //   what a node is, a stat of the path does not say.
         // * A symlink's own `st_size` is the length of the path it
         //   holds, a few bytes, so `symlink_metadata` refused a link to
         //   a target large enough. `metadata` follows the link, as
@@ -17768,13 +17771,42 @@ fn execute_convert(
                 }
             }
         }
-        BackingStore::open_rw_existing(&output_file_path, Some(capacity)).map_err(|e| {
-            format!(
-                "convert: open '{}' for write failed: {}",
-                output_file_path.display(),
-                e
-            )
-        })?
+        let mut store =
+            BackingStore::open_rw_existing(&output_file_path, Some(capacity)).map_err(|e| {
+                format!(
+                    "convert: open '{}' for write failed: {}",
+                    output_file_path.display(),
+                    e
+                )
+            })?;
+        // A device too short for the conversion is refused as a short
+        // file is, measured from the descriptor just opened because a
+        // device has no length to stat. Nothing has been written yet:
+        // opening a device `O_RDWR` changes nothing on it, so refusing
+        // here leaves it exactly as it was -- which is the whole point,
+        // since `convert -n -O raw src /dev/sdX` is the canonical use of
+        // `-n` and a part-way failure overwrites bytes that were the
+        // user's and cannot be put back.
+        //
+        // `device_capacity` answers `None` for everything that is not a
+        // device with a size of its own, so this is the device arm and
+        // only the device arm: a regular file was measured above, and
+        // `/dev/null` has no capacity to be held to -- calling its zero
+        // a capacity would refuse every `-n` conversion into it, which
+        // is the mistake measuring a device as a file made.
+        //
+        // The threshold is `out_vsize` and not the sector-rounded
+        // `capacity`, for the reason the file arm uses `out_vsize`:
+        // docs/convert.md promises a target "exactly the source's size"
+        // is written into.
+        if !is_structured_output {
+            if let Some(have) = store.device_capacity() {
+                if have < out_vsize {
+                    return Err(no_create_short_target_error(&exec.output, have, out_vsize).into());
+                }
+            }
+        }
+        store
     } else if is_vhdx_fixed {
         // A fixed VHDX's file is as long as qemu-img's from the start, so
         // the device is exactly that long and the file is extended to it
@@ -17815,7 +17847,7 @@ fn execute_convert(
         // (write beyond capacity) and the conversion stalls. Round the
         // backing capacity up to the output sector size; the file is
         // truncated back to out_vsize after the guest finishes.
-        let raw_capacity = out_vsize.div_ceil(exec.sector_size as u64) * exec.sector_size as u64;
+        let raw_capacity = sector_rounded(out_vsize, exec.sector_size);
         BackingStore::open(
             &output_file_path,
             false,
@@ -18454,7 +18486,7 @@ fn execute_convert(
     // the truncate-on-open this path used to do (issue #951).
     if !is_structured_output && flat_extent_path.is_none() && !exec.no_create {
         if exec.window.is_some() {
-            let rounded = out_vsize.div_ceil(exec.sector_size as u64) * exec.sector_size as u64;
+            let rounded = sector_rounded(out_vsize, exec.sector_size);
             let f = std::fs::OpenOptions::new().write(true).open(&exec.output)?;
             f.set_len(rounded)?;
         } else if skip_zeros {

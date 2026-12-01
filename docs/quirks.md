@@ -2622,6 +2622,21 @@ What both guarantee is the exit status: a run that exits 0 has flushed
 the image, so a caller that checks the status is never told an
 unflushed output succeeded.
 
+All three outcomes are measured.
+`tests/test_output_durability.py`'s `TestAFailedFlushIsReported` fails
+the flush with `strace -e inject=fsync:error=EIO` and asserts the
+non-zero exit, the message naming the file, and each subcommand's
+answer about the file -- including the `create` case where the file was
+the user's before the run.
+
+A target that *cannot* be flushed is a different question with its own
+answer: a device node whose `fsync` is refused with `EINVAL` or
+`ENOTSUP` -- `/dev/null` defines no `fsync` at all -- is not a failed
+run, because a device that cannot be made durable is not a conversion
+that went wrong. The tolerance is only for a device and only for those
+two errnos; a block device *can* be flushed and is, so a real `-n`
+conversion into `/dev/sdX` keeps the durability this rule was added for.
+
 ## convert subcommand quirks
 
 ### `--snapshot` resolves ID-then-name over a bounded 16-entry table

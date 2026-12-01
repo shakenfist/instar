@@ -82,7 +82,7 @@ def job_lines(lines, job):
     return lines[start:]
 
 
-def steps(block):
+def steps(block, job):
     """The job block's steps, as (name, [lines]) pairs in file order.
 
     A step is a `- ` item at `STEP_INDENT`, and the comment lines
@@ -95,18 +95,24 @@ def steps(block):
     worth getting right rather than documenting away: this is a text
     scan, so every line attributed to a step is a line that can answer
     for it.
+
+    `job` is taken as a parameter, as `job_lines` takes it, and is what
+    the two shape errors name. Reading the module constant here instead
+    would have reported whatever job the check defaults to over the one
+    the caller actually passed, which is a message that sends the reader
+    to the wrong job.
     """
     for i, line in enumerate(block):
         if line == f'{" " * STEPS_INDENT}steps:':
             start = i + 1
             break
     else:
-        raise Shape(f'the {JOB!r} job has no steps: block')
+        raise Shape(f'the {job!r} job has no steps: block')
 
     marker = f'{" " * STEP_INDENT}- '
     bounds = [i for i in range(start, len(block)) if block[i].startswith(marker)]
     if not bounds:
-        raise Shape(f'the {JOB!r} job lists no steps')
+        raise Shape(f'the {job!r} job lists no steps')
 
     def with_leading_comments(marker_at, floor):
         """`marker_at`, moved back over the comment block introducing it."""
@@ -176,8 +182,19 @@ def carries_guard(lines):
     the condition is not a step that carries it. The comparison is still
     against the whole stripped line rather than the parsed value, so a
     condition differing by a space is still a difference.
+
+    The leading `- ` comes off first, because YAML lets any of a step's
+    keys be the one the `- ` opens. The job's convention is `- name:`
+    first, so a step written `- if: ${{ ... }}` cannot occur today --
+    but comparing the stripped line without removing the marker rejects
+    one that does, and the failure mode is a false positive blocking a
+    legitimate workflow edit. Only the marker is removed, not
+    whitespace within the rest, so the comparison stays byte for byte.
     """
-    return any(step_key(line) is not None and line.strip() == GUARD for line in lines)
+    return any(
+        step_key(line) is not None and line.strip().removeprefix('- ') == GUARD
+        for line in lines
+    )
 
 
 def does_work(lines):
@@ -219,7 +236,7 @@ def main(argv):
         return 2
 
     try:
-        found = steps(job_lines(lines, JOB))
+        found = steps(job_lines(lines, JOB), JOB)
     except Shape as e:
         print(f'ERROR: {path}: {e}.', file=sys.stderr)
         print('This check guards the ci-tooling job\'s guard steps; it cannot report', file=sys.stderr)

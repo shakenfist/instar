@@ -224,6 +224,18 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   counts occurrences without mutating, building or running anything.
   The `ci-tooling` job runs the same check, but a refactor should not
   have to learn this from CI; see [testing.md](testing.md).
+- `output-integrity-mutation-patterns`, which runs
+  `tools/mutate/output-integrity.sh --check-patterns` over the second
+  mutation harness for exactly the same reason, on any `.rs` change and
+  on the harness itself. It is a separate hook because it is a separate
+  set of cases, kept for one change rather than for the differencing
+  writers; see [testing.md](testing.md).
+- `ci-guard-steps`, which runs `tools/ci/check-ci-guard-steps.py`:
+  every step in the `ci-tooling` job after `id: setup` must carry the
+  condition that makes it run even when an earlier guard failed, so one
+  failing guard cannot report the other forty as skipped. It runs on a
+  change to `functional-tests.yml` or to the check; see "CI tooling
+  guards" below.
 - `source-size-ratchet`, which fails when a source file over 1,500
   lines has grown past its entry in `tools/source-size-baseline`, or
   has crossed 1,500 without one. See "Source file size" below.

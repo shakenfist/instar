@@ -46,6 +46,11 @@ def workflow(*steps, job='ci-tooling', setup_id='setup', before=()):
     after `before` and before `steps`, with the id the guards key off.
     `before` is for the cases about where the guards *begin*, which can
     only be shown by a step that precedes the real setup step.
+
+    A step whose name is None is written without a `name:` key, its
+    first body line going behind the `- ` instead. That is the only way
+    to build a step whose first key is something else, which is what the
+    `if:`-first case needs.
     """
     lines = [
         'name: Functional tests',
@@ -61,16 +66,22 @@ def workflow(*steps, job='ci-tooling', setup_id='setup', before=()):
         '    runs-on: ubuntu-latest',
         '    steps:',
     ]
+    def emit(name, body):
+        if name is None:
+            lines.append(f'      - {body[0]}')
+            lines.extend(f'        {line}' for line in body[1:])
+        else:
+            lines.append(f'      - name: {name}')
+            lines.extend(f'        {line}' for line in body)
+
     for name, body in before:
-        lines.append(f'      - name: {name}')
-        lines.extend(f'        {line}' for line in body)
+        emit(name, body)
     lines.append('      - name: Ensure jq is available')
     if setup_id is not None:
         lines.append(f'        id: {setup_id}')
     lines.append('        run: command -v jq')
     for name, body in steps:
-        lines.append(f'      - name: {name}')
-        lines.extend(f'        {line}' for line in body)
+        emit(name, body)
     lines.append('  build-and-test:')
     lines.append('    runs-on: ubuntu-latest')
     lines.append('    steps:')
@@ -207,6 +218,55 @@ class CiGuardStepsTestCase(unittest.TestCase):
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
         self.assertNotIn('Ensure jq is available', r.stderr)
 
+    def test_a_step_whose_first_key_is_the_condition_carries_it(self):
+        """YAML lets the `- ` open any key, and `- if:` is still the condition.
+
+        The comparison was against the whole stripped line, which for a
+        step written with the condition first is `- if: ${{ ... }}` --
+        so a step that does carry the condition was reported as missing
+        it. The job's convention is `- name:` first, so this cannot fire
+        against the workflow in the tree; what it would block is a
+        legitimate edit, reported as the omission the check exists to
+        find.
+        """
+        r = self.run_check(workflow(
+            (None, [GUARD, 'name: Check something',
+                    'run: tools/ci/check-something.sh'])))
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn('carry the condition', r.stdout)
+
+    def test_a_marker_opened_condition_is_still_compared_exactly(self):
+        """Taking the `- ` off does not make the rest of the line approximate.
+
+        The marker is removed and nothing else is, so a condition that
+        differs from the guard by a space is still a difference whether
+        the `- ` opens it or not. Without this, the obvious way to
+        accept the case above -- rebuilding the line from `step_key`'s
+        parsed value -- would quietly also accept every respacing of it.
+        """
+        r = self.run_check(workflow(
+            (None, [GUARD.replace('if: ', 'if:  '), 'name: Check something',
+                    'run: tools/ci/check-something.sh'])))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn('Check something', r.stderr)
+
+    def test_the_steps_shape_errors_name_the_job_they_were_given(self):
+        """`steps()` reports the job it was passed, not the module default.
+
+        `job_lines` is parameterised and `steps` was not, so a caller
+        asking about another job was told the default job's name in both
+        shape errors -- a message that sends the reader to the wrong
+        job. Asserted on the exception directly: the check's own `main`
+        only ever passes the default, so an exit status cannot tell the
+        two apart.
+        """
+        with self.assertRaises(guard_module.Shape) as caught:
+            guard_module.steps(['    name: "Some job"'], 'ci-guards')
+        self.assertIn("'ci-guards'", str(caught.exception))
+        with self.assertRaises(guard_module.Shape) as caught:
+            guard_module.steps(['    steps:'], 'ci-guards')
+        self.assertIn("'ci-guards'", str(caught.exception))
+
     def test_a_quoted_setup_id_is_the_same_id(self):
         """`id: "setup"` is YAML for `id: setup`, so it is not a missing setup step."""
         r = self.run_check(workflow(
@@ -258,7 +318,7 @@ class CiGuardStepsTestCase(unittest.TestCase):
             '      - name: Second',
             '        run: "true"',
         ]
-        found = guard_module.steps(block)
+        found = guard_module.steps(block, 'ci-tooling')
         names = [name for name, _ in found]
         self.assertEqual(['First', 'Second'], names)
         first, second = (lines for _, lines in found)

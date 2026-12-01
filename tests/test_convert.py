@@ -7857,10 +7857,20 @@ class TestConvertNoCreate(InstarTestBase):
 
         A device's `st_size` is 0 and its capacity is not its `st_size`,
         so measuring it as a file refused `convert -n -O raw src
-        /dev/sdX` -- the canonical use of `-n` -- as "0 bytes".
-        `/dev/null` is the device every host has and no test can damage;
-        the block-device case needs a loop device and privileges this
-        suite does not have, and takes the same branch.
+        /dev/sdX` -- the canonical use of `-n` -- as "0 bytes". A device
+        is measured from the descriptor instead, with a seek to the end,
+        and `/dev/null` answers 0 there as well: a zero from the seek is
+        the absence of a capacity rather than a capacity of zero, so it
+        is accepted. That fallback is what this pins, and it is what
+        keeps the device measurement from reinstating the "0 bytes"
+        refusal by the other route.
+
+        `/dev/null` is the device every host has and no test can damage.
+        A device with a real capacity takes the other half of the same
+        branch -- refused when it is too small -- which needs a loop
+        device and privileges this suite does not have; see
+        `BackingStore::device_capacity`'s unit tests and the
+        "Partly measured" note in docs/convert.md.
         """
         with tempfile.TemporaryDirectory() as td:
             source = self.make_source(td)

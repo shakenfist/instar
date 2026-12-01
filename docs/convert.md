@@ -177,7 +177,7 @@ resized: its length is the user's, not the conversion's.
 | a raw file smaller than the source | refused, target untouched | refused ("output file is smaller than input file") |
 | a structured image whose own file is small | written into, and the file grows | the same |
 | a symlink to a target large enough | followed, written through, link kept | the same |
-| a block or character device | written into, not measured as a file | written into, and measured by its capacity |
+| a block or character device | written into; measured by its capacity, refused if too small | the same |
 | a `monolithicFlat` VMDK | refused | written into, through the extent its own descriptor names |
 | missing | refused, nothing created | refused |
 
@@ -185,27 +185,39 @@ A raw target smaller than the conversion needs is refused rather than
 grown, because `--no-create` is the promise not to make a new target and
 extending the one it was given past the size the user set is the same
 class of surprise as truncating it. The comparison is against the
-source's virtual size and is made only for a regular file. A device
-node's length is not its capacity -- `st_size` on one is 0 -- so
-`convert -n -O raw src /dev/sdX`, which is the canonical use of `-n`, is
-not measured here at all; and a symlink is followed, as the open that
+source's virtual size in both cases, but what is measured depends on
+what the target is. A regular file is stat'ed before it is opened. A
+device node's length is not its capacity -- `st_size` on one is 0 -- so
+a device is measured from the descriptor instead, with `lseek(fd, 0,
+SEEK_END)`, immediately after the open and before anything is written:
+opening a device `O_RDWR` changes nothing on it, so a refusal there
+leaves it exactly as it was. A symlink is followed, as the open that
 writes the image follows it, rather than measured as the few bytes of
 path it holds.
 
-> **Divergence.** instar does not measure a device's capacity, so it
-> does not make the short-target refusal for one. `convert -n -O raw src
-> /dev/sdX` into a device smaller than the source is accepted and fails
-> part-way through, with the device partly overwritten, where qemu-img
-> reads a block device's length rather than its `st_size` and so refuses
-> it up front as it refuses a short file. Measuring it would mean
-> `lseek(fd, 0, SEEK_END)` on the opened device, or `BLKGETSIZE64`.
+A device with no size of its own -- `/dev/null`, whose seek to the end
+answers 0 -- has no capacity to be held to and is written into. A zero
+there is the absence of a measurement rather than a capacity of zero;
+treating it as one would refuse `convert -n -O qcow2 src /dev/null` as
+"0 bytes", which is what measuring a device as a file did.
+
+> **Partly measured.** That a short *regular file* is refused is
+> measured, as is that a device with no capacity of its own is still
+> written into. That a short *block device* is refused is not: making
+> one needs a loop device and privileges the test suite does not have,
+> so no run confirms it end to end, and the qemu-img column for that
+> case is read from its source rather than from a run.
 >
-> Unlike every other row in the table above, this one is **not
-> measured**: a loop device needs privileges the test suite does not
-> have, so neither tool's behaviour on a too-small device has been
-> confirmed here, and the qemu-img column is read from its source rather
-> than from a run. It is recorded rather than quietly asserted for that
-> reason.
+> What is measured instead is the two pieces the behaviour is built
+> from. `BackingStore::seek_end_capacity`'s unit tests pin that a seek
+> to the end measures a length and that a zero answer is not a
+> measurement, and `device_capacity`'s pin that only a device is
+> measured there at all; the integration suite's
+> `TestConvertNoCreate` pins the comparison against a short file, and
+> `test_no_create_accepts_a_character_device_target` pins that a device
+> is still accepted. The remaining link is that `lseek` to the end of a
+> block device reports its capacity, which is a kernel property rather
+> than one of instar's.
 
 **A `monolithicFlat` VMDK target is refused.** A flat VMDK is two files,
 and only one of them is the path the user named: the descriptor names an

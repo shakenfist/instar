@@ -14,7 +14,7 @@
         install-hooks run-prototype guest-protocol \
         instar instar-devcontainer build-devcontainer clean-instar run-instar check-binary-sizes \
         metadata audit deb rpm package \
-        test-venv test test-rust test-integration test-ci test-malicious test-report clean-tests \
+        test-venv test test-rust test-rust-one test-integration test-ci test-malicious test-report clean-tests \
         fuzz-build fuzz-run fuzz-coverage snapshot-harnesses \
         test-container test-container-core test-container-convert-qcow2 test-container-convert-vhd \
         test-container-matrix-queue test-container-matrix-nightly \
@@ -75,6 +75,7 @@ help:
 	@echo "  test-venv            Create Python venv for tests"
 	@echo "  test                 Run all tests (Rust unit + Python integration)"
 	@echo "  test-rust            Run Rust unit tests only"
+	@echo "  test-rust-one        Run one crate's unit tests (RUST_TEST_CRATE, RUST_TEST_FILTER)"
 	@echo "  test-integration     Run Python integration tests only (on host)"
 	@echo "  test-container       Run all tests inside container"
 	@echo "  test-container-core  Run core tests (info, check, security) inside container"
@@ -617,6 +618,14 @@ test-rust: instar-devcontainer
 #
 # RUST_TEST_FILTER is a cargo test name filter, so it can name a module
 # or a single test. Empty runs the crate's whole suite.
+#
+# Unlike `test-rust` this passes no `--features`, deliberately: the
+# `instar` crate's own unit tests need none, and the feature sets
+# `test-rust` passes belong to the crates it names explicitly (luks,
+# qcow2, create). A caller pointing RUST_TEST_CRATE at one of those gets
+# that crate's default features, which is a different configuration
+# from the one CI tests -- so this target is for reaching a module
+# quickly, not for standing in for `test-rust`.
 RUST_TEST_CRATE ?= instar
 RUST_TEST_FILTER ?=
 test-rust-one: instar-devcontainer

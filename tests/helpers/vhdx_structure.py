@@ -549,8 +549,19 @@ def truncated_inside_region(path) -> Optional[Tuple[str, int, int]]:
 
     Deliberately narrow on all three counts. A different region running
     past the end of the file, or a readable BAT with anything in it, is a
-    finding of its own and not the shape this describes, so a caller using
-    this to suppress a comparison suppresses only what it means to.
+    finding of its own and not the shape this describes, so a caller
+    classifying a divergence by this predicate names only the shape it
+    means to -- and one that does not match it keeps whatever the
+    structural comparison said about it.
+
+    The narrowness was first written for a caller that *suppressed* the
+    comparison for this shape, while #883 was open. That caller is gone:
+    the fuzzer now classifies the divergence instead, and this predicate
+    is the only thing in the tree that recognises #883 returning, because
+    both tools' `info` and `check` accept such a file while its content
+    compares equal. The reasoning did not change with the caller -- a
+    classification that is too wide names the wrong defect, where a
+    suppression that is too wide hides one.
 
     This is the shape of a writer that ends the file after the metadata it
     wrote rather than after the region it declared. `parse_vhdx` refuses

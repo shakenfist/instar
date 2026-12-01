@@ -281,6 +281,7 @@ ENV_REQUIRED_BY = (
     ('TestFailedOutputFile', 'INSTAR_REQUIRE_STRACE'),
     ('TestConvertFlushesStructuredOutput', 'INSTAR_REQUIRE_STRACE'),
     ('TestCreateFlushesStructuredOutput', 'INSTAR_REQUIRE_STRACE'),
+    ('TestAFailedFlushIsReported', 'INSTAR_REQUIRE_STRACE'),
     ('TestInfoFileUrl', 'INSTAR_REQUIRE_LANDLOCK'),
     ('TestInfoFileUrl', 'INSTAR_REQUIRE_SECCOMP'),
 )
