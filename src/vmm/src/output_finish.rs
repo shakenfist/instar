@@ -5,11 +5,11 @@
 //! An output image is not done when the guest stops writing it. Three
 //! passes run afterwards, and all three reopen the output by path
 //! because the descriptor the guest wrote through has been moved into
-//! the device set by then: a `--no-create` target is held to the length
-//! the user set it to, a dynamic VHDX is extended to the end of the
-//! metadata region its own region table declares (issue #883), and an
-//! output with metadata in it is flushed before the process reports
-//! success (issue #946).
+//! the device set by then: a `--no-create` target is given back its own
+//! length and its own bytes under the guest's zero-padded final sector,
+//! a dynamic VHDX is extended to the end of the metadata region its own
+//! region table declares (issue #883), and an output with metadata in
+//! it is flushed before the process reports success (issue #946).
 //!
 //! They live here rather than in `main.rs` for the reason
 //! [`created_files`](crate::created_files) does: they are a cohesive
@@ -159,7 +159,11 @@ mod output_flush_path_tests {
 /// whose own name does not say it: reopening an output is worth
 /// explaining, flushing one is not. It is a parameter rather than
 /// derived from `what`, so a new step states its own purpose instead of
-/// matching a string here.
+/// matching a string here. It is passed without surrounding whitespace
+/// -- `"to flush it"`, or `""` for a step that needs no clause -- and
+/// spaced here: the leading space callers used to supply was invisible
+/// at the call site, and one omitted it would have read
+/// "out.raw,to flush it failed".
 pub(crate) fn flush_error(
     op: &str,
     output: &str,
@@ -168,6 +172,11 @@ pub(crate) fn flush_error(
     path: &Path,
     e: &std::io::Error,
 ) -> String {
+    let purpose = if purpose.is_empty() {
+        String::new()
+    } else {
+        format!(" {purpose}")
+    };
     if path.as_os_str() == output {
         format!("{op}: {what} the output image, {output},{purpose} failed: {e}")
     } else {
@@ -175,6 +184,73 @@ pub(crate) fn flush_error(
             "{op}: {what} '{}', part of the output image {output},{purpose} failed: {e}",
             path.display()
         )
+    }
+}
+
+#[cfg(test)]
+mod flush_error_tests {
+    //! The message, and the whitespace contract its `purpose` has.
+    //!
+    //! The clause used to be passed with a leading space, which is
+    //! invisible at the call site: a caller that omitted it produced
+    //! "out.raw,to flush it failed" and nothing would have said so. The
+    //! spacing is the function's now, and these are the two shapes it
+    //! has to get right.
+    use super::*;
+
+    fn io() -> std::io::Error {
+        std::io::Error::from_raw_os_error(libc::EIO)
+    }
+
+    #[test]
+    fn a_purpose_is_spaced_by_the_message_not_by_its_caller() {
+        let m = flush_error(
+            "convert",
+            "out.raw",
+            "reopening",
+            "to flush it",
+            Path::new("out.raw"),
+            &io(),
+        );
+        assert!(
+            m.starts_with("convert: reopening the output image, out.raw, to flush it failed: "),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_step_with_no_purpose_adds_no_space() {
+        let m = flush_error(
+            "convert",
+            "out.raw",
+            "flushing",
+            "",
+            Path::new("out.raw"),
+            &io(),
+        );
+        assert!(
+            m.starts_with("convert: flushing the output image, out.raw, failed: "),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_the_image_the_user_named_is_named_too() {
+        // The monolithicFlat case: two files, one output.
+        let m = flush_error(
+            "convert",
+            "out.vmdk",
+            "flushing",
+            "",
+            Path::new("out-flat.vmdk"),
+            &io(),
+        );
+        assert!(
+            m.starts_with(
+                "convert: flushing 'out-flat.vmdk', part of the output image out.vmdk, failed: "
+            ),
+            "{m}"
+        );
     }
 }
 
@@ -260,6 +336,381 @@ mod sector_rounding_tests {
     }
 }
 
+/// The window of the target's own bytes that the guest's final padded
+/// sector lands on, as `(offset, length)`.
+///
+/// `target_end` is the end of the target as the user left it: the length
+/// of a regular file, or the capacity of a device. The window is
+/// `[out_vsize, min(sector_rounded(out_vsize, sector_size), target_end))`,
+/// and `None` when that is empty.
+///
+/// Why there is a window at all: the guest addresses the output in whole
+/// sectors, so when `out_vsize` is not a multiple of the output sector
+/// size it writes a final sector zero-padded out to
+/// [`sector_rounded`]. For an output this run created that padding is
+/// discarded -- the file is truncated back to `out_vsize`. Under
+/// `--no-create` the bytes it lands on are the user's, and `qemu-img
+/// convert -n` writes only the image's bytes there, so they have to come
+/// back. Measured against qemu-img 10.0.13: a 1 MiB + 512 byte source
+/// converted into a 2 MiB pre-filled target left 65,024 bytes of the
+/// target zeroed where qemu-img left them untouched.
+///
+/// The bound is `out_vsize`, the image's *virtual* size, and not the
+/// source file's length. The two differ: both tools round a declared
+/// virtual size up to 512 bytes -- measured on qemu-img 10.0.13, a
+/// 1,048,676-byte raw file and a qcow2 created at that size both report
+/// 1,049,088 -- so the bytes between the file's end and the virtual size
+/// are part of the image, read as zeros, and writing them is what both
+/// tools do. Preserving them would be a divergence from qemu-img in the
+/// other direction. It also means `out_vsize` is a multiple of 512 for
+/// every image either tool can make, which is why there is no sub-512
+/// question here to answer.
+///
+/// Clipping at `target_end` is what makes this one rule for three
+/// targets rather than three rules. A file longer than the rounded
+/// capacity keeps the whole window and is never truncated, because it
+/// never grew; a file between `out_vsize` and the rounded capacity keeps
+/// `[out_vsize, target_end)` and the truncate-back discards the rest;
+/// and a device has no length to truncate, so the window is the only
+/// thing that puts its bytes back. The third is the canonical use of
+/// `-n` and the one where the bytes cannot be had again.
+pub(crate) fn padding_window(
+    out_vsize: u64,
+    sector_size: u32,
+    target_end: u64,
+) -> Option<(u64, usize)> {
+    let end = sector_rounded(out_vsize, sector_size).min(target_end);
+    if end <= out_vsize {
+        return None;
+    }
+    // At most `sector_size - 1` bytes, so the cast cannot lose any: a
+    // sector size is validated as a power of two no larger than 64 KiB.
+    Some((out_vsize, (end - out_vsize) as usize))
+}
+
+/// What a `--no-create` run has to give back to the target it was given,
+/// measured before the guest runs.
+///
+/// Two promises, both of which `docs/convert.md` makes about a `-n`
+/// target and both of which the guest's sector rounding breaks:
+///
+/// * its length is the user's, not the conversion's (issue #985's class,
+///   arrived at by rounding rather than by truncation); and
+/// * nothing past the image the conversion wrote is touched, which is
+///   what `qemu-img convert -n` does.
+///
+/// Both are undone in one pass, through one descriptor, because both
+/// depend on the reopened path still being the file that was measured.
+pub(crate) struct NoCreateFinish {
+    /// `st_dev`/`st_ino` of the target as it was measured, so the pass
+    /// can tell that it is acting on that file and not on whatever
+    /// replaced the path while the guest was writing.
+    ///
+    /// `open_finished_output` re-establishes the file *type* from its own
+    /// descriptor, which is what keeps the pass off a FIFO or a device;
+    /// it cannot tell one regular file from another. That is the gap this
+    /// closes. The output path and its directory are the invoking user's
+    /// own choice, so a replacement is not an attack this has to defend
+    /// against -- `created_files::CreatedOutputFiles` argues the same
+    /// party out of the threat model -- but the pass now *writes* bytes
+    /// as well as shortening a file, and writing one file's trailing
+    /// bytes into another is worth not doing by accident.
+    identity: (u64, u64),
+    /// The length the user left a regular-file target at, which the run
+    /// must not leave it longer than. `None` for a device: its `st_size`
+    /// is 0, `ftruncate` on one fails `EINVAL`, and `docs/convert.md`
+    /// promises a device target is "written into, not measured as a
+    /// file".
+    original_len: Option<u64>,
+    /// The target's own bytes under the guest's final padded sector, and
+    /// where they go back. `None` when `out_vsize` is already a whole
+    /// number of sectors, which is every source whose virtual size is a
+    /// multiple of `--sector-size`.
+    padding: Option<(u64, Vec<u8>)>,
+}
+
+impl NoCreateFinish {
+    /// Measure a `--no-create` target through a descriptor of its own.
+    ///
+    /// `target_end` is the end of the target as the user left it, and
+    /// `hold_length` says whether that end is a length this run may
+    /// shorten the file back to -- true for a regular file, false for a
+    /// device, whose capacity is not a length.
+    ///
+    /// The identity, the length and the bytes all come from one
+    /// descriptor, not from the path: a stat of a path and a read of the
+    /// same path are two different files if anything replaced it
+    /// between them, which is the mistake `open_finished_output` and
+    /// `device_capacity` each avoid the same way.
+    ///
+    /// A read that fails here fails the run, and nothing has been
+    /// written yet when it does. The alternative -- carrying on without
+    /// the bytes -- is a run that reports success having zeroed part of
+    /// the user's file, which is the defect this exists to close.
+    pub(crate) fn measure(
+        path: &Path,
+        out_vsize: u64,
+        sector_size: u32,
+        target_end: u64,
+        hold_length: bool,
+    ) -> std::io::Result<Self> {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+
+        let f = std::fs::File::open(path)?;
+        let meta = f.metadata()?;
+        let padding = match padding_window(out_vsize, sector_size, target_end) {
+            Some((offset, len)) => {
+                let mut bytes = vec![0u8; len];
+                f.read_exact_at(&mut bytes, offset)?;
+                Some((offset, bytes))
+            }
+            None => None,
+        };
+        Ok(Self {
+            identity: (meta.dev(), meta.ino()),
+            original_len: hold_length.then_some(target_end),
+            padding,
+        })
+    }
+
+    /// Put the target back the way it was given, through a reopened
+    /// descriptor.
+    ///
+    /// Answers `false` when there was nothing to act on: an output that
+    /// is no longer finishable, or a path that is no longer the file that
+    /// was measured. Neither is a failure of the conversion, which wrote
+    /// the whole image either way.
+    ///
+    /// The bytes go back before the length is shortened. The window ends
+    /// at or before `original_len`, so the order does not change the
+    /// result; it is this way round because a write past the end of a
+    /// file would extend it, and doing the truncate last means the file
+    /// this pass leaves is the length it promised whatever the write did.
+    pub(crate) fn apply(&self, out: &FinishedOutput) -> std::io::Result<bool> {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+
+        let f = match out {
+            FinishedOutput::File(f) | FinishedOutput::Device(f) => f,
+            FinishedOutput::Unfinishable => return Ok(false),
+        };
+        let meta = f.metadata()?;
+        if (meta.dev(), meta.ino()) != self.identity {
+            return Ok(false);
+        }
+        if let Some((offset, bytes)) = &self.padding {
+            f.write_all_at(bytes, *offset)?;
+        }
+        if let Some(original) = self.original_len {
+            if f.metadata()?.len() > original {
+                f.set_len(original)?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod no_create_finish_tests {
+    //! What a `--no-create` target is given back.
+    //!
+    //! The length pass had a test end to end; the padding window did
+    //! not, and could not have: every `-n` integration case used a
+    //! sector-aligned source, so no padded sector was ever written. The
+    //! window's own arithmetic is pinned here, where a target end either
+    //! side of the rounded capacity can be stated directly, and the
+    //! byte-for-byte comparison against `qemu-img convert -n` is in
+    //! `tests/test_convert.py`.
+    use super::*;
+    use std::os::unix::fs::{FileExt, MetadataExt};
+
+    const SECTOR: u32 = 65536;
+
+    #[test]
+    fn a_sector_aligned_image_has_no_padding_to_preserve() {
+        assert_eq!(padding_window(1024 * 1024, SECTOR, 2 * 1024 * 1024), None);
+        assert_eq!(
+            padding_window(SECTOR as u64, SECTOR, 10 * SECTOR as u64),
+            None
+        );
+        // An empty output rounds to nothing, so there is no final
+        // sector and no window.
+        assert_eq!(padding_window(0, SECTOR, 4096), None);
+    }
+
+    #[test]
+    fn a_target_past_the_rounded_capacity_keeps_the_whole_window() {
+        // The measured case: 1 MiB + 512 into a 2 MiB target. The image
+        // is a whole number of 512-byte units, so the window starts at
+        // its end and runs to the 64 KiB boundary -- 65,024 bytes, the
+        // figure qemu-img left untouched and instar zeroed.
+        let out_vsize = 1024 * 1024 + 512;
+        assert_eq!(
+            padding_window(out_vsize, SECTOR, 2 * 1024 * 1024),
+            Some((out_vsize, 65024))
+        );
+    }
+
+    #[test]
+    fn a_target_inside_the_rounded_capacity_is_clipped_to_its_own_end() {
+        // The instance the truncate-back pass hid: the file grows to the
+        // rounded capacity and is shortened again, so only the bytes
+        // below its own end were ever the user's.
+        let out_vsize = 1024 * 1024 + 512;
+        assert_eq!(
+            padding_window(out_vsize, SECTOR, out_vsize + 4096),
+            Some((out_vsize, 4096))
+        );
+        // Exactly the source's size: the whole padded sector is past the
+        // end of the target, so the truncate-back is the entire answer.
+        assert_eq!(padding_window(out_vsize, SECTOR, out_vsize), None);
+    }
+
+    #[test]
+    fn the_window_is_a_property_of_the_sector_size() {
+        // --sector-size is not always 64 KiB, and the window is the gap
+        // between the image and whatever rounding is in force. Every
+        // out_vsize here is a multiple of 512, as every virtual size
+        // either tool can declare is.
+        let out_vsize = 1024 * 1024 + 512;
+        assert_eq!(
+            padding_window(out_vsize, 4096, 2 * 1024 * 1024),
+            Some((out_vsize, 3584))
+        );
+        // At 512 the image is already a whole number of sectors, so
+        // there is no padded write and no window.
+        assert_eq!(padding_window(out_vsize, 512, 2 * 1024 * 1024), None);
+        // The arithmetic for a virtual size that is not a multiple of
+        // 512. No image either tool can make declares one, so this is
+        // the function's rule rather than a case the suite can reach;
+        // it is here because the rule is "everything past the image",
+        // and a bound written as 512 rather than out_vsize would differ
+        // only here.
+        assert_eq!(padding_window(1000, 512, 4096), Some((1000, 24)));
+    }
+
+    /// A target pre-filled with recognisable bytes, as the integration
+    /// cases build one.
+    fn target(dir: &std::path::Path, len: usize) -> std::path::PathBuf {
+        let path = dir.join("tgt.raw");
+        std::fs::write(&path, vec![0xcdu8; len]).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_targets_own_bytes_come_back_and_its_length_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_vsize = 8192 + 512;
+        let path = target(dir.path(), 32768);
+        let finish = NoCreateFinish::measure(&path, out_vsize, 8192, 32768, true).unwrap();
+
+        // What the guest does: writes the image, then a zero-padded
+        // final sector that runs past it, leaving the file longer than
+        // the user's.
+        let w = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        w.write_all_at(&[0x11u8; 8192], 0).unwrap();
+        w.write_all_at(&[0u8; 8192], 8192).unwrap();
+        w.set_len(40960).unwrap();
+        drop(w);
+
+        assert!(finish.apply(&open_finished_output(&path).unwrap()).unwrap());
+        let got = std::fs::read(&path).unwrap();
+        assert_eq!(got.len(), 32768, "the target's own length was not held");
+        assert_eq!(&got[..8192], &[0x11u8; 8192], "the image was damaged");
+        assert_eq!(
+            &got[8192..out_vsize as usize],
+            &[0u8; 512],
+            "the image's own final bytes were overwritten by the restore"
+        );
+        assert_eq!(
+            padding_window(out_vsize, 8192, 32768),
+            Some((out_vsize, 8192 - 512))
+        );
+        assert!(
+            got[out_vsize as usize..].iter().all(|b| *b == 0xcd),
+            "the user's bytes past the image were not put back"
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_no_longer_the_measured_file_is_left_alone() {
+        // The pass writes bytes now, not just a length, so acting on the
+        // wrong file would put one file's tail into another. The
+        // identity is what refuses that; the file type, which is all
+        // `open_finished_output` can re-establish, is the same for both.
+        let dir = tempfile::tempdir().unwrap();
+        let path = target(dir.path(), 32768);
+        let finish = NoCreateFinish::measure(&path, 8192 + 512, 8192, 32768, true).unwrap();
+
+        // Replaced by rename rather than by unlink-and-recreate: the
+        // two files exist at the same moment, so the new one cannot
+        // have been given the old one's inode. Recreating at the path
+        // can reuse it, and then the identity matches and the test
+        // passes or fails depending on what else the filesystem did --
+        // which is how this case first failed only in a full run.
+        let other = dir.path().join("other.raw");
+        std::fs::write(&other, vec![0xeeu8; 65536]).unwrap();
+        assert_ne!(
+            std::fs::metadata(&other).unwrap().ino(),
+            std::fs::metadata(&path).unwrap().ino(),
+            "two files that exist at once share an inode"
+        );
+        std::fs::rename(&other, &path).unwrap();
+
+        assert!(
+            !finish.apply(&open_finished_output(&path).unwrap()).unwrap(),
+            "the pass acted on a file it had not measured"
+        );
+        let got = std::fs::read(&path).unwrap();
+        assert_eq!(
+            got.len(),
+            65536,
+            "a file this run never measured was resized"
+        );
+        assert!(
+            got.iter().all(|b| *b == 0xee),
+            "another file's trailing bytes were written into this one"
+        );
+    }
+
+    #[test]
+    fn a_device_is_given_its_bytes_back_but_not_a_length() {
+        // A device has no length to be held to -- `ftruncate` on one
+        // fails `EINVAL` -- but its bytes under the padded sector are
+        // still the user's, and it is the one target whose bytes cannot
+        // be had again. The same `hold_length: false` path a block
+        // device takes, which the integration suite cannot reach
+        // without a loop device.
+        let dir = tempfile::tempdir().unwrap();
+        let path = target(dir.path(), 32768);
+        let finish = NoCreateFinish::measure(&path, 8192 + 512, 8192, 32768, false).unwrap();
+
+        let w = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        w.write_all_at(&[0u8; 8192], 8192).unwrap();
+        w.set_len(40960).unwrap();
+        drop(w);
+
+        assert!(finish.apply(&open_finished_output(&path).unwrap()).unwrap());
+        let got = std::fs::read(&path).unwrap();
+        assert_eq!(
+            got.len(),
+            40960,
+            "a target with no length of its own was truncated"
+        );
+        assert!(
+            got[8192 + 512..32768].iter().all(|b| *b == 0xcd),
+            "the user's bytes past the image were not put back"
+        );
+    }
+
+    #[test]
+    fn an_unfinishable_output_is_not_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = target(dir.path(), 32768);
+        let finish = NoCreateFinish::measure(&path, 8192 + 512, 8192, 32768, true).unwrap();
+        assert!(!finish.apply(&FinishedOutput::Unfinishable).unwrap());
+    }
+}
+
 /// What a reopened output turned out to be, with the descriptor to act
 /// on it through.
 ///
@@ -274,8 +725,12 @@ pub(crate) enum FinishedOutput {
     /// A device node. docs/convert.md promises such a target is "written
     /// into, not measured as a file", so a length pass skips it -- its
     /// `st_size` is 0 and `ftruncate` on one fails `EINVAL`. A flush is
-    /// still attempted, because a block device can be made durable and
-    /// `convert -n -O raw src /dev/sdX` is the canonical use of `-n`.
+    /// still attempted where there is one to attempt: a block device can
+    /// be made durable, unlike `/dev/null`. Which outputs have a flush
+    /// at all is `output_paths_to_flush`'s answer and not this one -- a
+    /// raw target is not flushed whatever it is written to, so
+    /// `convert -n -O raw src /dev/sdX`, the canonical use of `-n`,
+    /// reaches no flush; a structured `-O` into the same device does.
     Device(std::fs::File),
     /// A FIFO, a socket, or a path that could not be opened for writing
     /// without waiting: there is nothing a post-pass can do, and it is
@@ -463,9 +918,14 @@ mod finished_output_tests {
 ///
 /// The refusal is tolerated only for a device node, and only for the two
 /// errnos that mean "this file cannot do that" -- `EINVAL` and
-/// `ENOTSUP`. A block device *can* be flushed and is flushed, so a real
-/// `-n` conversion into `/dev/sdX` keeps the durability this code was
-/// added for; anything else from a regular file is still reported.
+/// `ENOTSUP`. A block device *can* be flushed and is flushed, so a `-n`
+/// conversion into `/dev/sdX` with a structured `-O` keeps the
+/// durability this code was added for; anything else from a regular file
+/// is still reported. `-O raw` into that same device is flushed by
+/// neither tool, so it never arrives here at all --
+/// `output_paths_to_flush` returns nothing for a raw target, on
+/// qemu-img parity, and that is the format the canonical `-n` into a
+/// device uses.
 ///
 /// What the target is comes from `open_finished_output`, which reads it
 /// from the descriptor it opened rather than from a second stat of the
@@ -473,7 +933,7 @@ mod finished_output_tests {
 /// before anything has classified it.
 pub(crate) fn flush_one_output(op: &str, output: &str, path: &Path) -> Result<(), String> {
     let (f, tolerate_refusal) = match open_finished_output(path)
-        .map_err(|e| flush_error(op, output, "reopening", " to flush it", path, &e))?
+        .map_err(|e| flush_error(op, output, "reopening", "to flush it", path, &e))?
     {
         FinishedOutput::File(f) => (f, false),
         FinishedOutput::Device(f) => (f, true),

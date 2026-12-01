@@ -2634,8 +2634,16 @@ answer: a device node whose `fsync` is refused with `EINVAL` or
 `ENOTSUP` -- `/dev/null` defines no `fsync` at all -- is not a failed
 run, because a device that cannot be made durable is not a conversion
 that went wrong. The tolerance is only for a device and only for those
-two errnos; a block device *can* be flushed and is, so a real `-n`
-conversion into `/dev/sdX` keeps the durability this rule was added for.
+two errnos; a block device *can* be flushed and is, so a `-n`
+conversion into `/dev/sdX` with a structured `-O` keeps the durability
+this rule was added for.
+
+`-O raw` into that same device issues no flush at all, on the same
+qemu-img parity as `-O raw` into a file: the table above has 0 for both
+tools on the raw row, and the flush rule is a list of the output files
+that carry metadata, which a raw target is not. So the canonical `-n`
+conversion -- `convert -n -O raw src /dev/sdX` -- reaches the tolerance
+only in the sense that it never reaches the flush.
 
 ## convert subcommand quirks
 

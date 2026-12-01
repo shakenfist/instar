@@ -640,7 +640,7 @@ test-rust-one: instar-devcontainer
 		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/git:/build/.cargo/git" \
 		-w "/workspace/src" \
 		"$(INSTAR_DEV_IMAGE)" \
-		cargo test --release -p $(RUST_TEST_CRATE) -- $(RUST_TEST_FILTER)
+		cargo test --release -p "$(RUST_TEST_CRATE)" -- $(if $(RUST_TEST_FILTER),"$(RUST_TEST_FILTER)",)
 
 # Build all coverage-guided fuzz targets via cargo-fuzz inside the
 # devcontainer (matches the .github/workflows/coverage-fuzz.yml build

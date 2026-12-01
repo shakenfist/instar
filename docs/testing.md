@@ -3436,18 +3436,23 @@ None of them needs docker, a venv, testdata or a build.
 the output-integrity guards (#883, #946, #951, #985): which files a
 finished conversion flushes, what a `--no-create` target is measured
 against -- a regular file by the stat before the open, a device by a
-seek to the end of the descriptor -- and whether its length and its
-zero ranges survive, which files a failed `create` removes, what a
-failed flush does to each subcommand's output, and what the three
-passes that finish an output do when the output is not a regular file.
-Each case breaks
+seek to the end of the descriptor -- and whether its length, its own
+bytes under the guest's zero-padded final sector, and its zero ranges
+survive, which files a failed `create` removes, what a failed flush
+does to each subcommand's output, and what the three passes that finish
+an output do when the output is not a regular file. Twenty cases as
+of round four. Each case breaks
 one guard, rebuilds and requires a named test to fail -- an integration
-test for most, and `make test-rust-one` for the one mutant only a Rust
-unit test can reach: a reopen that waits for a FIFO reader is not a
-state the integration suite can arrive at, because a FIFO refuses a
-structured writer's first non-sequential write long before any
-post-pass. That case is killed by its timeout rather than by an
-assertion, which is why every case runs under one.
+test for most, and `make test-rust-one` for the three mutants only a
+Rust unit test can reach. One is a reopen that waits for a FIFO reader,
+which is not a state the integration suite can arrive at, because a
+FIFO refuses a structured writer's first non-sequential write long
+before any post-pass; it is killed by its timeout rather than by an
+assertion, which is why every case runs under one. The other two are
+the `-n` finishing pass acting on a file it never measured, and holding
+a device to a length -- a replacement between the guest's last write
+and the post-pass, and a block device, are both outside what the
+integration suite can arrange.
 
 Where it keeps the pristine copy of a file it is about to corrupt is
 `tools/mutate/backups.sh`, shared with the differencing harness rather

@@ -109,7 +109,14 @@ repos:
         # that edits only that file could drift it. docs/testing.md
         # holds the counts the check asserts, and the script holds the
         # patterns themselves.
-        files: ^(src/.*\.(rs|toml)|docs/testing\.md|tools/mutate-differencing\.sh)$
+        #
+        # tools/mutate/backups.sh is sourced before --check-patterns
+        # returns, by this harness and by the output-integrity one, so a
+        # change that breaks sourcing it breaks both checks. A commit
+        # touching only that file ran neither hook and failed on the
+        # push instead, which is the round trip the rest of #997 works
+        # to avoid.
+        files: ^(src/.*\.(rs|toml)|docs/testing\.md|tools/mutate-differencing\.sh|tools/mutate/backups\.sh)$
 
       # The same check for the output-integrity harness, which pins its
       # literals the same way and had been relying on a full run -- a
@@ -123,7 +130,9 @@ repos:
         entry: ./tools/mutate/output-integrity.sh --check-patterns
         language: script
         pass_filenames: false
-        files: ^(src/.*\.rs|tools/mutate/output-integrity\.sh)$
+        # backups.sh for the reason the hook above lists it: both
+        # harnesses source it before --check-patterns returns.
+        files: ^(src/.*\.rs|tools/mutate/(output-integrity|backups)\.sh)$
 
       # The ci-tooling job is a pile of independent guards, and GitHub
       # Actions stops a job at its first failing step -- which is how

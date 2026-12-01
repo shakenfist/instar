@@ -19,16 +19,18 @@ parser output that may be wrong.
 """
 
 import dataclasses
+import errno
 import json
 import os
 import shutil
 import struct
 import subprocess
 import tempfile
+import unittest.mock
 from pathlib import Path
 
 from base import QEMU_TOOL_TIMEOUT, InstarTestBase
-from helpers import load_manifest_images
+from helpers import load_manifest_images, vhdx_structure
 from helpers.vhdx_structure import (
     VhdxParseError,
     VhdxStructure,
@@ -743,3 +745,34 @@ class TestVhdxTruncatedInsideRegion(_VhdxTestCase):
         foreign = self.workdir / 'foreign.vhdx'
         foreign.write_bytes(b'not a vhdx at all' * 1024)
         self.assertIsNone(truncated_inside_region(foreign))
+
+    def test_a_read_that_fails_part_way_is_not_the_shape(self):
+        """An I/O error during the reads answers None, as a refused open does.
+
+        The docstring promises None "when the file cannot be read far
+        enough to tell", and the failed `open` is not the only way that
+        happens: an EIO part-way through, or a file that shrank under
+        the read, lands inside the `with` block instead.
+
+        It matters because of where the fuzzer calls this from. Until
+        #997 `compare_vhdx_structure` reached it only for a dynamic
+        `convert` output; it now calls it for every VHDX parse failure,
+        from inside its own `except (VhdxParseError, OSError)`. An error
+        escaping the predicate would come out of that handler and end a
+        long fuzzing run that had findings in it, rather than being
+        reported as the parse failure the original error already
+        describes.
+
+        Injected rather than provoked: there is no portable way to make
+        a read of a readable file fail, and a case that cannot be
+        written is a line that stops being checked.
+        """
+        path = self.truncated('eio.vhdx', self.inside_metadata)
+        with unittest.mock.patch.object(
+                vhdx_structure._Reader, 'read',
+                side_effect=OSError(errno.EIO, 'injected I/O error')):
+            self.assertIsNone(truncated_inside_region(path))
+        # The injection is gone, so the same file is still the shape:
+        # this cannot pass by having broken the predicate outright.
+        self.assertEqual(('metadata', self.metadata_end, self.inside_metadata),
+                         truncated_inside_region(path))

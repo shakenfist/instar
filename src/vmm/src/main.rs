@@ -66,7 +66,7 @@ use io_thread::{DeviceRole, IoDevice};
 use ioevent::IoEvent;
 use output_finish::{
     flush_error, flush_one_output, open_finished_output, output_paths_to_flush, sector_rounded,
-    structured_convert_target, FinishedOutput,
+    structured_convert_target, FinishedOutput, NoCreateFinish,
 };
 use stats::VmmStats;
 use virtio::VirtioBlockDevice;
@@ -16839,10 +16839,10 @@ fn compute_output_capacity(
     block_size: u32,
     vhdx_fixed: bool,
 ) -> u64 {
-    let is_qcow2_output = target_format == 2;
-    let is_vmdk_output = target_format == 3;
-    let is_vhd_output = target_format == 5;
-    let is_vhdx_output = target_format == 6;
+    let is_qcow2_output = target_format == IMAGE_FORMAT_QCOW2;
+    let is_vmdk_output = target_format == IMAGE_FORMAT_VMDK4;
+    let is_vhd_output = target_format == IMAGE_FORMAT_VHD;
+    let is_vhdx_output = target_format == IMAGE_FORMAT_VHDX;
     let is_structured_output = is_qcow2_output || is_vmdk_output || is_vhd_output || is_vhdx_output;
     if is_vhdx_output && vhdx_fixed {
         // A fixed VHDX is exactly as long as qemu-img's: the fixed data
@@ -16922,10 +16922,10 @@ fn compute_output_capacity(
 fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Parse and validate output format
     let target_format = parse_output_format(&args.output_format)?;
-    let is_qcow2_output = target_format == 2;
-    let is_vmdk_output = target_format == 3;
-    let is_vhd_output = target_format == 5;
-    let is_vhdx_output = target_format == 6;
+    let is_qcow2_output = target_format == IMAGE_FORMAT_QCOW2;
+    let is_vmdk_output = target_format == IMAGE_FORMAT_VMDK4;
+    let is_vhd_output = target_format == IMAGE_FORMAT_VHD;
+    let is_vhdx_output = target_format == IMAGE_FORMAT_VHDX;
 
     // Validate sector size (must be power of 2, 512 to 64KB)
     if !(512..=MAX_SECTOR_SIZE).contains(&args.sector_size) || !args.sector_size.is_power_of_two() {
@@ -17481,10 +17481,10 @@ fn execute_convert(
     verbose: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let target_format = exec.target_format;
-    let is_qcow2_output = target_format == 2;
-    let is_vmdk_output = target_format == 3;
-    let is_vhd_output = target_format == 5;
-    let is_vhdx_output = target_format == 6;
+    let is_qcow2_output = target_format == IMAGE_FORMAT_QCOW2;
+    let is_vmdk_output = target_format == IMAGE_FORMAT_VMDK4;
+    let is_vhd_output = target_format == IMAGE_FORMAT_VHD;
+    let is_vhdx_output = target_format == IMAGE_FORMAT_VHDX;
     let is_vmdk_flat_output = exec.is_vmdk_flat_output;
     // A fixed VHDX output: the host sizes and extends the output to the
     // layout's file length before the guest runs, and the guest streams a
@@ -17689,6 +17689,15 @@ fn execute_convert(
     // regular file measured here: a structured target (which grows by
     // design), a device node, or a target that is not there at all.
     let mut no_create_target_len: Option<u64> = None;
+    // What a `--no-create` target must be given back once the guest has
+    // finished with it: its own length, and its own bytes under the
+    // zero-padded final sector the guest writes. Measured below, once
+    // the target is open and has been held to the size the conversion
+    // needs, and applied by the single post-pass that finishes a `-n`
+    // target. `None` for anything with no end of its own to be held to:
+    // a structured target, which grows by design, and a device with no
+    // capacity.
+    let mut no_create_finish: Option<NoCreateFinish> = None;
     let output_backing = if exec.no_create {
         // `--no-create` writes into a target the user supplied, so the
         // target has to be opened as it stands. `BackingStore::open` is
@@ -17800,10 +17809,45 @@ fn execute_convert(
         // docs/convert.md promises a target "exactly the source's size"
         // is written into.
         if !is_structured_output {
-            if let Some(have) = store.device_capacity() {
+            let device_capacity = store.device_capacity();
+            if let Some(have) = device_capacity {
                 if have < out_vsize {
                     return Err(no_create_short_target_error(&exec.output, have, out_vsize).into());
                 }
+            }
+            // What the target has to be given back, measured now, while
+            // it still holds it. The two promises the sector rounding
+            // above breaks, and why putting them back takes a read
+            // before the guest runs, are `NoCreateFinish`'s own
+            // documentation; the decision to take the measurement is
+            // this one.
+            //
+            // The target's end is its own length for a regular file and
+            // its capacity for a device, which is why both are in hand
+            // here and neither is measured twice; `hold_length` is the
+            // difference between them -- a length a file may be
+            // shortened back to, against a capacity that is not a
+            // length. A device with no capacity of its own, as
+            // `/dev/null` has none, has no end and so no window: there
+            // is nothing to hold it to, which is the same answer the
+            // short-target guard above gives it.
+            if let Some(target_end) = no_create_target_len.or(device_capacity) {
+                no_create_finish = Some(
+                    NoCreateFinish::measure(
+                        &output_file_path,
+                        out_vsize,
+                        exec.sector_size,
+                        target_end,
+                        no_create_target_len.is_some(),
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "convert: reading what '{}' holds past the end of the image, \
+                             to give it back afterwards, failed: {e}",
+                            output_file_path.display()
+                        )
+                    })?,
+                );
             }
         }
         store
@@ -18495,40 +18539,37 @@ fn execute_convert(
         }
     }
 
-    // Hold a `--no-create` raw target to the length the user set it to.
+    // Give a `--no-create` target back its own length and its own bytes
+    // under the guest's zero-padded final sector. Both were measured
+    // before the guest ran; which bytes those are, and why a length on
+    // its own does not put them back, are `padding_window`'s and
+    // `NoCreateFinish`'s documentation.
     //
-    // The capacity virtio exposes is `out_vsize` rounded up to the
-    // output sector size -- 65536 by default -- because the guest
-    // addresses the output in whole sectors and writes a zero-padded
-    // final one. A target whose length is between `out_vsize` and that
-    // rounded value therefore comes back longer than the user left it:
-    // with the default sector size and a source virtual size that is
-    // not a multiple of 64 KiB, that is every target sized to the
-    // source. docs/convert.md promises the target's "length is the
-    // user's, not the conversion's", and this is the second way the
-    // rounding broke that promise; the first was refusing such a target
-    // outright, above.
+    // `no_create_finish` is `None` for every target with no end of its
+    // own -- a structured target grows by design, `/dev/null` has no
+    // capacity -- so the decision this call site makes is already in the
+    // option.
     //
-    // Only ever shorter, and only ever back to the length measured
-    // before the guest ran: every byte discarded is zero padding past
-    // `out_vsize`, which is past the image the conversion wrote.
-    //
-    // `no_create_target_len` is `Some` only for a path that stat'd as a
-    // regular file before the guest ran, so the reopen goes through
-    // `open_finished_output` to make the decision again on the
-    // descriptor it opened: the two are the same file only if nothing
-    // replaced the path while the guest was writing, and the pass must
-    // not truncate -- or block opening -- something else.
+    // The reopen goes through `open_finished_output` to make the
+    // decision again on the descriptor it opened, because the path can
+    // have been replaced while the guest was writing; `apply` then
+    // compares `st_dev`/`st_ino` with the file it measured. The type is
+    // what keeps the pass off a FIFO or a device, and the identity is
+    // what keeps it from writing one file's trailing bytes into another.
     //
     // There is no flat-VMDK case to exclude here: a flat target is the
     // one output whose device file is not the path the user named, and
     // `--no-create` into one is refused at the top of this function.
-    if let Some(original) = no_create_target_len {
-        if let FinishedOutput::File(f) = open_finished_output(&output_file_path)? {
-            if f.metadata()?.len() > original {
-                f.set_len(original)?;
-            }
-        }
+    if let Some(ref finish) = no_create_finish {
+        finish
+            .apply(&open_finished_output(&output_file_path)?)
+            .map_err(|e| {
+                format!(
+                    "convert: giving '{}' back the length and the trailing bytes it \
+                     was given failed: {e}",
+                    output_file_path.display()
+                )
+            })?;
     }
 
     // For monolithicFlat output, truncate the flat extent file to
@@ -18589,7 +18630,7 @@ fn execute_convert(
                 "convert",
                 &exec.output,
                 "reopening",
-                " to extend it",
+                "to extend it",
                 &output_file_path,
                 &e,
             )

@@ -298,7 +298,9 @@ case_ 'no-create-refuses-an-exactly-sized-target' "${VMM_MAIN}" \
     "${NO_CREATE}.test_no_create_accepts_a_target_of_exactly_the_source_size"
 
 # The target left as long as the guest's last padded sector made it.
-case_ 'no-create-target-keeps-the-rounded-length' "${VMM_MAIN}" \
+# In OUTPUT_FINISH since round four, where the length and the padded
+# sector's bytes became one pass over one descriptor.
+case_ 'no-create-target-keeps-the-rounded-length' "${OUTPUT_FINISH}" \
     'if f.metadata()?.len() > original {' \
     'if false { // MUTATED' \
     "${NO_CREATE}.test_no_create_accepts_a_target_of_exactly_the_source_size"
@@ -423,6 +425,55 @@ case_ 'the-reopen-can-wait-for-a-reader' "${OUTPUT_FINISH}" \
     '.custom_flags(libc::O_NONBLOCK)' \
     '.custom_flags(0) // MUTATED' \
     'RUST:output_finish::finished_output_tests'
+
+# --- round four: the bytes under the guest's padded final sector -------
+
+# The window not preserved at all, which is the shipping behaviour: a
+# source whose virtual size is not a whole number of sectors makes the
+# guest write a zero-padded final sector over bytes that are the user's,
+# and holding the file to a length does not put them back. 65,024 bytes
+# on the measured case.
+case_ 'no-create-keeps-the-guests-zero-padding' "${OUTPUT_FINISH}" \
+    '    let end = sector_rounded(out_vsize, sector_size).min(target_end);' \
+    '    let end = out_vsize; // MUTATED' \
+    "${NO_CREATE}.test_no_create_keeps_the_bytes_under_the_padded_final_sector" \
+    "${NO_CREATE}.test_no_create_keeps_a_target_that_ends_inside_the_padded_sector"
+
+# The window's lower bound -- the image's virtual size rather than the
+# source file's length -- has no sub-expression to mutate: it is the
+# argument `padding_window` is given, and there is no variable holding
+# the file's length to swap in. The case is deliberately absent rather
+# than written as a mutant nothing can land on.
+# `test_no_create_measures_the_window_from_the_virtual_size` is what
+# pins it, with a source whose length and virtual size differ, which no
+# other case here has.
+
+# The window not clipped to the end of the target the user gave us. The
+# read then runs past the end of a target that stops inside the padded
+# sector, and the run fails before the guest has written anything --
+# which is the safe direction, and still wrong.
+case_ 'no-create-window-runs-past-the-target' "${OUTPUT_FINISH}" \
+    '    let end = sector_rounded(out_vsize, sector_size).min(target_end);' \
+    '    let end = sector_rounded(out_vsize, sector_size); // MUTATED' \
+    "${NO_CREATE}.test_no_create_keeps_a_target_that_ends_inside_the_padded_sector"
+
+# The pass acting on whatever the path names now rather than on the file
+# it measured. Only a Rust case can reach it: the replacement has to
+# happen between the guest's last write and the post-pass, which the
+# integration suite has no way to arrange.
+case_ 'no-create-finish-acts-on-any-file-of-the-right-type' "${OUTPUT_FINISH}" \
+    '        if (meta.dev(), meta.ino()) != self.identity {' \
+    '        if false { // MUTATED' \
+    'RUST:output_finish::no_create_finish_tests'
+
+# A device truncated to the capacity it reported. `ftruncate` on a
+# device node fails `EINVAL`, and docs/convert.md promises a device
+# target is written into rather than measured as a file, so the mutant
+# fails every `-n` conversion into one at the very end.
+case_ 'no-create-holds-a-device-to-a-length' "${OUTPUT_FINISH}" \
+    '            original_len: hold_length.then_some(target_end),' \
+    '            original_len: Some(target_end), // MUTATED' \
+    'RUST:output_finish::no_create_finish_tests'
 
 # The classification read from the path again rather than from the
 # descriptor that was opened. The two differ only if something replaced

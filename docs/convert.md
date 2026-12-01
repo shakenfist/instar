@@ -273,6 +273,29 @@ those two lengths is truncated back to the length it had before the run,
 discarding only that padding: its length is the user's, not the
 conversion's.
 
+**Nothing past the image is touched**, which is the other half of the
+same rounding and a separate promise. That padded final sector lands on
+bytes the target already held, and a length is not enough to put them
+back: a target longer than the rounded capacity never grew, so there was
+nothing to truncate, and up to a sector less 512 bytes of the user's own
+file past the end of the image were left zeroed -- 65,024 of them with
+the default sector size. A device, which has no length to be held to at
+all, lost the same window with no pass running over it -- and `convert
+-n -O raw src /dev/sdX` is the canonical use of `-n`, the one case where
+the overwritten bytes cannot be had again. So the target's own bytes
+under that sector are read before the guest runs and written back after
+it, clipped to the end of the target, and `qemu-img convert -n` is the
+oracle: it writes the image's bytes and nothing else, and the comparison
+against it is byte for byte.
+
+The boundary is the image's *virtual size*, not the source file's
+length. The two differ when a source's length is not a multiple of 512,
+because both tools round a declared virtual size up to 512 -- a
+1,048,676-byte raw file is an image of 1,049,088 bytes to each of them
+-- so the bytes between are part of the image, read as zeros, and
+writing them is what both tools do. That is also why the window is never
+larger than a sector less 512.
+
 A structured target is a different matter: its file is usually much
 smaller than its virtual size -- a freshly created 1 MiB qcow2 is a
 couple of hundred kilobytes -- so the file has to be allowed to grow,

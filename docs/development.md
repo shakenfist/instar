@@ -1381,6 +1381,16 @@ guard step in the job itself; `tools/ci/test_ci_guard_steps.py` holds
 the check against its own omissions, including the ones that would make
 it scan nothing and report clean.
 
+**A step that is a prerequisite rather than a guard goes above the
+`id: setup` step, or into `setup`'s own `run:`.** The check asks for the
+condition on everything after `setup`, which is the right question for a
+guard and the wrong one for something the guards need: a second package
+install or a cached download carrying that condition would run after a
+failed predecessor, and every guard that reads what it was meant to
+fetch would then fail for a reason that has nothing to do with what it
+checks. Putting it before `setup` is what makes "`setup` succeeded" mean
+"the prerequisites are there".
+
 The check is a text scan rather than a YAML parse, so it reads each of a
 step's keys -- the condition, `id:`, `name:`, `run:` and `uses:` -- only
 at the step's own indentation, through one function (`step_key`). That

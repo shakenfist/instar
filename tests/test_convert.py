@@ -7571,6 +7571,165 @@ class TestConvertNoCreate(InstarTestBase):
             self.assert_bytes_identical(flat.read_bytes(), source.read_bytes(),
                                         'the qcow2 target does not read back as the source')
 
+    #: A source whose virtual size is not a whole number of output
+    #: sectors, so the guest writes a zero-padded final sector past the
+    #: end of the image. Every `-n` case above it uses a 1 MiB source,
+    #: which is a whole number of 64 KiB sectors and so never produced
+    #: that padded write at all. It *is* a whole number of 512-byte
+    #: units, so the image's virtual size is its file length; the one
+    #: case below that needs those two to differ says so.
+    NON_ALIGNED_BYTES = 1024 * 1024 + 512
+
+    def make_non_aligned_source(self, directory, size=None):
+        """A source whose virtual size is not a multiple of the output sector size."""
+        size = self.NON_ALIGNED_BYTES if size is None else size
+        source = Path(directory) / 'unaligned.raw'
+        pattern = bytes(range(256)) * ((size // 256) + 1)
+        source.write_bytes(pattern[:size])
+        return source
+
+    def assert_matches_qemu_no_create(self, source, target_bytes, *extra, filler=b'\xcd'):
+        """Run both tools into identically pre-filled targets and require identical results.
+
+        The oracle does the work here. `qemu-img convert -n` writes the
+        image and nothing else, so every byte of the target past the
+        source's virtual size is still the filler afterwards -- which
+        makes "did instar touch bytes it had no business touching" a
+        byte-for-byte comparison rather than a list of offsets this test
+        has to derive for itself.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            written = {}
+            for tool in ('instar', 'qemu'):
+                target = Path(td) / f'{tool}.raw'
+                target.write_bytes(filler * target_bytes)
+                if tool == 'instar':
+                    _, stderr, rc = self.run_convert_n(source, target, *extra, timeout=300)
+                else:
+                    r = subprocess.run(
+                        ['qemu-img', 'convert', '-n', '-O', 'raw', str(source), str(target)],
+                        capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+                    stderr, rc = r.stderr, r.returncode
+                self.assertEqual(rc, 0, f'{tool} convert -n failed: {stderr}')
+                written[tool] = target.read_bytes()
+            self.assertEqual(len(written['qemu']), target_bytes,
+                             'the oracle changed: qemu-img resized the target')
+            self.assertEqual(len(written['instar']), len(written['qemu']),
+                             'instar changed the length of a target it was given')
+            self.assert_bytes_identical(
+                written['instar'], written['qemu'],
+                'instar convert -n differs from qemu-img convert -n')
+            return written['instar']
+
+    def test_no_create_keeps_the_bytes_under_the_padded_final_sector(self):
+        """A target past the rounded capacity keeps every byte `qemu-img` leaves alone.
+
+        The guest addresses the output in whole `--sector-size` sectors,
+        so a source whose virtual size is not a multiple of one makes it
+        write a final sector zero-padded out to the next boundary. For an
+        output instar created that padding is discarded by the
+        truncate-back. Under `-n` it lands on the user's own bytes, and
+        holding the file to its original length does not put them back:
+        a target longer than the rounded capacity never grew, so there
+        was nothing to shorten.
+
+        Measured on the shipping code with a 1 MiB + 512 source and a
+        2 MiB target: 65,024 bytes of the target, zeroed and kept, where
+        `qemu-img convert -n` leaves them untouched. The same class of
+        damage as #951 and #985, arrived at by rounding instead.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_non_aligned_source(td)
+            got = self.assert_matches_qemu_no_create(source, self.LARGER_TARGET)
+        # The window is named rather than left to the comparison, so a
+        # future oracle that also zeroed it could not make this pass.
+        # The source is a whole number of 512-byte units, so it starts at
+        # the end of the image.
+        rounded = 1024 * 1024 + 65536
+        self.assertTrue(
+            all(b == 0xcd for b in got[self.NON_ALIGNED_BYTES:rounded]),
+            'the guest padding was kept over the user\'s bytes past the image')
+
+    def test_no_create_keeps_a_target_that_ends_inside_the_padded_sector(self):
+        """A target between the image and the rounded capacity keeps its own bytes too.
+
+        The instance the truncate-back pass hid: here the file does grow
+        to the rounded capacity and is shortened again, so the length is
+        right and the bytes below its own end are still zeroed. Four
+        kilobytes of them, measured on the shipping code.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_non_aligned_source(td)
+            got = self.assert_matches_qemu_no_create(source, self.NON_ALIGNED_BYTES + 4096)
+        self.assertTrue(
+            all(b == 0xcd for b in got[self.NON_ALIGNED_BYTES:]),
+            'the guest padding was kept over the tail of a target inside the padded sector')
+
+    def test_no_create_measures_the_window_from_the_virtual_size(self):
+        """The window starts at the image's virtual size, not at the source file's length.
+
+        The two differ, and only for a source whose length is not a
+        multiple of 512: both tools round a declared virtual size up to
+        512, measured on qemu-img 10.0.13, so a 1,048,676-byte raw file
+        is an image of 1,049,088 bytes and the 412 bytes between are part
+        of it, read as zeros. Writing them is what both tools do.
+
+        So a window measured from the file's length instead would
+        preserve the target's old bytes over 412 bytes of the image, and
+        every other case here would still pass -- they all use sources
+        whose length is already a whole number of 512-byte units.
+        """
+        unaligned = 1024 * 1024 + 100
+        virtual_size = 1024 * 1024 + 512
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_non_aligned_source(td, unaligned)
+            got = self.assert_matches_qemu_no_create(source, self.LARGER_TARGET)
+        self.assertTrue(
+            all(b == 0 for b in got[unaligned:virtual_size]),
+            'the target\'s old bytes were preserved over part of the image itself')
+        self.assertTrue(
+            all(b == 0xcd for b in got[virtual_size:1024 * 1024 + 65536]),
+            'the guest padding was kept over the user\'s bytes past the image')
+
+    def test_no_create_keeps_the_window_at_a_smaller_sector_size(self):
+        """The preserved window is a property of `--sector-size`, not a 64 KiB constant.
+
+        `--sector-size 4096` with a 1 MiB + 512 source gives a
+        3,584-byte window -- `[1 MiB + 512, 1 MiB + 4096)` -- rather than
+        the 65,024 the default sector size gives. A fix that hard-coded
+        the default would pass every other case here and leave these
+        3,584 bytes zeroed.
+
+        `--sector-size 512` is the other end of the same rule: the image
+        is already a whole number of sectors, so there is no padded write
+        and nothing to put back. Both are compared against the same
+        oracle, which takes no sector size at all.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_non_aligned_source(td)
+            got = self.assert_matches_qemu_no_create(
+                source, self.LARGER_TARGET, '--sector-size', '4096')
+            self.assertTrue(
+                all(b == 0xcd for b in got[self.NON_ALIGNED_BYTES:1024 * 1024 + 4096]),
+                'the window was measured against the default sector size '
+                'rather than --sector-size')
+            self.assert_matches_qemu_no_create(
+                source, self.LARGER_TARGET, '--sector-size', '512')
+
+    def test_no_create_into_an_aligned_target_is_unchanged(self):
+        """A sector-aligned source has no window, and the earlier cases still hold.
+
+        The guard on the other direction: a 1 MiB source is a whole
+        number of 64 KiB sectors, so there is no padded write and nothing
+        to put back. A preservation pass that wrote something anyway --
+        a window computed with the wrong bound, or a read of the wrong
+        offset -- would show up here as a difference from the oracle.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            self.assert_matches_qemu_no_create(source, self.LARGER_TARGET)
+
     def test_no_create_into_a_structured_target_holding_a_larger_image(self):
         """A `-n` qcow2 target far larger than the new image still reads back as the source.
 
@@ -7594,7 +7753,37 @@ class TestConvertNoCreate(InstarTestBase):
         still longer than the image (the documented stale tail), the
         image passes `qemu-img check`, and it reads back through qemu as
         the source byte for byte.
+
+        One case per structured writer, below. All four take
+        `open_rw_existing` and all four read back areas they have not
+        written, so the risk is the same for each;
+        `test_no_create_into_an_existing_vhdx_target` uses a freshly
+        created, payload-free target, which reads as zero almost
+        everywhere, so a writer assuming an unwritten region reads as
+        zero would pass it. A fully allocated target is what makes the
+        assumption fail. Separate methods rather than `subTest`, which
+        stestr reports as a test that returned no status at all.
         """
+        self.assert_no_create_into_an_allocated_target('qcow2')
+
+    def test_no_create_into_a_structured_vmdk_target_holding_a_larger_image(self):
+        """The monolithicSparse VMDK writer, against a fully allocated `-n` target."""
+        self.assert_no_create_into_an_allocated_target('vmdk')
+
+    def test_no_create_into_a_structured_vpc_target_holding_a_larger_image(self):
+        """The VHD writer, against a fully allocated `-n` target."""
+        self.assert_no_create_into_an_allocated_target('vpc')
+
+    def test_no_create_into_a_structured_vhdx_target_holding_a_larger_image(self):
+        """The dynamic VHDX writer, against a fully allocated `-n` target.
+
+        The writer whose own metadata region is the subject of #883, and
+        the one whose existing coverage uses a payload-free target.
+        """
+        self.assert_no_create_into_an_allocated_target('vhdx')
+
+    def assert_no_create_into_an_allocated_target(self, fmt):
+        """`-n` into a fully allocated `fmt` target of 32 MiB reads back as the source."""
         self._require_qemu_img()
         old_bytes = 32 * 1024 * 1024
         with tempfile.TemporaryDirectory() as td:
@@ -7602,23 +7791,23 @@ class TestConvertNoCreate(InstarTestBase):
 
             # A target that is a real image of something else, allocated
             # across its whole length: a pre-filled raw file converted to
-            # qcow2, so every cluster is present and holds bytes that are
-            # neither zero nor the source's.
+            # the same format, so every block is present and holds bytes
+            # that are neither zero nor the source's.
             old_flat = Path(td) / 'old.raw'
             old_flat.write_bytes(b'\xcd' * old_bytes)
-            target = Path(td) / 'tgt.qcow2'
+            target = Path(td) / f'tgt.{fmt}'
             made = subprocess.run(
-                ['qemu-img', 'convert', '-O', 'qcow2', str(old_flat), str(target)],
+                ['qemu-img', 'convert', '-O', fmt, str(old_flat), str(target)],
                 capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
             self.assertEqual(made.returncode, 0, made.stderr)
             before = target.stat().st_size
             self.assertGreater(before, old_bytes // 2,
                                'the pre-existing target is not allocated, so nothing can show through')
 
-            cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', 'qcow2',
+            cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', fmt,
                    str(source), str(target)]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-            self.assertEqual(r.returncode, 0, f'convert -n -O qcow2 failed: {r.stderr}')
+            self.assertEqual(r.returncode, 0, f'convert -n -O {fmt} failed: {r.stderr}')
 
             # The documented divergence: the file keeps the old image's
             # tail, because instar writes from offset zero and never
@@ -7628,22 +7817,45 @@ class TestConvertNoCreate(InstarTestBase):
 
             check = subprocess.run(['qemu-img', 'check', str(target)],
                                    capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
-            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            # vpc has no check implementation in qemu (exit 63, "this
+            # image format does not support checks"), which is the
+            # oracle declining to answer rather than a finding. Named
+            # rather than skipped by format, so a qemu that grows one
+            # starts being believed here without an edit, and a vpc
+            # image that fails a real check is still reported.
+            if check.returncode != 0:
+                self.assertIn('does not support checks', check.stdout + check.stderr,
+                              check.stdout + check.stderr)
 
             info = subprocess.run(['qemu-img', 'info', '--output=json', str(target)],
                                   capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
             self.assertEqual(info.returncode, 0, info.stderr)
-            self.assertEqual(json.loads(info.stdout)['virtual-size'], self.SOURCE_BYTES,
-                             'the new header did not replace the old image\'s virtual size')
+            # vpc and vhdx round a virtual size up to their own geometry,
+            # so the figure is the source's size or the next size that
+            # format can express -- never the old image's 32 MiB, which
+            # is what a header the new image failed to replace would
+            # leave behind.
+            virtual_size = json.loads(info.stdout)['virtual-size']
+            self.assertGreaterEqual(virtual_size, self.SOURCE_BYTES,
+                                    'the image declares less than the source it holds')
+            self.assertLess(virtual_size, old_bytes,
+                            'the new header did not replace the old image\'s virtual size')
 
             flat = Path(td) / 'readback.raw'
             back = subprocess.run(
                 ['qemu-img', 'convert', '-O', 'raw', str(target), str(flat)],
                 capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
             self.assertEqual(back.returncode, 0, back.stderr)
-            self.assert_bytes_identical(flat.read_bytes(), source.read_bytes(),
-                                        'a -n qcow2 target holding an older image does not read '
+            read_back = flat.read_bytes()
+            self.assert_bytes_identical(read_back[:self.SOURCE_BYTES], source.read_bytes(),
+                                        f'a -n {fmt} target holding an older image does not read '
                                         'back as the source')
+            # Past the source, the geometry rounding reads as zero. The
+            # old image's 0xcd showing through here is the defect this
+            # case exists for, and it would not be caught above.
+            self.assertTrue(
+                all(b == 0 for b in read_back[self.SOURCE_BYTES:]),
+                f'a -n {fmt} target reads back the previous image past the source\'s end')
 
     def test_no_create_refuses_a_monolithic_flat_target(self):
         """`-n` into a flat VMDK is refused up front, both files untouched.

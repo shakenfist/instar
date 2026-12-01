@@ -34,7 +34,7 @@
 2212 src/operations/snapshot/src/main.rs
 8820 src/shared/src/lib.rs
 2975 src/vmm/src/chain.rs
-27404 src/vmm/src/main.rs
+27445 src/vmm/src/main.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
 2253 tests/test_bench.py
@@ -42,7 +42,7 @@
 2583 tests/test_check_formats.py
 1822 tests/test_commit.py
 1831 tests/test_compare.py
-8098 tests/test_convert.py
+8310 tests/test_convert.py
 3546 tests/test_create.py
 2047 tests/test_dd.py
 5182 tests/test_differencing.py

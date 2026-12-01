@@ -607,7 +607,21 @@ def truncated_inside_region(path) -> Optional[Tuple[str, int, int]]:
                     return None
                 at += size
                 remaining -= size
-        except VhdxParseError:
+        except (VhdxParseError, OSError):
+            # OSError for the same reason as the failed `open` above: a
+            # file that cannot be read far enough to tell is not this
+            # shape, and saying so is what the docstring promises. The
+            # open is not the only place it can be refused -- an EIO
+            # part-way through, or a file that shrank under the read,
+            # arrives here instead.
+            #
+            # It matters because `compare_vhdx_structure` calls this
+            # from inside its own `except (VhdxParseError, OSError)`:
+            # until #997 that call was scoped to a dynamic `convert`
+            # output, and now that every parse failure reaches it, an
+            # error escaping here would come out of the handler and end
+            # a fuzzing run that had findings in it. A caller that
+            # cannot tell keeps whatever the original error said.
             return None
     return metadata.name, metadata.offset + metadata.length, reader.length
 
