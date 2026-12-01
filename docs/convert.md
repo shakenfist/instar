@@ -177,7 +177,8 @@ resized: its length is the user's, not the conversion's.
 | a raw file smaller than the source | refused, target untouched | refused ("output file is smaller than input file") |
 | a structured image whose own file is small | written into, and the file grows | the same |
 | a symlink to a target large enough | followed, written through, link kept | the same |
-| a block or character device | written into, not measured as a file | the same |
+| a block or character device | written into, not measured as a file | written into, and measured by its capacity |
+| a `monolithicFlat` VMDK | refused | written into, through the extent its own descriptor names |
 | missing | refused, nothing created | refused |
 
 A raw target smaller than the conversion needs is refused rather than
@@ -190,6 +191,53 @@ node's length is not its capacity -- `st_size` on one is 0 -- so
 not measured here at all; and a symlink is followed, as the open that
 writes the image follows it, rather than measured as the few bytes of
 path it holds.
+
+> **Divergence.** instar does not measure a device's capacity, so it
+> does not make the short-target refusal for one. `convert -n -O raw src
+> /dev/sdX` into a device smaller than the source is accepted and fails
+> part-way through, with the device partly overwritten, where qemu-img
+> reads a block device's length rather than its `st_size` and so refuses
+> it up front as it refuses a short file. Measuring it would mean
+> `lseek(fd, 0, SEEK_END)` on the opened device, or `BLKGETSIZE64`.
+>
+> Unlike every other row in the table above, this one is **not
+> measured**: a loop device needs privileges the test suite does not
+> have, so neither tool's behaviour on a too-small device has been
+> confirmed here, and the qemu-img column is read from its source rather
+> than from a run. It is recorded rather than quietly asserted for that
+> reason.
+
+**A `monolithicFlat` VMDK target is refused.** A flat VMDK is two files,
+and only one of them is the path the user named: the descriptor names an
+extent, and instar *derives* the extent's path from the descriptor's name
+rather than reading it out of the descriptor the target already has. So
+there is no way to write into the pair the user supplied without
+rewriting the descriptor to name the extent instar chose -- creating it
+where it was absent, and repointing it where it named a different
+extent. Both are the create `--no-create` promises not to make, and the
+second is worse than the file damage, because it leaves an image naming
+a file this run never wrote. Convert without `-n`, or write the extent
+file itself with `-O raw`.
+
+> **Divergence.** qemu-img supports the case, because it opens the
+> descriptor as an image and writes through the extent *that descriptor*
+> names. Measured on 10.0.13: `qemu-img convert -n -O vmdk src.raw
+> tgt.vmdk` into a 2 MiB flat pair exits 0, leaves the extent 2 MiB
+> long with the 1 MiB source at offset 0, rewrites the descriptor (338
+> bytes to 512, a new CID) but keeps the extent name it read out of it,
+> and the pair reads back as a 2 MiB image. Note that `-o
+> subformat=monolithicFlat` with `-n` is an error there -- "`-o` has no
+> effect when skipping image creation" -- because the subformat comes
+> from the descriptor rather than the command line.
+>
+> Reading the user's descriptor is what instar would have to do to
+> match, and nothing in the convert path does: it derives the extent
+> name and writes the descriptor from the source's geometry.
+
+Before the refusal, `-n` into a flat target was the one output `-n` did
+not protect at all: both post-passes that finish an output skip the `-n`
+rules for a flat target, so a run created the descriptor it had not been
+given, resized the extent it had been given, and exited 0.
 
 **Zero ranges of the source are written, not skipped.** `convert`
 normally leaves a zero range of the source unwritten, which gives a

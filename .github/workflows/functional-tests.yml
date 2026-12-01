@@ -292,6 +292,13 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/mutate-differencing.sh --check-patterns
 
+      # The same, for the output-integrity harness. Its cases are pinned
+      # the same way and three of them drifted when the finishing passes
+      # moved out of main.rs, which only a full run would have reported.
+      - name: Check the output-integrity mutation patterns still land
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/mutate/output-integrity.sh --check-patterns
+
       - name: Test the literal replace helper
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-replace-once.sh

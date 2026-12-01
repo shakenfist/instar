@@ -1369,6 +1369,14 @@ guard step in the job itself; `tools/ci/test_ci_guard_steps.py` holds
 the check against its own omissions, including the ones that would make
 it scan nothing and report clean.
 
+The check is a text scan rather than a YAML parse, so it reads each of a
+step's keys -- the condition, `id:`, `name:`, `run:` and `uses:` -- only
+at the step's own indentation, through one function (`step_key`). That
+matters for this page in particular: the block above quotes the
+condition verbatim, and a guard step whose script quoted it the same way
+would otherwise have reported itself guarded. The same applies to `id:
+setup`, which is what decides where the guards begin.
+
 Integration tests are split across several CI jobs by stestr regex
 selectors (the `test-container-*` Makefile targets).
 `tools/ci/check-test-partition.sh` fails if

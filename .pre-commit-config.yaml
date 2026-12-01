@@ -111,6 +111,20 @@ repos:
         # patterns themselves.
         files: ^(src/.*\.(rs|toml)|docs/testing\.md|tools/mutate-differencing\.sh)$
 
+      # The same check for the output-integrity harness, which pins its
+      # literals the same way and had been relying on a full run -- a
+      # rebuild and the integration suite per case -- to notice drift.
+      # Moving the output-finishing passes out of main.rs into
+      # src/vmm/src/output_finish.rs left three of its cases with
+      # nowhere to land, and nothing said so until the harness was run
+      # by hand.
+      - id: output-integrity-mutation-patterns
+        name: Output-integrity mutation literals still have one place to land
+        entry: ./tools/mutate/output-integrity.sh --check-patterns
+        language: script
+        pass_filenames: false
+        files: ^(src/.*\.rs|tools/mutate/output-integrity\.sh)$
+
       # The ci-tooling job is a pile of independent guards, and GitHub
       # Actions stops a job at its first failing step -- which is how
       # one drifted mutation literal left forty guards reported as

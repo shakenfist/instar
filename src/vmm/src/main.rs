@@ -29,6 +29,7 @@ mod fetch;
 mod io_thread;
 mod ioevent;
 mod kvm_stats;
+mod output_finish;
 mod stats;
 mod version;
 mod virtio;
@@ -63,6 +64,10 @@ use chain::{
 use escape::{json_escape, terminal_safe, terminal_safe_path};
 use io_thread::{DeviceRole, IoDevice};
 use ioevent::IoEvent;
+use output_finish::{
+    flush_error, flush_one_output, open_finished_output, output_paths_to_flush,
+    structured_convert_target, FinishedOutput,
+};
 use stats::VmmStats;
 use virtio::VirtioBlockDevice;
 use vmdk_create::{
@@ -378,15 +383,15 @@ const IMAGE_FORMAT_UNKNOWN: u32 = 0;
 #[allow(dead_code)]
 const IMAGE_FORMAT_RAW: u32 = 1;
 #[allow(dead_code)]
-const IMAGE_FORMAT_QCOW2: u32 = 2;
+pub(crate) const IMAGE_FORMAT_QCOW2: u32 = 2;
 #[allow(dead_code)]
-const IMAGE_FORMAT_VMDK4: u32 = 3;
+pub(crate) const IMAGE_FORMAT_VMDK4: u32 = 3;
 #[allow(dead_code)]
 const IMAGE_FORMAT_VMDK3: u32 = 4;
 #[allow(dead_code)]
-const IMAGE_FORMAT_VHD: u32 = 5;
+pub(crate) const IMAGE_FORMAT_VHD: u32 = 5;
 #[allow(dead_code)]
-const IMAGE_FORMAT_VHDX: u32 = 6;
+pub(crate) const IMAGE_FORMAT_VHDX: u32 = 6;
 #[allow(dead_code)]
 const IMAGE_FORMAT_QCOW1: u32 = 7;
 #[allow(dead_code)]
@@ -17490,6 +17495,48 @@ fn execute_convert(
     // skip_zeros drives sparse output sizing + the raw truncate below.
     let skip_zeros = exec.flags & CONVERT_CONFIG_FLAG_SKIP_ZEROS != 0;
 
+    // `--no-create` into a monolithicFlat VMDK is refused, before
+    // anything is opened.
+    //
+    // A flat VMDK is two files and only one of them is the path the
+    // user named: the descriptor names an extent, and instar *derives*
+    // the extent's path from the descriptor's name (`vmdk_flat_extent_path`)
+    // rather than reading it out of the descriptor the target already
+    // has. So there is no way to write into the pair the user supplied
+    // without rewriting the descriptor to name the extent instar chose
+    // -- creating it where it was absent, and repointing it where it
+    // named a different extent. Both are the create `--no-create`
+    // promises not to make, and the second is worse than the file
+    // damage: it leaves the user an image naming a file this run never
+    // wrote.
+    //
+    // Gating the two post-passes instead -- skipping the descriptor
+    // write and holding the extent to its measured length -- stops the
+    // damage and keeps that worse half, because the conversion would
+    // still write the source into the derived extent on the strength of
+    // a descriptor it never read. Refusing says so at the start, while
+    // the user still has the choice, and costs nothing that worked:
+    // before this, `-n` into a flat target created the descriptor it
+    // was not given, resized the extent it was given, and exited 0.
+    //
+    // qemu-img 10.0.13 does support the case, because it opens the
+    // descriptor as an image and writes through the extent *that
+    // descriptor* names: measured, a `-n` conversion into a 2 MiB flat
+    // pair keeps the extent 2 MiB long with the source at offset 0,
+    // rewrites the descriptor but keeps the extent name it read out of
+    // it, and exits 0. The divergence is recorded in docs/convert.md.
+    if exec.no_create && is_vmdk_flat_output {
+        return Err(format!(
+            "convert: --no-create cannot write into the monolithicFlat VMDK target \
+             {}: a flat VMDK is a descriptor plus a separate extent file whose name \
+             instar derives from the descriptor's rather than reading it out of the \
+             descriptor, so converting into it would rewrite the descriptor. Convert \
+             without --no-create, or write the extent file itself with -O raw",
+            exec.output
+        )
+        .into());
+    }
+
     // Auto-discover binaries
     let core_path = get_binary_path("core.bin");
     let operation_path = get_binary_path("convert.bin");
@@ -17699,6 +17746,13 @@ fn execute_convert(
         // it is the window virtio exposes and the guest writes whole
         // sectors -- which is also why such a run can leave the target
         // longer than the user set it, held back below.
+        //
+        // `output_file_path` is the file the error names, and under
+        // `--no-create` it is always `exec.output`: a flat VMDK is the
+        // one output whose device file is not the path the user named,
+        // and it is refused at the top of this function. Measuring the
+        // derived extent while naming the descriptor would quote two
+        // sizes belonging to a file the message does not mention.
         if !is_structured_output {
             if let Ok(meta) = std::fs::metadata(&output_file_path) {
                 if meta.file_type().is_file() {
@@ -18426,11 +18480,19 @@ fn execute_convert(
     // Only ever shorter, and only ever back to the length measured
     // before the guest ran: every byte discarded is zero padding past
     // `out_vsize`, which is past the image the conversion wrote.
+    //
+    // `no_create_target_len` is `Some` only for a path that stat'd as a
+    // regular file before the guest ran, so the reopen goes through
+    // `open_finished_output` to make the decision again on the
+    // descriptor it opened: the two are the same file only if nothing
+    // replaced the path while the guest was writing, and the pass must
+    // not truncate -- or block opening -- something else.
+    //
+    // There is no flat-VMDK case to exclude here: a flat target is the
+    // one output whose device file is not the path the user named, and
+    // `--no-create` into one is refused at the top of this function.
     if let Some(original) = no_create_target_len {
-        if flat_extent_path.is_none() {
-            let f = std::fs::OpenOptions::new()
-                .write(true)
-                .open(&output_file_path)?;
+        if let FinishedOutput::File(f) = open_finished_output(&output_file_path)? {
             if f.metadata()?.len() > original {
                 f.set_len(original)?;
             }
@@ -18472,10 +18534,12 @@ fn execute_convert(
     // extension that cannot be done. docs/convert.md promises such a
     // target is "written into, not measured as a file", and the
     // failed-conversion table already treats a node as the user's to
-    // leave alone. The test follows symlinks, as the open below does and
-    // as the `--no-create` measurement does, rather than refusing a
-    // symlink to a file on the strength of the link's own `st_size`.
-    if is_vhdx_output && !is_vhdx_fixed && output_is_flushable_file(&output_file_path) {
+    // leave alone. `open_finished_output` answers the question from the
+    // descriptor it opened, so the reading describes the file this pass
+    // is about to extend, and it follows symlinks as the pass's own open
+    // does rather than refusing a symlink to a file on the strength of
+    // the link's own `st_size`.
+    if is_vhdx_output && !is_vhdx_fixed {
         // The layout error is propagated rather than swallowed, as the
         // fixed branch above propagates its own. Swallowing it exits 0
         // having written exactly the short file #883 was filed over,
@@ -18488,44 +18552,43 @@ fn execute_convert(
             vhdx::layout(capacity_vsize, exec.output_block_size, false).map_err(|e| {
                 format!("convert: cannot lay out a dynamic VHDX of {capacity_vsize} bytes: {e:?}")
             })?;
-        let f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&output_file_path)
-            .map_err(|e| {
-                flush_error(
-                    "convert",
-                    &exec.output,
-                    "reopening",
-                    " to flush it",
-                    &output_file_path,
-                    &e,
-                )
-            })?;
-        // The stat is propagated for the same reason the layout error
-        // above is: `unwrap_or(0)` would turn "cannot tell how long this
-        // file is" into "it is empty", and the only use of the answer is
-        // to decide whether to extend the file -- so the one reading
-        // that cannot be acted on is the one it would act on hardest.
-        // This is an output this process has just written and holds
-        // open, so a failure here is a host problem worth naming.
-        let written_len = f
-            .metadata()
-            .map_err(|e| {
-                format!(
-                    "convert: measuring the output image, {}, before extending it \
-                     to the end of its metadata region failed: {}",
-                    exec.output, e
-                )
-            })?
-            .len();
-        if written_len < geometry.data_start {
-            f.set_len(geometry.data_start).map_err(|e| {
-                format!(
-                    "convert: extending the output image, {}, to the end of its \
-                     metadata region ({} bytes) failed: {}",
-                    exec.output, geometry.data_start, e
-                )
-            })?;
+        let opened = open_finished_output(&output_file_path).map_err(|e| {
+            flush_error(
+                "convert",
+                &exec.output,
+                "reopening",
+                " to extend it",
+                &output_file_path,
+                &e,
+            )
+        })?;
+        if let FinishedOutput::File(f) = opened {
+            // The stat is propagated for the same reason the layout error
+            // above is: `unwrap_or(0)` would turn "cannot tell how long
+            // this file is" into "it is empty", and the only use of the
+            // answer is to decide whether to extend the file -- so the one
+            // reading that cannot be acted on is the one it would act on
+            // hardest. This is an output this process has just written and
+            // holds open, so a failure here is a host problem worth naming.
+            let written_len = f
+                .metadata()
+                .map_err(|e| {
+                    format!(
+                        "convert: measuring the output image, {}, before extending it \
+                         to the end of its metadata region failed: {}",
+                        exec.output, e
+                    )
+                })?
+                .len();
+            if written_len < geometry.data_start {
+                f.set_len(geometry.data_start).map_err(|e| {
+                    format!(
+                        "convert: extending the output image, {}, to the end of its \
+                         metadata region ({} bytes) failed: {}",
+                        exec.output, geometry.data_start, e
+                    )
+                })?;
+            }
         }
     }
 
@@ -18545,234 +18608,6 @@ fn execute_convert(
 
     output_cleanup.succeeded();
     Ok(())
-}
-
-/// The output files a finished conversion must flush, in write order.
-///
-/// Every image instar writes that has metadata in it is made durable
-/// before the process exits; a raw target is not. The rule is qemu-img's,
-/// measured on 10.0.13 with `strace -f -e
-/// trace=fsync,fdatasync,sync_file_range` over a 1 MiB source:
-///
-/// | target | qemu-img convert | instar before #946 |
-/// |---|---|---|
-/// | raw | 0 | 0 |
-/// | qcow2 | 4 | 0 |
-/// | vmdk (monolithicSparse) | 1 | 0 |
-/// | vpc | 1 | 0 |
-/// | vhdx | 3 | 0 |
-/// | vmdk monolithicFlat | 2 | 0 |
-///
-/// The raw row is parity rather than an oversight, and is why this is
-/// not a blanket "flush everything": neither tool makes a raw conversion
-/// durable, so one that exits 0 has always been page-cache-only in both.
-/// `instar copy`, whose output is always raw, is unchanged for the same
-/// reason.
-///
-/// Two measurements are deliberately not acted on here. `qemu-img dd -O
-/// raw` does issue one flush where `qemu-img convert -O raw` issues
-/// none, and `instar create -f raw` already issues one where `qemu-img
-/// create -f raw` issues none. Neither has been traced to the descriptor
-/// it covers, and a flush added or removed on a guess is worse than a
-/// recorded divergence; both are in docs/quirks.md.
-///
-/// monolithicFlat returns two paths because it is two files: the
-/// descriptor the host wrote and the extent the guest filled. qemu-img
-/// flushes two for the same output, and `create`'s own flat writer
-/// already flushes both.
-///
-/// `output_file_path` is the file the guest's output device was opened
-/// on, which for a flat output is the extent rather than the image the
-/// user named; `descriptor_path` is `exec.output`, the image the user
-/// named. They are the same path for every other output, and naming
-/// both is what keeps the flat branch from flushing the extent twice
-/// and the descriptor never -- which is what it did when it derived the
-/// second path from `output_file_path`.
-fn output_paths_to_flush(
-    is_structured_output: bool,
-    output_file_path: &Path,
-    descriptor_path: &Path,
-    flat_extent_path: &Option<(std::path::PathBuf, String)>,
-) -> Vec<std::path::PathBuf> {
-    if let Some((flat_path, _)) = flat_extent_path {
-        // Extent first, as it was written first.
-        debug_assert_ne!(
-            flat_path.as_path(),
-            descriptor_path,
-            "a flat output's two files must be two paths"
-        );
-        return vec![flat_path.clone(), descriptor_path.to_path_buf()];
-    }
-    if is_structured_output {
-        return vec![output_file_path.to_path_buf()];
-    }
-    Vec::new()
-}
-
-#[cfg(test)]
-mod output_flush_path_tests {
-    //! Which files a finished conversion flushes.
-    //!
-    //! The pure function is tested here because the mistake it can make
-    //! is invisible end to end without decoding the file descriptors in
-    //! a trace: flushing one file twice and the other never issues the
-    //! same number of syscalls as flushing each once.
-    use super::*;
-
-    #[test]
-    fn a_flat_output_flushes_the_extent_and_the_descriptor() {
-        let flat = Some((
-            std::path::PathBuf::from("/out/img-flat.vmdk"),
-            "img-flat.vmdk".to_string(),
-        ));
-        let paths = output_paths_to_flush(
-            false,
-            Path::new("/out/img-flat.vmdk"),
-            Path::new("/out/img.vmdk"),
-            &flat,
-        );
-        assert_eq!(
-            paths,
-            vec![
-                std::path::PathBuf::from("/out/img-flat.vmdk"),
-                std::path::PathBuf::from("/out/img.vmdk"),
-            ],
-            "the extent is written first, and the descriptor is the second file"
-        );
-        assert_ne!(paths[0], paths[1], "one file was named twice");
-    }
-
-    #[test]
-    fn a_structured_output_flushes_the_one_file_it_is() {
-        let paths = output_paths_to_flush(
-            true,
-            Path::new("/out/img.qcow2"),
-            Path::new("/out/img.qcow2"),
-            &None,
-        );
-        assert_eq!(paths, vec![std::path::PathBuf::from("/out/img.qcow2")]);
-    }
-
-    #[test]
-    fn a_raw_output_flushes_nothing() {
-        assert!(
-            output_paths_to_flush(
-                false,
-                Path::new("/out/img.raw"),
-                Path::new("/out/img.raw"),
-                &None
-            )
-            .is_empty(),
-            "a raw conversion started flushing, which is a divergence from qemu-img"
-        );
-    }
-}
-
-/// The message for a failure to make a finished output durable.
-///
-/// `output` is the image as the user named it and `path` is the file
-/// that failed, which differ for a monolithicFlat output: naming both
-/// says which half of a two-file image could not be flushed.
-/// `purpose` is the clause saying why the step was taken, for the step
-/// whose own name does not say it: reopening an output is worth
-/// explaining, flushing one is not. It is a parameter rather than
-/// derived from `what`, so a new step states its own purpose instead of
-/// matching a string here.
-fn flush_error(
-    op: &str,
-    output: &str,
-    what: &str,
-    purpose: &str,
-    path: &Path,
-    e: &std::io::Error,
-) -> String {
-    if path.as_os_str() == output {
-        format!("{op}: {what} the output image, {output},{purpose} failed: {e}")
-    } else {
-        format!(
-            "{op}: {what} '{}', part of the output image {output},{purpose} failed: {e}",
-            path.display()
-        )
-    }
-}
-
-/// Whether a conversion's target is a structured image: one that carries
-/// its own metadata, as opposed to raw or a VMDK flat extent.
-///
-/// This is the single derivation of a rule two separate decisions in
-/// `convert` depend on, and they have to agree. `run_convert` uses it to
-/// decide whether zero-skipping is safe under `--no-create` -- skipping
-/// a hole in the source leaves the target's old bytes showing through on
-/// a non-structured target, which is a different image rather than a
-/// sparser one. `execute_convert` uses it to decide whether a `-n`
-/// target is measured as a file and held to its original length.
-///
-/// They were two copies of the same expression. A format added to one
-/// and not the other would re-open [#951] for that format -- the target
-/// damaged rather than written into -- with nothing in the suite to show
-/// it, because each copy on its own looks right.
-///
-/// A flat VMDK is excluded: its descriptor is structured but the bytes
-/// the conversion writes go to the flat extent, which is raw. The
-/// flat-insensitive variant inside the size calculation is a third,
-/// deliberately different question -- what the output's length will be,
-/// which the descriptor does not change -- so it is not this.
-///
-/// [#951]: https://github.com/shakenfist/instar/issues/951
-fn structured_convert_target(target_format: u32, is_vmdk_flat_output: bool) -> bool {
-    matches!(
-        target_format,
-        IMAGE_FORMAT_QCOW2 | IMAGE_FORMAT_VMDK4 | IMAGE_FORMAT_VHD | IMAGE_FORMAT_VHDX
-    ) && !is_vmdk_flat_output
-}
-
-/// Whether a finished output is a file whose length and durability are
-/// this run's to manage.
-///
-/// A regular file is; a device node, a FIFO and a socket are not. Both
-/// post-passes that finish an output -- extending a dynamic VHDX to the
-/// end of its metadata region, and flushing a structured image -- are
-/// defined in terms of a length this process chose and a cache this
-/// process dirtied, and a node has neither.
-///
-/// Symlinks are followed, because the question is what the path the
-/// post-pass opens resolves to. `remove_output_file` deliberately does
-/// not follow them -- a removal must act on the link, not its target --
-/// so the two tests differ on purpose.
-fn output_is_flushable_file(path: &Path) -> bool {
-    matches!(std::fs::metadata(path), Ok(meta) if meta.is_file())
-}
-
-/// Flush one finished output file, or establish that it cannot be flushed.
-///
-/// `sync_all` is the durability the caller is promising, so a failure on
-/// a regular file is a failure of the whole operation: the image was
-/// reported written and is not on the disk yet. A target that is not a
-/// regular file is different in kind. `/dev/null`'s `null_fops` defines
-/// no `fsync`, so the VFS refuses the call with `EINVAL` for a reason
-/// that has nothing to do with this run; a device that cannot be flushed
-/// is not a conversion failure.
-///
-/// The refusal is tolerated only for a non-regular target, and only for
-/// the two errnos that mean "this file cannot do that" -- `EINVAL` and
-/// `ENOTSUP`. A block device *can* be flushed and is flushed, so a real
-/// `-n` conversion into `/dev/sdX` keeps the durability this code was
-/// added for; anything else from a regular file is still reported.
-fn flush_one_output(op: &str, output: &str, path: &Path) -> Result<(), String> {
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .map_err(|e| flush_error(op, output, "reopening", " to flush it", path, &e))?;
-    match f.sync_all() {
-        Ok(()) => Ok(()),
-        Err(e)
-            if matches!(e.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOTSUP))
-                && !output_is_flushable_file(path) =>
-        {
-            Ok(())
-        }
-        Err(e) => Err(flush_error(op, output, "flushing", "", path, &e)),
-    }
 }
 
 /// Parsed values for the size-relevant subset of `-o key=value,...`.

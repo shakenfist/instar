@@ -3435,15 +3435,34 @@ None of them needs docker, a venv, testdata or a build.
 `tools/mutate/output-integrity.sh` is a second, smaller harness, for
 the output-integrity guards (#883, #946, #951, #985): which files a
 finished conversion flushes, what a `--no-create` target is measured
-against and whether its length and its zero ranges survive, and which
-files a failed `create` removes. Nine cases, each breaking one guard,
-rebuilding and requiring a named integration test to fail; it needs
-docker, a venv and `/dev/kvm`, so like a full differencing run it is a
-developer tool rather than a CI job. It is kept rather than improvised
-per round because a guard whose mutant was never run is a guard nobody
-has shown can fail -- and one of these nine did survive its first run,
-which is how `convert -n` into a symlink to a too-small target turned
-out to be accepted rather than refused.
+against and whether its length and its zero ranges survive, which
+files a failed `create` removes, and what the three passes that finish
+an output do when the output is not a regular file. Each case breaks
+one guard, rebuilds and requires a named test to fail -- an integration
+test for most, and `make test-rust-one` for the one mutant only a Rust
+unit test can reach: a reopen that waits for a FIFO reader is not a
+state the integration suite can arrive at, because a FIFO refuses a
+structured writer's first non-sequential write long before any
+post-pass. That case is killed by its timeout rather than by an
+assertion, which is why every case runs under one.
+
+A full run needs docker, a venv and `/dev/kvm`, so like a full
+differencing run it is a developer tool rather than a CI job.
+`--check-patterns` needs none of them: it counts each case's search
+literal and reports the ones with nowhere to land, in about a second,
+and it runs in pre-commit and in the `ci-tooling` job. That exists
+because the literals are pinned byte for byte, indentation included --
+three cases drifted when the output-finishing passes moved out of
+`main.rs` into `src/vmm/src/output_finish.rs`, and nothing said so
+until the harness was next run by hand.
+
+The harness is kept rather than improvised per round because a guard
+whose mutant was never run is a guard nobody has shown can fail -- and
+one of the first nine cases did survive its first run, which is how
+`convert -n` into a symlink to a too-small target turned out to be
+accepted rather than refused. The case count deliberately does not
+appear here: a count in prose is one more place to go stale, which is
+what it did. `--check-patterns` prints it.
 
 `tools/check-no-capability-claims.py` is a related but separate tool,
 not one of the three above: it fails, naming the line, if anything in

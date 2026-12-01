@@ -48,12 +48,13 @@ JOB_INDENT = 2
 STEPS_INDENT = 4
 STEP_INDENT = 6
 
-#: A step's own keys sit two further in, past the `- `. The condition is
-#: only recognised at this indent, which is what keeps a line of a
-#: `run: |` script from standing in for it: such a line is indented
-#: deeper, and this check is a text scan, so without the test any line
-#: of the step's text that read like the condition would satisfy it. A
-#: step that echoes the condition into a file, or quotes it the way
+#: A step's own keys sit two further in, past the `- `. Every key this
+#: check reads -- the condition, `id:`, `name:`, `run:` and `uses:` -- is
+#: recognised only at this indent (see `step_key`), which is what keeps a
+#: line of a `run: |` script from standing in for one: such a line is
+#: indented deeper, and this check is a text scan, so without the test
+#: any line of the step's text that read like a key would be taken for
+#: it. A step that echoes the condition into a file, or quotes it the way
 #: docs/development.md does, is the plausible way that happens.
 STEP_KEY_INDENT = STEP_INDENT + 2
 
@@ -129,29 +130,84 @@ def steps(block):
     found = []
     for begin, end in zip(starts, starts[1:]):
         lines = block[begin:end]
-        name = next((line.split('name:', 1)[1].strip()
-                     for line in lines if line.strip().startswith(('- name:', 'name:'))),
-                    '<unnamed>')
-        found.append((name, lines))
+        found.append((step_name(lines), lines))
     return found
+
+
+def step_key(line):
+    """`line` as one of the step's own `key: value` pairs, or None.
+
+    This is the one place the check decides whether a line speaks for a
+    step. A step's keys sit at `STEP_KEY_INDENT`, either plainly or
+    behind the `- ` that opens the step; every other line of a step --
+    most importantly the body of a `run: |` script, which is indented
+    deeper -- answers None.
+
+    Everything the check reads out of a step goes through here, because
+    the alternative was one predicate per key with its own idea of where
+    a key may sit. The condition was recognised only at this indent, with
+    a test for a script line quoting it, while `id:`, `name:`, `run:` and
+    `uses:` were matched at any indent at all: a step whose script echoed
+    `id: setup` moved where the guards are held to begin, and one that
+    echoed `run:` made a step that runs nothing look like a step that can
+    fail the job. One derivation is what stops the next key read here
+    from being the next exception.
+    """
+    if line.startswith(f'{" " * STEP_INDENT}- '):
+        rest = line[STEP_INDENT + 2:]
+    elif line.startswith(' ' * STEP_KEY_INDENT):
+        rest = line[STEP_KEY_INDENT:]
+    else:
+        return None
+    if not rest or rest[0].isspace():
+        return None
+    m = re.match(r'([A-Za-z0-9_-]+):(?:\s+(.*))?$', rest)
+    if not m:
+        return None
+    return m.group(1), (m.group(2) or '').strip()
 
 
 def carries_guard(lines):
     """Whether the step's own `if:` key is the guard condition, exactly.
 
-    Only a line at `STEP_KEY_INDENT` can answer. Any line of the step's
+    Only a line `step_key` accepts can answer. Any line of the step's
     text would otherwise do it -- the body of a `run: |` script that
     quotes the condition, most plausibly -- and a step that talks about
-    the condition is not a step that carries it.
+    the condition is not a step that carries it. The comparison is still
+    against the whole stripped line rather than the parsed value, so a
+    condition differing by a space is still a difference.
     """
-    return any(len(line) - len(line.lstrip()) == STEP_KEY_INDENT and line.strip() == GUARD
-               for line in lines)
+    return any(step_key(line) is not None and line.strip() == GUARD for line in lines)
 
 
 def does_work(lines):
     """Whether a step actually runs something, and so can fail the job."""
-    return any(line.strip().startswith(('run:', '- run:', 'uses:', '- uses:'))
+    return any((kv := step_key(line)) is not None and kv[0] in ('run', 'uses')
                for line in lines)
+
+
+def step_name(lines):
+    """The step's `name:`, for the message that reports it."""
+    for line in lines:
+        kv = step_key(line)
+        if kv is not None and kv[0] == 'name':
+            return kv[1]
+    return '<unnamed>'
+
+
+def is_setup_step(lines):
+    """Whether this is the step the guards key off, by its own `id:`.
+
+    A script line mentioning the id does not move where the guards
+    begin. A quoted `id: "setup"` is the same id -- YAML says so -- and
+    reading it as a different one would fail the whole check (exit 2,
+    "no step with `id: setup`") over a legal spelling.
+    """
+    for line in lines:
+        kv = step_key(line)
+        if kv is not None and kv[0] == 'id' and kv[1].strip('\'"') == SETUP_ID:
+            return True
+    return False
 
 
 def main(argv):
@@ -178,7 +234,7 @@ def main(argv):
             checked += 1
             if not carries_guard(step):
                 missing.append(name)
-        if any(re.fullmatch(rf'\s*-?\s*id:\s*{SETUP_ID}', line) for line in step):
+        if is_setup_step(step):
             after_setup = True
 
     if not after_setup:

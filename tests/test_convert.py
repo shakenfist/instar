@@ -7517,6 +7517,14 @@ class TestConvertNoCreate(InstarTestBase):
             target.write_bytes(b'\xcd' * self.LARGER_TARGET)
             _, stderr, rc = self.run_convert_n(source, target, preexec_fn=limit_file_size)
             self.assertNotEqual(rc, 0, 'the injected write failure did not fail the run')
+            # The injected failure is named, so this cannot pass on an
+            # earlier unrelated one. A file-size limit applies to every
+            # file the process writes, and a run that failed before
+            # reaching the target leaves it present and the right length
+            # for the wrong reason -- untouched rather than written into
+            # and kept.
+            self.assertIn(f'writing the output image, {target}, failed at offset', stderr)
+            self.assertIn(os.strerror(errno.EFBIG), stderr)
             self.assertTrue(target.exists(), f'the target was removed: {stderr}')
             self.assertEqual(target.stat().st_size, self.LARGER_TARGET,
                              f'the target was resized: {stderr}')
@@ -7562,6 +7570,144 @@ class TestConvertNoCreate(InstarTestBase):
             self.assertEqual(back.returncode, 0, back.stderr)
             self.assert_bytes_identical(flat.read_bytes(), source.read_bytes(),
                                         'the qcow2 target does not read back as the source')
+
+    def test_no_create_into_a_structured_target_holding_a_larger_image(self):
+        """A `-n` qcow2 target far larger than the new image still reads back as the source.
+
+        The case docs/convert.md's second divergence note describes, and
+        the one `test_no_create_grows_a_structured_target` cannot reach:
+        its target is a couple of hundred kilobytes that the new image
+        immediately outgrows, so nothing of the old file survives to show
+        through.
+
+        The risk is specific. `BackingStore::open_rw_existing` neither
+        creates nor truncates, so the target's existing bytes are exposed
+        to the guest on *read* as well as write -- and a qcow2 writer
+        reads back refcount and L1/L2 areas it has not written on the
+        assumption that they read as zero. Against a file this run
+        created that holds; against one the user supplied and this run
+        has only partly overwritten, every such read returns the previous
+        image's metadata. A fully allocated 32 MiB target is what makes
+        those reads land on real data rather than on a hole.
+
+        So the assertions are the ones the note promises: the file is
+        still longer than the image (the documented stale tail), the
+        image passes `qemu-img check`, and it reads back through qemu as
+        the source byte for byte.
+        """
+        self._require_qemu_img()
+        old_bytes = 32 * 1024 * 1024
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+
+            # A target that is a real image of something else, allocated
+            # across its whole length: a pre-filled raw file converted to
+            # qcow2, so every cluster is present and holds bytes that are
+            # neither zero nor the source's.
+            old_flat = Path(td) / 'old.raw'
+            old_flat.write_bytes(b'\xcd' * old_bytes)
+            target = Path(td) / 'tgt.qcow2'
+            made = subprocess.run(
+                ['qemu-img', 'convert', '-O', 'qcow2', str(old_flat), str(target)],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(made.returncode, 0, made.stderr)
+            before = target.stat().st_size
+            self.assertGreater(before, old_bytes // 2,
+                               'the pre-existing target is not allocated, so nothing can show through')
+
+            cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', 'qcow2',
+                   str(source), str(target)]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            self.assertEqual(r.returncode, 0, f'convert -n -O qcow2 failed: {r.stderr}')
+
+            # The documented divergence: the file keeps the old image's
+            # tail, because instar writes from offset zero and never
+            # truncates a structured target.
+            self.assertEqual(target.stat().st_size, before,
+                             'the target was resized, which --no-create promises not to do')
+
+            check = subprocess.run(['qemu-img', 'check', str(target)],
+                                   capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+            info = subprocess.run(['qemu-img', 'info', '--output=json', str(target)],
+                                  capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(info.returncode, 0, info.stderr)
+            self.assertEqual(json.loads(info.stdout)['virtual-size'], self.SOURCE_BYTES,
+                             'the new header did not replace the old image\'s virtual size')
+
+            flat = Path(td) / 'readback.raw'
+            back = subprocess.run(
+                ['qemu-img', 'convert', '-O', 'raw', str(target), str(flat)],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(back.returncode, 0, back.stderr)
+            self.assert_bytes_identical(flat.read_bytes(), source.read_bytes(),
+                                        'a -n qcow2 target holding an older image does not read '
+                                        'back as the source')
+
+    def test_no_create_refuses_a_monolithic_flat_target(self):
+        """`-n` into a flat VMDK is refused up front, both files untouched.
+
+        A flat VMDK is two files and only one of them is the path the user
+        named. instar *derives* the extent's path from the descriptor's
+        name rather than reading it out of the descriptor the target
+        already has, so there is no way to write into the pair without
+        rewriting the descriptor -- creating it where it was absent, and
+        repointing it where it named a different extent.
+
+        It used to do exactly that and exit 0: with a 2 MiB extent in
+        place and no descriptor, `convert -n -O vmdk --subformat
+        monolithicFlat` created the descriptor and shrank the extent to
+        the source's virtual size. Both post-passes that finish an output
+        skip the `-n` rules for a flat target -- the descriptor write is
+        unconditional and the extent's `set_len` is not gated -- so the
+        one output whose device file is not the path the user named was
+        the one output `-n` did not protect.
+
+        qemu-img 10.0.13 does support the case, because it opens the
+        descriptor as an image and writes through the extent that
+        descriptor itself names. The divergence is recorded in
+        docs/convert.md.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            extent = Path(td) / 'tgt-flat.vmdk'
+            extent.write_bytes(b'\xcd' * self.LARGER_TARGET)
+            descriptor = Path(td) / 'tgt.vmdk'
+
+            cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', 'vmdk',
+                   '--subformat', 'monolithicFlat', str(source), str(descriptor)]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            self.assertNotEqual(r.returncode, 0, 'a flat VMDK -n target was accepted')
+            self.assertIn('--no-create cannot write into the monolithicFlat VMDK target',
+                          r.stderr)
+
+            self.assertFalse(descriptor.exists(),
+                             '--no-create created the descriptor it was not given')
+            self.assertEqual(extent.stat().st_size, self.LARGER_TARGET,
+                             '--no-create resized the extent it was given')
+            self.assert_bytes_identical(extent.read_bytes(), b'\xcd' * self.LARGER_TARGET,
+                                        'a refused run wrote into the extent')
+
+    def test_no_create_refuses_a_flat_target_before_measuring_anything(self):
+        """The refusal comes before the target is opened, so a missing extent is not the error.
+
+        The refusal is about what `-n` into a flat VMDK means, not about
+        what happens to be on disk: with neither file present it must
+        still be the message the user gets, rather than an ENOENT from
+        the extent or a short-target complaint quoting the extent's size
+        under the descriptor's name.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', 'vmdk',
+                   '--subformat', 'monolithicFlat', str(source), str(Path(td) / 'absent.vmdk')]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('--no-create cannot write into the monolithicFlat VMDK target',
+                          r.stderr)
+            self.assertNotIn('--no-create will not grow it', r.stderr)
+            self.assertEqual(sorted(p.name for p in Path(td).iterdir()), ['src.raw'])
 
     def test_no_create_refuses_a_target_smaller_than_the_source(self):
         """A target too small is refused by name, not grown.
