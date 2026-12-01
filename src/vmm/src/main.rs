@@ -22,12 +22,14 @@
 mod backing;
 mod chain;
 mod config;
+mod created_files;
 mod error;
 mod escape;
 mod fetch;
 mod io_thread;
 mod ioevent;
 mod kvm_stats;
+mod output_finish;
 mod stats;
 mod version;
 mod virtio;
@@ -62,6 +64,10 @@ use chain::{
 use escape::{json_escape, terminal_safe, terminal_safe_path};
 use io_thread::{DeviceRole, IoDevice};
 use ioevent::IoEvent;
+use output_finish::{
+    flush_error, flush_one_output, open_finished_output, output_paths_to_flush, sector_rounded,
+    structured_convert_target, FinishedOutput, NoCreateFinish,
+};
 use stats::VmmStats;
 use virtio::VirtioBlockDevice;
 use vmdk_create::{
@@ -377,15 +383,15 @@ const IMAGE_FORMAT_UNKNOWN: u32 = 0;
 #[allow(dead_code)]
 const IMAGE_FORMAT_RAW: u32 = 1;
 #[allow(dead_code)]
-const IMAGE_FORMAT_QCOW2: u32 = 2;
+pub(crate) const IMAGE_FORMAT_QCOW2: u32 = 2;
 #[allow(dead_code)]
-const IMAGE_FORMAT_VMDK4: u32 = 3;
+pub(crate) const IMAGE_FORMAT_VMDK4: u32 = 3;
 #[allow(dead_code)]
 const IMAGE_FORMAT_VMDK3: u32 = 4;
 #[allow(dead_code)]
-const IMAGE_FORMAT_VHD: u32 = 5;
+pub(crate) const IMAGE_FORMAT_VHD: u32 = 5;
 #[allow(dead_code)]
-const IMAGE_FORMAT_VHDX: u32 = 6;
+pub(crate) const IMAGE_FORMAT_VHDX: u32 = 6;
 #[allow(dead_code)]
 const IMAGE_FORMAT_QCOW1: u32 = 7;
 #[allow(dead_code)]
@@ -16833,10 +16839,10 @@ fn compute_output_capacity(
     block_size: u32,
     vhdx_fixed: bool,
 ) -> u64 {
-    let is_qcow2_output = target_format == 2;
-    let is_vmdk_output = target_format == 3;
-    let is_vhd_output = target_format == 5;
-    let is_vhdx_output = target_format == 6;
+    let is_qcow2_output = target_format == IMAGE_FORMAT_QCOW2;
+    let is_vmdk_output = target_format == IMAGE_FORMAT_VMDK4;
+    let is_vhd_output = target_format == IMAGE_FORMAT_VHD;
+    let is_vhdx_output = target_format == IMAGE_FORMAT_VHDX;
     let is_structured_output = is_qcow2_output || is_vmdk_output || is_vhd_output || is_vhdx_output;
     if is_vhdx_output && vhdx_fixed {
         // A fixed VHDX is exactly as long as qemu-img's: the fixed data
@@ -16916,10 +16922,10 @@ fn compute_output_capacity(
 fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Parse and validate output format
     let target_format = parse_output_format(&args.output_format)?;
-    let is_qcow2_output = target_format == 2;
-    let is_vmdk_output = target_format == 3;
-    let is_vhd_output = target_format == 5;
-    let is_vhdx_output = target_format == 6;
+    let is_qcow2_output = target_format == IMAGE_FORMAT_QCOW2;
+    let is_vmdk_output = target_format == IMAGE_FORMAT_VMDK4;
+    let is_vhd_output = target_format == IMAGE_FORMAT_VHD;
+    let is_vhdx_output = target_format == IMAGE_FORMAT_VHDX;
 
     // Validate sector size (must be power of 2, 512 to 64KB)
     if !(512..=MAX_SECTOR_SIZE).contains(&args.sector_size) || !args.sector_size.is_power_of_two() {
@@ -17101,13 +17107,34 @@ fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 
     // Resolve skip_zeros for the convert flags:
     //   CLI --no-skip-zeros > CLI --skip-zeros/-S > config convert.sparse > default(true)
-    let skip_zeros = if args.no_skip_zeros {
+    let requested_skip_zeros = if args.no_skip_zeros {
         false
     } else if args.skip_zeros {
         true
     } else {
         config::load_config().config.convert.sparse.unwrap_or(true)
     };
+
+    // Not into a `--no-create` target that is not structured.
+    //
+    // Skipping a zero range of the source is only the same image when
+    // the destination already reads as zero there, which is true of a
+    // file this run created and false of one the user supplied: the
+    // target's old bytes show through every hole the source has. The
+    // result is not a sparser copy of the source, it is a different
+    // image -- and a byte-for-byte comparison against the source does
+    // not see it, because the comparison stops at the source's own
+    // length and the holes are inside it. qemu-img 10.0.13 writes the
+    // zeros: measured with a 1 MiB source holding 512 KiB of interior
+    // zeros, converted into a target pre-filled with 0xcd, qemu-img's
+    // target reads zero across the hole and instar's read 0xcd.
+    //
+    // Only for a non-structured target. A structured one is rewritten
+    // from offset zero, metadata included, so a range the writer leaves
+    // unallocated reads as zero through the new header rather than as
+    // whatever the old file held there.
+    let target_is_structured = structured_convert_target(target_format, is_vmdk_flat_output);
+    let skip_zeros = requested_skip_zeros && !(args.no_create && !target_is_structured);
 
     // QCOW2 output cluster size as a bit shift (0 for non-qcow2 output).
     let output_cluster_bits: u32 = if is_qcow2_output {
@@ -17252,6 +17279,11 @@ fn remove_empty_output(path: &Path) {
 /// VHDX). The regular-file test is the same one `remove_empty_output`
 /// makes, for the same reason: a device node or a symlink named as the
 /// output is never this run's to unlink.
+///
+/// Every cleanup in `create`'s error paths goes through here as well,
+/// so that one rule covers `convert`, `dd`, `copy` and `create` alike.
+/// `create -f raw /dev/sdX` run as root is the case that made it
+/// necessary: a failed `ftruncate` on the node once removed it.
 fn remove_output_file(path: &Path) {
     if matches!(std::fs::symlink_metadata(path), Ok(meta) if meta.is_file()) {
         let _ = std::fs::remove_file(path);
@@ -17293,6 +17325,43 @@ impl Drop for EmptyOutputCleanup {
         for path in &self.paths {
             remove_empty_output(path);
         }
+    }
+}
+
+/// Removes the output files a failed `create` created, however it failed.
+///
+/// Wraps [`created_files::CreatedOutputFiles`] so the cleanup runs on
+/// every way out rather than on the error paths someone remembered.
+/// `run_create_nonraw` opens its output before it resolves a backing
+/// file or makes the guest's stub input, and both of those exit with
+/// `?`: `create -f qcow2 -b /nonexistent fresh.qcow2` left the empty
+/// output it had just created, which the table in docs/create.md says
+/// is removed. The same mistake, in convert, was issue #849, and
+/// `EmptyOutputCleanup` above is its fix; this is the create-side twin.
+///
+/// Declared before the output's `BackingStore`, so it runs after that
+/// file has been closed and after the I/O thread has been joined.
+struct CreatedOutputCleanup(created_files::CreatedOutputFiles);
+
+impl CreatedOutputCleanup {
+    fn new() -> Self {
+        Self(created_files::CreatedOutputFiles::default())
+    }
+
+    /// The bookkeeping itself, for the openers that record into it.
+    fn files(&mut self) -> &mut created_files::CreatedOutputFiles {
+        &mut self.0
+    }
+
+    /// The create succeeded: keep every output, created here or not.
+    fn succeeded(mut self) {
+        self.0 = created_files::CreatedOutputFiles::default();
+    }
+}
+
+impl Drop for CreatedOutputCleanup {
+    fn drop(&mut self) {
+        self.0.remove_created();
     }
 }
 
@@ -17412,10 +17481,10 @@ fn execute_convert(
     verbose: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let target_format = exec.target_format;
-    let is_qcow2_output = target_format == 2;
-    let is_vmdk_output = target_format == 3;
-    let is_vhd_output = target_format == 5;
-    let is_vhdx_output = target_format == 6;
+    let is_qcow2_output = target_format == IMAGE_FORMAT_QCOW2;
+    let is_vmdk_output = target_format == IMAGE_FORMAT_VMDK4;
+    let is_vhd_output = target_format == IMAGE_FORMAT_VHD;
+    let is_vhdx_output = target_format == IMAGE_FORMAT_VHDX;
     let is_vmdk_flat_output = exec.is_vmdk_flat_output;
     // A fixed VHDX output: the host sizes and extends the output to the
     // layout's file length before the guest runs, and the guest streams a
@@ -17425,6 +17494,48 @@ fn execute_convert(
     let is_vhdx_fixed = is_vhdx_output && exec.flags & CONVERT_CONFIG_FLAG_VHDX_FIXED != 0;
     // skip_zeros drives sparse output sizing + the raw truncate below.
     let skip_zeros = exec.flags & CONVERT_CONFIG_FLAG_SKIP_ZEROS != 0;
+
+    // `--no-create` into a monolithicFlat VMDK is refused, before
+    // anything is opened.
+    //
+    // A flat VMDK is two files and only one of them is the path the
+    // user named: the descriptor names an extent, and instar *derives*
+    // the extent's path from the descriptor's name (`vmdk_flat_extent_path`)
+    // rather than reading it out of the descriptor the target already
+    // has. So there is no way to write into the pair the user supplied
+    // without rewriting the descriptor to name the extent instar chose
+    // -- creating it where it was absent, and repointing it where it
+    // named a different extent. Both are the create `--no-create`
+    // promises not to make, and the second is worse than the file
+    // damage: it leaves the user an image naming a file this run never
+    // wrote.
+    //
+    // Gating the two post-passes instead -- skipping the descriptor
+    // write and holding the extent to its measured length -- stops the
+    // damage and keeps that worse half, because the conversion would
+    // still write the source into the derived extent on the strength of
+    // a descriptor it never read. Refusing says so at the start, while
+    // the user still has the choice, and costs nothing that worked:
+    // before this, `-n` into a flat target created the descriptor it
+    // was not given, resized the extent it was given, and exited 0.
+    //
+    // qemu-img 10.0.13 does support the case, because it opens the
+    // descriptor as an image and writes through the extent *that
+    // descriptor* names: measured, a `-n` conversion into a 2 MiB flat
+    // pair keeps the extent 2 MiB long with the source at offset 0,
+    // rewrites the descriptor but keeps the extent name it read out of
+    // it, and exits 0. The divergence is recorded in docs/convert.md.
+    if exec.no_create && is_vmdk_flat_output {
+        return Err(format!(
+            "convert: --no-create cannot write into the monolithicFlat VMDK target \
+             {}: a flat VMDK is a descriptor plus a separate extent file whose name \
+             instar derives from the descriptor's rather than reading it out of the \
+             descriptor, so converting into it would rewrite the descriptor. Convert \
+             without --no-create, or write the extent file itself with -O raw",
+            exec.output
+        )
+        .into());
+    }
 
     // Auto-discover binaries
     let core_path = get_binary_path("core.bin");
@@ -17541,9 +17652,7 @@ fn execute_convert(
         (target_format, None)
     };
 
-    let is_structured_output =
-        (is_qcow2_output || is_vmdk_output || is_vhd_output || is_vhdx_output)
-            && !is_vmdk_flat_output;
+    let is_structured_output = structured_convert_target(target_format, is_vmdk_flat_output);
     // The guest VHD writer declares a CHS-rounded virtual size for a
     // windowed dd copy (it stamps `chs_rounded_size(out_vsize)`, matching
     // qemu-img dd; see convert/main.rs ImageFormat::Vhd). That rounding can
@@ -17575,8 +17684,173 @@ fn execute_convert(
         Path::new(&exec.output).to_path_buf()
     };
 
+    // The length of a `--no-create` raw target as the user set it, kept
+    // so the run can be held to it. `None` for anything that is not a
+    // regular file measured here: a structured target (which grows by
+    // design), a device node, or a target that is not there at all.
+    let mut no_create_target_len: Option<u64> = None;
+    // What a `--no-create` target must be given back once the guest has
+    // finished with it: its own length, and its own bytes under the
+    // zero-padded final sector the guest writes. Measured below, once
+    // the target is open and has been held to the size the conversion
+    // needs, and applied by the single post-pass that finishes a `-n`
+    // target. `None` for anything with no end of its own to be held to:
+    // a structured target, which grows by design, and a device with no
+    // capacity.
+    let mut no_create_finish: Option<NoCreateFinish> = None;
     let output_backing = if exec.no_create {
-        BackingStore::open(&output_file_path, false, None, false)?
+        // `--no-create` writes into a target the user supplied, so the
+        // target has to be opened as it stands. `BackingStore::open` is
+        // hard-wired to `create(true).truncate(true)`: it emptied the
+        // target, then -- with `capacity: None` -- took the capacity from
+        // the file's now-zero length, so the very first write was refused
+        // for exceeding a capacity of 0 and the user's image was already
+        // gone (issue #951). `open_rw_existing` neither creates nor
+        // truncates, which is why `resize` uses it.
+        //
+        // The capacity is the one a created target would get, which
+        // `open_rw_existing` floors at the file's own length. A target
+        // must be allowed to grow: measured against qemu-img 10.0.13,
+        // `convert -n -O qcow2` into a 196,616-byte target leaves a
+        // 1,376,256-byte one. Taking the capacity from the file's current
+        // length instead would refuse every write past it.
+        let capacity = if is_structured_output {
+            output_capacity
+        } else {
+            sector_rounded(out_vsize, exec.sector_size)
+        };
+        // A raw target shorter than the conversion needs is refused,
+        // as qemu-img refuses it ("output file is smaller than input
+        // file"), rather than grown. The target is the user's file and
+        // `--no-create` is the promise not to make a new one; silently
+        // extending it past the size they set is the same class of
+        // surprise as truncating it. For a raw target the file's length
+        // is its virtual size, so the comparison can be made here; a
+        // structured target's declared virtual size is not read, which
+        // is recorded in docs/convert.md.
+        //
+        // Three things the length of a path is not:
+        //
+        // * A target that is not there at all is left to the open below,
+        //   which names it with the operating system's own ENOENT. It is
+        //   not a short file, and calling it 0 bytes would say the wrong
+        //   thing about it.
+        // * A block or character device has an `st_size` of 0 and a
+        //   capacity that is not its `st_size`, so measuring it as a
+        //   file refuses `convert -n -O raw src /dev/sdX` -- the
+        //   canonical use of `-n` -- as "0 bytes". Only a regular file
+        //   is measured here; a device node is let through to the open
+        //   and then measured from the descriptor, below, because a
+        //   device's capacity can only be had from the open file. That
+        //   is the same rule `remove_output_file` applies to a node:
+        //   what a node is, a stat of the path does not say.
+        // * A symlink's own `st_size` is the length of the path it
+        //   holds, a few bytes, so `symlink_metadata` refused a link to
+        //   a target large enough. `metadata` follows the link, as
+        //   qemu-img does and as the open below does.
+        //
+        // The threshold is `out_vsize`, the source's virtual size, not
+        // the sector-rounded `capacity` above: docs/convert.md promises
+        // that a target "exactly the source's size" is written into, and
+        // `--sector-size` defaults to 65536, so every source whose
+        // virtual size is not a multiple of 64 KiB had its
+        // exactly-sized target refused. `capacity` stays rounded because
+        // it is the window virtio exposes and the guest writes whole
+        // sectors -- which is also why such a run can leave the target
+        // longer than the user set it, held back below.
+        //
+        // `output_file_path` is the file the error names, and under
+        // `--no-create` it is always `exec.output`: a flat VMDK is the
+        // one output whose device file is not the path the user named,
+        // and it is refused at the top of this function. Measuring the
+        // derived extent while naming the descriptor would quote two
+        // sizes belonging to a file the message does not mention.
+        if !is_structured_output {
+            if let Ok(meta) = std::fs::metadata(&output_file_path) {
+                if meta.file_type().is_file() {
+                    if meta.len() < out_vsize {
+                        return Err(no_create_short_target_error(
+                            &exec.output,
+                            meta.len(),
+                            out_vsize,
+                        )
+                        .into());
+                    }
+                    no_create_target_len = Some(meta.len());
+                }
+            }
+        }
+        let mut store =
+            BackingStore::open_rw_existing(&output_file_path, Some(capacity)).map_err(|e| {
+                format!(
+                    "convert: open '{}' for write failed: {}",
+                    output_file_path.display(),
+                    e
+                )
+            })?;
+        // A device too short for the conversion is refused as a short
+        // file is, measured from the descriptor just opened because a
+        // device has no length to stat. Nothing has been written yet:
+        // opening a device `O_RDWR` changes nothing on it, so refusing
+        // here leaves it exactly as it was -- which is the whole point,
+        // since `convert -n -O raw src /dev/sdX` is the canonical use of
+        // `-n` and a part-way failure overwrites bytes that were the
+        // user's and cannot be put back.
+        //
+        // `device_capacity` answers `None` for everything that is not a
+        // device with a size of its own, so this is the device arm and
+        // only the device arm: a regular file was measured above, and
+        // `/dev/null` has no capacity to be held to -- calling its zero
+        // a capacity would refuse every `-n` conversion into it, which
+        // is the mistake measuring a device as a file made.
+        //
+        // The threshold is `out_vsize` and not the sector-rounded
+        // `capacity`, for the reason the file arm uses `out_vsize`:
+        // docs/convert.md promises a target "exactly the source's size"
+        // is written into.
+        if !is_structured_output {
+            let device_capacity = store.device_capacity();
+            if let Some(have) = device_capacity {
+                if have < out_vsize {
+                    return Err(no_create_short_target_error(&exec.output, have, out_vsize).into());
+                }
+            }
+            // What the target has to be given back, measured now, while
+            // it still holds it. The two promises the sector rounding
+            // above breaks, and why putting them back takes a read
+            // before the guest runs, are `NoCreateFinish`'s own
+            // documentation; the decision to take the measurement is
+            // this one.
+            //
+            // The target's end is its own length for a regular file and
+            // its capacity for a device, which is why both are in hand
+            // here and neither is measured twice; `hold_length` is the
+            // difference between them -- a length a file may be
+            // shortened back to, against a capacity that is not a
+            // length. A device with no capacity of its own, as
+            // `/dev/null` has none, has no end and so no window: there
+            // is nothing to hold it to, which is the same answer the
+            // short-target guard above gives it.
+            if let Some(target_end) = no_create_target_len.or(device_capacity) {
+                no_create_finish = Some(
+                    NoCreateFinish::measure(
+                        &output_file_path,
+                        out_vsize,
+                        exec.sector_size,
+                        target_end,
+                        no_create_target_len.is_some(),
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "convert: reading what '{}' holds past the end of the image, \
+                             to give it back afterwards, failed: {e}",
+                            output_file_path.display()
+                        )
+                    })?,
+                );
+            }
+        }
+        store
     } else if is_vhdx_fixed {
         // A fixed VHDX's file is as long as qemu-img's from the start, so
         // the device is exactly that long and the file is extended to it
@@ -17589,7 +17863,17 @@ fn execute_convert(
             vhdx::layout(capacity_vsize, exec.output_block_size, false).map_err(|e| {
                 format!("convert: cannot lay out a fixed VHDX of {capacity_vsize} bytes: {e:?}")
             })?;
-        open_fixed_vhdx_output("convert", &output_file_path, &exec.output, &geometry)?
+        // convert's own cleanup is `output_cleanup` below, which keeps
+        // an output holding bytes; this record exists only so a refused
+        // `set_len` does not remove a file the user already had.
+        let mut opened = created_files::CreatedOutputFiles::default();
+        open_fixed_vhdx_output(
+            "convert",
+            &output_file_path,
+            &exec.output,
+            &geometry,
+            &mut opened,
+        )?
     } else if is_structured_output {
         BackingStore::open(
             &output_file_path,
@@ -17607,7 +17891,7 @@ fn execute_convert(
         // (write beyond capacity) and the conversion stalls. Round the
         // backing capacity up to the output sector size; the file is
         // truncated back to out_vsize after the guest finishes.
-        let raw_capacity = out_vsize.div_ceil(exec.sector_size as u64) * exec.sector_size as u64;
+        let raw_capacity = sector_rounded(out_vsize, exec.sector_size);
         BackingStore::open(
             &output_file_path,
             false,
@@ -18237,9 +18521,16 @@ fn execute_convert(
     // rounded up so the write was accepted. Truncate to the rounded size
     // (not the exact out_vsize) so the result is byte- and size-identical to
     // qemu-img dd. An empty window (out_vsize == 0) rounds to 0 -> 0-byte file.
-    if !is_structured_output && flat_extent_path.is_none() {
+    //
+    // Never under `--no-create`: the target's length is the user's, not
+    // this run's, and qemu-img leaves it alone too -- measured on
+    // 10.0.13, a 1 MiB source converted into a 2 MiB target with `-n`
+    // leaves a 2 MiB file. Truncating here would shrink the target to
+    // the source's virtual size, which is the same class of damage as
+    // the truncate-on-open this path used to do (issue #951).
+    if !is_structured_output && flat_extent_path.is_none() && !exec.no_create {
         if exec.window.is_some() {
-            let rounded = out_vsize.div_ceil(exec.sector_size as u64) * exec.sector_size as u64;
+            let rounded = sector_rounded(out_vsize, exec.sector_size);
             let f = std::fs::OpenOptions::new().write(true).open(&exec.output)?;
             f.set_len(rounded)?;
         } else if skip_zeros {
@@ -18248,11 +18539,144 @@ fn execute_convert(
         }
     }
 
+    // Give a `--no-create` target back its own length and its own bytes
+    // under the guest's zero-padded final sector. Both were measured
+    // before the guest ran; which bytes those are, and why a length on
+    // its own does not put them back, are `padding_window`'s and
+    // `NoCreateFinish`'s documentation.
+    //
+    // `no_create_finish` is `None` for every target with no end of its
+    // own -- a structured target grows by design, `/dev/null` has no
+    // capacity -- so the decision this call site makes is already in the
+    // option.
+    //
+    // The reopen goes through `open_finished_output` to make the
+    // decision again on the descriptor it opened, because the path can
+    // have been replaced while the guest was writing; `apply` then
+    // compares `st_dev`/`st_ino` with the file it measured. The type is
+    // what keeps the pass off a FIFO or a device, and the identity is
+    // what keeps it from writing one file's trailing bytes into another.
+    //
+    // There is no flat-VMDK case to exclude here: a flat target is the
+    // one output whose device file is not the path the user named, and
+    // `--no-create` into one is refused at the top of this function.
+    if let Some(ref finish) = no_create_finish {
+        finish
+            .apply(&open_finished_output(&output_file_path)?)
+            .map_err(|e| {
+                format!(
+                    "convert: giving '{}' back the length and the trailing bytes it \
+                     was given failed: {e}",
+                    output_file_path.display()
+                )
+            })?;
+    }
+
     // For monolithicFlat output, truncate the flat extent file to
     // the virtual size (matching qemu-img behavior).
     if let Some((ref flat_path, _)) = flat_extent_path {
         let f = std::fs::OpenOptions::new().write(true).open(flat_path)?;
         f.set_len(out_vsize)?;
+    }
+
+    // A dynamic VHDX's file must cover the regions its own region table
+    // declares. instar's dynamic writers pack payload from the end of
+    // the metadata region (`VhdxLayout::data_start`), so a conversion
+    // that allocates no payload block at all -- an all-zero or fully
+    // sparse source -- stopped after the metadata it had written and
+    // left the file ending 917,504 bytes inside the metadata extent it
+    // declared. A reader that reads the region the image declares,
+    // rather than inferring it, gets a short read; `create -f vhdx` has
+    // always ended at `data_start` and was already correct
+    // (issue #883).
+    //
+    // Extending, never truncating: a conversion that did allocate
+    // payload is already past `data_start` and must keep every byte.
+    //
+    // A fixed VHDX is excluded because its file is opened at its final
+    // length before the guest runs, so it cannot be short. The
+    // remaining difference from qemu-img -- which truncates a dynamic
+    // file to `fixed_data_start`, 4 MiB further on -- is instar's own
+    // layout choice and is shared with `create`, so it is not corrected
+    // here; it is recorded in docs/format-internals.md.
+    //
+    // A target that is not a regular file is skipped. Its length is the
+    // device's, not this run's: `set_len` on a device node or a FIFO
+    // fails with `EINVAL` rather than extending it, and a device's
+    // `st_size` is 0, so the length test below would always ask for the
+    // extension that cannot be done. docs/convert.md promises such a
+    // target is "written into, not measured as a file", and the
+    // failed-conversion table already treats a node as the user's to
+    // leave alone. `open_finished_output` answers the question from the
+    // descriptor it opened, so the reading describes the file this pass
+    // is about to extend, and it follows symlinks as the pass's own open
+    // does rather than refusing a symlink to a file on the strength of
+    // the link's own `st_size`.
+    if is_vhdx_output && !is_vhdx_fixed {
+        // The layout error is propagated rather than swallowed, as the
+        // fixed branch above propagates its own. Swallowing it exits 0
+        // having written exactly the short file #883 was filed over,
+        // with no diagnostic -- the one outcome this code exists to
+        // prevent. `check_vhdx_virtual_size` has already refused a size
+        // the layout would refuse, so the arm should be unreachable;
+        // "should be unreachable" is the reason to name it, not the
+        // reason to skip it.
+        let geometry =
+            vhdx::layout(capacity_vsize, exec.output_block_size, false).map_err(|e| {
+                format!("convert: cannot lay out a dynamic VHDX of {capacity_vsize} bytes: {e:?}")
+            })?;
+        let opened = open_finished_output(&output_file_path).map_err(|e| {
+            flush_error(
+                "convert",
+                &exec.output,
+                "reopening",
+                "to extend it",
+                &output_file_path,
+                &e,
+            )
+        })?;
+        if let FinishedOutput::File(f) = opened {
+            // The stat is propagated for the same reason the layout error
+            // above is: `unwrap_or(0)` would turn "cannot tell how long
+            // this file is" into "it is empty", and the only use of the
+            // answer is to decide whether to extend the file -- so the one
+            // reading that cannot be acted on is the one it would act on
+            // hardest. This is an output this process has just written and
+            // holds open, so a failure here is a host problem worth naming.
+            let written_len = f
+                .metadata()
+                .map_err(|e| {
+                    format!(
+                        "convert: measuring the output image, {}, before extending it \
+                         to the end of its metadata region failed: {}",
+                        exec.output, e
+                    )
+                })?
+                .len();
+            if written_len < geometry.data_start {
+                f.set_len(geometry.data_start).map_err(|e| {
+                    format!(
+                        "convert: extending the output image, {}, to the end of its \
+                         metadata region ({} bytes) failed: {}",
+                        exec.output, geometry.data_start, e
+                    )
+                })?;
+            }
+        }
+    }
+
+    // Make a structured output durable before reporting success, which
+    // is what qemu-img does and what this path did not do at all
+    // (issue #946). A raw target is left alone, because qemu-img does
+    // not flush one either: see `output_paths_to_flush` for the
+    // measurements the rule rests on.
+    for path in output_paths_to_flush(
+        is_structured_output,
+        &output_file_path,
+        Path::new(&exec.output),
+        &flat_extent_path,
+    ) {
+        flush_one_output("convert", &exec.output, &path)?;
     }
 
     output_cleanup.succeeded();
@@ -21890,15 +22314,30 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
     // from the start, so the device is exactly that long and the file is
     // extended to it before the guest runs (see `fixed_vhdx_geometry`).
     let fixed_vhdx = fixed_vhdx_geometry(args, virtual_size, block_size);
+    // Every create path cleans up through `CreatedOutputFiles`, so a
+    // failed `create -f qcow2` over a file the user already had keeps
+    // that file rather than deleting it -- the guarantee docs/create.md
+    // states and the raw and flat writers already made. The output here
+    // becomes a virtio device the guest writes through, so the open
+    // cannot move into `CreatedOutputFiles`; `record_open` takes the
+    // same stat immediately before it instead.
+    let mut cleanup = CreatedOutputCleanup::new();
     let (output_backing, output_capacity_hint) = match fixed_vhdx {
         Some(geometry) => (
-            open_fixed_vhdx_output("create", output_path, &args.filename, &geometry)?,
+            open_fixed_vhdx_output(
+                "create",
+                output_path,
+                &args.filename,
+                &geometry,
+                cleanup.files(),
+            )?,
             geometry.fixed_file_length,
         ),
         None => {
             let hint = virtual_size
                 .saturating_add(64 * 1024 * 1024)
                 .max(64 * 1024 * 1024);
+            cleanup.files().record_open(output_path);
             let backing = BackingStore::open(output_path, false, Some(hint), true)
                 .map_err(|e| format!("create: open '{}' for write failed: {}", args.filename, e))?;
             (backing, hint)
@@ -22031,7 +22470,6 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
     match result {
         Ok(create_result) => {
             if create_result.error != CREATE_RESULT_ERROR_OK {
-                let _ = std::fs::remove_file(output_path);
                 return Err(format!(
                     "create failed: {}",
                     create_error_message(create_result.error, target_format)
@@ -22085,7 +22523,10 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
                 let data_len = trusted_virtual_size
                     .div_ceil(cluster)
                     .saturating_mul(cluster);
-                if let Err(e) = (|| -> Result<(), Box<dyn std::error::Error>> {
+                // The closure keeps the `?` exits of the post-pass
+                // together; `cleanup` removes an output this run made
+                // whichever of them is taken.
+                (|| -> Result<(), Box<dyn std::error::Error>> {
                     let postpass_file = std::fs::OpenOptions::new()
                         .write(true)
                         .open(output_path)
@@ -22139,11 +22580,22 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
                         .sync_all()
                         .map_err(|e| format!("create: sync after preallocation failed: {}", e))?;
                     Ok(())
-                })() {
-                    let _ = std::fs::remove_file(output_path);
-                    return Err(e);
-                }
+                })()?;
             }
+
+            // Make the created image durable before reporting success.
+            // Every format this function writes has metadata in it, and
+            // qemu-img flushes all of them (4 calls for qcow2, 1 for
+            // vmdk and vpc, 3 for vhdx) where instar flushed none
+            // (issue #946). The one `sync_all` this path had sits inside
+            // the preallocation post-pass above, so until now a created
+            // qcow2 was durable only when it was preallocated -- which
+            // is the default-off case, so never by default.
+            //
+            // A target that is not a regular file takes the same rule
+            // as convert's: a node that cannot be flushed is not a
+            // failed create. `flush_one_output` carries it for both.
+            flush_one_output("create", &args.filename, output_path)?;
 
             if !args.quiet {
                 render_create_success(
@@ -22154,12 +22606,13 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
                     create_result.resolved_unit_size,
                 );
             }
+            // Every output is the user's now, created here or found
+            // here; `cleanup` is disarmed last, after the one failure
+            // that can still happen above it.
+            cleanup.succeeded();
             Ok(())
         }
-        Err(e) => {
-            let _ = std::fs::remove_file(output_path);
-            Err(e)
-        }
+        Err(e) => Err(e),
     }
 }
 
@@ -22203,9 +22656,17 @@ fn fixed_vhdx_geometry(
 /// device is then exactly that long, so the guest cannot leave the file
 /// the wrong length, and the guest's own capacity check catches a host
 /// that sized it differently. When the filesystem refuses the length with
-/// `EFBIG` the file is removed again, so a refused open leaves nothing
-/// behind, and the error says what was asked for and why it could not be
-/// stored.
+/// `EFBIG` the file is removed again -- if this run created it, which is
+/// [`CreatedOutputFiles`]'s rule -- so a refused open leaves nothing it
+/// made behind, and the error says what was asked for and why it could
+/// not be stored. A file the user already had is kept, truncated, as it
+/// is everywhere else a create or a convert fails. A FIFO or a device
+/// node cannot reach the removal at all, because `set_len` on one fails
+/// with `EINVAL` rather than `EFBIG`.
+///
+/// `opened` is the caller's bookkeeping, recorded here rather than at
+/// the call site because the stat has to sit immediately before this
+/// open; the caller's later failures clean up through the same record.
 ///
 /// Both create and convert write fixed VHDX output and open it this way;
 /// `op` is the subcommand, which prefixes the message, so the two report
@@ -22215,13 +22676,33 @@ fn open_fixed_vhdx_output(
     path: &Path,
     filename: &str,
     geometry: &vhdx::VhdxLayout,
+    opened: &mut created_files::CreatedOutputFiles,
 ) -> Result<BackingStore, Box<dyn std::error::Error>> {
+    opened.record_open(path);
     BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {
         if e.raw_os_error() == Some(libc::EFBIG) {
-            let _ = std::fs::remove_file(path);
+            opened.remove_created();
         }
         fixed_vhdx_open_error(op, &e, filename, geometry).into()
     })
+}
+
+/// The refusal for a `--no-create` target too short for the conversion.
+///
+/// `qemu-img convert -n` refuses the same case with "output file is
+/// smaller than input file", measured on 10.0.13 against both a raw and
+/// a qcow2 target. This names the file and both sizes instead, because
+/// the number the user needs is how much larger the target has to be.
+///
+/// Growing the target is the alternative, and it is the wrong one:
+/// `--no-create` is the promise not to make a new target, and extending
+/// the one it was given past the size the user set is the same class of
+/// surprise as truncating it, which is what this path used to do.
+fn no_create_short_target_error(output: &str, have: u64, needed: u64) -> String {
+    format!(
+        "convert: the output image, {output}, is {have} bytes, smaller than the \
+         {needed} bytes this conversion needs; --no-create will not grow it"
+    )
 }
 
 /// The message for a failure to open a fixed VHDX's output at its final
@@ -22718,27 +23199,28 @@ fn create_error_detail(code: u32) -> &'static str {
 
 /// Host-side raw image creation: `open(O_CREAT|O_TRUNC|O_RDWR)` +
 /// `ftruncate(SIZE)`, plus `posix_fallocate` when the user asked
-/// for preallocation=falloc. On any failure the partial output
-/// file is removed before propagating the error.
+/// for preallocation=falloc. On any failure the output file is removed
+/// before propagating the error -- but only if this run created it, and
+/// only if it is a regular file, which is what
+/// [`created_files::CreatedOutputFiles`] and `remove_output_file`
+/// between them decide. A file the user already had is left where it
+/// was, truncated, which is what the flat VMDK writers do and what
+/// qemu-img leaves behind too.
 fn run_create_raw(args: &CreateArgs) -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::fs::OpenOptionsExt;
-
     let size_str = args.size.as_ref().ok_or("create: -f raw requires SIZE")?;
     let virtual_size = parse_memory_size(size_str)?;
 
     let path = Path::new(&args.filename);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .read(true)
-        .mode(0o644)
-        .open(path)
-        .map_err(|e| format!("create: open '{}' failed: {}", args.filename, e))?;
+    // Opened through the shared bookkeeping, which records whether this
+    // run is what brought the file into existence, so the cleanup below
+    // removes only a file this run made. The error message names the
+    // output as the user spelled it, which is what it has always said.
+    let mut opened = created_files::CreatedOutputFiles::default();
+    let file = opened.open_read_write(path, |_| args.filename.clone())?;
 
     if let Err(e) = create_raw_finalize(&file, virtual_size, &args.preallocation) {
         drop(file);
-        let _ = std::fs::remove_file(path);
+        opened.remove_created();
         return Err(e);
     }
     drop(file);
@@ -24475,7 +24957,9 @@ mod create_option_tests {
         let path = dir.path().join("f.vhdx");
         std::fs::write(&path, b"old contents").unwrap();
         let geometry = vhdx::layout(64 * 1024 * 1024, 0, false).unwrap();
-        let backing = open_fixed_vhdx_output("create", &path, "f.vhdx", &geometry).unwrap();
+        let mut opened = created_files::CreatedOutputFiles::default();
+        let backing =
+            open_fixed_vhdx_output("create", &path, "f.vhdx", &geometry, &mut opened).unwrap();
         assert_eq!(backing.size(), geometry.fixed_file_length);
         assert!(!backing.is_sparse());
         drop(backing);

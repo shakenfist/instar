@@ -19,16 +19,18 @@ parser output that may be wrong.
 """
 
 import dataclasses
+import errno
 import json
 import os
 import shutil
 import struct
 import subprocess
 import tempfile
+import unittest.mock
 from pathlib import Path
 
 from base import QEMU_TOOL_TIMEOUT, InstarTestBase
-from helpers import load_manifest_images
+from helpers import load_manifest_images, vhdx_structure
 from helpers.vhdx_structure import (
     VhdxParseError,
     VhdxStructure,
@@ -519,13 +521,117 @@ class TestVhdxStructureMalformed(_VhdxTestCase):
                     f.flush()
 
 
+class TestConvertVhdxCoversItsDeclaredRegions(_VhdxTestCase):
+    """A dynamic VHDX conversion's file covers the regions it declares.
+
+    `convert -O vhdx` writing a dynamic image ended after the metadata it
+    had written rather than after the metadata region its own region
+    table declared, whenever the conversion allocated no payload block --
+    an all-zero or fully sparse source. Measured before the fix on a
+    64 MiB all-zero source: the file was 3,276,800 bytes and the metadata
+    region was declared to end at 4,194,304, so it ran 917,504 bytes past
+    the end of the file. A reader that reads the region the image
+    declares, rather than inferring it, gets a short read (#883).
+
+    Neither tool's validation catches it -- `qemu-img info` succeeds,
+    `instar check` reports no errors -- because qemu validates BAT entry
+    offsets against the file length but not region-table extents. It was
+    found by the differential fuzzer's structural comparison, which
+    parses the output instead of flattening it to raw.
+
+    `create -f vhdx` always ended at `data_start` and was already
+    correct, so these tests also pin convert against create.
+    """
+
+    #: Where instar's dynamic writers put payload, and so where a
+    #: payload-free dynamic image ends: the end of the metadata region.
+    #: Read off the image rather than hard-coded, because a build that
+    #: moved the regions would otherwise fail this for an unrelated
+    #: reason.
+    def declared_end(self, path):
+        structure = parse_vhdx(path)
+        return max(region.offset + region.length
+                   for region in structure.region_table_1)
+
+    def convert(self, name, source, *extra):
+        path = self.workdir / name
+        argv = [str(self.get_instar_binary()), 'convert', '-O', 'vhdx',
+                *extra, str(source), str(path)]
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+        self.assertEqual(0, r.returncode, f'convert -O vhdx failed: {r.stderr}')
+        return path
+
+    def raw_source(self, name, size, payload=b''):
+        source = self.workdir / name
+        with open(source, 'wb') as f:
+            f.truncate(size)
+            if payload:
+                f.seek(0)
+                f.write(payload)
+        return source
+
+    def test_an_all_zero_source_fills_its_declared_regions(self):
+        """The shape #883 was filed over: no payload block allocated."""
+        source = self.raw_source('zero.raw', 64 * MiB)
+        image = self.convert('zero.vhdx', source)
+        self.assertGreaterEqual(
+            os.path.getsize(image), self.declared_end(image),
+            'the file ends inside a region its own region table declares')
+
+    def test_a_sparse_source_fills_its_declared_regions(self):
+        """A source with a little data at the front, still mostly sparse."""
+        source = self.raw_source('sparse.raw', 64 * MiB, payload=b'\xa5' * 4096)
+        image = self.convert('sparse.vhdx', source)
+        self.assertGreaterEqual(
+            os.path.getsize(image), self.declared_end(image),
+            'the file ends inside a region its own region table declares')
+
+    def test_an_allocated_source_is_not_truncated(self):
+        """A conversion that allocated payload keeps every byte of it.
+
+        The fix extends a short file and must never shorten a long one: a
+        conversion with payload is already well past the end of its
+        metadata region, and `set_len` would discard the payload if it
+        were applied unconditionally.
+        """
+        self._require_qemu_img()
+        self.skip_unless_qemu_supports('vhdx')
+        source = self.raw_source('data.raw', 64 * MiB, payload=b'\x5a' * (4 * MiB))
+        image = self.convert('data.vhdx', source)
+        size = os.path.getsize(image)
+        self.assertGreater(
+            size, self.declared_end(image),
+            'a conversion with payload should end past its metadata region')
+        compare = subprocess.run(
+            ['qemu-img', 'compare', '-f', 'raw', '-F', 'vhdx', str(source), str(image)],
+            capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+        self.assertEqual(0, compare.returncode,
+                         f'content changed: {compare.stdout}{compare.stderr}')
+
+    def test_the_output_matches_what_create_writes(self):
+        """convert and create end a payload-free dynamic image in the same place."""
+        source = self.raw_source('zero.raw', 64 * MiB)
+        converted = self.convert('converted.vhdx', source)
+        created = self.workdir / 'created.vhdx'
+        r = subprocess.run(
+            [str(self.get_instar_binary()), 'create', '-f', 'vhdx',
+             str(created), str(64 * MiB)],
+            capture_output=True, text=True, timeout=300)
+        self.assertEqual(0, r.returncode, f'create -f vhdx failed: {r.stderr}')
+        self.assertEqual(os.path.getsize(created), os.path.getsize(converted),
+                         'convert and create disagree about where a dynamic image ends')
+
+
 class TestVhdxTruncatedInsideRegion(_VhdxTestCase):
     """`truncated_inside_region` describes one shape and refuses the rest.
 
-    The differential fuzzer uses this predicate alone to decide that a
-    structural comparison hit issue #883 and may be skipped, so what it
+    The differential fuzzer uses this predicate alone to name a file that
+    ends inside a region its own region table declares, so what it
     refuses matters as much as what it accepts: a predicate that widened
-    would turn real divergences into silent skips. Every case here is
+    would report unrelated corruption as this one shape. It used to
+    decide that a comparison hit #883 and could be skipped; now that
+    #883 is fixed it classifies a divergence instead, and it is the only
+    thing in the tree that would notice the defect returning. Every case here is
     built from a qemu-written image, truncated or patched, so the shape is
     pinned against another writer's output rather than against the one the
     defect is in.
@@ -549,7 +655,9 @@ class TestVhdxTruncatedInsideRegion(_VhdxTestCase):
         self.bat_end = bat.offset + bat.length
         # Past the end of the BAT region, so the BAT is readable whole,
         # and inside the metadata region, which is where instar's own
-        # `convert -O vhdx` stops in #883.
+        # `convert -O vhdx` used to stop (#883, fixed). The predicate is
+        # what would notice that coming back, so it is still tested
+        # against this shape even though no instar writer makes it now.
         self.inside_metadata = (self.bat_end + self.metadata_end) // 2
         self.inside_bat = (bat.offset + self.bat_end) // 2
         self.assertLess(self.bat_end, self.inside_metadata)
@@ -637,3 +745,34 @@ class TestVhdxTruncatedInsideRegion(_VhdxTestCase):
         foreign = self.workdir / 'foreign.vhdx'
         foreign.write_bytes(b'not a vhdx at all' * 1024)
         self.assertIsNone(truncated_inside_region(foreign))
+
+    def test_a_read_that_fails_part_way_is_not_the_shape(self):
+        """An I/O error during the reads answers None, as a refused open does.
+
+        The docstring promises None "when the file cannot be read far
+        enough to tell", and the failed `open` is not the only way that
+        happens: an EIO part-way through, or a file that shrank under
+        the read, lands inside the `with` block instead.
+
+        It matters because of where the fuzzer calls this from. Until
+        #997 `compare_vhdx_structure` reached it only for a dynamic
+        `convert` output; it now calls it for every VHDX parse failure,
+        from inside its own `except (VhdxParseError, OSError)`. An error
+        escaping the predicate would come out of that handler and end a
+        long fuzzing run that had findings in it, rather than being
+        reported as the parse failure the original error already
+        describes.
+
+        Injected rather than provoked: there is no portable way to make
+        a read of a readable file fail, and a case that cannot be
+        written is a line that stops being checked.
+        """
+        path = self.truncated('eio.vhdx', self.inside_metadata)
+        with unittest.mock.patch.object(
+                vhdx_structure._Reader, 'read',
+                side_effect=OSError(errno.EIO, 'injected I/O error')):
+            self.assertIsNone(truncated_inside_region(path))
+        # The injection is gone, so the same file is still the shape:
+        # this cannot pass by having broken the predicate outright.
+        self.assertEqual(('metadata', self.metadata_end, self.inside_metadata),
+                         truncated_inside_region(path))

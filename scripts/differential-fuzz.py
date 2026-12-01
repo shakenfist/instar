@@ -1128,6 +1128,12 @@ _VHDX_PIN = None
 # Iterations not compared because they hit a defect already filed, by
 # issue. These are skips, not passes: they are logged and reported in the
 # run summary, because a suppression nobody can see reads as coverage.
+#
+# Empty, and with no writers, since #883 was fixed -- it was the only
+# suppression this ever held. So an empty `known_defect_skips` in a run
+# summary means no suppression is in force, not that the counting broke.
+# The mechanism stays because the next known defect needs it and because
+# the summary key is better stable than appearing and disappearing.
 KNOWN_DEFECT_SKIPS = {}
 
 # What became of each structural comparison, by operation and outcome.
@@ -1276,39 +1282,44 @@ def compare_vhdx_structure(image, subformat, virtual_size, operation, context, b
     try:
         summary = summarise(parse_vhdx(image))
     except (VhdxParseError, OSError) as e:
-        # #883: `convert -O vhdx` ends the output file after the metadata
-        # it wrote rather than after the metadata region it declared, so an
-        # output that allocates no payload block stops inside its own
-        # region table's extent. Both tools' `info` and `check` accept such
-        # a file and its content compares equal, so this comparison is the
-        # only one that sees it -- and it would see it on most of the
-        # dynamic iterations this fuzzer runs, which would bury every other
-        # finding. The condition is established structurally rather than
-        # from the message text, so a reworded error neither silently stops
-        # the skip nor widens it. Remove this when #883 is fixed.
+        # A file that ends inside a region its own region table declares
+        # is reported as that, by name, rather than as a generic parse
+        # failure. This shape used to be issue #883 and was skipped here:
+        # `convert -O vhdx` ended the output after the metadata it wrote
+        # rather than after the metadata region it declared, on every
+        # all-zero or sparse source, which would have buried every other
+        # finding. #883 is fixed -- the conversion now extends the output
+        # to the end of its declared metadata region -- so the shape is a
+        # divergence again.
         #
-        # Scoped to the subformat and operation the defect was measured
-        # on, because the same file shape means something else anywhere
-        # else: a fixed output carries a present entry for every block, so
-        # an all-zero BAT region in one is a finding of its own rather than
-        # this defect, and a caller other than convert reaching this shape
-        # would be a new defect wearing a filed one's clothes.
-        known = None
-        if subformat == 'dynamic' and operation == 'convert':
-            known = truncated_inside_region(image)
+        # The predicate stays rather than going with the suppression. It
+        # is the only thing in the tree that recognises this shape, and
+        # both tools' `info` and `check` accept such a file while its
+        # content compares equal, so nothing else would notice #883
+        # coming back. What it refuses matters as much as what it accepts
+        # and is pinned by `TestVhdxTruncatedInsideRegion`: a readable
+        # BAT with anything in it, and a region other than the metadata
+        # one running past the end of the file, are each a finding of
+        # their own rather than this shape.
+        #
+        # The subformat and operation scoping went with the suppression,
+        # because a suppression has to be narrow and a divergence does
+        # not. The predicate reads the BAT bytes and cannot tell a fixed
+        # output from a dynamic one, so a fixed output that somehow ended
+        # inside its metadata region with an empty BAT -- which would be
+        # a defect of its own, since a fixed image carries a present
+        # entry for every block -- is reported under this same type name.
+        # `vhdx_subformat` is what separates the two, and it is a key
+        # field, so they are counted and filed as different divergences
+        # rather than deduplicating into one.
+        known = truncated_inside_region(image)
         if known is not None:
             region, declared_end, file_length = known
-            key = f'{operation}_vhdx_truncated_region_issue_883'
-            KNOWN_DEFECT_SKIPS[key] = KNOWN_DEFECT_SKIPS.get(key, 0) + 1
-            _log_once(
-                key,
-                'skipping the VHDX structural comparison where issue 883 applies: the %s region is '
-                'declared to end at %d but the file is %d bytes, and no payload block is allocated. '
-                'Counted as a skip, not a pass; the total is in the run summary.',
-                region, declared_end, file_length,
-            )
-            _count_structural_outcome(operation, 'skipped_issue_883')
-            return None
+            _count_structural_outcome(operation, 'truncated_inside_region')
+            return dict(context, type=f'{operation}_vhdx_truncated_inside_region',
+                        vhdx_subformat=subformat, region=region,
+                        declared_region_end=declared_end, file_length=file_length,
+                        parse_error=str(e))
         _count_structural_outcome(operation, 'parse_failure')
         return dict(context, type=f'{operation}_vhdx_parse_failure',
                     vhdx_subformat=subformat, parse_error=str(e))
@@ -5514,8 +5525,9 @@ def write_divergence_report(log_dir, seed, iteration, attrs, divergence):
 # how much: the format converted to, the libyal tool, the measure or map
 # field, the convert or resize option in play, whether a rebase detaches,
 # the snapshot scenario, the repair corruption class and tier, the VHDX
-# subformat and the pin case refereeing a structural comparison, and the
-# fixed wording some checks give their finding. Everything else a divergence carries is in
+# subformat, the region a truncated one ends inside, the pin case
+# refereeing a structural comparison, and the fixed wording some checks
+# give their finding. Everything else a divergence carries is in
 # PER_ITERATION_FIELDS: values that change every iteration (sizes,
 # hashes, option strings, outputs), which would stop any two matching.
 # test_differential_fuzz_issues.py fails on a divergence field that is in
@@ -5524,7 +5536,7 @@ SHAPE_FIELDS = (
     'target_format', 'format', 'tool', 'field', 'compress',
     'preallocation', 'apply_shrink', 'note', 'reason',
     'shape', 'corruption', 'tier', 'is_detach',
-    'vhdx_subformat', 'pin_case',
+    'vhdx_subformat', 'pin_case', 'region',
     # Which side or image of a multi-image scenario differed, and whether
     # a commit named its base explicitly. A scenario's `shape` says what
     # was built; these say where in it the finding is.
@@ -5546,7 +5558,7 @@ PER_ITERATION_FIELDS = frozenset({
     'window_args', 'extent_index', 'start_size', 'end_spec', 'size', 'vsize', 'out_vsize',
     'overlay_size', 'new_backing_name', 'new_backing_size', 'rebase_flags', 'bs',
     'count', 'skip', 'cluster_size', 'snaps', 'chain', 'element_index', 'element', 'iteration',
-    'vhdx_block_size', 'virtual_size', 'block_size',
+    'vhdx_block_size', 'virtual_size', 'block_size', 'declared_region_end', 'file_length',
     # A snapshot scenario's generated tag and the carrier its `shape`
     # already fixes, the outputs of the per-image check and compare
     # passes, the read-back hashes, a JSON parse error's text, and the

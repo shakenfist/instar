@@ -85,6 +85,70 @@ repos:
         pass_filenames: false
         files: ^(src/crates/vmdk/src/lib\.rs|tests/golden/qemu-create-pins\.json|tools/ci/check-vmdk-split-pins\.py)$
 
+      # Every mutation case in the differencing harness pins its target
+      # to a byte-for-byte literal from src/, indentation included, so
+      # any refactor of the code a case mutates leaves that case with
+      # nowhere to land. --check-patterns counts the occurrences without
+      # mutating, building or running anything, and also asserts the
+      # case, reader and survivor counts docs/testing.md quotes.
+      #
+      # It ran only in the ci-tooling job, which meant a refactor
+      # learned it had rotted a case from a self-hosted CI job, after
+      # the pull request was already up -- and because that job stops at
+      # its first failing step, one drifted literal also hid the forty
+      # guards that run after it. Three cases drifted that way on #997.
+      # Here it is the same second-and-a-bit, before the commit exists.
+      - id: mutation-patterns
+        name: Mutation search literals still have one place to land
+        entry: ./tools/mutate-differencing.sh --check-patterns
+        language: script
+        pass_filenames: false
+        # Any .rs file can hold a pinned literal, and so can a
+        # Cargo.toml: `rebase-cargo-missing-vhd-vhdx-features` pins a
+        # feature list in src/operations/rebase/Cargo.toml, and a commit
+        # that edits only that file could drift it. docs/testing.md
+        # holds the counts the check asserts, and the script holds the
+        # patterns themselves.
+        #
+        # tools/mutate/backups.sh is sourced before --check-patterns
+        # returns, by this harness and by the output-integrity one, so a
+        # change that breaks sourcing it breaks both checks. A commit
+        # touching only that file ran neither hook and failed on the
+        # push instead, which is the round trip the rest of #997 works
+        # to avoid.
+        files: ^(src/.*\.(rs|toml)|docs/testing\.md|tools/mutate-differencing\.sh|tools/mutate/backups\.sh)$
+
+      # The same check for the output-integrity harness, which pins its
+      # literals the same way and had been relying on a full run -- a
+      # rebuild and the integration suite per case -- to notice drift.
+      # Moving the output-finishing passes out of main.rs into
+      # src/vmm/src/output_finish.rs left three of its cases with
+      # nowhere to land, and nothing said so until the harness was run
+      # by hand.
+      - id: output-integrity-mutation-patterns
+        name: Output-integrity mutation literals still have one place to land
+        entry: ./tools/mutate/output-integrity.sh --check-patterns
+        language: script
+        pass_filenames: false
+        # backups.sh for the reason the hook above lists it: both
+        # harnesses source it before --check-patterns returns.
+        files: ^(src/.*\.rs|tools/mutate/(output-integrity|backups)\.sh)$
+
+      # The ci-tooling job is a pile of independent guards, and GitHub
+      # Actions stops a job at its first failing step -- which is how
+      # one drifted mutation literal left forty guards reported as
+      # `skipped` on #997. Every step after `id: setup` therefore
+      # carries a condition that makes it run anyway. Forty copies of
+      # one line is a rule nothing enforces, so this is the
+      # enforcement: a step added later without it would silently
+      # reinstate stop-at-first-failure for everything after it.
+      - id: ci-guard-steps
+        name: Every ci-tooling guard step runs whatever came before it
+        entry: ./tools/ci/check-ci-guard-steps.py
+        language: script
+        pass_filenames: false
+        files: ^(\.github/workflows/functional-tests\.yml|tools/ci/check-ci-guard-steps\.py)$
+
       # A line number in documentation goes stale on the next edit to the
       # code it points into, in a change that never touches the document;
       # name the function or class instead. The files are the ones the

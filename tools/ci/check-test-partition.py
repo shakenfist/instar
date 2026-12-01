@@ -265,12 +265,23 @@ def parse_makefile_list(makefile_text, target):
 # does not skip without its layers, it settles for asserting that their
 # absence was reported, and that passes. Each variable makes the weaker
 # branch a failure for its own layer.
+#
+# The two flush-counting classes are the shape at its purest. They count
+# the `fsync` calls a finished conversion or create makes, so what they
+# guard is an output that was reported written and is not on the disk
+# yet (issue #946) -- and an unflushed output and an unrun test both
+# exit 0. Without an entry here the module can skip on every run while
+# the suite stays green, which is the failure its own docstring warns
+# about.
 ENV_REQUIRED_BY = (
     ('TestZstdBackingChain', 'INSTAR_REQUIRE_ZSTD'),
     ('TestSlowHostRead', 'INSTAR_REQUIRE_STRACE'),
     ('TestLuksInnerFormatProbeReadFailure', 'INSTAR_REQUIRE_STRACE'),
     ('TestCopyReadFailure', 'INSTAR_REQUIRE_STRACE'),
     ('TestFailedOutputFile', 'INSTAR_REQUIRE_STRACE'),
+    ('TestConvertFlushesStructuredOutput', 'INSTAR_REQUIRE_STRACE'),
+    ('TestCreateFlushesStructuredOutput', 'INSTAR_REQUIRE_STRACE'),
+    ('TestAFailedFlushIsReported', 'INSTAR_REQUIRE_STRACE'),
     ('TestInfoFileUrl', 'INSTAR_REQUIRE_LANDLOCK'),
     ('TestInfoFileUrl', 'INSTAR_REQUIRE_SECCOMP'),
 )

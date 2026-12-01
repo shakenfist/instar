@@ -549,8 +549,19 @@ def truncated_inside_region(path) -> Optional[Tuple[str, int, int]]:
 
     Deliberately narrow on all three counts. A different region running
     past the end of the file, or a readable BAT with anything in it, is a
-    finding of its own and not the shape this describes, so a caller using
-    this to suppress a comparison suppresses only what it means to.
+    finding of its own and not the shape this describes, so a caller
+    classifying a divergence by this predicate names only the shape it
+    means to -- and one that does not match it keeps whatever the
+    structural comparison said about it.
+
+    The narrowness was first written for a caller that *suppressed* the
+    comparison for this shape, while #883 was open. That caller is gone:
+    the fuzzer now classifies the divergence instead, and this predicate
+    is the only thing in the tree that recognises #883 returning, because
+    both tools' `info` and `check` accept such a file while its content
+    compares equal. The reasoning did not change with the caller -- a
+    classification that is too wide names the wrong defect, where a
+    suppression that is too wide hides one.
 
     This is the shape of a writer that ends the file after the metadata it
     wrote rather than after the region it declared. `parse_vhdx` refuses
@@ -596,7 +607,21 @@ def truncated_inside_region(path) -> Optional[Tuple[str, int, int]]:
                     return None
                 at += size
                 remaining -= size
-        except VhdxParseError:
+        except (VhdxParseError, OSError):
+            # OSError for the same reason as the failed `open` above: a
+            # file that cannot be read far enough to tell is not this
+            # shape, and saying so is what the docstring promises. The
+            # open is not the only place it can be refused -- an EIO
+            # part-way through, or a file that shrank under the read,
+            # arrives here instead.
+            #
+            # It matters because `compare_vhdx_structure` calls this
+            # from inside its own `except (VhdxParseError, OSError)`:
+            # until #997 that call was scoped to a dynamic `convert`
+            # output, and now that every parse failure reaches it, an
+            # error escaping here would come out of the handler and end
+            # a fuzzing run that had findings in it. A caller that
+            # cannot tell keeps whatever the original error said.
             return None
     return metadata.name, metadata.offset + metadata.length, reader.length
 

@@ -429,6 +429,70 @@ impl BackingStore {
         }
     }
 
+    /// How far the opened target reaches, by seeking to the end of it.
+    ///
+    /// `None` for every answer that is not a measurement: a store that
+    /// is not one local file, a seek that fails (an unseekable character
+    /// device), and a seek that answers 0. A zero is the absence of a
+    /// length rather than a length of zero, which is what `/dev/null`
+    /// and every other device with no size of its own answers.
+    ///
+    /// The seek leaves the file position at the end, which no caller can
+    /// see: `read_at` and `write_at` both seek to an absolute offset
+    /// before touching the file.
+    fn seek_end_capacity(&mut self) -> Option<u64> {
+        let Storage::Single(file) = &mut self.storage else {
+            return None;
+        };
+        match file.seek(SeekFrom::End(0)) {
+            Ok(0) | Err(_) => None,
+            Ok(n) => Some(n),
+        }
+    }
+
+    /// How many bytes the opened target can hold, when it is a device
+    /// node, or `None` for anything else.
+    ///
+    /// A block or character device has an `st_size` of 0, so a device's
+    /// capacity cannot be stat'ed at all; a seek to the end is the one
+    /// way to have it without an ioctl. This is what lets `convert -n`
+    /// refuse a device too small for the conversion -- the canonical use
+    /// of `-n`, and the one where a part-way failure is unrecoverable,
+    /// because the bytes overwritten were the user's.
+    ///
+    /// Only a device, because a regular file is measured by the stat
+    /// taken before it is opened, and measuring it here as well would
+    /// make this a second guard on the same property: the first one
+    /// could then be removed with nothing failing, which is how a guard
+    /// stops being checked.
+    ///
+    /// Both the classification and the measurement come from the
+    /// descriptor this store holds, not from the path, for the reason
+    /// `open_finished_output` reads the file type from its own
+    /// descriptor: between a stat of a path and an open of it the path
+    /// can be something else, and then the thing measured is not the
+    /// thing written.
+    ///
+    /// `None` for a device with no capacity of its own, as
+    /// `seek_end_capacity` answers `/dev/null`: there is nothing to hold
+    /// the run to, and calling it 0 would refuse every `-n` conversion
+    /// into `/dev/null` as "0 bytes" -- which is the mistake measuring a
+    /// device as a file made, arriving by the other route.
+    pub fn device_capacity(&mut self) -> Option<u64> {
+        use std::os::unix::fs::FileTypeExt;
+
+        let Storage::Single(file) = &self.storage else {
+            return None;
+        };
+        let Ok(meta) = file.metadata() else {
+            return None;
+        };
+        if !(meta.file_type().is_block_device() || meta.file_type().is_char_device()) {
+            return None;
+        }
+        self.seek_end_capacity()
+    }
+
     /// Get the capacity of the backing store.
     #[allow(dead_code)]
     pub fn size(&self) -> u64 {
@@ -951,6 +1015,93 @@ mod tests {
             "a read-only local store answers a flush, so the remote one must too"
         );
         assert!(remote.sync().is_ok(), "a remote store must answer a flush");
+    }
+
+    /// What a seek to the end measures, and what it refuses to call a
+    /// measurement.
+    ///
+    /// This is the primitive `convert -n` refuses a too-small device on,
+    /// and a too-small device is the one row of docs/convert.md's `-n`
+    /// table the integration suite cannot build: a loop device needs
+    /// privileges it does not have. A regular file stands in for the
+    /// positive case, since `lseek` to the end of one answers its length
+    /// the same way it answers a device's capacity.
+    #[test]
+    fn seek_end_capacity_measures_a_length_and_refuses_to_invent_one() {
+        let mut tmp = NamedTempFile::new().unwrap();
+        tmp.write_all(&[0u8; 4096]).unwrap();
+        tmp.flush().unwrap();
+        let mut backing = BackingStore::open_rw_existing(tmp.path(), Some(8192)).unwrap();
+        assert_eq!(
+            backing.seek_end_capacity(),
+            Some(4096),
+            "the measurement is the file's own length, not the capacity it was opened with"
+        );
+        // Asked twice, because the measurement moves the file position
+        // and a second answer taken from where the first one left off
+        // would be 0.
+        assert_eq!(
+            backing.seek_end_capacity(),
+            Some(4096),
+            "the measurement is not consumed by making it"
+        );
+        // And the store still works afterwards: every read and write
+        // seeks to an absolute offset first, so the position the seek
+        // left behind is nobody's.
+        backing.write_at(0, &[7, 7, 7, 7]).unwrap();
+        let mut buf = [0u8; 4];
+        backing.read_at(0, &mut buf).unwrap();
+        assert_eq!(
+            buf,
+            [7, 7, 7, 7],
+            "measuring the target broke writing to it"
+        );
+
+        let empty = NamedTempFile::new().unwrap();
+        let mut backing = BackingStore::open_rw_existing(empty.path(), Some(8192)).unwrap();
+        assert_eq!(
+            backing.seek_end_capacity(),
+            None,
+            "a zero answer is the absence of a length, not a length of zero"
+        );
+    }
+
+    /// Only a device is measured here, and only one with a size.
+    ///
+    /// Both halves matter. A regular file must answer `None`, because it
+    /// is measured by the stat taken before the open and a second guard
+    /// on the same property lets the first be removed with nothing
+    /// failing. `/dev/null` must answer `None` too, because it has no
+    /// capacity to hold a conversion to, and calling its zero a capacity
+    /// refuses every `-n` conversion into it as "0 bytes" -- the mistake
+    /// measuring a device as a file made, reached by the other route.
+    ///
+    /// A device *with* a capacity is the case no test here can build:
+    /// `/dev/null` is the only device a suite with no privileges can
+    /// write to, and it has none. `seek_end_capacity`'s own test covers
+    /// the measurement; what is left unmeasured is that `lseek` to the
+    /// end of a block device reports its capacity, which is a kernel
+    /// property rather than one of instar's. See the "Partly measured"
+    /// note under `--no-create` in docs/convert.md.
+    #[test]
+    fn device_capacity_answers_only_for_a_device_with_a_size() {
+        let mut tmp = NamedTempFile::new().unwrap();
+        tmp.write_all(&[0u8; 4096]).unwrap();
+        tmp.flush().unwrap();
+        let mut backing = BackingStore::open_rw_existing(tmp.path(), Some(8192)).unwrap();
+        assert_eq!(
+            backing.device_capacity(),
+            None,
+            "a regular file is measured before it is opened, not here"
+        );
+
+        let mut backing =
+            BackingStore::open_rw_existing(Path::new("/dev/null"), Some(8192)).unwrap();
+        assert_eq!(
+            backing.device_capacity(),
+            None,
+            "/dev/null has no capacity to hold a conversion to"
+        );
     }
 
     #[test]

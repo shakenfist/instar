@@ -14,7 +14,7 @@
         install-hooks run-prototype guest-protocol \
         instar instar-devcontainer build-devcontainer clean-instar run-instar check-binary-sizes \
         metadata audit deb rpm package \
-        test-venv test test-rust test-integration test-ci test-malicious test-report clean-tests \
+        test-venv test test-rust test-rust-one test-integration test-ci test-malicious test-report clean-tests \
         fuzz-build fuzz-run fuzz-coverage snapshot-harnesses \
         test-container test-container-core test-container-convert-qcow2 test-container-convert-vhd \
         test-container-matrix-queue test-container-matrix-nightly \
@@ -75,6 +75,7 @@ help:
 	@echo "  test-venv            Create Python venv for tests"
 	@echo "  test                 Run all tests (Rust unit + Python integration)"
 	@echo "  test-rust            Run Rust unit tests only"
+	@echo "  test-rust-one        Run one crate's unit tests (RUST_TEST_CRATE, RUST_TEST_FILTER)"
 	@echo "  test-integration     Run Python integration tests only (on host)"
 	@echo "  test-container       Run all tests inside container"
 	@echo "  test-container-core  Run core tests (info, check, security) inside container"
@@ -604,6 +605,42 @@ test-rust: instar-devcontainer
 		cargo test --release -p qcow2 --features create && \
 		cargo test --release -p qcow2 --features "create,vdi-input,parallels-input,qcow1-input,dmg-input,vhd-input,vhdx-input,vmdk-decompress" && \
 		cargo test --release -p create'
+
+# Run one Rust crate's unit tests, optionally filtered to one module.
+#
+# For the mutation harness, which needs a single module's tests per
+# case: tools/mutate/output-integrity.sh has a mutant that only a Rust
+# test can reach (a reopen that waits for a FIFO reader is not something
+# the integration suite can arrive at, since a FIFO refuses a structured
+# writer's first non-sequential write long before any post-pass), and a
+# whole `make test-rust` per case would make the harness unusable. CI
+# still runs `test-rust`; this is not a substitute for it.
+#
+# RUST_TEST_FILTER is a cargo test name filter, so it can name a module
+# or a single test. Empty runs the crate's whole suite.
+#
+# Unlike `test-rust` this passes no `--features`, deliberately: the
+# `instar` crate's own unit tests need none, and the feature sets
+# `test-rust` passes belong to the crates it names explicitly (luks,
+# qcow2, create). A caller pointing RUST_TEST_CRATE at one of those gets
+# that crate's default features, which is a different configuration
+# from the one CI tests -- so this target is for reaching a module
+# quickly, not for standing in for `test-rust`.
+RUST_TEST_CRATE ?= instar
+RUST_TEST_FILTER ?=
+test-rust-one: instar-devcontainer
+	@echo "Running $(RUST_TEST_CRATE) unit tests $(if $(RUST_TEST_FILTER),matching '$(RUST_TEST_FILTER)',)..."
+	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
+	docker run --rm --init \
+		-u "$(shell id -u):$(shell id -g)" \
+		-e HOME=/build \
+		-e CARGO_HOME=/build/.cargo \
+		-v "$(CURDIR):/workspace" \
+		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/registry:/build/.cargo/registry" \
+		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/git:/build/.cargo/git" \
+		-w "/workspace/src" \
+		"$(INSTAR_DEV_IMAGE)" \
+		cargo test --release -p "$(RUST_TEST_CRATE)" -- $(if $(RUST_TEST_FILTER),"$(RUST_TEST_FILTER)",)
 
 # Build all coverage-guided fuzz targets via cargo-fuzz inside the
 # devcontainer (matches the .github/workflows/coverage-fuzz.yml build

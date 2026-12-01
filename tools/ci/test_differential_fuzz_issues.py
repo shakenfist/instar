@@ -634,13 +634,13 @@ class NestedContextShapeTestCase(unittest.TestCase):
         self.assertIn(('target_format', 'vhdx'), df.divergence_key(divergence)[2])
 
 
-class KnownDefectSkipScopeTestCase(unittest.TestCase):
-    """The #883 skip covers the subformat and operation the defect was measured on."""
+class TruncatedRegionReportingTestCase(unittest.TestCase):
+    """A VHDX that ends inside its own declared region is a finding, since #883 is fixed."""
 
     SHAPE = ('metadata', 4 * MiB, 3 * MiB + 128 * KiB)
 
     def compare(self, subformat, operation):
-        """`compare_vhdx_structure` where the parse fails in the #883 shape."""
+        """`compare_vhdx_structure` where the parse fails in the formerly-#883 shape."""
         def unparseable(path):
             raise df.VhdxParseError('metadata region at 3145728 lies outside the file')
 
@@ -650,25 +650,40 @@ class KnownDefectSkipScopeTestCase(unittest.TestCase):
             result = df.compare_vhdx_structure('out.vhdx', subformat, 64 * MiB, operation, {})
             return result, dict(df.KNOWN_DEFECT_SKIPS)
 
-    def test_a_dynamic_convert_output_is_skipped_and_counted(self):
+    def test_a_dynamic_convert_output_is_reported_by_name(self):
         result, skips = self.compare('dynamic', 'convert')
-        self.assertIsNone(result)
-        self.assertEqual({'convert_vhdx_truncated_region_issue_883': 1}, skips)
+        self.assertEqual('convert_vhdx_truncated_inside_region', result['type'])
+        self.assertEqual('dynamic', result['vhdx_subformat'])
+        self.assertEqual('metadata', result['region'])
+        self.assertEqual(4 * MiB, result['declared_region_end'])
+        self.assertEqual(3 * MiB + 128 * KiB, result['file_length'])
+        self.assertEqual({}, skips)
 
     def test_a_fixed_output_of_the_same_shape_is_reported(self):
-        # A fixed image carries a present entry for every block, so an
-        # all-zero BAT region in one is a finding of its own, not #883.
         result, skips = self.compare('fixed', 'convert')
-        self.assertEqual('convert_vhdx_parse_failure', result['type'])
+        self.assertEqual('convert_vhdx_truncated_inside_region', result['type'])
         self.assertEqual('fixed', result['vhdx_subformat'])
         self.assertEqual({}, skips)
 
     def test_another_operation_reaching_the_same_shape_is_reported(self):
-        # `dd` draws a vhdx target too. The same file shape from a caller
-        # the defect was never measured on is a new defect, not this one.
         result, skips = self.compare('dynamic', 'dd')
-        self.assertEqual('dd_vhdx_parse_failure', result['type'])
+        self.assertEqual('dd_vhdx_truncated_inside_region', result['type'])
         self.assertEqual({}, skips)
+
+    def test_no_suppression_is_in_force(self):
+        # #883 was the only known-defect skip; an empty table says the
+        # suppression is gone, not that the counting broke.
+        self.assertEqual({}, df.KNOWN_DEFECT_SKIPS)
+
+    def test_the_region_separates_two_findings_but_the_extent_does_not(self):
+        def record(**fields):
+            return dict({'type': 'convert_vhdx_truncated_inside_region'}, **fields)
+
+        self.assertNotEqual(df.divergence_key(record(region='metadata')),
+                            df.divergence_key(record(region='bat')))
+        small = record(region='metadata', declared_region_end=4 * MiB, file_length=3 * MiB)
+        large = record(region='metadata', declared_region_end=8 * MiB, file_length=5 * MiB)
+        self.assertEqual(df.divergence_key(small), df.divergence_key(large))
 
 
 class ArguableClassificationsTestCase(unittest.TestCase):
@@ -760,18 +775,11 @@ class StructuralOutcomeCountTestCase(unittest.TestCase):
     def test_a_parse_failure_is_counted(self):
         self.assertEqual({'convert:parse_failure': 1}, self.outcomes(parse_error='truncated'))
 
-    def test_the_known_defect_skip_is_counted_under_its_own_name(self):
-        # Dynamic, because the skip is scoped to the shape the defect was
-        # measured on; a fixed output of the same shape counts as a parse
-        # failure, which the case below holds.
-        self.assertEqual({'convert:skipped_issue_883': 1},
-                         self.outcomes(subformat='dynamic', parse_error='truncated',
-                                       shape=('metadata', 4 * MiB, 3 * MiB)))
-
-    def test_a_fixed_output_of_the_known_shape_counts_as_a_parse_failure(self):
-        self.assertEqual({'convert:parse_failure': 1},
-                         self.outcomes(subformat='fixed', parse_error='truncated',
-                                       shape=('metadata', 4 * MiB, 3 * MiB)))
+    def test_a_truncated_region_is_counted_by_name(self):
+        for subformat in ('fixed', 'dynamic'):
+            self.assertEqual({'convert:truncated_inside_region': 1},
+                             self.outcomes(subformat=subformat, parse_error='truncated',
+                                           shape=('metadata', 4 * MiB, 3 * MiB)))
 
 
 class ConvertShapePickerTestCase(unittest.TestCase):
