@@ -313,9 +313,13 @@ is enabled as a warning in `src/Cargo.toml`'s
 The threshold is 320 lines, set in `src/clippy.toml` beside the
 measurement it came from. Counting the code lines of every function
 body the way clippy counts them -- blank and comment-only lines
-excluded -- over the crates the clippy run actually lints gives 2,197
+excluded -- over everything the clippy run reaches, which is the src
+crates it lints plus each prototype's VMM crate, gives 2,197
 functions, of which 68 are over 100 lines, 37 over 200, 13 over 300
-and 11 over 320. Clippy's default of 100 would have opened with
+and 11 over 320. Those eleven are the eleven exemptions the lint
+opened with, nine of them in the src crates -- eight in the VMM and
+the qcow2 chain reader -- and two in the prototypes.
+Clippy's default of 100 would have opened with
 sixty-eight exemptions, and a lint that opens with sixty-eight
 exemptions is switched off in practice. The knee of the distribution
 is around 300; 320 is the middle of the widest gap near it, between
@@ -337,15 +341,27 @@ that it is long.
 The lint is a clippy lint, so an ordinary `cargo build` ignores both
 the warning and the expectation; `make lint` is what checks them.
 
-Two gaps are worth knowing about. The clippy run excludes the guest
+To re-measure the distribution before moving the threshold, do not
+write a counter: lower `too-many-lines-threshold` and read the counts
+clippy itself reports, `this function has too many lines (N/320)`. A
+hand-rolled counter does not necessarily agree with the lint, because
+clippy measures the body span and so still counts code inside
+`#[cfg]`-ed-out blocks.
+
+Three gaps are worth knowing about. The clippy run excludes the guest
 operation crates and `core`, because they are `no_main` bare-metal
 binaries, so a long function under `src/operations/` is not flagged by
-anything. And each prototype workspace under `prototypes/` carries its
-own `clippy.toml`, since clippy reads the configuration of the
-directory it runs in; those copies hold the same threshold, so one
-number governs the repository, but the prototypes are frozen
-experiments and the two exemptions in them record what the experiment
-was rather than a decision about shipping code.
+anything. `src/fuzz` is excluded from the workspace in
+`src/Cargo.toml`, so it inherits no workspace lints and has no
+`clippy.toml` of its own; the fuzz harnesses are not covered either.
+And each prototype workspace under `prototypes/` carries its own
+`clippy.toml`, since clippy reads the configuration of the directory
+it runs in; the number is written in twelve files in all, and those
+eleven copies are kept equal to `src/clippy.toml` by hand and must be
+changed with it, because nothing checks that they agree. The
+prototypes are frozen experiments,
+so the two exemptions in them record what the experiment was rather
+than a decision about shipping code.
 
 ## Diagrams
 

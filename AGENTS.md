@@ -195,7 +195,9 @@ Per-format feature detail is in
 
 - **A function over 320 lines must say why it is long.** The workspace
   enables clippy's `too_many_lines` lint with a threshold of 320, so a
-  function growing past it fails lint. Exempt it with
+  function growing past it fails lint -- except under `src/operations/`,
+  `src/core` and `src/fuzz`, which the clippy run does not reach at all.
+  Exempt it with
   `#[expect(clippy::too_many_lines, reason = "...")]` and never
   `#[allow]`: the compiler drops the expectation once the function is
   short enough, where an allow would stay for ever. See "Function
