@@ -115,6 +115,7 @@ pub fn build_call_table() -> shared::CallTable {
         verbose_print: mock_verbose_print,
         get_operation_config: mock_get_operation_config,
         get_chain_config: mock_get_chain_config,
+        get_output_config: mock_get_output_config,
         send_info_result: mock_send_info_result,
         send_info_result_qcow2: mock_send_info_result_qcow2,
         send_info_result_vmdk: mock_send_info_result_vmdk,
@@ -289,6 +290,12 @@ unsafe extern "C" fn mock_get_operation_config() -> shared::ConfigResult {
 }
 
 unsafe extern "C" fn mock_get_chain_config() -> shared::ConfigResult {
+    shared::ConfigResult {
+        ptr: std::ptr::null(),
+        len: 0,
+    }
+}
+unsafe extern "C" fn mock_get_output_config() -> shared::ConfigResult {
     shared::ConfigResult {
         ptr: std::ptr::null(),
         len: 0,
