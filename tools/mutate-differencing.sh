@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=191
+EXPECTED_CASES=195
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -3128,8 +3128,9 @@ rust_case 'vmdk-split-create-failure-keeps-its-extents' "${VMM_VMDK_CREATE}" \
     instar 'split_failure_removes_the_extents_it_created'
 
 # The output extent table the host hands the guest. Each case weakens one
-# of the seven rules in `OutputConfig::extents_are_sound` and is caught by
-# the one unit test that breaks only that rule. The exact-tiling case
+# of the ten rules in `OutputConfig::extents_are_sound`, or the version
+# gate in `OutputConfig::is_valid`, and is caught by the one unit test
+# that breaks only that rule. The exact-tiling case
 # matters most: it weakens the rule to merely ascending, which is the
 # read side's weaker rule, and only a run that starts one byte past where
 # the previous one ends tells the two apart.
@@ -3176,6 +3177,30 @@ rust_case 'output-extent-spans-sum-overflow' "${SHARED_LIB}" \
     '            span_total = match span_total.checked_add(extent.virtual_span) {' \
     '            span_total = match Some(span_total.wrapping_add(extent.virtual_span)) { // MUTATED' \
     shared 'output_extent_table_refuses_spans_that_do_not_sum'
+
+rust_case 'output-extent-run-whole-sectors' "${SHARED_LIB}" \
+    '            if !extent.reserved_length.is_multiple_of(VMDK_SECTOR_SIZE) {' \
+    '            if extent.reserved_length == u64::MAX { // MUTATED' \
+    shared 'output_extent_table_refuses_a_run_that_is_not_whole_sectors'
+
+rust_case 'output-extent-span-non-zero' "${SHARED_LIB}" \
+    '            if extent.virtual_span == 0 {' \
+    '            if extent.virtual_span == u64::MAX { // MUTATED' \
+    shared 'output_extent_table_refuses_an_extent_covering_no_span'
+
+rust_case 'output-extent-span-whole-sectors' "${SHARED_LIB}" \
+    '            if !extent.virtual_span.is_multiple_of(VMDK_SECTOR_SIZE) {' \
+    '            if extent.virtual_span == u64::MAX { // MUTATED' \
+    shared 'output_extent_table_refuses_a_span_that_is_not_whole_sectors'
+
+# The skew gate on the output config page, not one of the table rules:
+# the version half of it is what the structure's own doc comment
+# promises, and nothing else in the tree refuses a page written to
+# another layout.
+rust_case 'output-config-version-gate' "${SHARED_LIB}" \
+    '        self.magic == Self::MAGIC && self.version == Self::VERSION && self.extent_count > 0' \
+    '        self.magic == Self::MAGIC && self.extent_count > 0 // MUTATED' \
+    shared 'output_config_rejects_a_version_it_does_not_know'
 
 # ---------------------------------------------------------------------
 # Totals

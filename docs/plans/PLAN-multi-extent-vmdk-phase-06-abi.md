@@ -194,8 +194,12 @@ Phase 3's read-side table is the model, and it is a good one:
 | The accessor pattern: `get_chain_config` returns a pointer, never a copy | `src/shared/src/lib.rs:1137`, `src/core/src/main.rs:468` |
 
 One field cannot carry over. On the read side `device_offset` is the
-running sum of the extents' **actual** file lengths, taken from files
-that already exist (`:5120-5130`). On the write side the extent files
+running sum of the extents' `device_len`s — each file's **actual**
+length, measured from a file that already exists and then rounded up
+to a 512-byte sector (`:5120-5130`). So the read side already keeps
+the measurement and the device-space run apart, under `file_length`
+and `device_len`, and it is `file_length` that is written into the
+guest's extent table (`:5356`). On the write side the extent files
 do not exist yet and a sparse extent's final length is unknowable
 before the guest has finished writing it: the header, grain
 directory, grain tables and allocated grains all grow as data
@@ -203,6 +207,11 @@ arrives. The host must therefore assign each output extent a
 **reserved** run of the device's address space, and the file ends up
 as long as the guest's highest write into it. Decision 3 names the
 field for that difference rather than reusing `file_length`.
+`reserved_length` is a third name for the quantity `device_len`
+already names on the read side, and its doc comment says so, because
+the two are the same kind of thing — a run of the device — and differ
+only in that one is derived from a measurement and the other is
+chosen before there is anything to measure.
 
 ### Nothing of this phase has shipped already
 
@@ -603,6 +612,31 @@ in the single worktree.
     neither `make test-rust` nor pre-commit's clippy. Verified
     separately with `make fuzz-build FUZZ_TARGET=fuzz_bitmap_parse`,
     which compiled `instar-fuzz` clean.
+11. **Ten soundness rules, not seven, and a skew gate.** The review
+    round on the pull request found that the predicate dropped the one
+    layout invariant the read side holds -- every extent boundary is a
+    whole 512-byte sector, because `layout_descriptor_extents` rounds
+    each file length up to one before laying the next extent after it
+    -- and that a zero `virtual_span` was not only accepted but
+    asserted sound by the span-overflow test. Rules 8, 9 and 10 were
+    added for that: `reserved_length` and `virtual_span` are whole
+    sectors and `virtual_span` is non-zero. The span-overflow test was
+    rewritten so that its "just fits" case uses two non-zero,
+    sector-aligned spans summing to the largest whole number of
+    sectors a `u64` holds, rather than proving the sum is checked with
+    a zero it should have refused. `OutputConfig::is_valid` was added
+    alongside, mirroring `ChainConfig::is_valid`: the `VERSION` doc
+    comment promised that a guest refuses a version it does not know,
+    and nothing in the tree performed that check. The three sector
+    constants -- `vmdk::VMDK_SECTOR`, the host's `VMDK_SECTOR_SIZE`
+    and the new rules' -- are now one `shared::VMDK_SECTOR_SIZE` with
+    two aliases, the same treatment `MAX_OUTPUT_EXTENTS` gets.
+12. **The user-facing documentation was written in the present
+    tense** for routing that phase 8 owns, against AGENTS.md's rule
+    that documentation describes what the software does today.
+    `ARCHITECTURE.md` and `docs/vmdk/vmdk-extents.md` now say the ABI
+    is defined and the behaviour is not built, and link the master
+    plan.
 
 ### Measurements
 
@@ -614,7 +648,7 @@ in the single worktree.
 | core, this branch | `70KB / 128KB (55%, .bin=70728B)` |
 | core RW program header, both builds | `FileSiz 0xa0`, `MemSiz 0x6f0` |
 | `make test-rust` | 3276 passed, 0 failed, 3 ignored, 83 suites |
-| Mutation cases in the repository | 191, of which 7 are this phase's |
+| Mutation cases in the repository | 195, of which 11 are this phase's |
 
 `.bss` is `MemSiz - FileSiz` and is byte-identical across the two
 builds, so no static crept into core. The 64-byte `.bin` growth is the
@@ -629,26 +663,31 @@ thunk's code in `.text`.
 | 3 | Page assert bites at 128 extents | Pass; `E0080 ... does not fit the page reserved for it` |
 | 4 | Guard-gap assert bites | Pass at `0x100000`; see departure 3 |
 | 5 | Cap is an alias, one definition | Pass |
-| 6 | One named test per rule, run by the shared crate | Pass; seven names below |
-| 7 | Every mutant killed, or a documented survivor | Pass; 6 killed, 1 survivor |
+| 6 | One named test per rule, run by the shared crate | Pass; ten names below |
+| 7 | Every mutant killed, or a documented survivor | Pass; 10 killed, 1 survivor |
 | 8 | `CallTable::VERSION == 21`, test and history updated | Pass |
 | 9 | `make instar` builds and a guest operation runs | Pass; `create` then `info` both exit 0 |
 | 10 | `.bss`-inclusive figure identical | Pass; see Measurements |
 | 11 | No new device name, `build.rs` unmodified | Pass |
 | 12 | No operation or `src/operations/` file touched | Pass |
 | 13 | `make test-rust` zero-fail, `pre-commit` passes | Pass |
-| 14 | `ARCHITECTURE.md` and the VMDK extent page state the shape | Pass |
+| 14 | `ARCHITECTURE.md` and the VMDK extent page state the shape | Pass; reworded in review, see departure 12 |
 | 15 | Typed-subformat issue filed and recorded | Pass; [#1026](https://github.com/shakenfist/instar/issues/1026) |
 | 16 | No fact stated two ways across the three places | Pass after departure 9 |
 
-The seven rule tests are
+The ten rule tests are
 `output_extent_table_refuses_a_count_the_table_cannot_hold`,
 `..._refuses_a_first_extent_away_from_zero`,
 `..._refuses_an_entry_that_does_not_say_what_it_is`,
 `..._refuses_a_gap_or_an_overlap_between_runs`,
 `..._refuses_an_extent_with_no_room_reserved`,
-`..._refuses_a_run_that_leaves_the_device` and
-`..._refuses_spans_that_do_not_sum`. Their mutation cases are the
+`..._refuses_a_run_that_leaves_the_device`,
+`..._refuses_spans_that_do_not_sum`,
+`..._refuses_a_run_that_is_not_whole_sectors`,
+`..._refuses_an_extent_covering_no_span` and
+`..._refuses_a_span_that_is_not_whole_sectors`, with
+`output_config_rejects_a_version_it_does_not_know` guarding the skew
+gate that is not one of the rules. Their mutation cases are the
 `output-extent-*` entries in `tools/mutate-differencing.sh`, with
 `output-extent-count-non-zero` the documented survivor and
 `output-extent-exact-tiling` the one that guards decision 4.

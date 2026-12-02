@@ -340,25 +340,43 @@ instar recognises these VMDK input variants:
 `measure` refuse every descriptor-driven source; see
 [quirks.md](../quirks.md#vmdk-multi-extent-sources-are-refused).
 
-On the output side, a multi-extent VMDK is one virtio-block device
-whose address space is its extent files laid end to end. The host
-routes each guest write to the extent file whose reserved run
-contains it, and refuses one that would span two of those runs rather
-than dividing it between their files. The guest learns the boundaries
-from an `OutputConfig` structure the host writes at a fixed
-guest-physical address, holding up to 64 extent entries. Each entry states a **reserved length**, a budget for a file
-that does not exist yet, rather than a measured length: an output
-extent's file has not been created when the guest is told about it,
-and a sparse extent's final length is not known until the guest has
-finished writing it. A write that would run past an extent's reserved
-run is **refused, never clamped and never allowed to spill**.
-Clamping would report success for bytes it did not write; spilling
-would put them in the next extent's file, producing a set of files
-that all exist with plausible lengths and the wrong contents.
+## Writing a multi-extent VMDK
 
-The output cap is the same 64 as the input cap above, and that is
-deliberate. Both are the size of one extent table, so anything instar
-writes can be read back by instar. It is not a second, separate limit.
+**Not implemented yet.** `instar` reads multi-extent VMDKs, as above,
+but writes an output as a single file: nothing writes the extent table
+described here, and a write to a device made of several files is
+refused outright. The work is tracked by
+[PLAN-multi-extent-vmdk.md](../plans/PLAN-multi-extent-vmdk.md); what
+exists today is the interface the host and the guest will agree on,
+recorded here because it is the part a reader of the finished images
+needs to understand.
+
+The design is one virtio-block device whose address space is its
+extent files laid end to end. Each guest write is to go to the extent
+file whose reserved run contains it, and one that would span two of
+those runs is to be refused rather than divided between their files.
+The boundaries are to be published to the guest as an `OutputConfig`
+structure at a fixed guest-physical address, holding up to
+`MAX_OUTPUT_EXTENTS` entries.
+
+Each entry states a **reserved length**, a budget for a file that
+does not exist yet, rather than a measured length: an output extent's
+file has not been created when the guest is told about it, and a
+sparse extent's final length is not known until the guest has
+finished writing it. A reserved length is a whole number of 512-byte
+sectors, as every extent boundary on the read side is, because the
+guest writes in sector units and a boundary inside a sector would
+leave a sector of the device that no write could reach. A write that
+would run past an extent's reserved run is to be **refused, never
+clamped and never allowed to spill**. Clamping would report success
+for bytes it did not write; spilling would put them in the next
+extent's file, producing a set of files that all exist with plausible
+lengths and the wrong contents.
+
+The output cap is `MAX_OUTPUT_EXTENTS`, the same number as the input
+cap above and the same constant under another name. Both are the size
+of one extent table, so anything instar writes can be read back by
+instar. It is not a second, separate limit.
 
 ## References
 

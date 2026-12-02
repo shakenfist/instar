@@ -846,7 +846,17 @@ provides a modular architecture with:
  VERSION 17→18→19; bench appends two — `send_bench_start` (the
  timing-bracket start marker)
  and `send_bench_result` (the terminal result) — bumping VERSION
- from 19 to 20, same append-at-end discipline throughout.
+ from 19 to 20, same append-at-end discipline throughout. The
+ multi-extent output work appends one more, `get_output_config`
+ (the `OutputConfig` page describing a multi-extent output's
+ extents, at `OUTPUT_CONFIG_ADDR`), bumping VERSION from 20 to
+ 21. `validate_call_table!` compares the version for **exact
+ equality** rather than against a floor, so an append is a bump
+ both sides must agree on: an operation binary built against 20
+ refuses a core offering 21 as readily as the other way round.
+ That is why the discipline is append-at-end and the version
+ moves with every append — a new entry is never a widening a
+ stale operation can ignore.
 
 **Chain validation in check (`--chain`):**
 The check operation supports an optional `--chain` flag that uses the host-side

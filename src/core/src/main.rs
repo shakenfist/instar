@@ -488,6 +488,11 @@ unsafe extern "C" fn ct_get_chain_config() -> shared::ConfigResult {
 /// The VMM writes the config to OUTPUT_CONFIG_ADDR before starting the guest.
 /// Returns a pointer to that page, not a copy, so core gains no static.
 /// Returns an empty result if the magic is invalid.
+///
+/// The magic is all this checks, the same as `ct_get_chain_config`. The
+/// version gate belongs to the reader, which calls
+/// `OutputConfig::is_valid` before reading any other field, so that a
+/// page this build cannot read is told apart from no page at all.
 unsafe extern "C" fn ct_get_output_config() -> shared::ConfigResult {
     let output_config = &*(OUTPUT_CONFIG_ADDR as *const OutputConfig);
     if output_config.magic == OutputConfig::MAGIC {

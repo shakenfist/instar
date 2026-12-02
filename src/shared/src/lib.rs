@@ -686,7 +686,7 @@ const _: () = assert!(
 // named here, which is a convention rather than something the compiler can
 // enforce on its own.
 const _: () = assert!(
-    OUTPUT_CONFIG_ADDR + 0x1000 <= VQ_BASE_START,
+    OUTPUT_CONFIG_ADDR + OUTPUT_CONFIG_MAX_SIZE <= VQ_BASE_START,
     "guest data pages overlap the virtqueue region (VQ_BASE_START)"
 );
 
@@ -6074,6 +6074,22 @@ impl Default for ChainConfig {
 /// alias means the two cannot drift apart in a later edit.
 pub const MAX_OUTPUT_EXTENTS: usize = MAX_CHAIN_EXTENTS;
 
+/// The VMDK sector: the granularity a descriptor states every length
+/// in, and so the granularity every extent boundary lands on.
+///
+/// One number under three names rather than three copies of 512, the
+/// way [`MAX_OUTPUT_EXTENTS`] is one number under two. The others are
+/// `vmdk::VMDK_SECTOR`, which parses and writes descriptors in these
+/// units, and `VMDK_SECTOR_SIZE` in the host's `layout_descriptor_extents`,
+/// which rounds each read-side extent's file length up to one of these
+/// before laying the next extent after it. Both are aliases of this.
+///
+/// [`OutputConfig::extents_are_sound`] requires the write side's
+/// lengths to be whole sectors for the same reason: the guest writes
+/// through virtio in sector units, so a boundary inside a sector
+/// leaves a sector of the device that no write can ever reach.
+pub const VMDK_SECTOR_SIZE: u64 = 512;
+
 /// One extent of a multi-extent output, in [`OutputConfig::extents`].
 ///
 /// The write side's counterpart of [`ChainExtent`]. A multi-extent
@@ -6099,8 +6115,16 @@ pub struct OutputExtent {
     pub device_offset: u64,
 
     /// Bytes of the device's address space reserved for this extent's
-    /// file. A budget for a file that does not exist yet, not a
-    /// measurement of one that does.
+    /// file, a whole number of [`VMDK_SECTOR_SIZE`] sectors. A budget
+    /// for a file that does not exist yet, not a measurement of one
+    /// that does.
+    ///
+    /// `DescriptorExtent::device_len` in the host's
+    /// `layout_descriptor_extents` is the quantity this corresponds
+    /// to: the run of the device an extent occupies, which on the read
+    /// side is the measured file length rounded up to a sector. The
+    /// read side holds both quantities under both names; here there is
+    /// no measurement to hold, which is the whole of the difference.
     ///
     /// [`ChainExtent::file_length`] is the read side's field of the
     /// same width, and it is the opposite thing: the length of a file
@@ -6123,6 +6147,11 @@ pub struct OutputExtent {
     /// Bytes of the virtual disk this extent covers, which is the
     /// sector count the descriptor written for the output declares for
     /// it.
+    ///
+    /// A whole number of [`VMDK_SECTOR_SIZE`] sectors and never zero:
+    /// a descriptor states this in sectors, so a span that is not a
+    /// whole sector cannot be written into one, and an extent covering
+    /// nothing is not an extent instar would lay out.
     pub virtual_span: u64,
 
     /// How the file is to hold its span: [`Self::KIND_FLAT`] or
@@ -6181,6 +6210,22 @@ impl OutputExtent {
 /// the device they belong to, while an output has one device and its
 /// entries mean something else (see
 /// [`OutputExtent::reserved_length`]).
+///
+/// # The header is not laid out like ChainConfig's
+///
+/// The two headers read alike and are not: [`ChainConfig`] is
+/// `magic, device_count, version, segment_count`, so its count is at
+/// `+4` and its version at `+8`, while this one is
+/// `magic, version, extent_count, _pad` and has them the other way
+/// round. A host that writes these fields one at a time -- which is
+/// how `write_chain_config` writes that page, at
+/// `CHAIN_CONFIG_ADDR + 4` and `+ 8` -- must not carry the
+/// chain-config offsets over to this page: the same two offsets here
+/// mean the opposite fields, and writing them swapped is the silent
+/// misparse this structure's version field exists to refuse, with
+/// nothing to refuse it because both values would be plausible.
+/// `output_extent_layout_is_what_the_host_writes_by_hand` pins the
+/// offsets a writer must use.
 ///
 /// # Size and ConfigResult.len
 ///
@@ -6256,6 +6301,32 @@ impl OutputConfig {
         }
     }
 
+    /// Check if config is valid (correct magic, a version this build
+    /// understands, and at least one extent).
+    ///
+    /// The version check is the whole of the skew defence, exactly as
+    /// it is for [`ChainConfig::is_valid`]. Operation binaries are
+    /// separate files the host loads at run time, so a guest built
+    /// against one layout can be handed a page written in another;
+    /// without this, a field added at an offset the guest reads as
+    /// something else is a silent misparse rather than a refusal, and
+    /// on this page a misparsed entry reserves the wrong run of the
+    /// device and the guest lays one extent's metadata into its
+    /// neighbour's file.
+    ///
+    /// **Every guest reader of this page gates on `is_valid` before
+    /// reading any other field**, so putting the check here covers all
+    /// of them. Core's `ct_get_output_config` deliberately does not:
+    /// it checks the magic only, the same as `ct_get_chain_config`, so
+    /// that "no output config" and "an output config this build cannot
+    /// read" are not collapsed into the same empty result before a
+    /// reader has seen either. [`Self::extents_are_sound`] is the
+    /// separate question of whether a config this build *can* read
+    /// describes a layout it should act on; a reader asks both.
+    pub fn is_valid(&self) -> bool {
+        self.magic == Self::MAGIC && self.version == Self::VERSION && self.extent_count > 0
+    }
+
     /// The output's extents, in device order.
     ///
     /// Clamped to the table, so a caller indexing what this returns
@@ -6273,6 +6344,15 @@ impl OutputConfig {
     /// so the byte one past an extent's run belongs to the next
     /// extent, and an offset past the last run belongs to no extent at
     /// all rather than to the last one.
+    ///
+    /// An entry whose run end overflows is skipped and the search
+    /// carries on into the entries after it, rather than ending the
+    /// search. [`Self::extents_are_sound`] refuses such a table, so
+    /// this is only what a caller that never checked gets: a hit from
+    /// an entry past the broken one, not a refusal. Like
+    /// [`Self::extents`]'s clamping, it keeps a reader that was never
+    /// shown a sound config in bounds; it is not a substitute for
+    /// checking.
     pub fn extent_of(&self, device_offset: u64) -> Option<(usize, &OutputExtent)> {
         for (idx, extent) in self.extents().iter().enumerate() {
             let Some(end) = extent.device_offset.checked_add(extent.reserved_length) else {
@@ -6319,6 +6399,27 @@ impl OutputConfig {
     ///    reader can take the end of a run unchecked.
     /// 7. The `virtual_span`s sum without overflowing, which is what
     ///    lets a writer add them up unchecked.
+    /// 8. Every `reserved_length` is a whole number of
+    ///    [`VMDK_SECTOR_SIZE`] sectors. With rules 2 and 4 that makes
+    ///    every boundary sector-aligned, which is the invariant the
+    ///    read side holds by rounding each file length up to a sector
+    ///    before laying the next extent after it
+    ///    (`layout_descriptor_extents`). The guest writes through
+    ///    virtio in sector units, so a boundary inside a sector is not
+    ///    a wrong-bytes failure but a permanently unwritable sector:
+    ///    every write covering it spans two runs, and rule 4 is what
+    ///    lets such a write be refused rather than divided.
+    /// 9. `virtual_span` is non-zero for every entry. The counterpart
+    ///    of rule 5 for the virtual side: an extent covering no part
+    ///    of the virtual disk is not one a descriptor instar writes
+    ///    could name.
+    /// 10. Every `virtual_span` is a whole number of
+    ///     [`VMDK_SECTOR_SIZE`] sectors, because the descriptor line
+    ///     written for an extent states its span in sectors. A span
+    ///     that is not a whole sector cannot be written into a
+    ///     descriptor, so it would be rounded there and the stated
+    ///     spans would no longer sum to the capacity the image
+    ///     declares.
     pub fn extents_are_sound(&self) -> bool {
         let declared = self.extent_count as usize;
         if declared == 0 || declared > MAX_OUTPUT_EXTENTS {
@@ -6346,6 +6447,15 @@ impl OutputConfig {
                 }
             }
             if extent.reserved_length == 0 {
+                return false;
+            }
+            if !extent.reserved_length.is_multiple_of(VMDK_SECTOR_SIZE) {
+                return false;
+            }
+            if extent.virtual_span == 0 {
+                return false;
+            }
+            if !extent.virtual_span.is_multiple_of(VMDK_SECTOR_SIZE) {
                 return false;
             }
             run_end = match extent.device_offset.checked_add(extent.reserved_length) {
@@ -9335,24 +9445,94 @@ mod tests {
 
     #[test]
     fn output_extent_table_refuses_a_run_that_leaves_the_device() {
+        // The lengths here are whole sectors, so the run that ends at
+        // the very top of the device is refused for overflowing and
+        // not for its alignment.
         let mut config = output_config(2);
-        config.extents[0].reserved_length = u64::MAX - 4096;
-        config.extents[1].device_offset = u64::MAX - 4096;
+        config.extents[0].reserved_length = u64::MAX - 4607;
+        config.extents[1].device_offset = u64::MAX - 4607;
         assert!(
             config.extents_are_sound(),
             "a run ending at the very top of the device"
         );
-        config.extents[1].reserved_length = 4097;
+        config.extents[1].reserved_length = 4608;
         assert!(!config.extents_are_sound(), "a run end that overflows");
     }
 
     #[test]
     fn output_extent_table_refuses_spans_that_do_not_sum() {
+        // Both spans stay non-zero and whole sectors, so what the
+        // "just fits" case proves is that the sum is checked rather
+        // than the addition being avoided: `u64::MAX - 511` is the
+        // largest whole number of sectors a span can be, and the two
+        // together come to exactly that.
         let mut config = output_config(2);
-        config.extents[0].virtual_span = u64::MAX;
+        config.extents[0].virtual_span = u64::MAX - 511;
         assert!(!config.extents_are_sound(), "spans that overflow");
-        config.extents[1].virtual_span = 0;
+        config.extents[0].virtual_span = u64::MAX - 511 - 4096;
         assert!(config.extents_are_sound(), "spans that just fit");
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_run_that_is_not_whole_sectors() {
+        // The runs still tile exactly -- the second starts where the
+        // first ends -- so only the alignment rule is broken. The read
+        // side rounds every file length up to a sector before laying
+        // the next extent after it, and a boundary inside a sector
+        // leaves a sector of the device that no write can reach: every
+        // write covering it spans two runs, and a write that spans two
+        // runs is refused rather than divided between their files.
+        let mut config = output_config(2);
+        config.extents[0].reserved_length = 4097;
+        config.extents[1].device_offset = 4097;
+        assert!(!config.extents_are_sound(), "a run of 4097 bytes");
+    }
+
+    #[test]
+    fn output_extent_table_refuses_an_extent_covering_no_span() {
+        // The counterpart of the no-room-reserved rule: the runs tile
+        // and the room is reserved, but the extent covers no part of
+        // the virtual disk, so no descriptor instar wrote could name
+        // it.
+        let mut config = output_config(2);
+        config.extents[1].virtual_span = 0;
+        assert!(!config.extents_are_sound());
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_span_that_is_not_whole_sectors() {
+        // A descriptor states an extent's span in sectors, so a span
+        // that is not a whole sector would be rounded when it was
+        // written there, and the stated spans would then no longer sum
+        // to the capacity the image declares.
+        let mut config = output_config(2);
+        config.extents[1].virtual_span = 4097;
+        assert!(!config.extents_are_sound());
+    }
+
+    #[test]
+    fn output_config_rejects_a_version_it_does_not_know() {
+        // Operation binaries are separate files loaded at run time, so
+        // a guest can be handed a page written by a host of another
+        // vintage. That must refuse, not misparse: a field read at the
+        // offset another layout put something else at reserves the
+        // wrong run of the device, and the guest then lays one
+        // extent's metadata into its neighbour's file.
+        let mut config = output_config(2);
+        assert!(config.is_valid());
+        config.version = OutputConfig::VERSION - 1;
+        assert!(!config.is_valid(), "an older layout must not validate");
+        config.version = OutputConfig::VERSION + 1;
+        assert!(!config.is_valid(), "a newer layout must not validate");
+        config.version = OutputConfig::VERSION;
+        assert!(config.is_valid());
+
+        // The magic and the count are the gate's other two halves.
+        config.magic = !OutputConfig::MAGIC;
+        assert!(!config.is_valid(), "a page that is not an output config");
+        config.magic = OutputConfig::MAGIC;
+        config.extent_count = 0;
+        assert!(!config.is_valid(), "a config naming no extents");
     }
 
     #[test]
@@ -9365,6 +9545,27 @@ mod tests {
         config.extent_count = u32::MAX;
         assert_eq!(config.extents().len(), MAX_OUTPUT_EXTENTS);
         assert!(config.extent_of(u64::MAX).is_none());
+    }
+
+    #[test]
+    fn extent_of_steps_over_an_entry_whose_run_overflows() {
+        // What a caller that never checked `extents_are_sound` gets,
+        // pinned because the doc comment promises it: the entry whose
+        // run end overflows is skipped and the search carries on, so
+        // the answer comes from an entry past the broken one rather
+        // than being a refusal.
+        let mut config = output_config(2);
+        config.extents[0].device_offset = 4096;
+        config.extents[0].reserved_length = u64::MAX;
+        assert!(
+            !config.extents_are_sound(),
+            "the table this walks is not a sound one"
+        );
+        assert_eq!(
+            config.extent_of(4096).map(|(i, _)| i),
+            Some(1),
+            "the broken entry is stepped over, not treated as a match"
+        );
     }
 
     #[test]
