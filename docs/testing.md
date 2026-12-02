@@ -1700,7 +1700,19 @@ vary between runs rather than between qemu versions:
 - **Disk size / actual-size** is substituted from the live filesystem
   (`st_blocks * 512`, `helpers/comparators.get_disk_size`), because it
   reflects the current file's allocation, not a format decision. instar
-  computes it the same way, so it always matches.
+  computes it the same way, so it always matches. An image that is more
+  than one file -- a VMDK descriptor with separate extents -- is the sum
+  over the descriptor and every extent, which is what qemu-img reports,
+  and that sum is all or nothing: if the output names several files and
+  only some of them resolve, the comparison is refused naming the
+  unresolved paths rather than summing the subset that happened to stat.
+  A short sum reads exactly like a correct one, and the test then fails
+  on a size difference pointing at the allocation logic instead of at
+  the missing path -- usually a relative filename, an un-substituted
+  `$TESTDATA_ROOT`, or an LFS pointer that was never fetched. The
+  concatenated human output of `info --chain` is split per image first,
+  so one image's total is never summed over the chain and no image
+  inherits its neighbour's child-node path.
 - **vmdk `cid`/`parent-cid`, the dirty flag, and vhdx log-size** are
   stripped by `assert_info_equivalent` — a vmdk content-ID is a random
   nonce written at creation, not a stable output.
