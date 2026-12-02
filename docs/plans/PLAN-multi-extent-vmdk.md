@@ -615,7 +615,7 @@ this table whether it is merged.
 | 2. Fixtures and baselines | [PLAN-multi-extent-vmdk-phase-02-fixtures.md](PLAN-multi-extent-vmdk-phase-02-fixtures.md) | Complete | 2e8a3022 |
 | 3. Read side: lift the extent ceiling | [PLAN-multi-extent-vmdk-phase-03-read-ceiling.md](PLAN-multi-extent-vmdk-phase-03-read-ceiling.md) | Complete | 64e6fbc6 |
 | 4. Multi-extent descriptor emitter | [PLAN-multi-extent-vmdk-phase-04-descriptor.md](PLAN-multi-extent-vmdk-phase-04-descriptor.md) | Complete | 3aa85cc5 |
-| 5. Host-only flat create | [PLAN-multi-extent-vmdk-phase-05-flat-create.md](PLAN-multi-extent-vmdk-phase-05-flat-create.md) | Planned | |
+| 5. Host-only flat create | [PLAN-multi-extent-vmdk-phase-05-flat-create.md](PLAN-multi-extent-vmdk-phase-05-flat-create.md) | Complete | 31e8391c |
 | 6. ABI: output rotation | PLAN-multi-extent-vmdk-phase-06-abi.md | Not started | |
 | 7. Core: rotation in the guest | PLAN-multi-extent-vmdk-phase-07-core.md | Not started | |
 | 8. VMM: extent lifecycle and safety | PLAN-multi-extent-vmdk-phase-08-vmm.md | Not started | |
@@ -1017,6 +1017,18 @@ Filled in as the plan runs. Already known:
   its own file at offset 0, so nothing this plan writes or reads needs
   it; a monolithic multi-extent descriptor that packs extents into one
   file at offsets would still be refused.
+
+* A typed VMDK subformat, in place of the bare `u8` that round-trips
+  through the fuzz-override path and lands on an `unreachable!` arm at
+  `src/vmm/src/main.rs:22150`. The arm is not reachable today -- the
+  `-o` parsers produce 0, 1, 2 and 4, and 3
+  (`twoGbMaxExtentSparse`) is refused before it gets there -- so this
+  is maintainability rather than a live panic. Phase 5's own plan calls
+  the structural fix "one source of truth for the number-to-name
+  mapping", and its review round 1 declined removing the arm on the
+  grounds that the fix is a typed subformat; neither recorded the
+  follow-up anywhere outside that phase's prose, which is why it is
+  written down here.
 
 ### Bugs fixed during this work
 
