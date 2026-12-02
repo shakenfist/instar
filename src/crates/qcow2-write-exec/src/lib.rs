@@ -1814,11 +1814,12 @@ mod tests {
         (content, referenced)
     }
 
-    /// End-to-end composition proof (the step-4a bar): planner
-    /// programs driven through the production executor leave the
-    /// mock disk in the state qcow2-write's simulation semantics
-    /// define — virtual content equals the reference model and
-    /// every referenced cluster has on-disk refcount exactly 1.
+    /// End-to-end composition proof, the bar this crate had to clear
+    /// before any operation was allowed to link it: planner programs
+    /// driven through the production executor leave the mock disk in
+    /// the state qcow2-write's simulation semantics define — virtual
+    /// content equals the reference model and every referenced
+    /// cluster has on-disk refcount exactly 1.
     fn end_to_end(cluster_bits: u32, ssz: usize) {
         let mut h = harness(cluster_bits, ssz);
         let cs = 1u64 << cluster_bits;

@@ -152,7 +152,15 @@ class TestCreateVmdkSplitFlatPins(_SplitFlatBase):
                                  f'(pinned != measured):\n' + '\n'.join(differences))
 
     def test_the_pin_says_qemu_truncates_a_pre_existing_extent_in_place(self):
-        """The measurement decision 1 diverges from, read out of the pin.
+        """The measurement instar's pre-existing-extent refusal diverges from.
+
+        instar refuses a create whose derived extent file already exists,
+        where qemu-img truncates it: `image-f001.vmdk` onwards are instar's
+        invention rather than paths the user typed, and truncating files
+        nobody named is not something to do silently in a tool whose threat
+        model assumes hostile input. This test reads qemu's behaviour out of
+        the pin, so the divergence is recorded against a measurement rather
+        than against an assumption about what qemu does.
 
         The case drops a 1 MiB file at `image-f002.vmdk`, where the second of
         three extents goes, and keeps a second hard link to it under a name
