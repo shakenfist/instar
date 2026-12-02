@@ -461,9 +461,18 @@ Each item is falsifiable, and the result goes in the execution notes.
 6. `extents_are_sound` has one named test per rule, each rejecting a
    config that breaks only that rule, and `cargo test -p shared`
    runs them. The test names are listed in the execution notes.
-7. Every one of 6c's mutation cases is killed by a named test, and the
-   report says which test caught which. No mutant is counted as
-   killed by a skip, and no mutant is counted as killed by a timeout.
+7. Every one of 6c's mutation cases is killed by a named test, or is
+   recorded as a `rust_survivor_case` with the reason stated at the
+   case, and the report says which test caught which. No mutant is
+   counted as killed by a skip, and no mutant is counted as killed by
+   a timeout.
+
+   The survivor clause was added while the phase ran, for one case.
+   Dropping the zero half of rule 1 is not caught, because a count of
+   zero leaves the extent slice empty and rule 2's catch-all refuses
+   the table anyway. The check is kept regardless, so that rule 1
+   does not depend on rule 2's ordering, which makes it a documented
+   survivor rather than either a dead rule or a missing test.
 8. `CallTable::VERSION == 21`, the version test asserts 21 by that
    name, and the history doc comment names `get_output_config`.
 9. `make instar` builds, and `instar info` on a safe fixture succeeds
@@ -473,6 +482,14 @@ Each item is falsifiable, and the result goes in the execution notes.
     `scripts/check-binary-sizes.sh` is **identical** before and after
     the phase, both from clean builds. Both figures in the execution
     notes.
+
+    To be read as the figure the script prints -- the KB extent and
+    the percentage -- and not as the whole line. The `.bin=` byte
+    count in the parentheses is expected to grow by the thunk's own
+    code, which is `.text` and not `.bss`. What the item is for is
+    proving no static crept in, so the execution notes also record
+    core's RW program header, where `MemSiz - FileSiz` is `.bss`
+    itself and must be byte-identical.
 11. No new device name exists anywhere:
     `grep -rn 'output[0-9]' src/core src/vmm crates/guest-protocol`
     returns nothing, and `crates/guest-protocol/build.rs` is

@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=184
+EXPECTED_CASES=191
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -3126,6 +3126,56 @@ rust_case 'vmdk-split-create-failure-keeps-its-extents' "${VMM_VMDK_CREATE}" \
     $'    let result = write_vmdk_split_flat(descriptor_path, &layout, &paths, &mut opened);\n    let descriptor_len = match result {\n        Ok(n) => n,\n        Err(e) => {\n            opened.remove_created();\n' \
     $'    let result = write_vmdk_split_flat(descriptor_path, &layout, &paths, &mut opened);\n    let descriptor_len = match result {\n        Ok(n) => n,\n        Err(e) => {\n            // MUTATED: no cleanup\n' \
     instar 'split_failure_removes_the_extents_it_created'
+
+# The output extent table the host hands the guest. Each case weakens one
+# of the seven rules in `OutputConfig::extents_are_sound` and is caught by
+# the one unit test that breaks only that rule. The exact-tiling case
+# matters most: it weakens the rule to merely ascending, which is the
+# read side's weaker rule, and only a run that starts one byte past where
+# the previous one ends tells the two apart.
+
+# The zero half of the count rule is defence in depth rather than the
+# only guard, so its mutation is expected to survive: a count of zero
+# makes the extent slice empty, and the first-entry rule's catch-all
+# arm refuses an empty table a few lines later. The explicit check is
+# kept so that the count rule reads as self-contained instead of
+# depending on a later rule's ordering, and removing it is therefore
+# behaviour-preserving today and a trap tomorrow. Established by
+# watching this case fail while it named the count rule's own test.
+rust_survivor_case 'output-extent-count-non-zero' "${SHARED_LIB}" \
+    '        if declared == 0 || declared > MAX_OUTPUT_EXTENTS {' \
+    '        if declared > MAX_OUTPUT_EXTENTS { // MUTATED' \
+    shared 'output_extent_table_refuses_a_count_the_table_cannot_hold'
+
+rust_case 'output-extent-first-offset-zero' "${SHARED_LIB}" \
+    '            Some(first) if first.device_offset == 0 => {}' \
+    '            Some(_first) => {} // MUTATED' \
+    shared 'output_extent_table_refuses_a_first_extent_away_from_zero'
+
+rust_case 'output-extent-known-kind' "${SHARED_LIB}" \
+    '            if !extent.has_known_kind() {' \
+    '            if extent.kind == u32::MAX { // MUTATED' \
+    shared 'output_extent_table_refuses_an_entry_that_does_not_say_what_it_is'
+
+rust_case 'output-extent-exact-tiling' "${SHARED_LIB}" \
+    '                if extent.device_offset != expected {' \
+    '                if extent.device_offset < expected { // MUTATED' \
+    shared 'output_extent_table_refuses_a_gap_or_an_overlap_between_runs'
+
+rust_case 'output-extent-length-non-zero' "${SHARED_LIB}" \
+    '            if extent.reserved_length == 0 {' \
+    '            if extent.reserved_length == u64::MAX { // MUTATED' \
+    shared 'output_extent_table_refuses_an_extent_with_no_room_reserved'
+
+rust_case 'output-extent-run-end-overflow' "${SHARED_LIB}" \
+    '            run_end = match extent.device_offset.checked_add(extent.reserved_length) {' \
+    '            run_end = match Some(extent.device_offset.wrapping_add(extent.reserved_length)) { // MUTATED' \
+    shared 'output_extent_table_refuses_a_run_that_leaves_the_device'
+
+rust_case 'output-extent-spans-sum-overflow' "${SHARED_LIB}" \
+    '            span_total = match span_total.checked_add(extent.virtual_span) {' \
+    '            span_total = match Some(span_total.wrapping_add(extent.virtual_span)) { // MUTATED' \
+    shared 'output_extent_table_refuses_spans_that_do_not_sum'
 
 # ---------------------------------------------------------------------
 # Totals
