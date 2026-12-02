@@ -302,6 +302,51 @@ as reference material rather than shipped code. Generated and vendored
 code belongs there; a hand-written file that is merely long belongs in
 the baseline, where its length is visible.
 
+## Function length
+
+The same argument as source file size, one level down. A function that
+is too long rarely got there in one change either, and a reviewer
+scoped to a diff cannot see the sum, so clippy's `too_many_lines` lint
+is enabled as a warning in `src/Cargo.toml`'s
+`[workspace.lints.clippy]` and the lint run uses `-D warnings`.
+
+The threshold is 320 lines, set in `src/clippy.toml` beside the
+measurement it came from. Counting the code lines of every function
+body the way clippy counts them -- blank and comment-only lines
+excluded -- over the crates the clippy run actually lints gives 2,197
+functions, of which 68 are over 100 lines, 37 over 200, 13 over 300
+and 11 over 320. Clippy's default of 100 would have opened with
+sixty-eight exemptions, and a lint that opens with sixty-eight
+exemptions is switched off in practice. The knee of the distribution
+is around 300; 320 is the middle of the widest gap near it, between
+the longest function the lint does not flag (310 lines) and the
+shortest it does (333), because the lint container is rebuilt from
+`rust:1.97` on every CI run and clippy's own counting can shift by a
+line or two between patch releases. A threshold sitting on top of an
+existing function would turn that into a red build, or into an
+`#[expect]` that no longer holds.
+
+Exempt a function with an `#[expect]` attribute naming the lint and
+giving a `reason`, never with `#[allow]`. An `expect` is checked:
+once the function is shortened under the threshold, rustc reports the
+attribute as unfulfilled and it is removed. An `allow` stays for ever
+and silently becomes a licence for the function to grow back. The
+reason is read by a reviewer, so write what makes the function long --
+a flat arm per input format, one linear VM lifecycle -- rather than
+that it is long.
+The lint is a clippy lint, so an ordinary `cargo build` ignores both
+the warning and the expectation; `make lint` is what checks them.
+
+Two gaps are worth knowing about. The clippy run excludes the guest
+operation crates and `core`, because they are `no_main` bare-metal
+binaries, so a long function under `src/operations/` is not flagged by
+anything. And each prototype workspace under `prototypes/` carries its
+own `clippy.toml`, since clippy reads the configuration of the
+directory it runs in; those copies hold the same threshold, so one
+number governs the repository, but the prototypes are frozen
+experiments and the two exemptions in them record what the experiment
+was rather than a decision about shipping code.
+
 ## Diagrams
 
 Diagrams of structure or flow -- components and the arrows between them,

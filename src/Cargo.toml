@@ -5,3 +5,4 @@ exclude = ["fuzz"]
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
+too_many_lines = "warn"

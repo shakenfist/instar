@@ -10,3 +10,4 @@ license = "Apache-2.0"
 
 [lints.clippy]
 unwrap_used = "warn"
+too_many_lines = "warn"

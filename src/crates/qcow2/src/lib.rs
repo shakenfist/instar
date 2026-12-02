@@ -18857,6 +18857,10 @@ unsafe fn read_vmdk_descriptor_chunk(
 /// `call_table` must be valid.
 #[allow(unused_variables)]
 #[allow(clippy::only_used_in_recursion)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flat arm per input format, each gated by its own build feature"
+)]
 pub unsafe fn read_chain_virtual_cluster(
     call_table: &CallTable,
     chain_start: usize,

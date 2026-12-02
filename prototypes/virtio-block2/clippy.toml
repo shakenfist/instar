@@ -1,1 +1,7 @@
 allow-unwrap-in-tests = true
+
+# Clippy reads the clippy.toml of the directory it runs in, so each
+# prototype workspace carries the repository's function length
+# threshold itself. The number, and the measurement behind it, are in
+# src/clippy.toml.
+too-many-lines-threshold = 320

@@ -193,6 +193,14 @@ Per-format feature detail is in
   Never buy the lines back by deleting comments or docstrings. See
   "Source file size" in [docs/development.md](docs/development.md).
 
+- **A function over 320 lines must say why it is long.** The workspace
+  enables clippy's `too_many_lines` lint with a threshold of 320, so a
+  function growing past it fails lint. Exempt it with
+  `#[expect(clippy::too_many_lines, reason = "...")]` and never
+  `#[allow]`: the compiler drops the expectation once the function is
+  short enough, where an allow would stay for ever. See "Function
+  length" in [docs/development.md](docs/development.md).
+
 - **Diagrams of structure or flow are `mermaid` fences, not ASCII art**,
   and they fail at render time rather than at commit time, so run
   `tools/mermaid-lint.sh` before pushing. Character art whose meaning is

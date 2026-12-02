@@ -7,10 +7,11 @@ license = "Apache-2.0"
 publish = false
 
 # This crate is standalone (not a member of the src/ workspace), so it
-# declares the unwrap lint directly rather than inheriting workspace
-# lints (rust-unwrap-lint audit).
+# declares its lints directly rather than inheriting workspace lints
+# (the rust-unwrap-lint and rust-function-length-lint audits).
 [lints.clippy]
 unwrap_used = "warn"
+too_many_lines = "warn"
 
 [features]
 default = []
