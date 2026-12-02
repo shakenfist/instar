@@ -1,6 +1,6 @@
 # Multi-extent VMDK phase 6: the output extent ABI
 
-## Status: Planned
+## Status: In progress
 
 ## Planning effort
 
@@ -265,8 +265,9 @@ different builds, and step 6c re-measures properly.
 **1. The write path routes host-side. There is no rotation.**
 
 One output device whose address space is the concatenation of N
-extent files; the host splits each write to the right file; the
-guest is told the boundaries through a published table so it can lay
+extent files; the host routes each write to the file whose reserved
+run contains it, refusing one that would span two; the guest is told
+the boundaries through a published table so it can lay
 each sparse extent's own header, grain directory and grain tables at
 that extent's base. This is phase 3's mechanism, applied to writes.
 
@@ -530,4 +531,124 @@ structure is agreed.
 
 ## Execution notes
 
-Filled in as the phase runs.
+Implemented 2026-12-03, AEDT (UTC+11), in worktree
+`instar-wt-multi-extent-p06` on branch
+`multi-extent-vmdk-phase-06-abi`, from develop at `5e085a1c`.
+
+The back brief was answered before step 6a wrote anything. The
+operator confirmed the ABI exactly as proposed -- `OutputExtent`'s
+five fields, `OutputConfig`'s magic `0x4F455854`, `VERSION = 1`, the
+page at `0xF4000`, and `MAX_OUTPUT_EXTENTS` as an alias -- and
+confirmed keeping the tiling rule stricter than the read side's. The
+same answer granted this session permission to push and open the pull
+request.
+
+The four steps ran in order, 6a to 6d, never in parallel: each one
+either edits `src/shared/src/lib.rs` or runs `make` and `pre-commit`
+in the single worktree.
+
+### Departures from the plan, and facts corrected at their source
+
+1. **Seven mutation cases, not six.** The step row listed six,
+   folding rules 6 and 7 into a single "replace a `checked_add`"
+   case. Both `checked_add`s got their own, so there is one case per
+   rule as the row's opening sentence asks.
+2. **One mutant is a documented survivor.** Dropping the zero half of
+   rule 1 changes no behaviour: a zero count leaves the extent slice
+   empty, so rule 2's catch-all refuses the table a few lines later.
+   The check is kept so rule 1 does not depend on rule 2's ordering,
+   and the case is a `rust_survivor_case` with the reason recorded at
+   it and in `docs/testing.md`. Definition of done item 7 is amended
+   to allow this.
+3. **Definition of done item 4 was arithmetically wrong.** It asked
+   for `OUTPUT_CONFIG_ADDR = 0xFF000` to fail the guard-gap assert,
+   but `0xFF000 + 0x1000` is exactly `VQ_BASE_START`, so the assert
+   holds there -- with no gap left at all. Corrected to `0x100000`,
+   the first address that fails.
+4. **The guard-gap assert holds less than this plan and the code
+   comment claimed.** It proves the highest page *named in it* clears
+   the virtqueue region; it does not reserve the gap. The comment
+   beside the assert and the risk row now say so rather than
+   promising that any further page fails the build. Commit
+   `f07c0ca2`.
+5. **Definition of done item 10 clarified.** The `.bss`-inclusive
+   figure is identical; the `.bin` byte count grows by the thunk's own
+   code, which is `.text`. Both figures are below.
+6. **The 48 KiB guard gap was stated in four places**, not the one
+   the step row named: also the ASCII map and the prose in
+   `docs/guest-architecture.md`, and a comment in
+   `src/vmm/src/chain.rs`. All four now read 44 KiB. That map's
+   "Chain config 1 KiB" row was stale -- the bound became the whole
+   page during phase 3 -- and is corrected in passing.
+7. **`chain.rs`'s runtime layout assertion was measuring the wrong
+   page.** It asserted the data pages clear the virtqueue region from
+   `VMM_PARAMS_ADDR`, which is no longer the highest data page, so it
+   would have kept passing while the invariant it names was broken.
+   It now measures from `OUTPUT_CONFIG_ADDR`.
+8. **Appending to `CallTable` broke nine mock tables.** The crate test
+   fixtures build `CallTable` field by field, so the append failed
+   them with `E0063`. Step 6b verified with the shared crate's own
+   tests and a guest-operation run, neither of which compiles those
+   crates, so the break surfaced only when 6c ran the whole suite.
+   Fixed in its own commit, `7f44c9e7`, rather than folded into the
+   step that found it.
+9. **The write-routing rule was stated four ways**, two of them
+   saying the host splits a boundary-crossing write -- the opposite of
+   decision 4, which refuses it. The `OutputExtent` and `OutputConfig`
+   doc comments, `ARCHITECTURE.md`, `docs/vmdk/vmdk-extents.md` and
+   decision 1 now all say the host routes each write to the file whose
+   reserved run contains it and refuses one that would span two.
+10. **`src/fuzz` is excluded from the workspace** (`exclude =
+    ["fuzz"]` in `src/Cargo.toml`), so its mock table is compiled by
+    neither `make test-rust` nor pre-commit's clippy. Verified
+    separately with `make fuzz-build FUZZ_TARGET=fuzz_bitmap_parse`,
+    which compiled `instar-fuzz` clean.
+
+### Measurements
+
+| Figure | Value |
+|---|---|
+| `size_of::<OutputExtent>()` | 32 bytes |
+| `size_of::<OutputConfig>()` | 2128 bytes of the 4096-byte page |
+| core, develop `5e085a1c` | `70KB / 128KB (55%, .bin=70664B)` |
+| core, this branch | `70KB / 128KB (55%, .bin=70728B)` |
+| core RW program header, both builds | `FileSiz 0xa0`, `MemSiz 0x6f0` |
+| `make test-rust` | 3276 passed, 0 failed, 3 ignored, 83 suites |
+| Mutation cases in the repository | 191, of which 7 are this phase's |
+
+`.bss` is `MemSiz - FileSiz` and is byte-identical across the two
+builds, so no static crept into core. The 64-byte `.bin` growth is the
+thunk's code in `.text`.
+
+### Definition of done
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Structures exist, 32 bytes asserted by a test | Pass |
+| 2 | `OUTPUT_CONFIG_ADDR` is `0x000F4000`, 44 KiB gap documented | Pass; `48 KiB guard gap` greps to 0 |
+| 3 | Page assert bites at 128 extents | Pass; `E0080 ... does not fit the page reserved for it` |
+| 4 | Guard-gap assert bites | Pass at `0x100000`; see departure 3 |
+| 5 | Cap is an alias, one definition | Pass |
+| 6 | One named test per rule, run by the shared crate | Pass; seven names below |
+| 7 | Every mutant killed, or a documented survivor | Pass; 6 killed, 1 survivor |
+| 8 | `CallTable::VERSION == 21`, test and history updated | Pass |
+| 9 | `make instar` builds and a guest operation runs | Pass; `create` then `info` both exit 0 |
+| 10 | `.bss`-inclusive figure identical | Pass; see Measurements |
+| 11 | No new device name, `build.rs` unmodified | Pass |
+| 12 | No operation or `src/operations/` file touched | Pass |
+| 13 | `make test-rust` zero-fail, `pre-commit` passes | Pass |
+| 14 | `ARCHITECTURE.md` and the VMDK extent page state the shape | Pass |
+| 15 | Typed-subformat issue filed and recorded | Pass; [#1026](https://github.com/shakenfist/instar/issues/1026) |
+| 16 | No fact stated two ways across the three places | Pass after departure 9 |
+
+The seven rule tests are
+`output_extent_table_refuses_a_count_the_table_cannot_hold`,
+`..._refuses_a_first_extent_away_from_zero`,
+`..._refuses_an_entry_that_does_not_say_what_it_is`,
+`..._refuses_a_gap_or_an_overlap_between_runs`,
+`..._refuses_an_extent_with_no_room_reserved`,
+`..._refuses_a_run_that_leaves_the_device` and
+`..._refuses_spans_that_do_not_sum`. Their mutation cases are the
+`output-extent-*` entries in `tools/mutate-differencing.sh`, with
+`output-extent-count-non-zero` the documented survivor and
+`output-extent-exact-tiling` the one that guards decision 4.
