@@ -1133,7 +1133,7 @@ Filled in as the plan runs. Already known:
   mapping", and its review round 1 declined removing the arm on the
   grounds that the fix is a typed subformat; neither recorded the
   follow-up anywhere outside that phase's prose, which is why it is
-  written down here. Phase 6 files the issue and adds its number.
+  written down here. Filed as #1026.
 
 ### Bugs fixed during this work
 

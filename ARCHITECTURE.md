@@ -91,6 +91,13 @@ chain, the new backing chain, and so on. See
 [docs/chain-discovery.md](docs/chain-discovery.md) for how the VMM
 discovers backing chains in the first place.
 
+An output may likewise be a set of extent files concatenated behind a
+single device, mirroring the read side. The guest learns the extent
+boundaries from an `OutputConfig` structure at `OUTPUT_CONFIG_ADDR`,
+and a write that would span two extents' reserved runs is refused
+rather than divided between their files. See
+[docs/vmdk/vmdk-extents.md](docs/vmdk/vmdk-extents.md) for the detail.
+
 Commit is the only v1 operation that opens an **input** device RW: the
 overlay attaches at input slot 0 RW so the guest's overlay-clear pass
 can write through the call-table primitive `write_input_sector(0, ...)`.

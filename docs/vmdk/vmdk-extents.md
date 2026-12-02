@@ -340,6 +340,26 @@ instar recognises these VMDK input variants:
 `measure` refuse every descriptor-driven source; see
 [quirks.md](../quirks.md#vmdk-multi-extent-sources-are-refused).
 
+On the output side, a multi-extent VMDK is one virtio-block device
+whose address space is its extent files laid end to end. The host
+routes each guest write to the extent file whose reserved run
+contains it, and refuses one that would span two of those runs rather
+than dividing it between their files. The guest learns the boundaries
+from an `OutputConfig` structure the host writes at a fixed
+guest-physical address, holding up to 64 extent entries. Each entry states a **reserved length**, a budget for a file
+that does not exist yet, rather than a measured length: an output
+extent's file has not been created when the guest is told about it,
+and a sparse extent's final length is not known until the guest has
+finished writing it. A write that would run past an extent's reserved
+run is **refused, never clamped and never allowed to spill**.
+Clamping would report success for bytes it did not write; spilling
+would put them in the next extent's file, producing a set of files
+that all exist with plausible lengths and the wrong contents.
+
+The output cap is the same 64 as the input cap above, and that is
+deliberate. Both are the size of one extent table, so anything instar
+writes can be read back by instar. It is not a second, separate limit.
+
 ## References
 
 - qemu source: `block/vmdk.c`

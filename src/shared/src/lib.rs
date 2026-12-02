@@ -6079,8 +6079,9 @@ pub const MAX_OUTPUT_EXTENTS: usize = MAX_CHAIN_EXTENTS;
 /// The write side's counterpart of [`ChainExtent`]. A multi-extent
 /// output is one device whose address space is the extent files laid
 /// end to end: a write at `device_offset + n` lands `n` bytes into
-/// this extent's file, and the host splits a write that crosses a
-/// boundary. The table is published to the guest so that a guest
+/// this extent's file, and a write that would span two extents' runs
+/// is refused rather than divided between their files. The table is
+/// published to the guest so that a guest
 /// writing sparse extents can lay each extent's own header, grain
 /// directory and grain tables at that extent's own base, the way a
 /// reader of the finished image will look for them.
@@ -6167,8 +6168,8 @@ impl OutputExtent {
 /// [`OUTPUT_CONFIG_ADDR`].
 ///
 /// The output stays one device, whose address space is the extent
-/// files laid end to end, and the host splits each write to the file
-/// it falls in. This table is how the guest learns where the
+/// files laid end to end, and the host routes each write to the file
+/// whose run contains it. This table is how the guest learns where the
 /// boundaries are. Without it a sparse split image would be written
 /// wrongly and silently -- every extent's header and grain directory
 /// laid at the start of the device, which is the first file -- because
