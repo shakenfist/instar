@@ -427,7 +427,7 @@ defect the whole `OPERATION_LOAD_ADDR` history is about.
 | An ABI with no consumer is wrong in a way no test catches, and phases 7 to 11 all compile against it. | Two independent proofs rather than one: 6a's round trip through a page-sized buffer, and 6c's mutation coverage of every soundness rule. Plus the back-brief gate below, which puts the field semantics in front of the operator before any code is written — this is the cheap-to-propose, expensive-to-redo item of the phase. The management session reads the struct definition itself rather than the sub-agent's summary of it. |
 | The version bump to 21 strands every operation binary, and the failure mode is a silent "bad version" with the op returning 0. | 6b's verification is not "it builds" but "a guest operation runs": `make instar` then `instar info` on a fixture, which exercises `validate_call_table!` against the new table. The management session re-runs that itself. |
 | `reserved_length` is read as a measurement by a later phase, which is the exact failure decision 3 exists to prevent. | The field's doc comment is a named deliverable of step 6a, not a nicety, and it must name `ChainExtent::file_length` as the field it is not. The management session checks that comment exists and says that, and 6d's `docs/vmdk/vmdk-extents.md` section states the rule where a human will find it. |
-| The new page shrinks the guard gap below the virtqueue region from 48 KiB to 44 KiB, and a later page shrinks it again without anyone noticing. | The guard-gap assert moves to the new page in 6a, so a further page fails the build rather than eating the gap. 6c proves the assert bites by moving the address and watching the build fail. |
+| The new page shrinks the guard gap below the virtqueue region from 48 KiB to 44 KiB, and a later page shrinks it again without anyone noticing. | The guard-gap assert moves to the new page in 6a, and 6c proves it bites by moving the address until the build fails. **This mitigation was overstated when the plan was written and is corrected here:** the assert proves that the highest page *named in it* clears the virtqueue region, so it catches that page moving up, but it does not reserve the gap -- `0xFF000` satisfies it with no gap left. A page carved out of the gap is covered only once it is added to the assert, which is a convention held by review, not by the compiler. The comment beside the assert now says so rather than claiming the stronger guarantee. |
 | Core gains a static for the new page and `.bss` grows, which is the defect class that twice moved `OPERATION_LOAD_ADDR` and once corrupted a loaded operation. | The thunk returns a pointer and never a copy, mirroring `ct_get_chain_config`. The DoD requires core's `.bss`-inclusive figure to be *identical* before and after, not merely under budget, and 6c measures both ends from clean builds. |
 | The exact-tiling rule in `extents_are_sound` is stricter than the read side's, so a host layout that is merely valid is refused and phase 8 loosens the rule to make its writer pass. | The rule and its reason are decision 4, and the mutation case for it is called out in 6c as the one that matters most. A phase 8 that needs the rule loosened has found a design problem, not a test problem, and should say so in its own plan rather than edit this one. |
 | `make instar` on a cold `src/target` dies as `GLIBC_2.34' not found`. | Build order: `make instar` before `make test-rust`, since they share a target dir with different container images. If it has already happened, only `make clean-instar` clears it. |
@@ -447,8 +447,14 @@ Each item is falsifiable, and the result goes in the execution notes.
    compile-time assert, and setting `MAX_OUTPUT_EXTENTS` to 128 fails
    the build on it. Demonstrated, with the error quoted.
 4. `OUTPUT_CONFIG_ADDR + 0x1000 <= VQ_BASE_START` is a compile-time
-   assert, and setting `OUTPUT_CONFIG_ADDR` to `0xFF000` fails the
+   assert, and setting `OUTPUT_CONFIG_ADDR` to `0x100000` fails the
    build on it. Demonstrated, with the error quoted.
+
+   This item first named `0xFF000`, which was an arithmetic error
+   found while the phase ran: `0xFF000 + 0x1000` is exactly
+   `VQ_BASE_START`, so the assert holds there, with a zero-byte gap
+   left. `0x100000` is the first address that fails. Corrected here
+   rather than worked around, because the demonstration is the item.
 5. `MAX_OUTPUT_EXTENTS` is written as an alias of
    `MAX_CHAIN_EXTENTS`; `grep -n '= 64' src/shared/src/lib.rs` shows
    one definition, not two.

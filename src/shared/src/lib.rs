@@ -676,9 +676,15 @@ const _: () = assert!(
 
 // Compile-time check: the data pages must end below the virtqueue region.
 // The highest of them is the output config page, and what is left between
-// its end and VQ_BASE_START is a 44 KiB guard gap: it exists so that an
-// overrun of the data pages cannot reach the virtqueues, so a further page
-// taken out of it fails the build here rather than quietly eating it.
+// its end and VQ_BASE_START is a 44 KiB guard gap, which exists so that an
+// overrun of the data pages cannot reach the virtqueues.
+//
+// Note what this does and does not hold. It proves that the highest page
+// named here clears the region, so moving that page up fails the build; it
+// does not reserve the gap, and 0xFF000 would still satisfy it with no gap
+// left at all. A new page carved out of the gap is covered only once it is
+// named here, which is a convention rather than something the compiler can
+// enforce on its own.
 const _: () = assert!(
     OUTPUT_CONFIG_ADDR + 0x1000 <= VQ_BASE_START,
     "guest data pages overlap the virtqueue region (VQ_BASE_START)"
