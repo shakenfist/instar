@@ -22,10 +22,11 @@ use core::ptr::write_volatile;
 
 use shared::{
     AmendResult, BenchResult, BitmapResult, CallTable, ChainConfig, CheckResult, CommitResult,
-    CompareResult, CreateResult, LuksInfo, MapExtentRecord, MapResult, MeasureResult, Qcow2Info,
-    RebaseResult, ResizeResult, SnapshotEntryRecord, SnapshotResult, VdiInfo, VmdkInfo,
+    CompareResult, CreateResult, LuksInfo, MapExtentRecord, MapResult, MeasureResult, OutputConfig,
+    Qcow2Info, RebaseResult, ResizeResult, SnapshotEntryRecord, SnapshotResult, VdiInfo, VmdkInfo,
     CALL_TABLE_ADDR, CHAIN_CONFIG_ADDR, CHAIN_CONFIG_MAX_SIZE, OPERATION_CONFIG_ADDR,
-    OPERATION_CONFIG_MAX_SIZE, OPERATION_LOAD_ADDR, VMM_PARAMS_ADDR,
+    OPERATION_CONFIG_MAX_SIZE, OPERATION_LOAD_ADDR, OUTPUT_CONFIG_ADDR, OUTPUT_CONFIG_MAX_SIZE,
+    VMM_PARAMS_ADDR,
 };
 
 use crate::serial::{
@@ -287,6 +288,7 @@ fn setup_call_table() {
         verbose_print: verbose_print_fn,
         get_operation_config: ct_get_operation_config,
         get_chain_config: ct_get_chain_config,
+        get_output_config: ct_get_output_config,
         send_info_result: ct_send_info_result,
         send_info_result_qcow2: ct_send_info_result_qcow2,
         send_info_result_vmdk: ct_send_info_result_vmdk,
@@ -475,6 +477,26 @@ unsafe extern "C" fn ct_get_chain_config() -> shared::ConfigResult {
         }
     } else {
         // No valid chain config - return empty result
+        shared::ConfigResult {
+            ptr: core::ptr::null(),
+            len: 0,
+        }
+    }
+}
+
+/// Get the output configuration (the extent list for the output device).
+/// The VMM writes the config to OUTPUT_CONFIG_ADDR before starting the guest.
+/// Returns a pointer to that page, not a copy, so core gains no static.
+/// Returns an empty result if the magic is invalid.
+unsafe extern "C" fn ct_get_output_config() -> shared::ConfigResult {
+    let output_config = &*(OUTPUT_CONFIG_ADDR as *const OutputConfig);
+    if output_config.magic == OutputConfig::MAGIC {
+        shared::ConfigResult {
+            ptr: OUTPUT_CONFIG_ADDR as *const u8,
+            len: OUTPUT_CONFIG_MAX_SIZE,
+        }
+    } else {
+        // No valid output config - return empty result
         shared::ConfigResult {
             ptr: core::ptr::null(),
             len: 0,

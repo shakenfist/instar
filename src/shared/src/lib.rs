@@ -1402,6 +1402,24 @@ pub struct CallTable {
     /// end of `CallTable` for the same back-compat reason as
     /// `send_bench_start`.
     pub send_bench_result: unsafe extern "C" fn(*const BenchResult),
+
+    /// Get the output configuration (the extent list describing how
+    /// the output device is split across files).
+    /// Returns: ConfigResult with pointer and length.
+    /// The config is an OutputConfig structure at OUTPUT_CONFIG_ADDR;
+    /// the pointer refers to that page directly, never to a copy.
+    /// Returns a null pointer and len=0 if no output config is
+    /// available (magic invalid).
+    ///
+    /// Appended at the end of `CallTable` so existing operation
+    /// binaries do not need to recompile against shifted offsets.
+    /// That is true of field offsets but misleading about binaries:
+    /// `validate_call_table!` compares `version` against
+    /// `CallTable::VERSION` for exact equality, not as a floor, so an
+    /// operation binary built against an older version refuses to run
+    /// after a bump. `make instar` builds core and every operation
+    /// together, which is what makes that cost nothing in practice.
+    pub get_output_config: unsafe extern "C" fn() -> ConfigResult,
 }
 
 /// Backing format type for QCOW2 header extension
@@ -1729,8 +1747,9 @@ impl CallTable {
     /// subcommand and its durability checkpoints);
     /// `send_amend_result` (amend); `send_bitmap_result` (bitmap);
     /// and `send_bench_start` and `send_bench_result` (the bench
-    /// subcommand's timing bracket).
-    pub const VERSION: u32 = 20;
+    /// subcommand's timing bracket); and `get_output_config` (the
+    /// output extent list).
+    pub const VERSION: u32 = 21;
 }
 
 // ============================================================================
@@ -8321,12 +8340,13 @@ mod tests {
     }
 
     #[test]
-    fn call_table_version_is_twenty() {
+    fn call_table_version_is_twenty_one() {
         // Version 17 appended `send_snapshot_entry`,
         // `send_snapshot_result`, and `fsync_input`; 18 appended
         // `send_amend_result`; 19 appended `send_bitmap_result`;
-        // 20 appended `send_bench_start` and `send_bench_result`.
-        assert_eq!(CallTable::VERSION, 20);
+        // 20 appended `send_bench_start` and `send_bench_result`;
+        // 21 appended `get_output_config`.
+        assert_eq!(CallTable::VERSION, 21);
     }
 
     #[test]
