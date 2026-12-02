@@ -21,6 +21,7 @@ run. Patching it by name says so, and restores it on error as well as
 on success.
 """
 
+import io
 import os
 import types
 import unittest
@@ -148,6 +149,122 @@ class DetectLibyalToolsTest(unittest.TestCase):
         self._detect(ALL_TOOLS, require=True)
         for tool in set(df.LIBYAL_TOOLS.values()):
             self.assertIn(tool, self.stub.queried)
+
+
+class TestStructuralOracleCounters(unittest.TestCase):
+    """The counters the structural comparison keeps, and who reads them.
+
+    `STRUCTURAL_OUTCOMES` was written, logged and put in the run summary
+    with no reader, so a run whose every comparison ended
+    `no_pin_for_geometry` -- the risk that code's own comment names --
+    logged one INFO line and exited 0 with the oracle comparing nothing
+    (#892). These tests hold the reader.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(df.reset_run_counters)
+        df.reset_run_counters()
+
+    def test_no_outcomes_is_not_a_problem(self):
+        # A run that never reached the comparison, which a short run or
+        # one that generated no vhdx target legitimately does not.
+        self.assertEqual([], df.structural_oracle_problems({}))
+
+    def test_a_run_that_compared_nothing_is_a_problem(self):
+        problems = df.structural_oracle_problems(
+            {'convert:no_pin_for_geometry': 40}
+        )
+        self.assertEqual(1, len(problems))
+        self.assertIn('convert', problems[0])
+        self.assertIn('none compared', problems[0])
+        # The reasons are named, because "compared nothing" without them
+        # does not say whether the pin stopped matching or the probe
+        # stopped answering.
+        self.assertIn('no_pin_for_geometry x40', problems[0])
+
+    def test_one_comparison_is_enough(self):
+        # The rule is zero, not a ratio: how many iterations land on a
+        # pinned geometry depends on the seed, so any fraction would
+        # need tuning and would eventually be tuned down.
+        self.assertEqual([], df.structural_oracle_problems(
+            {'convert:compared': 1, 'convert:no_pin_for_geometry': 999}
+        ))
+
+    def test_each_operation_is_judged_on_its_own(self):
+        # The counters are keyed by operation, and the oracle being
+        # wired to convert and not to create is the shape of #893. One
+        # healthy operation must not vouch for another.
+        problems = df.structural_oracle_problems({
+            'convert:compared': 12,
+            'create:no_pin_for_geometry': 8,
+        })
+        self.assertEqual(1, len(problems))
+        self.assertIn('create', problems[0])
+        self.assertNotIn('convert', problems[0])
+
+    def test_the_counters_feed_the_reader(self):
+        # End to end over the real counter writer, so a renamed outcome
+        # string cannot leave the reader looking for a key nothing
+        # writes. 'compared' is the one name the rule depends on.
+        df._count_structural_outcome('convert', 'no_pin_for_geometry')
+        self.assertEqual(
+            1, len(df.structural_oracle_problems(df.STRUCTURAL_OUTCOMES))
+        )
+        df._count_structural_outcome('convert', 'compared')
+        self.assertEqual(
+            [], df.structural_oracle_problems(df.STRUCTURAL_OUTCOMES)
+        )
+
+    def test_requirement_follows_the_environment(self):
+        os.environ.pop(df.REQUIRE_STRUCTURAL_ENV, None)
+        self.addCleanup(os.environ.pop, df.REQUIRE_STRUCTURAL_ENV, None)
+        self.assertFalse(df.structural_comparison_required())
+        os.environ[df.REQUIRE_STRUCTURAL_ENV] = '1'
+        self.assertTrue(df.structural_comparison_required())
+
+    def test_an_explicit_requirement_overrides_the_environment(self):
+        os.environ.pop(df.REQUIRE_STRUCTURAL_ENV, None)
+        self.addCleanup(os.environ.pop, df.REQUIRE_STRUCTURAL_ENV, None)
+        self.assertTrue(df.structural_comparison_required(require=True))
+        os.environ[df.REQUIRE_STRUCTURAL_ENV] = '1'
+        self.assertFalse(df.structural_comparison_required(require=False))
+
+    def _report(self, problems, require, divergence_count=0):
+        stream = io.StringIO()
+        failed = df.report_structural_problems(
+            problems, '/logs', divergence_count,
+            require=require, stream=stream,
+        )
+        return failed, stream.getvalue()
+
+    def test_a_degraded_oracle_fails_a_run_that_required_it(self):
+        failed, output = self._report(['convert: none compared'], True)
+        self.assertTrue(failed)
+        self.assertIn('compared nothing', output)
+        self.assertIn('convert: none compared', output)
+        # The remedy, not just the complaint: the message has to say
+        # what usually caused it or the next reader starts from nothing.
+        self.assertIn('pin set that has stopped matching', output)
+
+    def test_a_degraded_oracle_only_warns_where_it_is_not_required(self):
+        failed, output = self._report(['convert: none compared'], False)
+        self.assertFalse(failed)
+        self.assertEqual('', output)
+
+    def test_a_healthy_oracle_says_nothing(self):
+        failed, output = self._report([], True)
+        self.assertFalse(failed)
+        self.assertEqual('', output)
+
+    def test_divergences_are_named_alongside(self):
+        # Both reasons, because this check runs before the divergence
+        # report and would otherwise hide it.
+        failed, output = self._report(
+            ['convert: none compared'], True, divergence_count=3
+        )
+        self.assertTrue(failed)
+        self.assertIn('3 divergence(s) were also found', output)
 
 
 if __name__ == '__main__':

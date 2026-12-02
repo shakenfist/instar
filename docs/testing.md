@@ -2192,6 +2192,25 @@ run is distinguishable from a clean one after the fact.
 `tools/ci/test_differential_fuzz_oracles.py` holds this, in
 `ci-tooling`.
 
+The VHDX structural comparison has the same bargain, for the same
+reason. It can referee an iteration only when the pin set holds the
+geometry that iteration produced; when it does not, the comparison
+returns no divergence, which is indistinguishable from a clean one. The
+outcomes are counted per operation -- `compared`, `no_pin_for_geometry`,
+`no_virtual_size`, `parse_failure`, `truncated_inside_region` -- and a
+run in which an operation reached the comparison and compared *none* of
+it has a degraded oracle. `INSTAR_REQUIRE_STRUCTURAL`, which the
+nightly workflow sets, makes that a failure naming the operation and
+its outcomes; without it the run logs the problem and carries on, since
+a short local run legitimately lands on no pinned geometry. The verdict
+is recorded as `structural_problems` in `summary-<seed>.json` beside the
+raw `structural_outcomes`, so a reader of the summary need not
+re-derive it. The rule is "compared nothing" rather than a minimum
+ratio because there is no legitimate ratio to compare against: how many
+iterations land on a pinned geometry depends on the seed and the
+generator, so any fraction would need tuning and would eventually be
+tuned down.
+
 ### Reproducing a divergence
 
 Each divergence report includes the seed and iteration number. To
