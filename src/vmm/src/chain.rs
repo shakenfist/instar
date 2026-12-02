@@ -2794,8 +2794,8 @@ mod tests {
         use shared::{
             ChainConfig, ChainDeviceInfo, ChainExtent, ChainSegment,
             ImageFormat as SharedImageFormat, InfoResult, CALL_TABLE_ADDR, CHAIN_CONFIG_ADDR,
-            MAX_CHAIN_DEVICES, OPERATION_CONFIG_ADDR, OPERATION_LOAD_ADDR, VMM_PARAMS_ADDR,
-            VQ_BASE_START,
+            MAX_CHAIN_DEVICES, OPERATION_CONFIG_ADDR, OPERATION_LOAD_ADDR, OUTPUT_CONFIG_ADDR,
+            VMM_PARAMS_ADDR, VQ_BASE_START,
         };
 
         #[test]
@@ -2950,7 +2950,8 @@ mod tests {
             //   0x0F1000 (OPERATION_CONFIG_ADDR): operation config (4KB)
             //   0x0F2000 (CHAIN_CONFIG_ADDR): chain config (4KB)
             //   0x0F3000 (VMM_PARAMS_ADDR): VMM params (4KB)
-            //   [0x0F4000, 0x100000): 48KB guard gap below the virtqueue region
+            //   0x0F4000 (OUTPUT_CONFIG_ADDR): output config (4KB)
+            //   [0x0F5000, 0x100000): 44KB guard gap below the virtqueue region
             //   0x100000 (VQ_BASE_START): virtqueue memory (16 devices * 64KB = 1MB)
             //   0x200000 (DMA_POOL_BASE): DMA pool (64KB)
             //   0x300000 (SCRATCH_MEM_BASE): scratch memory (~12.9MB)
@@ -2969,7 +2970,10 @@ mod tests {
             // Call table is above operation binary area (0xF0000 > 0x30000)
             assert!(CALL_TABLE_ADDR > OPERATION_LOAD_ADDR);
             // The data pages sit below the virtqueue region with headroom.
-            assert!(VMM_PARAMS_ADDR + 0x1000 <= VQ_BASE_START);
+            // The highest of them is the output config page, above VMM
+            // params, so it is the one the headroom has to be measured from.
+            assert!(OUTPUT_CONFIG_ADDR > VMM_PARAMS_ADDR);
+            assert!(OUTPUT_CONFIG_ADDR + 0x1000 <= VQ_BASE_START);
         }
     }
 }

@@ -936,9 +936,10 @@ Address         Size    Region
 0x0003_0000    768 KiB  Operation binary (whichever op is loaded)
 0x000F_0000      4 KiB  Call table
 0x000F_1000      4 KiB  Operation config
-0x000F_2000      1 KiB  Chain config
+0x000F_2000      4 KiB  Chain config
 0x000F_3000      4 KiB  VMM params
-0x000F_4000     48 KiB  ── guard gap ──
+0x000F_4000      4 KiB  Output config
+0x000F_5000     44 KiB  ── guard gap ──
 0x0010_0000      1 MiB  Virtqueue memory (16 devices × 64 KiB)
 0x0020_0000     64 KiB  DMA pool
 0x0030_0000   12.9 MiB  Scratch memory (temporary bitmaps/buffers)
@@ -953,9 +954,10 @@ Address         Size    Region
 loads at `0x30000` and may extend to `CALL_TABLE_ADDR` (`0xF0000`,
 768 KiB max). `scripts/check-binary-sizes.sh` enforces both budgets
 against each binary's `.bss`-inclusive ELF memory extent, not just the
-flat `.bin` file size. The four data pages (call table, operation
-config, chain config, VMM params) occupy `[0xF0000, 0xF4000)`,
-followed by a 48 KiB guard gap up to `VQ_BASE_START` (`0x100000`).
+flat `.bin` file size. The five data pages (call table, operation
+config, chain config, VMM params, output config) occupy
+`[0xF0000, 0xF5000)`, followed by a 44 KiB guard gap up to
+`VQ_BASE_START` (`0x100000`).
 Virtqueue memory and everything above it (DMA pool, scratch, the
 64 KiB pre-stack guard gap, and the stack) is unchanged by the lift.
 
