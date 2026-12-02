@@ -98,6 +98,20 @@ repos:
       # its first failing step, one drifted literal also hid the forty
       # guards that run after it. Three cases drifted that way on #997.
       # Here it is the same second-and-a-bit, before the commit exists.
+      # The Makefile and the CI script each name the feature-gated
+      # cargo test invocations, and GitHub Actions runs the workspace
+      # with default features, so a feature in the Makefile and not in
+      # the script is a test that never runs in CI. The script's header
+      # claimed the two lists matched; they had not matched for 61
+      # tests (#940). Pure text parsing, so it belongs here rather than
+      # in a job that needs docker.
+      - id: rust-feature-tests-agree
+        name: Feature-gated Rust test invocations agree with the Makefile
+        entry: python3 -I tools/ci/check-rust-feature-tests.py
+        language: system
+        pass_filenames: false
+        files: ^(Makefile|tools/ci/(rust-feature-tests\.sh|check-rust-feature-tests\.py))$
+
       - id: mutation-patterns
         name: Mutation search literals still have one place to land
         entry: ./tools/mutate-differencing.sh --check-patterns
