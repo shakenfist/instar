@@ -146,6 +146,84 @@ start "a run with a crashed worker"
 totals 454 0 'N/A' > "${WORK}/crashed.txt"
 expect_rc "refuses a worker with no elapsed time" 1 "${WORK}/crashed.txt" 454
 
+start "a run whose subTest failed"
+# The shape stestr really prints for it, measured on testtools 2.9.2 /
+# python-subunit 1.4.6 / stestr 4.2.1: an empty elapsed time, the
+# status left at inprogress, the traceback captured against the
+# parent's id with the subtest's params in the detail name, and a
+# totals block that counts the failure nowhere. The worker also loses
+# its elapsed time, so the N/A guard refuses this run too -- these
+# cases are about which guard speaks first, because only this one can
+# say which test it was.
+{
+    echo '{0} tests.test_x.TestX.test_plain [0.000504s] ... FAILED'
+    echo '{0} tests.test_x.TestX.test_subtest [] ... inprogress'
+    echo ''
+    echo 'Captured traceback (i=2):'
+    echo '    AssertionError: 2 == 2 : i=2 is the failing one'
+    totals 2 0 'N/A'
+} > "${WORK}/subtest.txt"
+expect_rc "refuses a run that left a test unresolved" 1 \
+    "${WORK}/subtest.txt" 2
+expect_message "names the test rather than the worker" \
+    'tests\.test_x\.TestX\.test_subtest' "${WORK}/subtest.txt" 2
+expect_message "says it is a failure, not only a truncated run" \
+    'FAILURE, not a pass' "${WORK}/subtest.txt" 2
+# Several unresolved tests are all named, not just the first: one
+# worker can lose more than one, and re-running to find the rest is
+# the cost this case exists to stop.
+{
+    echo '{0} tests.test_x.TestX.test_one [] ... inprogress'
+    echo '{1} tests.test_y.TestY.test_two [] ... inprogress'
+    totals 2 0 'N/A'
+} > "${WORK}/subtest-two.txt"
+expect_message "names the second unresolved test too" \
+    'tests\.test_y\.TestY\.test_two' "${WORK}/subtest-two.txt" 2
+
+# The shape where this guard is the only one that can refuse: a test
+# left unresolved while its worker still reported an elapsed time. The
+# N/A guard passes this run and so does every length and skip floor,
+# which is what makes the refusal its own claim rather than a second
+# spelling of the worker check.
+{
+    echo '{0} tests.test_x.TestX.test_subtest [] ... inprogress'
+    totals 2 0
+} > "${WORK}/unresolved-live-worker.txt"
+expect_rc "refuses it with no worker lost to blame" 1 \
+    "${WORK}/unresolved-live-worker.txt" 2
+expect_message "still names the test" \
+    'tests\.test_x\.TestX\.test_subtest' \
+    "${WORK}/unresolved-live-worker.txt" 2
+
+start "a clean run with ordinary result lines"
+# Every real run prints one of these per test, and the fixtures above
+# print none, so a match that stopped requiring the empty elapsed time
+# and the inprogress status would read thousands of healthy tests as
+# unresolved and nothing here would notice.
+{
+    echo '{0} tests.test_info.TestInfo.test_qcow2 [0.213456s] ... ok'
+    echo '{1} tests.test_info.TestInfo.test_vmdk [1.000000s] ... SKIPPED'
+    echo '{0} tests.test_map.TestMap.test_raw [0.004000s] ... FAILED'
+    echo '{1} tests.test_measure.TestMeasure.test_vpc [0.5s] ... inprogress-ish'
+    totals 1273 41
+} > "${WORK}/result-lines.txt"
+expect_rc "passes: a resolved test is not an unresolved one" 0 \
+    "${WORK}/result-lines.txt" 1273
+
+start "a complete run that merely mentions inprogress"
+# The same false positive the packet-size guard above was narrowed
+# for: a test of this guard, or any test printing stestr output, has
+# the words in its captured output. Captured output is never at the
+# start of a line in the `{N} id [elapsed] ... status` shape, which is
+# what the match is anchored on.
+{
+    echo '{2} tools.test_guard.TestGuard.test_inprogress ... ok'
+    echo 'captured stdout: {0} tests.test_x.TestX.test_y [] ... inprogress'
+    totals 1273 41
+} > "${WORK}/inprogress-phrase.txt"
+expect_rc "passes: the line is captured output, not a result line" 0 \
+    "${WORK}/inprogress-phrase.txt" 1273
+
 start "a run with no totals block"
 echo 'running=test_info.TestInfo.test_qcow2' > "${WORK}/nototals.txt"
 expect_rc "refuses a run it cannot measure" 1 "${WORK}/nototals.txt" 100

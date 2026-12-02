@@ -1273,6 +1273,21 @@ anchoring on the traceback alone is what stops a test that merely
 prints the phrase from making a complete run unreportable, and the
 copy this replaced matched the phrase anywhere.
 
+It reports a test stestr never resolved -- printed with an empty
+elapsed time and left at `inprogress` -- as a failure, naming the test.
+This matters because of how a failing `subTest` is reported: testtools
+records the failure against the parent test's id, as a detail named
+`traceback (params)`, and stestr's reporter leaves it out of the parent's
+outcome. The subunit stream carries the failure, the totals block counts
+it nowhere, and the worker loses its elapsed time, so a real assertion
+failure arrives looking like a crashed worker with the rest of that
+worker's tests silently dropped. `self.subTest` is this suite's dominant
+per-fixture idiom, at 141 call sites across 18 modules, and testtools,
+python-subunit and stestr are each already at their newest release, so
+there is no version that reports it properly. Writing a per-fixture loop
+with `subTest` is still fine; what it costs is that the failure is named
+by the guard rather than by stestr's own totals.
+
 The **`ci-tooling` CI job** guards against both. It runs
 `tools/ci/check-test-partition.sh`, which enumerates the suite with
 `stestr list`, reads the *actual* job selectors from the Makefile and

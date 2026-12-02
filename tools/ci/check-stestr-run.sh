@@ -16,6 +16,12 @@
 # nothing satisfies any length floor exactly as a run that executed
 # everything.
 #
+# A third shape is neither: a test stestr never resolved, printed with
+# an empty elapsed time and left at "inprogress". A failing `subTest`
+# produces it, and the run then reads as a worker crash rather than as
+# the assertion failure it is. That one is reported by name here, so
+# the diagnosis does not cost a second run (#975).
+#
 # These checks lived only inside tools/test-package-functional.sh, so
 # the single pull-request job that runs every integration test --
 # `integration-core` -- was the one job that could not tell a full run
@@ -142,6 +148,46 @@ if grep -qE "(ValueError|subunit).*Length too long|^Length too long: [0-9]+$" \
     echo "Error: a stestr worker died on the subunit packet-size limit" >&2
     echo "(a test attached >4MB of captured output). The run is PARTIAL:" >&2
     echo "the tests remaining in that worker never executed." >&2
+    exit 1
+fi
+
+# A test that never reached a final status. subunit-trace prints one
+# line per test as it resolves, carrying its elapsed time; a test the
+# stream left unresolved is printed with an empty elapsed time and the
+# status it was stuck in:
+#
+#   {0} tests.test_x.TestX.test_y [] ... inprogress
+#
+# In this suite that is a failing `subTest`. testtools reports a
+# subtest failure against the parent test's id, as a detail named
+# `traceback (params)`, and stestr's reporter does not fold it into the
+# parent's outcome: the subunit stream carries the failure, the totals
+# block does not count it, and the worker is left with no elapsed
+# time. A real assertion failure therefore reads as a crashed worker,
+# and the only way to find out which assertion failed is to run the
+# selection again (#975). `self.subTest` is the suite's dominant
+# per-fixture idiom, at 141 call sites across 18 modules, and
+# testtools 2.9.2, python-subunit 1.4.6 and stestr 4.2.1 are each the
+# newest release there is, so there is no version to move to.
+#
+# This runs before the N/A check below because the shape trips both,
+# and this one can say which test it was. That is the part that was
+# lost: the guard already refused these runs, it just blamed the
+# worker.
+UNFINISHED=$(sed -n 's/^{[0-9]*} \(.*\) \[\] \.\.\. inprogress$/\1/p' \
+    "$OUTPUT_FILE")
+if [ -n "$UNFINISHED" ]; then
+    echo "" >&2
+    echo "Error: stestr left these tests with no final status:" >&2
+    echo "  ${UNFINISHED//$'\n'/$'\n  '}" >&2
+    echo "" >&2
+    echo "A test reported as \"inprogress\" with no elapsed time did not" >&2
+    echo "finish reporting. In this suite the cause is a failed subTest," >&2
+    echo "whose failure stestr records in the subunit stream but leaves" >&2
+    echo "out of the totals block, taking the rest of that worker's" >&2
+    echo "tests with it. The run is a FAILURE, not a pass and not merely" >&2
+    echo "a truncated one: look for \"Captured traceback\" against the" >&2
+    echo "test named above." >&2
     exit 1
 fi
 
