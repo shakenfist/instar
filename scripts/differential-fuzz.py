@@ -567,6 +567,13 @@ LIBYAL_PACKAGES = {
 # detect_libyal_tools() and .github/workflows/differential-fuzz.yml.
 REQUIRE_LIBYAL_ENV = 'INSTAR_REQUIRE_LIBYAL'
 
+# The same contract for the VHDX structural comparison: an environment
+# that sets this has declared the pin able to referee the geometries
+# this run produces, so a run whose structural oracle compared nothing
+# fails instead of reporting a clean pass. See
+# structural_oracle_problems() and .github/workflows/differential-fuzz.yml.
+REQUIRE_STRUCTURAL_ENV = 'INSTAR_REQUIRE_STRUCTURAL'
+
 
 class MissingOracleError(RuntimeError):
     """A cross-check this environment declared mandatory is unavailable."""
@@ -1150,6 +1157,106 @@ STRUCTURAL_OUTCOMES = {}
 def _count_structural_outcome(operation, outcome):
     key = f'{operation}:{outcome}'
     STRUCTURAL_OUTCOMES[key] = STRUCTURAL_OUTCOMES.get(key, 0) + 1
+
+
+def structural_oracle_problems(outcomes):
+    """Operations whose structural comparison ran and compared nothing.
+
+    `STRUCTURAL_OUTCOMES` was written, logged and put in the run
+    summary, and nothing read it. A nightly in which every comparison
+    ended `no_pin_for_geometry` -- a pin set that has stopped matching
+    the geometries the fuzzer generates, which that code's own comment
+    names as the risk -- logged one INFO line and exited 0, with the
+    VHDX structural oracle comparing nothing (#892).
+
+    The rule is "this operation compared nothing" rather than a minimum
+    ratio, for the reason tools/ci/check-stestr-run.sh gives for its
+    skip floor: there is no legitimate ratio to compare against. How
+    many iterations land on a pinned geometry depends on the seed and
+    the generator, so any fraction would need tuning and would
+    eventually be tuned down. Zero needs none, and is the shape every
+    realistic cause takes -- a pin that stopped matching, a probe that
+    stopped answering, a comparator wired to the wrong operation.
+
+    An operation with no outcomes at all is not reported: the run did
+    not reach its structural comparison, which a short run or one that
+    generated no vhdx target legitimately does not. That is the limit
+    of what the counters can say by themselves; what they do catch is
+    the comparison running throughout a run and refereeing none of it.
+
+    Returns a list of human-readable problems, empty when every
+    operation that recorded an outcome compared at least once.
+    """
+    by_operation = {}
+    for key, count in outcomes.items():
+        operation, _, outcome = key.partition(':')
+        by_operation.setdefault(operation, {})[outcome] = count
+
+    problems = []
+    for operation in sorted(by_operation):
+        counts = by_operation[operation]
+        if counts.get('compared'):
+            continue
+        reasons = ', '.join(
+            f'{name} x{count}' for name, count in sorted(counts.items())
+        )
+        problems.append(
+            f'{operation}: {sum(counts.values())} structural outcome(s), '
+            f'none compared ({reasons})'
+        )
+    return problems
+
+
+def structural_comparison_required(require=None):
+    """Whether a structural oracle that compared nothing fails the run.
+
+    Mirrors detect_libyal_tools()'s contract: degrading is right on a
+    developer host, where a short run legitimately lands on no pinned
+    geometry, and must not be silent in CI. `require` overrides the
+    environment, for tests.
+    """
+    if require is not None:
+        return require
+    return bool(os.environ.get(REQUIRE_STRUCTURAL_ENV))
+
+
+def report_structural_problems(problems, log_dir, divergence_count,
+                               require=None, stream=None):
+    """Report a degraded structural oracle; return True to fail the run.
+
+    Separate from main() so that the decision -- not just the two
+    predicates behind it -- is reachable by a test. All main() does with
+    the answer is exit.
+    """
+    stream = stream if stream is not None else sys.stderr
+    if not problems:
+        return False
+    if not structural_comparison_required(require):
+        # Degrading is deliberate off CI, and the per-problem lines are
+        # already in the log and the run summary.
+        return False
+    print(
+        '\nFAILED: the VHDX structural oracle compared nothing in this run:',
+        file=stream,
+    )
+    for problem in problems:
+        print(f'  {problem}', file=stream)
+    print(
+        f'\n{REQUIRE_STRUCTURAL_ENV} is set, which declares the pin able to '
+        f'referee\nthe geometries this run produces. An operation that '
+        f'reached the\nstructural comparison throughout a run and compared '
+        f'none of it is a\ndegraded oracle, and a degraded oracle reports the '
+        f'same clean pass as\na working one. The usual cause is a pin set '
+        f'that has stopped matching\nthe geometries the generator produces. '
+        f'See {log_dir} for the summary.',
+        file=stream,
+    )
+    if divergence_count:
+        print(
+            f'\n{divergence_count} divergence(s) were also found.',
+            file=stream,
+        )
+    return True
 
 
 def reset_run_counters():
@@ -6009,6 +6116,9 @@ def main():
                 'VHDX structural comparisons by outcome (anything but "compared" is not a pass): %s',
                 ', '.join(f'{name} x{count}' for name, count in sorted(STRUCTURAL_OUTCOMES.items())),
             )
+        structural_problems = structural_oracle_problems(STRUCTURAL_OUTCOMES)
+        for problem in structural_problems:
+            logger.error('Structural oracle compared nothing: %s', problem)
 
         # Write summary (including in --fail-fast mode)
         summary = {
@@ -6026,6 +6136,10 @@ def main():
             'libyal_tools': sorted(libyal_tools),
             'known_defect_skips': dict(KNOWN_DEFECT_SKIPS),
             'structural_outcomes': dict(STRUCTURAL_OUTCOMES),
+            # The verdict on those counters, not just the counters:
+            # a reader of the summary should not have to re-derive
+            # whether the oracle refereed anything.
+            'structural_problems': structural_problems,
         }
         if issues is not None:
             summary.update(issues.finish())
@@ -6036,6 +6150,11 @@ def main():
 
         if cleanup_workdir:
             shutil.rmtree(workdir, ignore_errors=True)
+
+    if report_structural_problems(
+        structural_problems, log_dir, len(divergences)
+    ):
+        sys.exit(1)
 
     if divergences:
         print(

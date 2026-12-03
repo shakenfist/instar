@@ -157,11 +157,14 @@ def _iter_named_files(data):
 
     Yields:
         Path strings, with duplicates and non-existent paths left in for
-        the caller to resolve.
+        the caller to resolve. Existence is deliberately not filtered
+        here: a named path that does not resolve has to reach the caller
+        to be reported, and filtering it out is what made a short sum
+        look like a correct one (#928).
     """
     if isinstance(data, dict):
         filename = data.get('filename')
-        if isinstance(filename, str) and os.path.exists(filename):
+        if isinstance(filename, str):
             yield filename
         for value in data.values():
             if isinstance(value, (dict, list)):
@@ -196,9 +199,46 @@ def _image_total_disk_size(data, fallback: int) -> int:
     Returns:
         Allocation in bytes
     """
-    paths = {os.path.realpath(path) for path in _iter_named_files(data)}
+    return _sum_named_files(
+        _iter_named_files(data), fallback, 'JSON output'
+    )
+
+
+def _sum_named_files(named, fallback: int, origin: str) -> int:
+    """Sum the distinct existing files in `named`, all or nothing.
+
+    Falling back only when *no* named path resolves is what made a
+    multi-file sum silently short: one extent out of several failing to
+    resolve -- a relative filename, an un-substituted $TESTDATA_ROOT, an
+    LFS pointer that was never fetched -- contributed nothing, and the
+    test then failed on a size difference that pointed at the allocation
+    logic rather than at the unresolved path (#928).
+
+    So the subset that happened to stat is never summed. No named path
+    at all is the ordinary single-file case and uses the fallback; some
+    resolving and some not is a broken fixture or a broken substitution,
+    and it is raised here naming the paths, because both of the other
+    answers -- a short sum, or the fallback's single-file figure -- are
+    wrong numbers that read like right ones.
+    """
+    paths = {os.path.realpath(path) for path in named}
     if not paths:
         return fallback
+    missing = sorted(path for path in paths if not os.path.exists(path))
+    if missing and len(missing) == len(paths):
+        # Nothing the output names resolves, so there is no sum to be
+        # had and the caller's own figure is the only answer available.
+        # This is the pre-existing single-file behaviour.
+        return fallback
+    if missing:
+        raise AssertionError(
+            f'{origin} names {len(paths)} files and {len(missing)} of them '
+            f'do not exist, so the allocation cannot be summed: '
+            f'{", ".join(missing)}. Summing only the files that do exist '
+            f'would report a short total as if it were correct. The usual '
+            f'cause is a relative filename, an un-substituted '
+            f'$TESTDATA_ROOT, or an LFS pointer that was never fetched.'
+        )
     return sum(get_disk_size(path) for path in sorted(paths))
 
 
@@ -273,6 +313,14 @@ def _substitute_human_disk_size(text: str, disk_size: int) -> str:
     divergence on multi-file VMDK (issue #922), so each line is resolved
     from the path the output names for it.
 
+    `info --chain` concatenates one such block per image, so the text is
+    split into per-image sections and each is rewritten with its own
+    total and its own child-node state. Rewriting the whole text in one
+    pass summed the first image's `disk size:` over every file in the
+    chain, and carried each image's child path into the next, because
+    the state was entered at the first `Child node '` line and never
+    left (#928).
+
     Args:
         text: Human-readable output text
         disk_size: Actual disk allocation of the image file itself, used
@@ -281,12 +329,46 @@ def _substitute_human_disk_size(text: str, disk_size: int) -> str:
     Returns:
         Text with disk size lines replaced
     """
-    total_size = _total_human_disk_size(text, disk_size)
+    lines = []
+    for section in _split_image_sections(text.split('\n')):
+        lines.extend(_substitute_one_image_disk_size(section, disk_size))
+    return '\n'.join(lines)
+
+
+def _split_image_sections(lines):
+    """Group lines into one list per image.
+
+    An image's block begins at its `image:` line. Anything before the
+    first one -- normally nothing -- stays in a leading group of its
+    own, so that no line is dropped by the split.
+    """
+    sections = []
+    current = []
+    for line in lines:
+        if _HUMAN_IMAGE_RE.match(line) and current:
+            sections.append(current)
+            current = []
+        current.append(line)
+    sections.append(current)
+    return sections
+
+
+def _substitute_one_image_disk_size(lines, disk_size: int):
+    """Rewrite the disk-size lines of one image's block.
+
+    Args:
+        lines: The block's lines, starting at its `image:` line
+        disk_size: The fallback allocation, where no named path resolves
+
+    Returns:
+        The block's lines with disk size values replaced
+    """
+    total_size = _total_human_disk_size('\n'.join(lines), disk_size)
 
     result = []
     in_child_node = False
     child_path = None
-    for line in text.split('\n'):
+    for line in lines:
         if _HUMAN_CHILD_NODE_RE.match(line):
             in_child_node = True
             child_path = None
@@ -314,7 +396,7 @@ def _substitute_human_disk_size(text: str, disk_size: int) -> str:
 
         result.append(line)
 
-    return '\n'.join(result)
+    return result
 
 
 def _total_human_disk_size(text: str, fallback: int) -> int:
@@ -339,10 +421,7 @@ def _total_human_disk_size(text: str, fallback: int) -> int:
     for pattern in (_HUMAN_IMAGE_RE, _HUMAN_FILENAME_RE):
         named.extend(match.group(1).strip()
                      for match in pattern.finditer(text))
-    paths = {os.path.realpath(path) for path in named if os.path.exists(path)}
-    if not paths:
-        return fallback
-    return sum(get_disk_size(path) for path in sorted(paths))
+    return _sum_named_files(named, fallback, 'human output')
 
 
 def _parse_human_size(size_str: str) -> int:

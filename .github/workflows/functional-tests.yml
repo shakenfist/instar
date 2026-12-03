@@ -449,6 +449,22 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 tools/check-no-capability-claims.py --self-test
 
+      # tools/ci/rust-feature-tests.sh exists because this workflow's
+      # main cargo step runs the workspace with default features, which
+      # compiles no feature-gated test. Its header said it mirrored the
+      # Makefile's feature-gated tail exactly, and it did not: 61 qcow2
+      # tests behind vhd-input and vhdx-input had never run here (#940).
+      # Pure text parsing: no docker, no cargo, no testdata. The
+      # self-test runs too, because a guard that has only been run
+      # against a clean tree has not been shown to catch anything.
+      - name: Check the feature-gated Rust test invocations agree
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: python3 -I tools/ci/check-rust-feature-tests.py
+
+      - name: Test the Rust feature-list drift guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: python3 -I tools/ci/check-rust-feature-tests.py --self-test
+
       # A green stestr run can be a partial one. These are the tests
       # for the guard that both the integration-core job and the
       # package matrix now use to tell the difference.
@@ -1709,8 +1725,7 @@ jobs:
               /build/test-venv/bin/pip install -q \
                 -r tests/requirements.txt &&
               /build/test-venv/bin/pip install -q \
-                git+https://github.com/openstack/oslo.utils.git \
-                cryptography &&
+                git+https://github.com/openstack/oslo.utils.git &&
               cd tests &&
               /build/test-venv/bin/stestr run test_oslo_crossval
             '

@@ -6,7 +6,10 @@ oslo.utils is the safety gate for image uploads in OpenStack
 detection and safety reporting agree with oslo.utils, documenting
 any intentional divergences.
 
-Tests are skipped automatically if oslo.utils is not installed.
+oslo.utils and the cryptography its LUKS inspector imports are both
+declared in tests/requirements.txt, so these tests do not skip for a
+missing dependency: an environment where the inspector will not
+import fails here instead.
 """
 
 import json
@@ -16,11 +19,21 @@ import testscenarios
 from base import InstarTestBase
 from helpers import load_manifest_images
 
+# tests/requirements.txt declares oslo.utils and the cryptography its
+# LUKS inspector imports, and every runner of this suite installs that
+# file, so this import cannot legitimately fail. It is still caught,
+# because an uncaught one would break `stestr list` and with it
+# tools/ci/check-test-partition.sh; what it must not do is turn into a
+# skip. Reporting a broken environment as "not installed" is what hid
+# #942 for as long as it lasted: cryptography was undeclared, the
+# import raised, and 318 tests reported a reason that was not true in
+# every job that could fail a pull request.
 try:
     from oslo_utils.imageutils import format_inspector
-    HAS_OSLO = True
-except ImportError:
-    HAS_OSLO = False
+    OSLO_IMPORT_ERROR = None
+except ImportError as exc:
+    format_inspector = None
+    OSLO_IMPORT_ERROR = exc
 
 
 # Images oslo.utils cannot detect or would error on.
@@ -404,8 +417,17 @@ class OsloCrossvalMixin:
 
     def setUp(self):
         super().setUp()
-        if not HAS_OSLO:
-            self.skipTest('oslo.utils not installed')
+        if OSLO_IMPORT_ERROR is not None:
+            missing = getattr(OSLO_IMPORT_ERROR, 'name', None) or 'unknown'
+            self.fail(
+                f'oslo.utils\'s format_inspector will not import: no '
+                f'module named {missing!r} ({OSLO_IMPORT_ERROR}). '
+                f'tests/requirements.txt declares both oslo.utils and '
+                f'cryptography, so this is a broken environment rather '
+                f'than a reason to skip: a skip here would report 318 '
+                f'tests as fine while comparing nothing against oslo '
+                f'(#942).'
+            )
 
     def _get_oslo_inspector(self):
         """Get image and oslo inspector, skipping if unavailable.

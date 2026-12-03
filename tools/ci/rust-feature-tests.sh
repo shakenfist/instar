@@ -11,10 +11,16 @@
 # (the "guest code silently dropping out of CI" failure class).
 #
 # This script mirrors the feature-gated tail of the Makefile's
-# test-rust target exactly. If you add a feature-gated test invocation
-# to the Makefile, add it here too (the two lists are hand-mirrored;
-# drift-proofing them is tracked in shakenfist/instar#940, which was
-# filed for a real omission this coupling let through).
+# test-rust target. If you add a feature-gated test invocation to the
+# Makefile, add it here too -- tools/ci/check-rust-feature-tests.py
+# compares the two lists and fails when they differ, in pre-commit and
+# in the ci-tooling job, so the mirror is checked rather than trusted.
+#
+# It was trusted, and it was wrong: this line was short of vhd-input
+# and vhdx-input, so 19 qcow2 tests behind the first and 42 behind the
+# second had never run in GitHub Actions (#940) -- the failure class
+# this script exists to close, reappearing inside the script because
+# the coupling it rested on was this comment.
 #
 # Expects the instar-build dev/test image to exist (the workflow builds
 # it via `make instar-devcontainer` earlier in the job).
@@ -34,5 +40,5 @@ docker run --rm \
   instar-build \
   bash -c 'cargo test --release -p luks --features "decrypt,encrypt" && \
     cargo test --release -p qcow2 --features create && \
-    cargo test --release -p qcow2 --features "create,vdi-input,parallels-input,qcow1-input,dmg-input,vmdk-decompress" && \
+    cargo test --release -p qcow2 --features "create,vdi-input,parallels-input,qcow1-input,dmg-input,vhd-input,vhdx-input,vmdk-decompress" && \
     cargo test --release -p create'

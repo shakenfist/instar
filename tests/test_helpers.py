@@ -18,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from helpers import comparators
 from helpers import qemu_pins
 from helpers.info_json import (
     FILENAME_PLACEHOLDER,
@@ -714,6 +715,178 @@ class TestQemuPinResultDiff(unittest.TestCase):
 
     def test_equal(self):
         self.assertEqual(qemu_pins.result_diff({'rc': 1, 'stderr': 'x'}, {'rc': 1, 'stderr': 'x'}), [])
+
+
+class TestDiskSizeSubstitution(unittest.TestCase):
+    """The allocation oracle the output comparisons rest on.
+
+    Three ways it could report the wrong answer without saying so were
+    filed as #928, all in code added by #925 and none reachable by a
+    fixture in the tree, which is why they landed green. The third --
+    an unsupported-image test that passed on any failure -- went with
+    the `instar_unsupported` flag it checked, in 6fa5ab2d. These hold
+    the other two.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _file(self, name, size):
+        path = os.path.join(self.tmp, name)
+        with open(path, 'wb') as f:
+            f.write(b'\xab' * size)
+        return path
+
+    # --- An extent that does not resolve must not be summed around ---
+
+    def test_no_named_path_uses_the_fallback(self):
+        # The ordinary single-file case, where the output names nothing
+        # that exists and the caller's own figure is the answer.
+        self.assertEqual(4096, comparators._sum_named_files([], 4096, 'x'))
+
+    def test_every_named_path_missing_uses_the_fallback(self):
+        self.assertEqual(4096, comparators._sum_named_files(
+            ['/nonexistent/a.vmdk', '/nonexistent/b.vmdk'], 4096, 'x'
+        ))
+
+    def test_all_named_paths_are_summed(self):
+        first = self._file('a.vmdk', 8192)
+        second = self._file('b.vmdk', 16384)
+        self.assertEqual(
+            comparators.get_disk_size(first)
+            + comparators.get_disk_size(second),
+            comparators._sum_named_files([first, second], 4096, 'x'),
+        )
+
+    def test_a_partly_resolving_set_is_refused(self):
+        # The defect: this used to drop the unresolved extent and sum
+        # the rest, so the total was quietly short and the test failed
+        # on a size difference that pointed at the allocation logic.
+        present = self._file('a.vmdk', 8192)
+        with self.assertRaises(AssertionError) as caught:
+            comparators._sum_named_files(
+                [present, '/nonexistent/b.vmdk'], 4096, 'human output'
+            )
+        message = str(caught.exception)
+        self.assertIn('/nonexistent/b.vmdk', message)
+        self.assertIn('human output', message)
+        # Not a bare mismatch: the message has to say why summing the
+        # rest is not an option, or the next reader will make it one.
+        self.assertIn('short total', message)
+
+    def test_duplicate_names_are_counted_once(self):
+        # A single-file image is named as both the image and its '/file'
+        # protocol child, and each VMDK extent as both a child and an
+        # extents entry, so the sum has to deduplicate.
+        path = self._file('a.vmdk', 8192)
+        self.assertEqual(
+            comparators.get_disk_size(path),
+            comparators._sum_named_files([path, path], 4096, 'x'),
+        )
+
+    def test_json_output_refuses_a_partly_resolving_image(self):
+        # End to end through the JSON substitution, so the all-or-
+        # nothing rule is reached the way the comparison reaches it.
+        present = self._file('a.vmdk', 8192)
+        text = json.dumps({
+            'filename': present,
+            'actual-size': 0,
+            'children': [
+                {'filename': present},
+                {'filename': '/nonexistent/b-f002.vmdk'},
+            ],
+        })
+        with self.assertRaises(AssertionError):
+            comparators.substitute_actual_size(text, 4096)
+
+    # --- One image's structure must not carry into the next ---
+
+    def _chain_text(self, first, second):
+        return '\n'.join([
+            f'image: {first}',
+            'file format: vmdk',
+            'virtual size: 1 MiB (1048576 bytes)',
+            'disk size: 0 B',
+            "Child node '/file':",
+            f'    filename: {first}',
+            '    file length: 1 MiB (1048576 bytes)',
+            '    disk size: 0 B',
+            f'image: {second}',
+            'file format: vmdk',
+            'virtual size: 1 MiB (1048576 bytes)',
+            'disk size: 0 B',
+            "Child node '/file':",
+            f'    filename: {second}',
+            '    file length: 1 MiB (1048576 bytes)',
+            '    disk size: 0 B',
+        ])
+
+    def test_each_image_in_a_chain_reports_its_own_allocation(self):
+        # The concatenated form `info --chain` prints. `in_child_node`
+        # was never cleared, so every image after the first inherited
+        # the previous one's child path, and the first image's
+        # `disk size:` was the sum over the whole chain's files.
+        first = self._file('a.vmdk', 8192)
+        second = self._file('b.vmdk', 65536)
+        first_size = comparators.get_disk_size(first)
+        second_size = comparators.get_disk_size(second)
+        self.assertNotEqual(first_size, second_size)
+
+        out = comparators._substitute_human_disk_size(
+            self._chain_text(first, second), 4096
+        ).split('\n')
+
+        want_first = comparators._format_human_size(first_size)
+        want_second = comparators._format_human_size(second_size)
+        # Lines 3 and 7 are the two images' own `disk size:` lines.
+        self.assertEqual(f'disk size: {want_first}', out[3])
+        self.assertEqual(f'disk size: {want_second}', out[11])
+        # And each child node reports its own file, not its neighbour's.
+        self.assertEqual(f'    disk size: {want_first}', out[7])
+        self.assertEqual(f'    disk size: {want_second}', out[15])
+
+    def test_a_chain_total_is_not_summed_across_images(self):
+        first = self._file('a.vmdk', 8192)
+        second = self._file('b.vmdk', 65536)
+        combined = comparators._format_human_size(
+            comparators.get_disk_size(first)
+            + comparators.get_disk_size(second)
+        )
+        out = comparators._substitute_human_disk_size(
+            self._chain_text(first, second), 4096
+        )
+        self.assertNotIn(combined, out)
+
+    def test_a_single_image_is_unchanged_by_the_split(self):
+        # The case every other format takes, which the sectioning must
+        # not disturb: one image, one file, one total.
+        path = self._file('a.vmdk', 8192)
+        want = comparators._format_human_size(
+            comparators.get_disk_size(path)
+        )
+        text = '\n'.join([
+            f'image: {path}',
+            'file format: vmdk',
+            'disk size: 0 B',
+            "Child node '/file':",
+            f'    filename: {path}',
+            '    disk size: 0 B',
+        ])
+        out = comparators._substitute_human_disk_size(text, 4096).split('\n')
+        self.assertEqual(f'disk size: {want}', out[2])
+        self.assertEqual(f'    disk size: {want}', out[5])
+
+    def test_the_split_loses_no_line(self):
+        lines = ['preamble', 'image: a', 'x', 'image: b', 'y', '']
+        sections = comparators._split_image_sections(lines)
+        self.assertEqual(
+            lines, [line for section in sections for line in section]
+        )
+        # The leading group is its own, so the first image's section
+        # starts at its own `image:` line.
+        self.assertEqual(['preamble'], sections[0])
 
 
 class TestScratchFile(unittest.TestCase):
