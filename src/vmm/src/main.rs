@@ -521,6 +521,55 @@ fn qemu_size_suffix_mul(suffix: u8) -> Option<u64> {
     }
 }
 
+/// Parse a hexadecimal size -- `0x` or `0X` and one or more hex
+/// digits, and nothing else -- into bytes, as qemu's `do_strtosz`
+/// does once its decimal parse has told it the number is hex.
+///
+/// `digits` starts at the first digit of the integral part, with any
+/// leading `+` already consumed, so it is exactly what C's
+/// `strtoull(.., 16)` sees. Two consequences of that are worth
+/// stating, because both look like oversights and neither is:
+///
+/// * **`b` and `e` after `0x` are digits, not suffixes.** `strtoull`
+///   consumes hex digits greedily, so `0x200b` is 8203 bytes rather
+///   than 0x200 bytes, and `0x1000e` is 65550 rather than 0x1000
+///   exbibytes. Measured on every static build from 6.0.0 to 10.2.0.
+/// * **`00x10` is refused.** The `0x` prefix is only skipped when the
+///   number starts with it, so the second `0` is the whole number and
+///   the `x` is trailing input. qemu-img refuses it too (measured at
+///   10.2.0).
+///
+/// A multiplier suffix that is not a hex digit (`0x200k`, `0x10g`) is
+/// refused, which is qemu-img's behaviour from 8.0.0 onwards: before
+/// that it warned and accepted, making `0x10g` 16 GiB. The boundary
+/// was measured across all 80 builds -- warn-and-accept through
+/// 7.2.22, refused at 8.0.0 -- and instar takes the 8.0.0 rule on
+/// every profile, which the size-grammar section of `docs/quirks.md`
+/// records as the one remaining divergence for an emulated qemu
+/// older than that. A fraction (`0x10.0`) is refused on every
+/// version.
+fn parse_qemu_hex_size(digits: &str) -> Result<u64, QemuImgSizeError> {
+    let b = digits.as_bytes();
+    let mut i = 0usize;
+    // The `0x` / `0X` prefix `strtoull` skips. `| 0x20` lower-cases an
+    // ASCII letter, so it matches both spellings.
+    if b.len() >= 2 && b[0] == b'0' && (b[1] | 0x20) == b'x' {
+        i = 2;
+    }
+    let start = i;
+    while i < b.len() && b[i].is_ascii_hexdigit() {
+        i += 1;
+    }
+    if i == start || i != b.len() {
+        // No digits at all (`0x`), or something left over: a fraction,
+        // a multiplier suffix, or the `x` of `00x10`.
+        return Err(QemuImgSizeError::Invalid);
+    }
+    // A number too long for u64 is a value out of range rather than a
+    // syntax error, which is the distinction `bench` renders.
+    u64::from_str_radix(&digits[start..i], 16).map_err(|_| QemuImgSizeError::Overflow)
+}
+
 /// Parse a size string -- an integer, an optional decimal fraction and
 /// an optional one-character multiplier suffix -- into bytes, as
 /// qemu's `qemu_strtosz` does.
@@ -537,11 +586,16 @@ fn qemu_size_suffix_mul(suffix: u8) -> Option<u64> {
 /// are left over as trailing input. A bare `E` is that same suffix, so
 /// `1.5E` is 1.5 EiB.
 ///
+/// A hexadecimal size goes to [`parse_qemu_hex_size`], which qemu
+/// reaches the same way: the decimal parse of the integral part stops
+/// at the `x` of `0x...` with a zero value, and that is the condition
+/// `do_strtosz` reparses on.
+///
 /// Measured against qemu-img 10.0.13 rather than transcribed from one
 /// version, because the two disagree: 10.0.13 takes an absent integral
 /// part (`.5M` is 524288) where qemu 7.0.0's `qemu_strtou64` refused
-/// it, and refuses a suffix on a hex number (`0x10M`) where 7.0.0
-/// warned and accepted. Hex sizes are refused here either way; see
+/// it, and refuses a multiplier suffix on a hex number (`0x10M`) where
+/// 7.0.0 warned and accepted. The boundary for that one is 8.0.0; see
 /// the size-grammar section of `docs/quirks.md`.
 ///
 /// Returns the structured failure reason rather than a display string;
@@ -571,6 +625,15 @@ fn parse_qemu_size_classified(s: &str) -> Result<u64, QemuImgSizeError> {
             .parse()
             .map_err(|_| QemuImgSizeError::Invalid)?
     };
+
+    // Hexadecimal. qemu parses the integral part in base 10 first and
+    // reparses the number in base 16 when that parse stopped at an `x`
+    // with a zero value, which is the condition tested here. The
+    // reparse starts where the digits do, so a leading `+` is already
+    // behind us, as it is for qemu's `strtoull`.
+    if int_val == 0 && matches!(b.get(i), Some(b'x') | Some(b'X')) {
+        return parse_qemu_hex_size(&s[int_start..]);
+    }
 
     // Fractional part, as a 64.64 fixed-point value.
     let mut frac_fixed: u64 = 0;
@@ -25281,8 +25344,51 @@ mod resize_size_parser_tests {
         // a later change to the grammar is a deliberate one.
         assert!(parse_qemu_img_size("1.5M ").is_ok());
         assert!(parse_qemu_img_size("1.5 M").is_err());
-        // Hex is qemu's and not instar's; see docs/quirks.md.
-        assert!(parse_qemu_img_size("0x10").is_err());
+    }
+
+    #[test]
+    fn qemu_img_size_takes_hexadecimal() {
+        // Every value here was measured against the static qemu-img
+        // builds in instar-testdata, by creating a raw file of that
+        // size and reading its length back.
+        assert_eq!(parse_qemu_img_size("0x10").unwrap(), 16);
+        assert_eq!(parse_qemu_img_size("0X10").unwrap(), 16);
+        assert_eq!(parse_qemu_img_size("0x1f").unwrap(), 31);
+        assert_eq!(parse_qemu_img_size("0X1F").unwrap(), 31);
+        assert_eq!(parse_qemu_img_size("0x0").unwrap(), 0);
+        assert_eq!(parse_memory_size("0x10").unwrap(), 16);
+        // A leading `+` is consumed before the base-16 reparse, as
+        // qemu's `strtoull` consumes it.
+        assert_eq!(parse_qemu_img_size("+0x10").unwrap(), 16);
+        // `b` and `e` are hex digits, so they are part of the number
+        // rather than the byte and EiB suffixes: 0x200b is 8203 and
+        // 0x1000e is 65550, on 6.0.0 through 10.2.0.
+        assert_eq!(parse_qemu_img_size("0x200b").unwrap(), 8203);
+        assert_eq!(parse_qemu_img_size("0x1000e").unwrap(), 65550);
+        // A multiplier suffix that is not a hex digit is refused, as
+        // qemu-img has refused it since 8.0.0 (through 7.2.22 it
+        // warned and accepted, making `0x10g` 16 GiB).
+        assert!(parse_qemu_img_size("0x200k").is_err());
+        assert!(parse_qemu_img_size("0x10M").is_err());
+        assert!(parse_qemu_img_size("0x10g").is_err());
+        assert!(parse_qemu_img_size("0x1p").is_err());
+        // A fraction after a hex number is refused on every version,
+        // and so is a hex prefix with no digits behind it.
+        assert!(parse_qemu_img_size("0x10.0").is_err());
+        assert!(parse_qemu_img_size("0x1.8").is_err());
+        assert!(parse_qemu_img_size("0x").is_err());
+        assert!(parse_qemu_img_size("0xg").is_err());
+        // The `0x` prefix is only skipped at the start of the number,
+        // so these keep the `x` as trailing input, as qemu-img does.
+        assert!(parse_qemu_img_size("00x10").is_err());
+        assert!(parse_qemu_img_size("10x5").is_err());
+        assert!(parse_qemu_img_size("0x10x").is_err());
+        assert!(parse_qemu_img_size("0.0x10").is_err());
+        // Wider than u64: a number out of range, not a syntax error.
+        assert!(matches!(
+            parse_qemu_size_classified("0xffffffffffffffffff"),
+            Err(QemuImgSizeError::Overflow)
+        ));
     }
 
     #[test]

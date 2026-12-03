@@ -203,16 +203,43 @@ division would make instar disagree with the oracle, so the inexactness
 is pinned rather than fixed
 (`qemu_img_size_fractions_carry_the_same_double_qemu_carries`).
 
-Two things differ from qemu-img 10.0.13, both deliberate:
+A hexadecimal size -- `0x` or `0X` and hex digits -- is accepted, as
+qemu accepts one. Two points of its grammar are not obvious:
 
-* **A hexadecimal size is refused.** `qemu-img create -f qcow2 h 0x10`
-  creates a 16-byte (512-byte, rounded) image; `instar create` answers
-  `invalid memory size: '0x10'`. qemu's own behaviour here moved
-  between versions -- qemu 7.0.0 accepted a multiplier on a hex number
-  with a deprecation warning, and 10.0.13 refuses `0x10M` outright --
-  so matching it means picking a version's behaviour and measuring the
-  boundary across the pinned builds. Nothing instar does needs a hex
-  size, and the refusal is a clear message rather than a wrong answer.
+* **`b` and `e` after `0x` are digits, not suffixes.** The base-16
+  parse consumes hex digits greedily, so `0x200b` is 8203 bytes rather
+  than 0x200 bytes and `0x1000e` is 65550 rather than 0x1000
+  exbibytes. Measured on every static build from 6.0.0 to 10.2.0.
+
+* **The `0x` has to start the number.** `00x10`, `10x5` and `0.0x10`
+  keep the `x` as trailing input and are refused, by qemu-img as well.
+
+A multiplier suffix on a hex number (`0x200k`, `0x10g`) is refused,
+and that is where the versions disagree. Measured across all 80 static
+builds, creating a raw file and reading its length back:
+
+| | `0x10` | `0x10g` |
+|---|---|---|
+| qemu-img 6.0.0 - 7.2.22 | 16 bytes | 16 GiB, with `warning: Using a multiplier suffix on hex numbers is deprecated` |
+| qemu-img 8.0.0 - 10.2.0 | 16 bytes | `Invalid image size specified` |
+| instar | 16 bytes | refused |
+
+So the boundary is **8.0.0**, not 10.0 as the deprecation text's age
+suggests. instar takes the 8.0.0 rule on every profile, which leaves
+one divergence: emulating a qemu-img older than 8.0 (`--qemu-version
+7.2`, or a distro that ships one) refuses `0x10g` where the real
+qemu-img would warn and accept it as 16 GiB. Gating it on the profile
+would mean threading the resolved profile into every size-parsing call
+site -- `create`, `resize`, `measure`, `bench`, `map` and `dd` all
+parse before a profile is resolved -- for a syntax qemu deprecated and
+then removed, so the divergence is recorded rather than implemented.
+
+Two further things differ from qemu-img 10.0.13, both deliberate:
+
+* **A size wider than `u64` is a range error.** `0xffffffffffffffffff`
+  gets instar's overflow message rather than its syntax message, which
+  is the distinction `bench` renders; qemu-img answers `Must be between
+  0 and 9223372036854775807` for it, and for any size above `i64::MAX`.
 
 * **A trailing space is tolerated.** instar's parsers trim their input,
   so `1.5M ` is a size; qemu-img refuses it, because its parser
