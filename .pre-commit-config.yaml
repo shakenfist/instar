@@ -1,12 +1,18 @@
 repos:
   - repo: local
     hooks:
+      # clippy.toml and Cargo.toml are in the filter as well as the
+      # source: the lint levels live in Cargo.toml's [lints] tables and
+      # the thresholds they fire at live in clippy.toml, so a commit
+      # that edits only one of those changes what clippy says about
+      # every line of Rust in the tree while touching no .rs file. On
+      # `\.rs$` alone such a commit ran no clippy at all.
       - id: rust-check
         name: rustfmt and clippy
         entry: ./scripts/check-rust.sh check
         language: script
         pass_filenames: false
-        files: \.rs$
+        files: (\.rs|clippy\.toml|Cargo\.toml)$
 
       - id: binary-sizes
         name: check binary sizes against memory layout
@@ -74,6 +80,27 @@ repos:
         language: script
         pass_filenames: false
         files: ^(tests/.*\.py|tools/ci/check-tests-relocatable\.sh)$
+
+      # Clippy reads the clippy.toml of the directory it runs in, so
+      # thirteen trees -- src/, the eleven prototype workspaces and
+      # crates/guest-protocol -- each carry their own copy of
+      # too-many-lines-threshold. Nothing in clippy notices when one
+      # drifts: each run reads exactly one of them and is happy with
+      # whatever it says. The same check runs clippy's own lookup over
+      # every manifest declaring the lint, and enforces the stricter
+      # half of the expect-not-allow rule that the consistency audit
+      # leaves to prose. Attributes are matched by bracket, because
+      # rustfmt wraps every real one over four lines.
+      #
+      # The name carries no "#", which YAML preceded by a space reads
+      # as the start of a comment: it silently truncated the first
+      # draft of this line at "expect".
+      - id: function-length-lint
+        name: clippy.toml thresholds agree and every exemption is an expect
+        entry: ./tools/ci/check-function-length-lint.py
+        language: script
+        pass_filenames: false
+        files: ^(.*clippy\.toml|.*\.rs|tools/ci/check-function-length-lint\.py)$
 
       # The vmdk crate holds qemu's split descriptors as Rust literals,
       # because the Rust workspace has no JSON parser to read the pin

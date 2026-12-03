@@ -561,6 +561,19 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-tests-relocatable.sh
 
+      # The function length lint's three unclippable invariants: that
+      # the thirteen clippy.toml copies of too-many-lines-threshold
+      # agree, since clippy reads one per run and cannot compare them;
+      # that every manifest declaring the lint can reach one of those
+      # copies rather than falling back to clippy's default of 100;
+      # and that every exemption is an #[expect] with a reason rather
+      # than an #[allow]. Pure text parsing: no docker, no cargo, no
+      # testdata. Its unit tests are discovered by "Test the tools/ci
+      # Python helpers" above. -I keeps tools/ off sys.path.
+      - name: Check the function length lint configuration
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: python3 -I tools/ci/check-function-length-lint.py
+
       # The split VMDK descriptor literals against the qemu pin. This is
       # the check that moved out of tests/ for the reason above. Its
       # fixture half needs a testdata clone, which this job does not have,

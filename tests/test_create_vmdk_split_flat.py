@@ -152,7 +152,7 @@ class TestCreateVmdkSplitFlatPins(_SplitFlatBase):
                                  f'(pinned != measured):\n' + '\n'.join(differences))
 
     def test_the_pin_says_qemu_truncates_a_pre_existing_extent_in_place(self):
-        """The measurement instar's pre-existing-extent refusal diverges from.
+        """The pinned qemu-img behaviour that instar's pre-existing-extent refusal diverges from.
 
         instar refuses a create whose derived extent file already exists,
         where qemu-img truncates it: `image-f001.vmdk` onwards are instar's

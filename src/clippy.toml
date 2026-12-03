@@ -20,7 +20,9 @@ allow-unwrap-in-tests = true
 # are long. They are the eleven exemptions the lint opened with: nine
 # in the crates linted here -- eight in the VMM and the qcow2 chain
 # reader -- and two in the frozen prototypes, which carry their own
-# copies of this file. Clippy's default of 100 would have asked for
+# copies of this file, as does crates/guest-protocol: thirteen files
+# hold the number, and tools/ci/check-function-length-lint.py is what
+# keeps them equal. Clippy's default of 100 would have asked for
 # sixty-eight exemptions on day one, and a lint that opens with
 # sixty-eight exemptions gets switched off.
 #

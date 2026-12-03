@@ -195,13 +195,17 @@ Per-format feature detail is in
 
 - **A function over 320 lines must say why it is long.** The workspace
   enables clippy's `too_many_lines` lint with a threshold of 320, so a
-  function growing past it fails lint -- except under `src/operations/`,
-  `src/core` and `src/fuzz`, which the clippy run does not reach at all.
+  function growing past it fails lint -- except in test code, which the
+  clippy run does not build, and under `src/operations/`, `src/core`,
+  `src/fuzz` and `crates/guest-protocol`, which it does not reach.
   Exempt it with
   `#[expect(clippy::too_many_lines, reason = "...")]` and never
   `#[allow]`: the compiler drops the expectation once the function is
-  short enough, where an allow would stay for ever. See "Function
-  length" in [docs/development.md](docs/development.md).
+  short enough, where an allow would stay for ever.
+  `tools/ci/check-function-length-lint.py` refuses an allow, and an
+  expect with no reason, and keeps the thirteen `clippy.toml` copies of
+  the threshold equal. See "Function length" in
+  [docs/development.md](docs/development.md).
 
 - **Diagrams of structure or flow are `mermaid` fences, not ASCII art**,
   and they fail at render time rather than at commit time, so run

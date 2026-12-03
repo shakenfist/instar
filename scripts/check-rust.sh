@@ -171,6 +171,20 @@ for prototype in prototypes/helloworld prototypes/helloworld2 \
     # Prototypes declare clippy::unwrap_used at warn (rust-unwrap-lint
     # audit) but are archived proofs-of-concept: surface the warning
     # locally, do not gate CI on it (-A overrides the blanket -D).
+    #
+    # clippy::too_many_lines is deliberately not given the same
+    # treatment, and does gate here. The two lints want different
+    # things of frozen code. An unwrap in a prototype is a fault
+    # nobody will fix, so flagging it in CI is noise with no action
+    # behind it. A long function is not a fault, and its exemption
+    # carries a reason that says what the experiment was -- which is
+    # what a reader of archived source wants -- so the two prototypes
+    # over the line say so in an #[expect] instead. An #[expect] also
+    # cannot go stale: rustc reports it the moment the function is
+    # short enough. The cost is that each prototype workspace carries
+    # its own copy of too-many-lines-threshold, since clippy reads the
+    # configuration of the directory it runs in;
+    # tools/ci/check-function-length-lint.py keeps those copies equal.
     echo "Running clippy on vmm..."
     if [ "$MODE" = "fix" ]; then
         if [ "$prototype" = "prototypes/info" ]; then
