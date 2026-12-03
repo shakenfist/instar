@@ -302,6 +302,108 @@ as reference material rather than shipped code. Generated and vendored
 code belongs there; a hand-written file that is merely long belongs in
 the baseline, where its length is visible.
 
+## Function length
+
+The same argument as source file size, one level down. A function that
+is too long rarely got there in one change either, and a reviewer
+scoped to a diff cannot see the sum, so clippy's `too_many_lines` lint
+is enabled as a warning in `src/Cargo.toml`'s
+`[workspace.lints.clippy]` and the lint run uses `-D warnings`.
+
+The threshold is 320 lines, set in `src/clippy.toml` beside the
+measurement it came from. Counting the code lines of every function
+body the way clippy counts them -- blank and comment-only lines
+excluded -- over everything the clippy run reaches, which is the src
+crates it lints plus each prototype's VMM crate, gives 2,197
+functions, of which 68 are over 100 lines, 37 over 200, 13 over 300
+and 11 over 320. Those eleven are the eleven exemptions the lint
+opened with, nine of them in the src crates -- eight in the VMM and
+the qcow2 chain reader -- and two in the prototypes.
+Clippy's default of 100 would have opened with
+sixty-eight exemptions, and a lint that opens with sixty-eight
+exemptions is switched off in practice. The knee of the distribution
+is around 300; 320 is the middle of the widest gap near it, between
+the longest function the lint does not flag (310 lines) and the
+shortest it does (333), because the lint container is rebuilt from
+`rust:1.97` on every CI run and clippy's own counting can shift by a
+line or two between patch releases. A threshold sitting on top of an
+existing function would turn that into a red build, or into an
+`#[expect]` that no longer holds.
+
+Exempt a function with an `#[expect]` attribute naming the lint and
+giving a `reason`, never with `#[allow]`. An `expect` is checked:
+once the function is shortened under the threshold, rustc reports the
+attribute as unfulfilled and it is removed. An `allow` stays for ever
+and silently becomes a licence for the function to grow back. The
+reason is read by a reviewer, so write what makes the function long --
+a flat arm per input format, one linear VM lifecycle -- rather than
+that it is long. `tools/ci/check-function-length-lint.py` refuses an
+`#[allow]` of the lint, and an `#[expect]` whose reason is absent or
+empty.
+The lint is a clippy lint, so an ordinary `cargo build` ignores both
+the warning and the expectation; `make lint` is what checks them.
+
+To re-measure the distribution before moving the threshold, do not
+write a counter: lower `too-many-lines-threshold` and read the counts
+clippy itself reports, `this function has too many lines (N/320)`. A
+hand-rolled counter does not necessarily agree with the lint, because
+clippy measures the body span and so still counts code inside
+`#[cfg]`-ed-out blocks.
+
+Four gaps are worth knowing about, two of them larger than the lint's
+own reach suggests.
+
+**Test code is never read.** `scripts/check-rust.sh` runs `cargo clippy
+--workspace` without `--all-targets`, so clippy compiles each crate's
+library and binaries and nothing else: a `#[cfg(test)]` module is not
+built, an integration test under `tests/` is not built, and no test
+function is flagged however long it is. This is the biggest of the
+four by volume -- `src/crates/create/tests/round_trip.rs` is 3,301
+lines in `tools/source-size-baseline`. It is the absence of a flag
+rather than an exclusion, so adding `--all-targets` is what closes it,
+at the cost of a longer clippy run and a fresh set of exemptions. The
+measurement in `src/clippy.toml` was taken on the same footing, over
+function bodies outside `#[cfg(test)]` modules, so the distribution
+there describes what the lint reaches and not the tree.
+
+**The `no_main` crates are excluded.** The clippy run excludes the guest
+operation crates and `core`, because they are bare-metal binaries, so
+a long function under `src/operations/` is not flagged by anything.
+
+**`src/fuzz` is outside the workspace.** `src/Cargo.toml` excludes it, so
+it inherits no workspace lints, and no clippy invocation names it; the
+fuzz harnesses are not covered. (It would find `src/clippy.toml` if
+anything did run clippy there -- clippy walks up from the crate
+directory looking for one -- so the threshold is not what is missing.)
+
+**The threshold is copied.** Clippy reads the configuration of the
+directory it runs in, walking up to the filesystem root, so a
+workspace that is not under `src/` cannot share `src/clippy.toml`.
+Each of the eleven prototype workspaces carries its own copy of
+`too-many-lines-threshold`, and so does `crates/guest-protocol`, which
+is standalone until the micropb TODO in `scripts/check-rust.sh` is
+resolved: thirteen files hold the number. Clippy cannot compare them,
+since each run reads exactly one and is content with whatever it says,
+so `tools/ci/check-function-length-lint.py` compares them instead and
+refuses a commit where one has drifted. It also runs clippy's own
+lookup over every manifest that declares the lint rather than
+inheriting it, so the next standalone crate added the way
+`guest-protocol` was cannot quietly mean 100 for want of a
+`clippy.toml` beside it. That guard also enforces the
+`#[expect]`-not-`#[allow]` rule above, which the
+`rust-function-length-lint` consistency audit polices only in its
+weaker form -- the audit accepts an `allow` that gives a reason, and
+does not read `expect` at all, so an exemption with an empty reason is
+this repository's to catch. It runs from the pre-commit hooks and from
+the `ci-tooling` job, and its own tests are in
+`tools/ci/test_check_function_length_lint.py`.
+
+The prototypes are frozen experiments, so the two exemptions in them
+record what the experiment was rather than a decision about shipping
+code. `scripts/check-rust.sh` says beside the prototype clippy
+invocations why function length gates them where `unwrap_used`,
+suppressed there with `-A`, does not.
+
 ## Diagrams
 
 Diagrams of structure or flow -- components and the arrows between them,

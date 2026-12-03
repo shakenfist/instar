@@ -384,6 +384,10 @@ struct Args {
     sector_count: u64,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "a frozen prototype's main: one linear experiment, kept as it was run"
+)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 

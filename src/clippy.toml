@@ -1,1 +1,39 @@
+# Clippy configuration for the instar workspace.
+
+# Unwrap is allowed in tests, where a panic is the assertion.
 allow-unwrap-in-tests = true
+
+# The function length lint, measured on 2026-12-02 rather than guessed.
+# Counting the code lines of every function body the way clippy counts
+# them -- blank and comment-only lines excluded -- over everything the
+# clippy run reaches (src/vmm, src/fetch, src/shared and src/crates/*,
+# plus each prototype's VMM crate, outside #[cfg(test)] modules) gives
+# 2,197 functions distributed like this:
+#
+#     over 100 lines: 68      over 300 lines: 13
+#     over 150 lines: 46      over 320 lines: 11
+#     over 200 lines: 37      over 350 lines:  8
+#     over 250 lines: 24      over 400 lines:  4
+#
+# Around 300 is where the distribution has its knee, and the eleven
+# functions above 320 are ones somebody can look at and say why they
+# are long. They are the eleven exemptions the lint opened with: nine
+# in the crates linted here -- eight in the VMM and the qcow2 chain
+# reader -- and two in the frozen prototypes, which carry their own
+# copies of this file, as does crates/guest-protocol: thirteen files
+# hold the number, and tools/ci/check-function-length-lint.py is what
+# keeps them equal. Clippy's default of 100 would have asked for
+# sixty-eight exemptions on day one, and a lint that opens with
+# sixty-eight exemptions gets switched off.
+#
+# 320 rather than a round 300 because the lint container is rebuilt on
+# every CI run, so clippy's own counting floats: the number is put in
+# the widest gap in the distribution, between the longest function it
+# does not flag (310 lines) and the shortest it does (333), so that a
+# toolchain counting a few lines differently neither fails the build
+# nor leaves an #[expect] unfulfilled. Lower it when the long
+# functions have been split; to re-measure first, lower this number
+# and read the counts clippy itself reports in "this function has too
+# many lines (N/320)", which is the only counter that agrees with the
+# lint.
+too-many-lines-threshold = 320

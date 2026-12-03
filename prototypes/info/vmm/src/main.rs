@@ -779,6 +779,10 @@ fn run_info(args: InfoArgs) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Run the copy operation
+#[expect(
+    clippy::too_many_lines,
+    reason = "a frozen prototype's linear VM bring-up, kept as it was run"
+)]
 fn run_copy(args: CopyArgs) -> Result<(), Box<dyn std::error::Error>> {
     // Validate sector sizes (must be powers of 2, 512 to 64KB)
     for (name, size) in [

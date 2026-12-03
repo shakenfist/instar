@@ -1,0 +1,19 @@
+# Clippy configuration for the standalone guest-protocol crate.
+#
+# This crate is not a member of the src/ workspace (the micropb TODO in
+# scripts/check-rust.sh), so it reaches neither src/Cargo.toml's
+# [workspace.lints.clippy] nor src/clippy.toml: clippy walks up from the
+# crate's own directory looking for a clippy.toml, and from here that
+# walk passes crates/ and the repository root, neither of which has one.
+# Without this file the lints declared in Cargo.toml would run at
+# clippy's defaults -- a 100-line threshold rather than this
+# repository's 320, and unwrap flagged in tests -- the day the crate
+# joins a clippy run. Nothing lints it today, so the numbers here are
+# dormant rather than wrong; tools/ci/check-function-length-lint.py
+# keeps the threshold equal to src/clippy.toml, where the measurement
+# behind it is written down.
+
+# Unwrap is allowed in tests, where a panic is the assertion.
+allow-unwrap-in-tests = true
+
+too-many-lines-threshold = 320

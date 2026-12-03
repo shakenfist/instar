@@ -10,3 +10,4 @@ vm-memory = { version = "0.18", features = ["backend-mmap"] }
 
 [lints.clippy]
 unwrap_used = "warn"
+too_many_lines = "warn"

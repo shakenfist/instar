@@ -17,3 +17,4 @@ guest-protocol = { path = "../../../crates/guest-protocol", features = ["std"] }
 
 [lints.clippy]
 unwrap_used = "warn"
+too_many_lines = "warn"

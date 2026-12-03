@@ -3419,6 +3419,10 @@ fn print_info_result(
 }
 
 /// Print info result in JSON format (matching qemu-img info --output=json)
+#[expect(
+    clippy::too_many_lines,
+    reason = "one statement per field of qemu-img's info JSON, in output order"
+)]
 fn print_info_result_json(
     info: &guest_::InfoResultMessage,
     abs_path: &str,
@@ -13354,6 +13358,10 @@ fn run_bitmap_guest(
 /// with chain-of-inputs (old chain parents + new chain) + the
 /// overlay attached as the output device.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the rebase guest's whole lifecycle: chain devices, vCPU loop, result"
+)]
 fn run_rebase_guest(
     core_code: &[u8],
     operation_code: &[u8],
@@ -14278,6 +14286,10 @@ fn resolve_output_profile(
 }
 
 /// Run the info operation (format detection)
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear VM bring-up and one result message decoded field by field"
+)]
 fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Validate sector size (must be power of 2, 512 to 64KB)
     if !(512..=MAX_SECTOR_SIZE).contains(&args.sector_size) || !args.sector_size.is_power_of_two() {
@@ -14829,6 +14841,10 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
 }
 
 /// Run the copy operation
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear VM bring-up: binaries, backing stores, KVM, devices, run loop"
+)]
 fn run_copy(args: CopyArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Validate sector sizes (must be powers of 2, 512 to 64KB)
     for (name, size) in [
@@ -15286,6 +15302,10 @@ struct CheckExit {
 }
 
 /// Run the check operation (image integrity validation)
+#[expect(
+    clippy::too_many_lines,
+    reason = "a linear VM bring-up, then check's result reduced to qemu-img's exits"
+)]
 fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Validate sector size (must be power of 2, 512 to 64KB)
     if !(512..=MAX_SECTOR_SIZE).contains(&args.sector_size) || !args.sector_size.is_power_of_two() {
@@ -16148,6 +16168,10 @@ fn run_compare(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 /// are identical, exits 1 when they differ, and returns `Err` for
 /// anything that is not a verdict; [`run_compare`] picks that error's
 /// exit code.
+#[expect(
+    clippy::too_many_lines,
+    reason = "every divergence between two images is its own verdict and exit code"
+)]
 fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Validate sector size (must be power of 2, 512 to 64KB)
     if !(512..=MAX_SECTOR_SIZE).contains(&args.sector_size) || !args.sector_size.is_power_of_two() {
@@ -17476,6 +17500,10 @@ mod output_cleanup_tests {
 /// Launch the convert guest, run the vCPU loop, and finalise the output.
 /// Shared by `run_convert` (window `None`) and `run_dd` (window `Some`).
 /// Behaviour for convert is identical to the previous inline body.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the whole convert lifecycle, shared by convert and dd through one window"
+)]
 fn execute_convert(
     exec: ConvertExecution,
     verbose: bool,
@@ -19532,6 +19560,10 @@ fn measure_error_detail(code: u32) -> String {
 }
 
 /// Run the measure operation (predict output size for a target format).
+#[expect(
+    clippy::too_many_lines,
+    reason = "argument validation and -o overrides for every measurable target format"
+)]
 fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Touch the result magic constant so its presence is preserved for
     // future host-side validation; the magic is also checked by the guest.
