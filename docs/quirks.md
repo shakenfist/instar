@@ -1135,9 +1135,11 @@ sparse vs. dense regions as separate extents
 (`present: true, zero: true, data: false` for the sparse
 runs). instar's no_std raw walker has no syscall surface
 inside the guest and reports one fully-allocated `data:
-true` extent covering the whole virtual size. A host-side
-`SEEK_HOLE` pre-pass that feeds an extent list through
-`MapConfig` is tracked as future work.
+true` extent covering the file's own bytes -- plus, where
+the file's length is not a whole sector, the padding to the
+virtual size as a zero extent, which qemu-img reports too
+(#907). A host-side `SEEK_HOLE` pre-pass that feeds an
+extent list through `MapConfig` is tracked as future work.
 
 ### VHD unallocated blocks are reported as `present: false`
 
@@ -1339,39 +1341,34 @@ Functionally equivalent for downstream consumers that
 care about byte ranges; visually different in human
 output.
 
-## A raw source's virtual size is padded to 64 KiB in `map` and `measure`
+## A raw source's virtual size is its file length, rounded to a sector
 
-**Classification: Safe Quirk** (a wrong number, not a wrong read; tracked)
+**Classification: Not a quirk** (recorded because it was one)
 
 A raw or otherwise unidentified image has no header stating a virtual
-size, so the guest reports the capacity of the virtio device the VMM
-handed it, and that capacity is counted in input sectors -- 64 KiB by
-default. `qemu-img` reports such an image's own file length rounded up
-to a 512-byte sector instead, and so do `instar info` and the backing
-chain discovery that `convert`, `dd`, `compare`, `rebase`, `commit` and
-`bench` read (#821): a 1536-byte raw file is 1536 bytes to all of them.
+size. `qemu-img` reports such an image's own file length rounded up to
+a 512-byte sector, and so does every instar operation: `info`, the
+backing chain discovery that `convert`, `dd`, `compare`, `rebase`,
+`commit` and `bench` read (#821), and -- since #907 -- `map` and
+`measure`, which have their own paths to the guest.
 
-`map` and `measure` do not go through chain discovery. Each hands the
-image to its own guest operation, which still sees only the padded
-capacity, so for a raw source whose length is not a multiple of the
-input sector size:
+What made this a divergence is that the guest cannot see the file. It
+sees a virtio device whose capacity is counted in input sectors, 64 KiB
+by default, so a 1536-byte raw file looked 65536 bytes long from
+inside: `map` emitted one extent of that length and `measure -O raw`
+answered it, while `instar info` said 1536 for the same file. The host
+now states the length in the operation's config
+(`MapConfig::input_byte_length`, `MeasureConfig::input_byte_length`)
+and the guest rounds that rather than the geometry.
+
+`map` also splits the final partial sector, as qemu-img does, because
+the file's own bytes end before the virtual size does:
 
 ```
-$ instar map --output=json a.raw        # 1536-byte file
-[{ "start": 0, "length": 65536, ... }]  # qemu-img: "length": 1536
-$ instar measure -O raw a.raw
-required size: 65536                    # qemu-img: 1536
+$ instar map --output=json odd.raw      # 1025-byte file
+[{ "start": 0, "length": 1025, ... "zero": false, "data": true, "offset": 0},
+ { "start": 1025, "length": 511, ... "zero": true, "data": false, "offset": 1025}]
 ```
-
-Fixing it at the root means telling the guest the image's byte length
-rather than letting it infer one from the device geometry, which is a
-call-table change every operation shares; tracked as
-[#907](https://github.com/shakenfist/instar/issues/907). Until then the
-padded answers are pinned by tests that name the divergence
-(`TestMapRawVirtualSize`, `TestMeasureRawVirtualSize`) so the day they
-change is a deliberate one. A size that is already a multiple of the
-input sector size, which every fixture in the matrix uses, is
-unaffected.
 
 ## create subcommand quirks
 

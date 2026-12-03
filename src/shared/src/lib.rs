@@ -3036,6 +3036,13 @@ pub struct MeasureConfig {
     pub _pad4: u32,
     /// LUKS-in-qcow2 header overhead in bytes. 0 = no LUKS.
     pub luks_header_overhead: u64,
+    /// The input file's own length in bytes, as the host stat'd it,
+    /// for the same reason `MapConfig` carries it: a raw source's
+    /// virtual size is its file length rounded up to a 512-byte
+    /// sector, not the virtio capacity counted in 64 KiB input
+    /// sectors. Zero means the host did not say -- which is every
+    /// `--size` run, where there is no input file.
+    pub input_byte_length: u64,
 }
 
 impl MeasureConfig {
@@ -3177,9 +3184,20 @@ pub struct MapConfig {
     /// window; trimming happens at extent boundaries, matching
     /// qemu-img map.
     pub max_length: u64,
+    /// The input file's own length in bytes, as the host stat'd it.
+    ///
+    /// A raw or unknown source has no header stating a virtual size,
+    /// and the virtio device's capacity is counted in input sectors
+    /// (64 KiB by default), so deriving one from the capacity pads a
+    /// short file up to a sector of its own geometry. This carries
+    /// the real length instead, which the raw arm rounds up to a
+    /// 512-byte sector for the virtual size and uses unrounded as the
+    /// end of the data extent. Zero means the host did not say, and
+    /// the capacity is used as before.
+    pub input_byte_length: u64,
     /// Reserved padding for forward compat. Future fields:
     /// snapshot ID length + bytes, image-opts descriptor.
-    pub _reserved: [u8; 32],
+    pub _reserved: [u8; 24],
 }
 
 impl MapConfig {
@@ -6165,6 +6183,7 @@ mod tests {
             block_size: 0,
             _pad4: 0,
             luks_header_overhead: 0,
+            input_byte_length: 0,
         };
         assert!(cfg.is_valid());
         cfg.magic = 0;
@@ -6416,6 +6435,7 @@ mod tests {
             block_size: 0,
             _pad4: 0,
             luks_header_overhead: 0,
+            input_byte_length: 0,
         };
         assert_eq!(cfg.preallocation(), MeasureConfig::PREALLOC_FALLOC);
     }
@@ -7357,7 +7377,8 @@ mod tests {
             input_device_count: 1,
             start_offset: 0,
             max_length: 0,
-            _reserved: [0; 32],
+            input_byte_length: 0,
+            _reserved: [0; 24],
         };
         assert!(c.is_valid());
         c.magic = 0;

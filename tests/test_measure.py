@@ -842,21 +842,18 @@ for _img in _safe_tier_images():
 
 
 class TestMeasureRawVirtualSize(InstarTestBase):
-    """measure pads a short raw source, and that is a divergence.
+    """measure sizes a short raw source from the file, not the capacity.
 
-    A raw image has no header stating a virtual size, so the guest
-    reports the capacity of the virtio device it was handed, counted
-    in 64 KiB input sectors. `instar info` and the operations that go
-    through chain discovery correct that to the file's own length
-    rounded up to a sector (#821); `measure` has its own path to the
-    guest and does not, so a 1536-byte raw source measures to `-O
-    raw` as 65536 where qemu-img says 1536.
+    A raw image has no header stating a virtual size, and the guest
+    sees a virtio device whose capacity is counted in 64 KiB input
+    sectors, so a 1536-byte source used to measure to `-O raw` as
+    65536 where qemu-img says 1536 (#907). The host now states the
+    file's own length in `MeasureConfig`, and the guest rounds that up
+    to a 512-byte sector.
 
-    These pin the divergence rather than the right answer, with the
-    qemu-img value measured alongside it: when #907 fixes the guest's
-    view of a raw source's length, the first test fails and says so.
-    The qcow2 target is the reason the baseline matrix never caught
-    this -- its cluster rounding swallows the difference.
+    The qcow2 target is why the baseline matrix never caught the
+    padding: its cluster rounding swallows the difference, and it is
+    kept here for the same reason it was.
     """
 
     def run_instar_measure(self, *args, timeout=60):
@@ -885,8 +882,8 @@ class TestMeasureRawVirtualSize(InstarTestBase):
         self.assertEqual(0, r.returncode, r.stderr)
         return r.stdout
 
-    def test_raw_target_pads_a_short_raw_source(self):
-        """1536 bytes of file, 65536 bytes of answer (#907)."""
+    def test_raw_target_measures_a_short_raw_sources_own_length(self):
+        """1536 bytes of file, 1536 bytes of answer (#907)."""
         self._require_qemu_img()
         with tempfile.TemporaryDirectory() as td:
             src = self._short_raw(td)
@@ -894,12 +891,21 @@ class TestMeasureRawVirtualSize(InstarTestBase):
             stdout, stderr, rc = self.run_instar_measure('-O', 'raw', src)
             self.assertEqual(rc, 0, f'stderr: {stderr}')
             self.assertEqual(
-                'required size: 65536\nfully allocated size: 65536\n',
-                stdout, 'instar still measures the padded capacity')
+                'required size: 1536\nfully allocated size: 1536\n', stdout)
+            self.assertEqual(self._qemu_measure('-O', 'raw', src), stdout)
+
+    def test_raw_target_rounds_a_sub_sector_source_up(self):
+        """1025 bytes of file, 1536 bytes of answer (#907)."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'odd.raw'
+            src.write_bytes((bytes(range(256)) * 5)[:1025])
+            self.assertEqual(1025, src.stat().st_size)
+            stdout, stderr, rc = self.run_instar_measure('-O', 'raw', src)
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
             self.assertEqual(
-                'required size: 1536\nfully allocated size: 1536\n',
-                self._qemu_measure('-O', 'raw', src),
-                'qemu-img measures the file length')
+                'required size: 1536\nfully allocated size: 1536\n', stdout)
+            self.assertEqual(self._qemu_measure('-O', 'raw', src), stdout)
 
     def test_qcow2_target_agrees_despite_the_padding(self):
         """The qcow2 target rounds both answers to the same clusters."""

@@ -19925,8 +19925,18 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     guest_mem.write_slice(&operation_code, GuestAddress(OPERATION_LOAD_ADDR))?;
     debug!("Loaded operation binary at 0x{OPERATION_LOAD_ADDR:x}");
 
+    // The source's own length in bytes, for the raw arm's virtual size
+    // (#907): a raw image has no header stating one, and the virtio
+    // capacity the guest would otherwise use is counted in input
+    // sectors. Zero in `--size` mode, which has no input file and
+    // never reads the device.
+    let input_byte_length: u64 = match args.input {
+        Some(ref input_str) => std::fs::metadata(input_str)?.len(),
+        None => 0,
+    };
+
     // --- Write MeasureConfig (per-field at known offsets) ---------------
-    // Layout (must match shared::MeasureConfig exactly, 56 bytes total):
+    // Layout (must match shared::MeasureConfig exactly, 64 bytes total):
     //   0:  magic               u32
     //   4:  target_format       u32
     //   8:  flags               u32
@@ -19942,6 +19952,7 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     //  40:  block_size          u32
     //  44:  _pad4               u32
     //  48:  luks_header_overhead u64
+    //  56:  input_byte_length   u64
     guest_mem.write_obj(MEASURE_CONFIG_MAGIC, GuestAddress(OPERATION_CONFIG_ADDR))?;
     guest_mem.write_obj(target_format, GuestAddress(OPERATION_CONFIG_ADDR + 4))?;
     guest_mem.write_obj(measure_flags, GuestAddress(OPERATION_CONFIG_ADDR + 8))?;
@@ -19961,6 +19972,10 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // _pad4 (offset 44, u32) left zero.
     // luks_header_overhead (offset 48): the CLI does not expose LUKS measure
     // yet; leave at zero (no LUKS overhead added).
+    // The source's own length, so the raw arm does not have to infer one
+    // from the device geometry (#907). Zero in `--size` mode, which has
+    // no input file and never reads the device.
+    guest_mem.write_obj(input_byte_length, GuestAddress(OPERATION_CONFIG_ADDR + 56))?;
     debug!(
         "Wrote measure config at 0x{:x} (target={}, flags=0x{:x}, sector_size={}, \
          virtual_size_override={}, cluster_size={}, refcount_bits={}, \
@@ -19999,10 +20014,11 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 
     let (input_path_buf, input_size) = if let Some(ref input_str) = args.input {
         let p = std::path::PathBuf::from(input_str);
-        let md = std::fs::metadata(&p)?;
-        let sz = md.len();
+        // The length stat'd for the config above: one stat, one answer,
+        // so the device capacity and the guest's view of the file
+        // cannot disagree.
         _size_mode_stub = None;
-        (p, sz)
+        (p, input_byte_length)
     } else {
         // --size mode: create a 1-sector stub file as device 0. The guest's
         // measure binary short-circuits the scan path on
@@ -20433,7 +20449,8 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     //  12:  input_device_count    u32  (always 1 in v1)
     //  16:  start_offset          u64
     //  24:  max_length            u64
-    //  32..64: _reserved          [u8; 32]  (left zero from page-zeroed memory)
+    //  32:  input_byte_length     u64
+    //  40..64: _reserved          [u8; 24]  (left zero from page-zeroed memory)
     let map_flags: u32 = if verbose { MAP_CONFIG_FLAG_VERBOSE } else { 0 };
     guest_mem.write_obj(MAP_CONFIG_MAGIC, GuestAddress(OPERATION_CONFIG_ADDR))?;
     guest_mem.write_obj(map_flags, GuestAddress(OPERATION_CONFIG_ADDR + 4))?;
@@ -20441,9 +20458,13 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     guest_mem.write_obj(1u32, GuestAddress(OPERATION_CONFIG_ADDR + 12))?;
     guest_mem.write_obj(start_offset, GuestAddress(OPERATION_CONFIG_ADDR + 16))?;
     guest_mem.write_obj(max_length, GuestAddress(OPERATION_CONFIG_ADDR + 24))?;
+    // The source's own length, so the raw arm does not have to infer
+    // one from the device geometry (#907).
+    guest_mem.write_obj(input_size, GuestAddress(OPERATION_CONFIG_ADDR + 32))?;
     debug!(
-        "Wrote map config at 0x{:x} (sector_size={}, start_offset={}, max_length={})",
-        OPERATION_CONFIG_ADDR, args.sector_size, start_offset, max_length
+        "Wrote map config at 0x{:x} (sector_size={}, start_offset={}, max_length={}, \
+         input_byte_length={})",
+        OPERATION_CONFIG_ADDR, args.sector_size, start_offset, max_length, input_size
     );
 
     // --- Set up source device 0 (read-only) -----------------------------

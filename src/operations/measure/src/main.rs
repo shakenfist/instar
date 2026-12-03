@@ -419,8 +419,12 @@ unsafe fn detect_and_scan(
     match format {
         ImageFormat::Raw => {
             // Raw images carry no allocation metadata — treat every byte
-            // as allocated. Virtual size is the device capacity.
-            let virtual_size = input_capacity.checked_mul(sector_size as u64)?;
+            // as allocated. The virtual size is the file's own length
+            // rounded up to a 512-byte sector, which the host states in
+            // the config: the device capacity is counted in 64 KiB input
+            // sectors and pads a short file (#907).
+            let virtual_size =
+                raw::source_virtual_size(config.input_byte_length, input_capacity, sector_size)?;
             let unit = target_unit_size_for(config, virtual_size);
             Some((raw::scan_allocation(virtual_size, u64::from(unit)), unit))
         }
