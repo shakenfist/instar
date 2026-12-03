@@ -703,6 +703,35 @@ fn parse_memory_size(s: &str) -> Result<u64, Box<dyn std::error::Error>> {
     })
 }
 
+/// The virtual size `create` records for a requested `SIZE`: the
+/// parsed byte count rounded **up** to a 512-byte sector, which is
+/// what qemu-img records for every format.
+///
+/// qemu rounds in each driver's create path -- qcow2 with
+/// `ROUND_UP(size, BDRV_SECTOR_SIZE)`, and the raw file ends up
+/// sector-sized the same way -- so it applies to a bare byte count as
+/// well as to a fraction that lands between sectors. Measured against
+/// qemu-img 10.0.13: a 1025-byte ask gives a 1536-byte raw file and a
+/// qcow2, VHDX and VMDK header that all say 1536.
+///
+/// instar used to round the other way. The raw path recorded the exact
+/// byte count (1025), and the formats that state a size in sectors
+/// truncated it: `create -f qcow2 x 1025` wrote a header saying 1024,
+/// and `create -f qcow2 x 511` wrote a **zero-byte** image, because
+/// the guest divides the size it is given into sectors. Rounding here,
+/// once, before any path sees the value, is what makes all of them
+/// agree with qemu-img: the guest's division is then exact.
+///
+/// `vpc` and `vmdk` round further still -- a VHD footer to its CHS
+/// geometry, a sparse VMDK's recorded capacity to a grain (#904) --
+/// and that is each format's own rounding on top of this one.
+fn create_recorded_size(size: &str) -> Result<u64, Box<dyn std::error::Error>> {
+    let parsed = parse_memory_size(size)?;
+    parsed
+        .checked_next_multiple_of(512)
+        .ok_or_else(|| format!("create: SIZE {parsed} rounded up to a sector overflows").into())
+}
+
 /// Why a qemu-img size string failed to parse. `bench`'s message
 /// contract needs the distinction: a syntax error (`Invalid`) gets
 /// qemu's value-echoing `Invalid <name> specified: '<v>'.` form,
@@ -22321,7 +22350,7 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
     let virtual_size = args
         .size
         .as_ref()
-        .map(|s| parse_memory_size(s))
+        .map(|s| create_recorded_size(s))
         .transpose()?
         .unwrap_or(0);
 
@@ -23303,7 +23332,7 @@ fn create_error_detail(code: u32) -> &'static str {
 /// qemu-img leaves behind too.
 fn run_create_raw(args: &CreateArgs) -> Result<(), Box<dyn std::error::Error>> {
     let size_str = args.size.as_ref().ok_or("create: -f raw requires SIZE")?;
-    let virtual_size = parse_memory_size(size_str)?;
+    let virtual_size = create_recorded_size(size_str)?;
 
     let path = Path::new(&args.filename);
     // Opened through the shared bookkeeping, which records whether this
@@ -23782,22 +23811,32 @@ fn validate_create_args(args: &CreateArgs) -> Result<(), Box<dyn std::error::Err
     // wrap to negative offsets, which would fail with EINVAL but
     // shouldn't reach the syscall in the first place.
     if let Some(ref s) = args.size {
-        let parsed = parse_memory_size(s)?;
-        if parsed == 0 {
+        // Two sizes, because two checks want different ones. The
+        // recorded size is the rounded one -- it is what gets written
+        // into the header and passed to the preallocation syscall, so
+        // it is the value that has to fit in an `off_t`.
+        let requested = parse_memory_size(s)?;
+        let recorded = create_recorded_size(s)?;
+        if recorded == 0 {
             return Err("create: SIZE must be greater than zero".into());
         }
-        if parsed > i64::MAX as u64 {
+        if recorded > i64::MAX as u64 {
             return Err(format!(
-                "create: SIZE {parsed} exceeds the maximum representable \
+                "create: SIZE {recorded} exceeds the maximum representable \
                  size ({})",
                 i64::MAX
             )
             .into());
         }
+        // The VHDX ceiling is checked against the size as asked for, so
+        // the message names the number the user typed. The outcome is
+        // the same either way: the maximum is itself a multiple of 512,
+        // so no size rounds across it.
+        //
         // A size taken from `-b` instead is only known in the guest,
         // whose layout refuses it there.
         if args.target_format == "vhdx" {
-            check_vhdx_virtual_size("create", parsed)?;
+            check_vhdx_virtual_size("create", requested)?;
         }
     }
 
@@ -25389,6 +25428,29 @@ mod resize_size_parser_tests {
             parse_qemu_size_classified("0xffffffffffffffffff"),
             Err(QemuImgSizeError::Overflow)
         ));
+    }
+
+    #[test]
+    fn create_rounds_a_recorded_size_up_to_a_sector() {
+        // qemu-img rounds a create size up to a sector for every
+        // format; measured against qemu-img 10.0.13, a 1025-byte ask
+        // gives a 1536-byte raw file and a qcow2, VHDX and VMDK header
+        // that all say 1536.
+        assert_eq!(create_recorded_size("1025").unwrap(), 1536);
+        assert_eq!(create_recorded_size("511").unwrap(), 512);
+        assert_eq!(create_recorded_size("1").unwrap(), 512);
+        assert_eq!(create_recorded_size("1537").unwrap(), 2048);
+        // A sector-multiple size is recorded exactly, which is every
+        // size any existing baseline uses.
+        assert_eq!(create_recorded_size("512").unwrap(), 512);
+        assert_eq!(create_recorded_size("1M").unwrap(), 1 << 20);
+        assert_eq!(create_recorded_size("0").unwrap(), 0);
+        // The hex grammar reaches the same rounding, so `0x10` is a
+        // 512-byte image as it is under qemu-img.
+        assert_eq!(create_recorded_size("0x10").unwrap(), 512);
+        // Rounding up must not wrap: a size in the top sector is
+        // refused rather than becoming a small one.
+        assert!(create_recorded_size("18446744073709551615").is_err());
     }
 
     #[test]

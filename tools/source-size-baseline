@@ -14,7 +14,7 @@
 6180 scripts/differential-fuzz.py
 3042 src/crates/create/src/lib.rs
 3301 src/crates/create/tests/round_trip.rs
-3564 src/crates/measure/src/lib.rs
+3578 src/crates/measure/src/lib.rs
 1938 src/crates/qcow2-write-exec/src/lib.rs
 4426 src/crates/qcow2-write/src/lib.rs
 1711 src/crates/qcow2-write/tests/ordering.rs
@@ -34,7 +34,7 @@
 2212 src/operations/snapshot/src/main.rs
 8820 src/shared/src/lib.rs
 2975 src/vmm/src/chain.rs
-27583 src/vmm/src/main.rs
+27645 src/vmm/src/main.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
 2253 tests/test_bench.py

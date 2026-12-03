@@ -136,10 +136,17 @@ pub enum VhdxSubformat {
 
 /// Measure a raw output image.
 ///
-/// For raw images `required` and `fully_allocated` are both equal to
-/// `virtual_size`; there is no format overhead.
+/// For raw images `required` and `fully_allocated` are both the
+/// virtual size rounded up to a 512-byte sector; there is no format
+/// overhead beyond that. The rounding is qemu's: `raw_measure`
+/// (`block/raw-format.c`) answers a hypothetical size with
+/// `ROUND_UP(size, BDRV_SECTOR_SIZE)`, so `qemu-img measure -O raw
+/// --size 1025` is 1536 and `--size 1` is 512 (measured against
+/// qemu-img 10.0.13). A size that came from scanning a source is
+/// already sector-rounded, so this changes nothing for it.
 pub fn measure_raw(virtual_size: u64) -> MeasureResult {
-    MeasureOutput::try_new(virtual_size, virtual_size)
+    let rounded = round_up_u64(virtual_size, 512)?;
+    MeasureOutput::try_new(rounded, rounded)
 }
 
 // ---------------------------------------------------------------------------
@@ -1147,25 +1154,32 @@ mod tests {
 
     #[test]
     fn raw_one_byte() {
+        // Rounded up to a sector, as qemu's `raw_measure` rounds it:
+        // `qemu-img measure -O raw --size 1` is 512.
         assert_eq!(
             measure_raw(1),
             Ok(MeasureOutput {
-                required: 1,
-                fully_allocated: 1
+                required: 512,
+                fully_allocated: 512
             })
         );
     }
 
     #[test]
-    fn raw_511_bytes() {
-        // raw has no sector rounding; 511 bytes in → 511 bytes out
-        assert_eq!(
-            measure_raw(511),
-            Ok(MeasureOutput {
-                required: 511,
-                fully_allocated: 511
-            })
-        );
+    fn raw_sub_sector_sizes_round_up() {
+        // Measured against qemu-img 10.0.13: `--size 511` is 512,
+        // `--size 1023` is 1024 and `--size 1025` is 1536. instar
+        // answered the unrounded size for each of these until #903.
+        for (asked, expected) in [(511u64, 512u64), (1023, 1024), (1025, 1536)] {
+            assert_eq!(
+                measure_raw(asked),
+                Ok(MeasureOutput {
+                    required: expected,
+                    fully_allocated: expected
+                }),
+                "measure -O raw --size {asked}"
+            );
+        }
     }
 
     #[test]

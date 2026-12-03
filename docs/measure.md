@@ -161,6 +161,10 @@ oracle. It is checked against the length of the file `convert -O vhdx
 
 No options accepted. Any `-o` key with `-O raw` is rejected with an error.
 
+A raw target's `required` and `fully allocated` are the virtual size
+rounded up to a 512-byte sector, which is what qemu's `raw_measure`
+answers: `--size 1025` is 1536 and `--size 1` is 512.
+
 ## Known divergences from qemu-img
 
 For raw and qcow2 targets, instar measure matches qemu-img exactly on the

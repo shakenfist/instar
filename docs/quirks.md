@@ -536,8 +536,9 @@ instar writes `qem2` — qemu's `force_size` marker — as the creator app of
 every VHD it produces, which makes every qemu-img version read the size from
 the disk_size field.
 
-This is deliberate and load-bearing. instar preserves the exact requested
-virtual size rather than rounding it up to a CHS-representable value the way
+This is deliberate and load-bearing. instar preserves the requested
+virtual size (rounded up to a 512-byte sector, as every create does)
+rather than rounding it up to a CHS-representable value the way
 `qemu-img create -f vpc` does, so its footers can declare a size the CHS
 geometry does not fully address (for a 2 MiB image, by 8192 bytes). Under any
 creator app that resolves to CHS, every qemu-img before 10.0 would read those
