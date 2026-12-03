@@ -47,6 +47,15 @@ pub const FOOTER_DATA_OFFSET_OFFSET: usize = 16;
 pub const FOOTER_TIMESTAMP_OFFSET: usize = 24;
 /// Footer creator application offset (4 bytes).
 pub const FOOTER_CREATOR_APP_OFFSET: usize = 28;
+/// The CHS geometry qemu-img treats as "maximum": at these values the
+/// geometry no longer addresses the whole disk, and the `disk_size`
+/// field wins whatever the creator application is.
+pub const MAX_CHS_CYLINDERS: u16 = 65535;
+/// Heads of the maximum CHS geometry. See [`MAX_CHS_CYLINDERS`].
+pub const MAX_CHS_HEADS: u8 = 16;
+/// Sectors per track of the maximum CHS geometry. See
+/// [`MAX_CHS_CYLINDERS`].
+pub const MAX_CHS_SECTORS_PER_TRACK: u8 = 255;
 /// Footer creator version offset (u32 BE).
 pub const FOOTER_CREATOR_VERSION_OFFSET: usize = 32;
 /// Footer creator host OS offset (u32 BE).
@@ -195,6 +204,10 @@ pub struct VhdFooter {
     pub disk_type: u32,
     pub checksum: u32,
     pub uuid: [u8; 16],
+    /// Creator application, four ASCII bytes: `vpc `, `qemu`, `qem2`,
+    /// `win `, and so on. It decides which of the two sizes in this
+    /// footer is the virtual size; see [`Self::resolved_virtual_size`].
+    pub creator_app: [u8; 4],
 }
 
 impl VhdFooter {
@@ -229,6 +242,9 @@ impl VhdFooter {
         let mut uuid = [0u8; 16];
         uuid.copy_from_slice(&buf[FOOTER_UUID_OFFSET..FOOTER_UUID_OFFSET + 16]);
 
+        let mut creator_app = [0u8; 4];
+        creator_app.copy_from_slice(&buf[FOOTER_CREATOR_APP_OFFSET..FOOTER_CREATOR_APP_OFFSET + 4]);
+
         Some(VhdFooter {
             cookie,
             features,
@@ -243,6 +259,7 @@ impl VhdFooter {
             disk_type,
             checksum,
             uuid,
+            creator_app,
         })
     }
 
@@ -371,6 +388,47 @@ pub fn find_footer_offset(last_sector: &[u8]) -> Option<usize> {
 // ============================================================================
 // VHD dynamic header parsing
 // ============================================================================
+
+impl VhdFooter {
+    /// The virtual size qemu-img reports for this image, which is not
+    /// always the `current_size` field.
+    ///
+    /// A VHD footer states its size twice: explicitly in `current_size`
+    /// and implicitly in the CHS geometry. Which one wins depends on
+    /// the creator application, because Virtual PC and original qemu
+    /// wrote a `current_size` their geometry could not address, and
+    /// reading such an image at its declared size would read past what
+    /// the geometry covers. For `vpc ` and `qemu` the CHS product wins;
+    /// for everything else, including instar's own `qem2`, the field
+    /// does. At the maximum geometry (65535 x 16 x 255, about 127 GiB)
+    /// the field wins whatever the creator, so a larger disk is not
+    /// truncated into it.
+    ///
+    /// The measured table across qemu-img 6.0.0 to 10.2.0, including
+    /// the rule's change at 10.0 for creator applications outside that
+    /// list, is in the VHD virtual size section of `docs/quirks.md`.
+    /// instar applies the 10.0+ rule on every profile.
+    ///
+    /// Having this here is the point of it: `info` implemented the rule
+    /// for itself and the scanner path read `current_size` directly, so
+    /// `instar info` and `instar measure` reported different sizes for
+    /// the same Virtual PC image, about 2 MiB apart (#1015), and `map`
+    /// walked the longer one.
+    pub fn resolved_virtual_size(&self) -> u64 {
+        let chs_at_max = self.cylinders == MAX_CHS_CYLINDERS
+            && self.heads == MAX_CHS_HEADS
+            && self.sectors_per_track == MAX_CHS_SECTORS_PER_TRACK;
+        let chs_wins = matches!(&self.creator_app, b"vpc " | b"qemu") && !chs_at_max;
+        if chs_wins {
+            u64::from(self.cylinders)
+                * u64::from(self.heads)
+                * u64::from(self.sectors_per_track)
+                * 512
+        } else {
+            self.current_size
+        }
+    }
+}
 
 /// Parsed VHD dynamic header fields.
 pub struct VhdDynamicHeader {
@@ -1494,7 +1552,13 @@ pub struct VhdState {
     /// image itself declares; see
     /// [`Self::block_overlaps_a_declared_region`].
     pub header_offset: u64,
-    pub current_size: u64,
+    /// The image's virtual size, as [`VhdFooter::resolved_virtual_size`]
+    /// resolves it: the footer's `current_size` for most images, the CHS
+    /// product for a `vpc ` or `qemu` one. Named for what it is rather
+    /// than for the field it usually comes from, because reading
+    /// `current_size` directly here is what made `measure` and `map`
+    /// disagree with `info` (#1015).
+    pub virtual_size: u64,
     /// Set when a whole-BAT walk -- [`Self::scan_allocation`] or
     /// [`Self::map_extents`] -- refused the image because an allocated
     /// BAT entry places a block on the image's own structure: a byte
@@ -1737,7 +1801,7 @@ impl VhdState {
             max_table_entries: dyn_header.max_table_entries,
             table_offset: dyn_header.table_offset,
             header_offset: footer.data_offset,
-            current_size: footer.current_size,
+            virtual_size: footer.resolved_virtual_size(),
             block_table_malformed: false,
             bat_cached_sector: u64::MAX,
             bat_cache_buf,
@@ -1769,7 +1833,7 @@ impl VhdState {
             // block with, so it declares none of the regions the guard
             // protects.
             header_offset: 0,
-            current_size: footer.current_size,
+            virtual_size: footer.resolved_virtual_size(),
             block_table_malformed: false,
             bat_cached_sector: u64::MAX,
             bat_cache_buf,
@@ -2130,8 +2194,8 @@ impl VhdState {
         // Fixed VHDs: every byte is allocated — no BAT to walk.
         if self.disk_type == DISK_TYPE_FIXED {
             return Some(AllocationSummary::clamp(
-                self.current_size,
-                self.current_size,
+                self.virtual_size,
+                self.virtual_size,
                 // TODO(#286): populate from target_unit_size when this
                 // scanner is converted to target-aware accounting.
                 0,
@@ -2216,7 +2280,7 @@ impl VhdState {
 
         // `block_size` (typically 2 MiB) frequently exceeds the
         // virtual_size of small images, so a single allocated block can
-        // make `allocated_blocks * block_size` overshoot `current_size`.
+        // make `allocated_blocks * block_size` overshoot `virtual_size`.
         // AllocationSummary::clamp enforces allocated_bytes <=
         // virtual_size at construction; `measure_<fmt>` rejects
         // summaries that violate it, which would surface to the user
@@ -2226,7 +2290,7 @@ impl VhdState {
         let allocated_bytes = allocated_blocks.saturating_mul(self.block_size as u64);
 
         Some(AllocationSummary::clamp(
-            self.current_size,
+            self.virtual_size,
             allocated_bytes,
             // TODO(#286): populate from target_unit_size when this
             // scanner is converted to target-aware accounting.
@@ -2236,7 +2300,7 @@ impl VhdState {
 
     /// Walk the dynamic-VHD BAT (or short-circuit for fixed VHDs)
     /// and emit a coalesced `MapExtent` stream covering
-    /// `[0, current_size)`.
+    /// `[0, virtual_size)`.
     ///
     /// For fixed VHDs: a single Data extent at file_offset 0
     /// covering the whole virtual size. No BAT walk.
@@ -2249,8 +2313,8 @@ impl VhdState {
     /// offsets coalesce into one extent.
     ///
     /// A trailing `Hole` covers any virtual range past the last
-    /// walked block up to `current_size` so emitted extents
-    /// partition `[0, current_size)`.
+    /// walked block up to `virtual_size` so emitted extents
+    /// partition `[0, virtual_size)`.
     ///
     /// Returns `Some(())` on success (including early termination);
     /// `None` on I/O failure.
@@ -2267,14 +2331,14 @@ impl VhdState {
         bytes_read: &mut u64,
         emit: &mut F,
     ) -> Option<()> {
-        if self.current_size == 0 {
+        if self.virtual_size == 0 {
             return Some(());
         }
 
         if self.disk_type == DISK_TYPE_FIXED {
             let _ = emit(MapExtent {
                 start: 0,
-                length: self.current_size,
+                length: self.virtual_size,
                 state: MapExtentState::Data { file_offset: 0 },
             });
             return Some(());
@@ -2337,10 +2401,10 @@ impl VhdState {
                 ]);
                 let global_idx = base_entry_index + k;
                 let block_virt = global_idx.saturating_mul(block_size);
-                if block_virt >= self.current_size {
+                if block_virt >= self.virtual_size {
                     break 'walk;
                 }
-                let block_visible = block_size.min(self.current_size - block_virt);
+                let block_visible = block_size.min(self.virtual_size - block_virt);
 
                 // An entry whose block lands on the image's own
                 // metadata is refused here as the reader refuses it, so
@@ -2372,10 +2436,10 @@ impl VhdState {
             sector += 1;
         }
 
-        if next_unwalked < self.current_size {
+        if next_unwalked < self.virtual_size {
             let _ = coalescer.push(MapExtent {
                 start: next_unwalked,
-                length: self.current_size - next_unwalked,
+                length: self.virtual_size - next_unwalked,
                 state: MapExtentState::Hole,
             });
         }
@@ -2854,6 +2918,63 @@ mod tests {
     ];
 
     /// qemu rounds a VHD up to its CHS geometry, so the 64M/8M/64G
+    /// A footer with the fields `resolved_virtual_size` reads, built
+    /// by hand so the rule can be tested without a fixture per
+    /// creator application.
+    fn footer_with(creator: &[u8; 4], current_size: u64, chs: (u16, u8, u8)) -> VhdFooter {
+        VhdFooter {
+            cookie: VHD_COOKIE,
+            features: 0,
+            format_version: 0,
+            data_offset: 0,
+            timestamp: 0,
+            original_size: current_size,
+            current_size,
+            cylinders: chs.0,
+            heads: chs.1,
+            sectors_per_track: chs.2,
+            disk_type: DISK_TYPE_DYNAMIC,
+            checksum: 0,
+            uuid: [0u8; 16],
+            creator_app: *creator,
+        }
+    }
+
+    #[test]
+    fn resolved_virtual_size_follows_the_creator_app() {
+        // The real numbers from instar-testdata's virtualpc-dynamic.vhd,
+        // which declares 136365211648 bytes and addresses 136363130880
+        // with its geometry. qemu-img reports the smaller one, and so
+        // does `instar info`.
+        let vpc = footer_with(b"vpc ", 136_365_211_648, (65278, 16, 255));
+        assert_eq!(vpc.resolved_virtual_size(), 136_363_130_880);
+        // Original qemu wrote the same shape.
+        let legacy = footer_with(b"qemu", 136_365_211_648, (65278, 16, 255));
+        assert_eq!(legacy.resolved_virtual_size(), 136_363_130_880);
+        // Every other creator means the field, including instar's own
+        // `qem2`, which is what makes a declared size authoritative.
+        for creator in [b"qem2", b"win ", b"d2v ", b"CTXS", b"\0\0\0\0"] {
+            let f = footer_with(creator, 136_365_211_648, (65278, 16, 255));
+            assert_eq!(
+                f.resolved_virtual_size(),
+                136_365_211_648,
+                "creator {creator:?}"
+            );
+        }
+        // At the maximum geometry the field wins whatever the creator,
+        // so a disk above what CHS can address is not truncated.
+        let big = footer_with(
+            b"vpc ",
+            1 << 40,
+            (MAX_CHS_CYLINDERS, MAX_CHS_HEADS, MAX_CHS_SECTORS_PER_TRACK),
+        );
+        assert_eq!(big.resolved_virtual_size(), 1 << 40);
+        // A geometry that agrees with the field resolves to it either
+        // way, which is every image instar writes.
+        let agreeing = footer_with(b"vpc ", 65278 * 16 * 255 * 512, (65278, 16, 255));
+        assert_eq!(agreeing.resolved_virtual_size(), 65278 * 16 * 255 * 512);
+    }
+
     /// images above declare these `current_size` values rather than the
     /// round numbers on the command line.
     const QEMU_DYNAMIC_CURRENT_SIZE: u64 = 67_125_248;
@@ -5140,7 +5261,7 @@ mod tests {
             // The layout every VHD writer uses: footer copy at 0,
             // dynamic header at 512, BAT at 1536.
             header_offset: 512,
-            current_size: 4 * block_size as u64,
+            virtual_size: 4 * block_size as u64,
             block_table_malformed: false,
             bat_cached_sector: u64::MAX,
             bat_cache_buf: core::ptr::null_mut(),

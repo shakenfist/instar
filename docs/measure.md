@@ -213,8 +213,6 @@ qemu-img's:
   [quirks.md](quirks.md#vmdk-multi-extent-sources-are-refused).
 - **VMDK multi-extent source layouts**: instar's extent map propagation
   differs from qemu-img for some non-trivial layouts.
-- **VHD legacy CHS-only sources**: instar's reported virtual_size differs
-  by approximately 2 MiB.
 
 The canonical list of test cases skipped due to these divergences is
 `KNOWN_SOURCE_SCANNER_DIVERGENCES` in `tests/test_measure.py`. Each entry

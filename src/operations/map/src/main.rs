@@ -496,12 +496,12 @@ pub unsafe extern "C" fn _start() -> u64 {
                     call_table,
                     source_format_u32,
                     0,
-                    state.current_size,
+                    state.virtual_size,
                     MapResult::ERROR_HAS_BACKING,
                     bytes_read,
                 );
             }
-            let vsize = state.current_size;
+            let vsize = state.virtual_size;
             let (win_start, win_end) = resolve_window(vsize);
             let mut emit = |e: MapExtent| -> bool {
                 if let Some(clipped) = clip_to_window(e, win_start, win_end) {

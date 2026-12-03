@@ -241,12 +241,14 @@ KNOWN_MAP_DIVERGENCES = {
     'hyperv-dynamic-vhd':
         ('json', 'instar vhd walker reports present=false for '
                  'unallocated VHD; qemu-img reports present=true'),
-    # virtualpc-vhd has the same present:false vs true divergence
-    # AND the CHS-only virtual_size divergence already documented
-    # in test_measure.py's KNOWN_SOURCE_SCANNER_DIVERGENCES.
+    # virtualpc-vhd has the same present:false vs true divergence.
+    # It also used to walk ~2 MiB further than qemu-img, because the
+    # scanner read the footer's current_size where qemu applies the
+    # creator-app rule; that half is fixed (#1015) and the extent
+    # lengths now agree.
     'virtualpc-vhd':
-        ('json', 'instar vhd walker reports present=false; also '
-                 'CHS-only virtual_size differs by ~2 MiB'),
+        ('json', 'instar vhd walker reports present=false for '
+                 'unallocated VHD; qemu-img reports present=true'),
 
     # ---------- VMDK divergences ----------
     # instar's vmdk monolithicSparse walker reports the file as

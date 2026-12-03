@@ -494,7 +494,7 @@ unsafe fn detect_and_scan(
             }
             // As for VMDK: the size the scan reports, and a unit only the
             // calculator reads.
-            let unit = target_unit_size_for(config, state.current_size);
+            let unit = target_unit_size_for(config, state.virtual_size);
             let summary =
                 state.scan_allocation(call_table, sector_size, input_capacity, bytes_read);
             // The BAT walk refuses an image whose allocated block lands

@@ -555,6 +555,15 @@ declared size is authoritative, which is what instar means.
 and using CHS calculation for "vpc " and "qemu" creators (unless CHS is at
 maximum), or disk_size field for all others.
 
+The rule is `VhdFooter::resolved_virtual_size` in `crates/vhd`, and every
+operation reads it from there. It was implemented twice until #1015 --
+once in `info`, which applied it, and nowhere in the scanner path, which
+read `current_size` directly -- so `instar measure` and `instar map`
+answered about 2 MiB more than `instar info` for the same Virtual PC
+image. `check` is not a third copy: its cluster counts come from the BAT
+length, and its fixed-VHD layout checks are against the declared size on
+purpose, which is the size the file is laid out for.
+
 **With `--ignore-quirks` flag**: Currently no change; the VHD size calculation
 always matches qemu-img for maximum compatibility.
 
@@ -1100,8 +1109,6 @@ Categories:
   entries are `FULLY_PRESENT` and the two agree.
 - VMDK multi-extent source layouts: instar's extent map
   propagation differs.
-- VHD legacy CHS-only sources: instar's reported
-  virtual_size differs by approximately 2 MiB.
 
 See `docs/measure.md` for the user-facing presentation of
 these divergences.
