@@ -266,6 +266,10 @@ qemu-img uses `%0.3g` printf format (3 significant figures) for human-readable
 sizes. This rounds to 3 significant figures, with the number of decimal places
 depending on the magnitude:
 
+A zero size is `0 B`, with its unit like any other value: `size_to_str`
+has no zero case, so for `val == 0` it takes `i = 0` and `div = 1` and
+prints the empty prefix. instar rendered a bare `0` until #941.
+
 **For values >= 100** (displayed as integers):
 
 Rounds to nearest integer using "round half to even" (banker's rounding):

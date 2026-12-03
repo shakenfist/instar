@@ -2798,8 +2798,14 @@ fn format_size_human(bytes: u64, qemu_compat: bool) -> String {
     const TIB: f64 = 1024.0 * 1024.0 * 1024.0 * 1024.0;
 
     if bytes == 0 {
-        // qemu-img's info output emits just "0" for zero bytes, no unit.
-        return "0".to_string();
+        // qemu's `size_to_str` has no zero case: for `val == 0` it
+        // computes `i = 0` and `div = 1` and prints `"%0.3g %sB"` with
+        // an empty prefix, which is `0 B`. Measured on qemu-img
+        // 10.0.13, which renders a fully sparse image's allocation as
+        // `disk size: 0 B`. Spelled out here rather than left to the
+        // arithmetic below, which would have to cast a negative
+        // exponent to an index.
+        return "0 B".to_string();
     }
 
     if qemu_compat {
@@ -22010,7 +22016,7 @@ impl<'a, W: std::io::Write> SnapshotRenderer<'a, W> {
 
                 let date_sec: u64 = ((entry.date_sec_hi as u64) << 32) | (entry.date_sec_lo as u64);
                 let date_str = format_qemu_snapshot_date_local(date_sec);
-                let vm_size_str = format_snapshot_vm_size(entry.vm_state_size);
+                let vm_size_str = format_size_human(entry.vm_state_size, true);
                 let clock_str = if modern {
                     format_qemu_snapshot_clock(entry.vm_clock_nsec)
                 } else {
@@ -22108,21 +22114,6 @@ impl<'a, W: std::io::Write> SnapshotRenderer<'a, W> {
                 writeln!(self.writer, "]")
             }
         }
-    }
-}
-
-/// Format the snapshot `vm_state_size` for the `VM_SIZE` column.
-/// qemu-img's snapshot dump uses `size_to_str()` which emits
-/// `"0 B"` for a zero size; the existing
-/// `format_size_human(_, qemu_compat=true)` helper emits `"0"` in
-/// that case (matching qemu-img's info output, not the snapshot
-/// dump). Wrap the helper so the snapshot path matches qemu-img
-/// snapshot's actual `0 B` output.
-fn format_snapshot_vm_size(bytes: u64) -> String {
-    if bytes == 0 {
-        "0 B".to_string()
-    } else {
-        format_size_human(bytes, true)
     }
 }
 
@@ -26949,13 +26940,26 @@ Offset          Length          Mapped to       File
     #[test]
     fn snapshot_human_vm_size_spot_checks() {
         // Spot-check the qemu-compat VM_SIZE rendering for a few
-        // representative values. format_snapshot_vm_size returns
-        // "0 B" for zero (matching qemu-img snapshot's
-        // size_to_str output) and delegates to format_size_human
-        // for the nonzero cases.
-        assert_eq!(format_snapshot_vm_size(0), "0 B");
-        assert_eq!(format_snapshot_vm_size(1024), "1 KiB");
-        assert_eq!(format_snapshot_vm_size(64 * 1024), "64 KiB");
+        // representative values. The snapshot column had its own
+        // wrapper for the zero case until `format_size_human` stopped
+        // dropping the unit; both renderings are `size_to_str`, so
+        // there is one function again.
+        assert_eq!(format_size_human(0, true), "0 B");
+        assert_eq!(format_size_human(1024, true), "1 KiB");
+        assert_eq!(format_size_human(64 * 1024, true), "64 KiB");
+    }
+
+    #[test]
+    fn human_sizes_render_zero_with_its_unit() {
+        // qemu-img renders a zero byte count as `0 B` in every place
+        // it renders a size: measured on 10.0.13 against a fully
+        // sparse 1 MiB raw file, whose `disk size:` and child node's
+        // `disk size:` are both `0 B`. instar printed a bare `0` for
+        // both until #941, and the comparison could not see it
+        // because the test oracle rewrote qemu's rendering into
+        // instar's (`tests/helpers/comparators.py`).
+        assert_eq!(format_size_human(0, true), "0 B");
+        assert_eq!(format_size_human(0, false), "0 B");
     }
 
     #[test]

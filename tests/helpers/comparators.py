@@ -75,9 +75,6 @@ def _format_human_size(size_bytes: int) -> str:
     Returns:
         Formatted string like '36 KiB', '512 MiB', etc.
     """
-    if size_bytes == 0:
-        return '0'
-
     # Try each unit from largest to smallest
     for unit_name, unit_bytes in [
         ('TiB', 1024 ** 4),
@@ -112,7 +109,18 @@ def _format_human_size(size_bytes: int) -> str:
                 formatted = f'{rounded:.3f}'.rstrip('0').rstrip('.')
                 return f'{formatted} {unit_name}'
 
-    return f'{size_bytes}'
+    # Below one KiB, with the unit: qemu's size_to_str has no special
+    # case for a small value and none for zero, so 512 bytes is '512 B'
+    # and no bytes is '0 B'. This returned a bare number, which is what
+    # hid #941 -- the substitution rewrites every `disk size:` line with
+    # this rendering, so the comparison passed whichever rendering
+    # instar emitted for that field.
+    #
+    # Only 0 and 512 are reachable here: an allocation is a whole number
+    # of 512-byte blocks, so the 1000..1023 window where qemu switches
+    # to KiB early (the 1000/1024 correction in instar's
+    # format_size_human) cannot arise.
+    return f'{size_bytes} B'
 
 
 def substitute_actual_size(expected_output: str, disk_size: int) -> str:
