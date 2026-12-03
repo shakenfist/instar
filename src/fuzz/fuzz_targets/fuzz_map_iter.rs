@@ -204,7 +204,7 @@ unsafe fn vhd_dispatch<F: FnMut(MapExtent) -> bool>(
         cache_b,
         bytes_read,
     )?;
-    let virtual_size = state.current_size;
+    let virtual_size = state.virtual_size;
     state.map_extents(
         call_table,
         sector_size,
