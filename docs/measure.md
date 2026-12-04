@@ -165,6 +165,13 @@ A raw target's `required` and `fully allocated` are the virtual size
 rounded up to a 512-byte sector, which is what qemu's `raw_measure`
 answers: `--size 1025` is 1536 and `--size 1` is 512.
 
+`--size` takes qemu-img's full size grammar, including a hexadecimal
+value without a multiplier suffix after it (`--size 0x10` is 16 bytes);
+see
+[docs/quirks.md § The size grammar on the command line](quirks.md#the-size-grammar-on-the-command-line).
+The largest accepted size is `i64::MAX`, as `qemu-img measure`'s is;
+above that instar refuses with a message naming the limit.
+
 ## Known divergences from qemu-img
 
 For raw and qcow2 targets, instar measure matches qemu-img exactly on the

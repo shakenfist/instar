@@ -55,6 +55,11 @@ no suffix, or with `B`/`b`, is refused, because a fraction of a byte
 is not a size. A fraction that is not a whole number of bytes rounds
 to the nearest byte, halves upwards.
 
+A hexadecimal size is accepted, without a multiplier suffix after it:
+`+0x1000` adds 4096 bytes, and `+0x10M` is refused. See
+[docs/quirks.md § The size grammar on the command line](quirks.md#the-size-grammar-on-the-command-line)
+for the full grammar and the places it differs from qemu-img.
+
 The resolved size must be a whole sector for every format but raw --
 512 bytes for qcow2, vmdk and vhd, and a VHDX's own logical sector
 size, because each records its size in sectors:

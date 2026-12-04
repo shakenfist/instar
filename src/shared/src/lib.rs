@@ -7721,6 +7721,54 @@ mod tests {
         assert_eq!(MapConfig::FLAG_VERBOSE, 1 << 31);
     }
 
+    #[test]
+    fn map_and_measure_config_layouts_are_pinned() {
+        // Both of these are written field-by-field at hard-coded
+        // guest addresses by the VMM (`run_map` and `run_measure`
+        // write `OPERATION_CONFIG_ADDR + <offset>`) and read back by
+        // the guest as `&*(OPERATION_CONFIG_ADDR as *const _)`. The
+        // comment block above each write site is the only other
+        // statement of the layout, and a comment cannot fail. Pin
+        // the sizes and every offset the host writes to, so a field
+        // added on one side only fails here rather than being read
+        // as a stray value -- which for `input_byte_length` means a
+        // wrong virtual size reported for a raw source, with no
+        // error anywhere.
+        //
+        // `input_byte_length` was added in #907. `MapConfig` took it
+        // from the front of its `_reserved` bytes and kept its size;
+        // `MeasureConfig` had no reserved bytes and grew from 56 to
+        // 64. Neither moved a pre-existing field.
+        use core::mem::offset_of;
+
+        assert_eq!(core::mem::size_of::<MapConfig>(), 64);
+        assert_eq!(core::mem::align_of::<MapConfig>(), 8);
+        assert_eq!(offset_of!(MapConfig, magic), 0);
+        assert_eq!(offset_of!(MapConfig, flags), 4);
+        assert_eq!(offset_of!(MapConfig, sector_size), 8);
+        assert_eq!(offset_of!(MapConfig, input_device_count), 12);
+        assert_eq!(offset_of!(MapConfig, start_offset), 16);
+        assert_eq!(offset_of!(MapConfig, max_length), 24);
+        assert_eq!(offset_of!(MapConfig, input_byte_length), 32);
+        assert_eq!(offset_of!(MapConfig, _reserved), 40);
+
+        assert_eq!(core::mem::size_of::<MeasureConfig>(), 64);
+        assert_eq!(core::mem::align_of::<MeasureConfig>(), 8);
+        assert_eq!(offset_of!(MeasureConfig, magic), 0);
+        assert_eq!(offset_of!(MeasureConfig, target_format), 4);
+        assert_eq!(offset_of!(MeasureConfig, flags), 8);
+        assert_eq!(offset_of!(MeasureConfig, sector_size), 12);
+        assert_eq!(offset_of!(MeasureConfig, virtual_size_override), 16);
+        assert_eq!(offset_of!(MeasureConfig, qcow2_cluster_size), 24);
+        assert_eq!(offset_of!(MeasureConfig, qcow2_refcount_bits), 28);
+        assert_eq!(offset_of!(MeasureConfig, vmdk_subformat), 29);
+        assert_eq!(offset_of!(MeasureConfig, vmdk_grain_size), 32);
+        assert_eq!(offset_of!(MeasureConfig, vhd_subformat), 36);
+        assert_eq!(offset_of!(MeasureConfig, block_size), 40);
+        assert_eq!(offset_of!(MeasureConfig, luks_header_overhead), 48);
+        assert_eq!(offset_of!(MeasureConfig, input_byte_length), 56);
+    }
+
     // ------------------------------------------------------------------
     // SnapshotConfig / SnapshotEntryRecord / SnapshotResult tests
     // ------------------------------------------------------------------

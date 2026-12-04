@@ -63,6 +63,17 @@ pub fn scan_allocation(virtual_size: u64, target_unit_size: u64) -> shared::Allo
 /// is the padded answer -- the capacity counts input sectors, 64 KiB
 /// by default -- so it is a floor for a source whose real length
 /// nobody stated, not a second opinion about one that was.
+///
+/// Two inputs state zero rather than nothing, and the sentinel cannot
+/// tell them from "did not say". A genuinely empty file is harmless,
+/// because the capacity is zero too. A block or character device is
+/// not: `std::fs::metadata(..).len()` is zero for one while the
+/// device has real content, so such an input falls back to the
+/// capacity -- which is what every raw source did before #907, so it
+/// is no worse, but it does mean a device input gets the padded
+/// answer and not its own length. If a caller ever needs the two
+/// distinguished, the length wants a "this is authoritative" flag bit
+/// in `MapConfig`/`MeasureConfig` rather than a wider sentinel.
 pub fn source_byte_length(declared: u64, input_capacity: u64, sector_size: usize) -> Option<u64> {
     if declared != 0 {
         return Some(declared);

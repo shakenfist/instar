@@ -567,6 +567,21 @@ fn parse_qemu_hex_size(digits: &str) -> Result<u64, QemuImgSizeError> {
     }
     // A number too long for u64 is a value out of range rather than a
     // syntax error, which is the distinction `bench` renders.
+    //
+    // This classifies the *same* condition as the decimal integral
+    // parse in `parse_qemu_size_classified`, which answers `Invalid`
+    // instead, and the asymmetry is deliberate: both routes have to
+    // reach qemu's range form, and they get there differently.
+    // `Invalid` sends `parse_bench_size` on to `parse_bench_plain_int`,
+    // which recognises a too-wide *decimal* integer as a number out of
+    // range -- but not `0xffffffffffffffffff`, which it would call
+    // unparseable and render with the value-echoing message qemu does
+    // not use here. Answering `Overflow` directly is what keeps the hex
+    // case on the range form. qemu prints one message for both
+    // (`Invalid step size specified. Must be between 0 and 2147483647.`
+    // for either, measured against qemu-img 10.0.13), so the only
+    // visible difference is instar's own `resize` wording. Pinned by
+    // `bench_too_wide_sizes_take_the_range_form_in_both_bases`.
     u64::from_str_radix(&digits[start..i], 16).map_err(|_| QemuImgSizeError::Overflow)
 }
 
@@ -9272,6 +9287,35 @@ mod bench_validate_tests {
             validate_bench_args(&args).unwrap_err(),
             "Invalid step size specified. Must be between 0 and 2147483647."
         );
+    }
+
+    #[test]
+    fn bench_too_wide_sizes_take_the_range_form_in_both_bases() {
+        // A number wider than u64 in either base is a value out of
+        // range, and qemu-img prints the same message for both:
+        // measured against qemu-img 10.0.13, `-S 99999999999999999999`
+        // and `-S 0xffffffffffffffffff` each answer "Invalid step size
+        // specified. Must be between 0 and 2147483647."
+        //
+        // This is why `parse_qemu_hex_size` classifies a too-wide hex
+        // number as `Overflow` while the decimal integral parse
+        // classifies the same condition as `Invalid`. The decimal case
+        // reaches the range form through `parse_bench_plain_int`, which
+        // reads it as a number; a hex string is not a plain integer, so
+        // without the direct `Overflow` it would fall through to the
+        // value-echoing form instead. Unifying the two classifications
+        // would break one of these two assertions.
+        for value in ["99999999999999999999", "0xffffffffffffffffff"] {
+            let args = BenchArgs {
+                step_size: Some(value.to_string()),
+                ..default_bench_args()
+            };
+            assert_eq!(
+                validate_bench_args(&args).unwrap_err(),
+                "Invalid step size specified. Must be between 0 and 2147483647.",
+                "step size {value} should take qemu's range form"
+            );
+        }
     }
 
     #[test]
@@ -19829,7 +19873,39 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 
     // Resolve --size into a u64 virtual size override; 0 means "scan source".
     let virtual_size_override: u64 = if let Some(ref s) = args.size {
-        parse_memory_size(s)?
+        let size = parse_memory_size(s)?;
+        // qemu-img bounds a hypothetical size at `i64::MAX` and refuses
+        // anything above it outright, the same ceiling `create` applies:
+        //
+        //   qemu-img measure -O raw --size 9223372036854775807
+        //     -> required size: 9223372036854775808
+        //   qemu-img measure -O raw --size 9223372036854775808
+        //     -> Invalid image size specified. Must be between 0 and
+        //        9223372036854775807.
+        //
+        // measured against qemu-img 10.0.13. The bound is checked here
+        // rather than left to the guest because everything above it is
+        // refused for one reason -- it is not a size qemu-img would
+        // take -- and saying so names the limit, where the guest can
+        // only answer a generic overflow result code. The wording is
+        // instar's, matching `create`'s ceiling message rather than
+        // qemu's, so measure's validation reads in one voice.
+        //
+        // This does not make every accepted size answerable: `-O raw`
+        // rounds up to a sector, so the 511 sizes from `2^63 - 511` to
+        // `i64::MAX` round to `2^63`, which `MeasureOutput::try_new`
+        // refuses because `required + fully_allocated` would be `2^64`.
+        // Those still surface as an overflow; the divergence is
+        // recorded in docs/quirks.md and pinned by
+        // `raw_measure_near_the_i64_ceiling_chooses_its_failure_mode`.
+        if size > i64::MAX as u64 {
+            return Err(format!(
+                "measure: --size {size} exceeds the maximum representable size ({})",
+                i64::MAX
+            )
+            .into());
+        }
+        size
     } else {
         0
     };

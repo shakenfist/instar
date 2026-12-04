@@ -266,10 +266,6 @@ qemu-img uses `%0.3g` printf format (3 significant figures) for human-readable
 sizes. This rounds to 3 significant figures, with the number of decimal places
 depending on the magnitude:
 
-A zero size is `0 B`, with its unit like any other value: `size_to_str`
-has no zero case, so for `val == 0` it takes `i = 0` and `div = 1` and
-prints the empty prefix. instar rendered a bare `0` until #941.
-
 **For values >= 100** (displayed as integers):
 
 Rounds to nearest integer using "round half to even" (banker's rounding):
@@ -283,6 +279,11 @@ Rounds to nearest integer using "round half to even" (banker's rounding):
 Standard rounding applies:
 - 20.6875 MiB → "20.7 MiB" (rounds from 20.6875)
 - 15.44 KiB → "15.4 KiB" (rounds from 15.44)
+
+**A zero size** is `0 B`, with its unit like any other value:
+`size_to_str` has no zero case, so for `val == 0` it takes `i = 0` and
+`div = 1` and prints the empty prefix. instar rendered a bare `0` until
+#941.
 
 ### Technical Details
 
@@ -555,14 +556,21 @@ declared size is authoritative, which is what instar means.
 and using CHS calculation for "vpc " and "qemu" creators (unless CHS is at
 maximum), or disk_size field for all others.
 
-The rule is `VhdFooter::resolved_virtual_size` in `crates/vhd`, and every
-operation reads it from there. It was implemented twice until #1015 --
-once in `info`, which applied it, and nowhere in the scanner path, which
-read `current_size` directly -- so `instar measure` and `instar map`
-answered about 2 MiB more than `instar info` for the same Virtual PC
-image. `check` is not a third copy: its cluster counts come from the BAT
-length, and its fixed-VHD layout checks are against the declared size on
-purpose, which is the size the file is laid out for.
+The rule is `VhdFooter::resolved_virtual_size` in `crates/vhd`. It was
+implemented twice until #1015 -- once in `info`, which applied it, and
+nowhere in the scanner path, which read `current_size` directly -- so
+`instar measure` and `instar map` answered about 2 MiB more than `instar
+info` for the same Virtual PC image.
+
+Every reader of a VHD's size is one of these three, and which it is
+derivable rather than asserted: grep for `current_size` and each hit is
+in the list below or inside `crates/vhd` itself.
+
+| Reader | Size it uses | Why |
+|---|---|---|
+| `info`, `measure`, `map`, and every scanner-path operation (`convert`, `compare`, `dd`, `copy`, `bench`, `commit`, `rebase`) | resolved | they report or walk the disk a reader sees; the scanner path reaches it as `VhdState::virtual_size` |
+| `create`'s `-b BACKING` probe | resolved | the parent is being read, and `qemu-img create` takes the inherited size from `bs->total_sectors`, which `vpc_open` has already resolved. Fixed in the same series as #1015: the rename that found the scanner path did not catch this one, because it goes through `VhdFooter` rather than `VhdState` |
+| `check`, and `resize`'s current-size probe | declared (`current_size`) | neither is the virtual size the rule resolves. `check`'s cluster counts come from the BAT length and its fixed-VHD layout checks compare the file's length against the size the file was laid out for; `resize` rewrites that declared field and its planner verifies the old value first. qemu-img refuses to `check` or `resize` a VPC image at all, so there is no oracle either way |
 
 **With `--ignore-quirks` flag**: Currently no change; the VHD size calculation
 always matches qemu-img for maximum compatibility.
@@ -1047,6 +1055,29 @@ This matches qemu-img's behaviour exactly:
 instar's gate is a 4+4 byte peek of the source's first
 sector (magic + version field). See `src/vmm/src/chain.rs`
 for the helper `peek_is_qcow2_v3`.
+
+### `--size` has qemu-img's ceiling, and the top 511 bytes of it are unanswerable
+
+`qemu-img measure` refuses a `--size` above `i64::MAX` --
+`Invalid image size specified. Must be between 0 and
+9223372036854775807.` -- and so does instar, with its own wording,
+matching `create`'s ceiling message.
+
+Below that ceiling the two agree except at the very top. `-O raw`
+rounds the size up to a 512-byte sector (qemu's `raw_measure` does the
+same), so every size from `2^63 - 511` to `i64::MAX` rounds to exactly
+`2^63`. instar's `MeasureOutput` carries a summability invariant --
+`required + fully_allocated` must fit in a `u64`, which
+`fuzz_measure_calc` checks and which fifteen issues were filed against
+-- and two values of `2^63` sum to `2^64`, so those 511 sizes answer an
+overflow error where qemu-img answers `required size:
+9223372036854775808` (measured against qemu-img 10.0.13).
+
+This is a chosen failure mode rather than an oversight: before the
+#903 rounding those sizes answered the unrounded size, which was
+simply the wrong number, and an error for an absurd input is better
+than a wrong answer for one. Pinned by
+`raw_measure_near_the_i64_ceiling_chooses_its_failure_mode`.
 
 ### Convert-vs-measure size bounds for vmdk / vpc / vhdx
 

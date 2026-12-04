@@ -335,8 +335,24 @@ unsafe fn probe_backing(
             if footer.disk_type == vhd::DISK_TYPE_DIFFERENCING {
                 return Err(DIFFERENCING);
             }
+            // The *resolved* size, not the declared field: a parent is
+            // being read, and the size a reader sees is the one the
+            // creator-application rule gives. qemu-img does the same
+            // thing by construction -- `bdrv_img_create` takes the
+            // parent's size from `bs->total_sectors`, which `vpc_open`
+            // has already resolved -- and it is measurable:
+            //
+            //   qemu-img create -f qcow2 -b virtualpc-dynamic.vhd \
+            //       -F vpc child.qcow2
+            //
+            // records size=136363130880, the CHS product, where the
+            // footer's `current_size` says 136365211648 (measured
+            // against qemu-img 10.0.13). Reading the field here was
+            // the one VHD size reader the #1015 rename did not catch,
+            // because it goes through `VhdFooter` rather than
+            // `VhdState`.
             (
-                Some(footer.current_size),
+                Some(footer.resolved_virtual_size()),
                 ParentIdentity::Vhd {
                     uuid: footer.uuid,
                     timestamp: footer.timestamp,

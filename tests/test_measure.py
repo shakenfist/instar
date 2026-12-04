@@ -1578,6 +1578,42 @@ class TestMeasureVhdxSizeLimit(InstarTestBase):
             self.assertEqual(rc, 0, stderr)
 
 
+class TestMeasureSizeCeiling(InstarTestBase):
+    """`--size` stops at i64::MAX, which is where qemu-img's stops.
+
+    `qemu-img measure -O raw --size 9223372036854775808` answers
+    `Invalid image size specified. Must be between 0 and
+    9223372036854775807.` and `--size 9223372036854775807` is measured.
+    instar matches that accept/refuse boundary with its own wording,
+    the same shape as `create`'s ceiling message.
+
+    The top 511 sizes below the ceiling are accepted here and then
+    answered as an overflow, because `-O raw` rounds them to 2^63 and
+    `MeasureOutput` will not carry two values whose sum leaves a u64;
+    that divergence is recorded in docs/quirks.md rather than papered
+    over here. `--size 2^63 - 512`, the largest summable one, is the
+    live upper bound this pins.
+    """
+
+    # Borrowed rather than inherited, so the smoke tests do not run twice.
+    run_instar_measure = TestMeasureSmoke.run_instar_measure
+
+    def test_largest_summable_size_is_measured(self):
+        size = (1 << 63) - 512
+        stdout, stderr, rc = self.run_instar_measure('--size', str(size), '-O', 'raw')
+        self.assertEqual(rc, 0, stderr)
+        self.assertIn(str(size), stdout)
+
+    def test_size_above_i64_max_is_refused_by_the_host(self):
+        for size in ((1 << 63), (1 << 64) - 1):
+            stdout, stderr, rc = self.run_instar_measure('--size', str(size), '-O', 'raw')
+            self.assertNotEqual(rc, 0, stdout)
+            self.assertIn(
+                f'measure: --size {size} exceeds the maximum representable size '
+                f'({(1 << 63) - 1})',
+                stderr)
+
+
 class TestMeasureNoopPreallocation(TestMeasureSmoke):
     """vmdk, vpc and vhdx accept falloc and full as qemu does, where they change nothing.
 

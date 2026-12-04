@@ -769,20 +769,19 @@ fn format_to_str(format: ImageFormat) -> *const u8 {
 /// `measure` and `map` could answer a different size for the same
 /// image: they go through `crates/vhd`, which did not apply it.
 fn parse_vhd_footer(buffer: &[u8], result: &mut InfoResult) {
+    // qemu reports 2 MiB for every VHD whatever the footer's geometry
+    // says, so this does not depend on the parse succeeding: set it
+    // once, ahead of the early return, rather than in both arms.
+    result.cluster_size = 2 * 1024 * 1024; // 2 MiB default for VHD
+
     // The footer's cookie was verified by the caller, so a parse
     // failure here would be the 512 bytes being short; leave the size
     // at whatever the caller set rather than inventing one, which is
     // how the rest of `info` answers an unreadable structure.
     let Some(footer) = vhd::VhdFooter::parse(buffer) else {
-        result.cluster_size = 2 * 1024 * 1024;
         return;
     };
     result.virtual_size = footer.resolved_virtual_size();
-
-    // Disk geometry at offset 56 - qemu uses this as cluster_size
-    // VHD format: cylinders(2) + heads(1) + sectors(1)
-    // For VPC/VHD, cluster_size is typically 2 MiB (0x200000)
-    result.cluster_size = 2 * 1024 * 1024; // 2 MiB default for VHD
 }
 
 /// Read a differencing VHD's parent unicode name and decode it into
