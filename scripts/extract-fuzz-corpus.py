@@ -70,13 +70,27 @@ def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()[:16]
 
 
-def copy_seed(src_path, dest_dir, truncate_bytes=None):
-    """Copy a file into the corpus directory, optionally truncated."""
+def copy_seed(src_path, dest_dir, truncate_bytes=None, oversize=None):
+    """Copy a file into the corpus directory, optionally truncated.
+
+    `oversize`, when given, is a dict the refusals above
+    `MAX_SEED_SIZE` are recorded in, as `{path: size}`. A refusal and
+    an absent file both returned a bare False, and the caller counted
+    only the absent ones, so a fixture curated to be hostile input
+    could be present, thrown away for being a few kilobytes too large,
+    and absent from every target while the manifest, the documentation
+    and the nightly run all looked healthy. That is issue #593, and the
+    six adversarial VHD parent-locator fixtures were exactly that
+    until `extract_vhd_parent_seed` started reshaping them into
+    compact seeds.
+    """
     if not os.path.exists(src_path):
         return False
 
     file_size = os.path.getsize(src_path)
     if truncate_bytes is None and file_size > MAX_SEED_SIZE:
+        if oversize is not None:
+            oversize[src_path] = file_size
         return False
 
     os.makedirs(dest_dir, exist_ok=True)
@@ -569,6 +583,58 @@ def build_check_repair_seed(op):
     return bytes(header) + bytes(refblocks) + l1 + l2
 
 
+def report_oversize(manifest_drops, scan_drops, reshaped=(), stream=None):
+    """Name the manifest fixtures no target was seeded with.
+
+    Two groups, because they are not the same finding. A fixture a
+    compact-seed builder reshaped is in a target in the shape that
+    target consumes, so the whole-image refusal cost it nothing; the
+    six adversarial VHD parent-locator fixtures are in that group. A
+    fixture with neither a whole-image copy nor a compact seed is in
+    no target at all, which is the gap worth acting on.
+
+    Within each group, sorted by how far over the cap it is, nearest
+    first. A fixture a few kilobytes over is a small curated one --
+    those locator fixtures missed by about 4.5 KB -- while one
+    hundreds of megabytes over is a downloaded disk that has no
+    business being a whole-image seed. A flat list buries the first
+    kind among the second.
+
+    Only the manifest's own fixtures are named. The unmanifested scan
+    walks the whole checkout, vendored source trees and downloaded
+    disks included, so its refusals are ordinary and are reported as a
+    count alone.
+
+    Raising the cap is not the fix this points at. Most of what it
+    names is hundreds of megabytes, and a corpus of those would slow
+    every fuzz job that reads it (#837). The fix for a fixture that
+    matters is a compact seed, as `extract_snapshot_parse_seed` and
+    `extract_vhd_parent_seed` build.
+    """
+    stream = stream or sys.stdout
+    reshaped = set(reshaped)
+    uncovered = {p: s for p, s in manifest_drops.items() if p not in reshaped}
+    covered = {p: s for p, s in manifest_drops.items() if p in reshaped}
+
+    def listing(title, drops):
+        if not drops:
+            return
+        print(title, file=stream)
+        for path, size in sorted(drops.items(), key=lambda kv: kv[1]):
+            print(f'  +{size - MAX_SEED_SIZE} over, {size} bytes: {path}',
+                  file=stream)
+
+    listing(
+        'Manifest fixtures over the %d-byte seed cap and in NO target '
+        '(nearest the cap first):' % MAX_SEED_SIZE,
+        uncovered,
+    )
+    listing(
+        'Manifest fixtures over the cap but reshaped into a compact seed:',
+        covered,
+    )
+
+
 def create_minimal_seeds(corpus_base):
     """Create hand-crafted minimal seed inputs for each target."""
 
@@ -766,6 +832,18 @@ def main():
     # Process each image from the manifest
     copied = 0
     skipped = 0
+    # Manifest fixtures refused for being over MAX_SEED_SIZE, and the
+    # same for the unmanifested scan. Kept apart because a manifest
+    # fixture is curated and its absence is a finding, while the scan
+    # walks whatever is in the checkout -- vendored source trees,
+    # downloaded multi-gigabyte disks -- where being too large to seed
+    # whole is ordinary.
+    oversize_manifest = {}
+    oversize_scan = {}
+    # Manifest fixtures a compact-seed builder reshaped. One of these
+    # is in a target even where the whole-image copy was refused, so
+    # it is not a coverage gap; a drop with no compact seed is.
+    reshaped = set()
     for image in manifest.get('images', []):
         fmt = image.get('format', 'unknown')
         path = image.get('path', '')
@@ -784,7 +862,7 @@ def main():
         for target in all_targets:
             truncate = HEADER_ONLY_TARGETS.get(target)
             dest = os.path.join(corpus_base, target)
-            if copy_seed(src_path, dest, truncate):
+            if copy_seed(src_path, dest, truncate, oversize_manifest):
                 copied += 1
 
         # Snapshot-bearing qcow2 fixtures additionally get a
@@ -795,6 +873,7 @@ def main():
             dest = os.path.join(corpus_base, 'fuzz_snapshot_parse')
             if extract_snapshot_parse_seed(src_path, dest):
                 copied += 1
+                reshaped.add(src_path)
 
         # Differencing VHD/VPC fixtures additionally get a relocated
         # header+locator seed for fuzz_vhd_parent (same reasoning as the
@@ -805,6 +884,7 @@ def main():
             dest = os.path.join(corpus_base, 'fuzz_vhd_parent')
             if extract_vhd_parent_seed(src_path, dest):
                 copied += 1
+                reshaped.add(src_path)
 
     # Also scan for images not in the manifest (custom/audit/ etc.)
     for root, dirs, files in os.walk(args.testdata):
@@ -852,7 +932,7 @@ def main():
             for target in all_targets:
                 truncate = HEADER_ONLY_TARGETS.get(target)
                 dest = os.path.join(corpus_base, target)
-                if copy_seed(src_path, dest, truncate):
+                if copy_seed(src_path, dest, truncate, oversize_scan):
                     copied += 1
 
             if fmt == 'qcow2':
@@ -873,8 +953,11 @@ def main():
     # Create minimal hand-crafted seeds
     create_minimal_seeds(corpus_base)
 
-    print(f'Corpus seeding complete: {copied} files copied, {skipped} skipped, '
+    print(f'Corpus seeding complete: {copied} files copied, {skipped} missing, '
+          f'{len(oversize_manifest)} manifest fixture(s) over the seed cap, '
+          f'{len(oversize_scan)} unmanifested file(s) over it, '
           f'{restored} restored from accumulated corpus')
+    report_oversize(oversize_manifest, oversize_scan, reshaped)
     print(f'Corpus directory: {corpus_base}')
 
     # Print per-target counts
