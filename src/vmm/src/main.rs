@@ -23909,9 +23909,32 @@ fn validate_create_args(args: &CreateArgs) -> Result<(), Box<dyn std::error::Err
             return Err("create: SIZE must be greater than zero".into());
         }
         if recorded > i64::MAX as u64 {
+            // The check is on the recorded size, because that is what
+            // reaches the preallocation syscall, but the message names
+            // the size the user typed -- and says what it rounded to
+            // when the two differ, so a number below the stated
+            // maximum does not look like a contradiction, which is
+            // how it read when this named `recorded`.
+            //
+            // Rounding moved this boundary down by up to 511 bytes,
+            // and nothing usable is on the far side of it. Measured
+            // against qemu-img 10.0.13 at 9223372036854775300: raw,
+            // qcow2, vpc and vhdx all refuse it outright, and vmdk
+            // writes a descriptor it then cannot reopen ("Could not
+            // refresh total sector count: File too large"). So the
+            // only parity instar gives up here is the right to
+            // produce an image no tool can read.
+            if recorded == requested {
+                return Err(format!(
+                    "create: SIZE {requested} exceeds the maximum representable \
+                     size ({})",
+                    i64::MAX
+                )
+                .into());
+            }
             return Err(format!(
-                "create: SIZE {recorded} exceeds the maximum representable \
-                 size ({})",
+                "create: SIZE {requested} rounds up to {recorded}, which exceeds \
+                 the maximum representable size ({})",
                 i64::MAX
             )
             .into());
@@ -24478,6 +24501,46 @@ mod create_option_tests {
     }
 
     const FLAT_O: &str = "subformat=monolithicFlat";
+
+    #[test]
+    fn create_refuses_the_top_sector_and_names_the_size_that_was_typed() {
+        // Rounding every create size up to a sector moved this
+        // boundary: a size in the last 511 bytes below 2^63 rounds up
+        // to 2^63, which no longer fits an `off_t`, so it is refused
+        // where it previously reached the preallocation syscall.
+        // Measured against qemu-img 10.0.13, nothing usable is lost:
+        // raw, qcow2, vpc and vhdx refuse those sizes too, and vmdk
+        // writes a descriptor it cannot reopen.
+        //
+        // What the message says is the point of the test: it names the
+        // number the user typed, not the rounded one, which would read
+        // as a contradiction for any size below the stated maximum.
+        let max = i64::MAX as u64; // 9223372036854775807, not a sector multiple
+        let err = resolve(&["-f", "qcow2", "t.qcow2", &max.to_string()]).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "create: SIZE {max} rounds up to {}, which exceeds the maximum \
+                 representable size ({max})",
+                1u64 << 63,
+            )
+        );
+        // Every size in that 511-byte window rounds, so the arm that
+        // names one number needs a size that is a sector multiple
+        // already and still above the ceiling: 2^63 exactly, the
+        // first one there.
+        let exact = 1u64 << 63;
+        let err = resolve(&["-f", "qcow2", "t.qcow2", &exact.to_string()]).unwrap_err();
+        assert_eq!(
+            err,
+            format!("create: SIZE {exact} exceeds the maximum representable size ({max})")
+        );
+        // The last sector multiple below the ceiling is accepted here:
+        // the host check is about `off_t`, and the per-format limits
+        // are the guest's to apply.
+        let top_sector = (1u64 << 63) - 512;
+        assert!(resolve(&["-f", "qcow2", "t.qcow2", &top_sector.to_string()]).is_ok());
+    }
 
     #[test]
     fn vhdx_size_above_the_ceiling_is_refused_before_any_file_is_opened() {

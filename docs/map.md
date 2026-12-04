@@ -294,7 +294,9 @@ Each entry is documented in [quirks.md](quirks.md) with the
 rationale and the future-work pointer.
 
 - **Raw source sparseness is not detected** — instar reports raw
-  as one fully-allocated extent; `qemu-img map` walks `SEEK_HOLE`.
+  as one fully-allocated extent (plus the zero tail of a final
+  partial sector, which qemu-img also emits); `qemu-img map` walks
+  `SEEK_HOLE`.
   See [docs/quirks.md § Raw source sparseness is not detected](quirks.md#raw-source-sparseness-is-not-detected).
 - **VHD unallocated blocks are reported as `present: false`** —
   instar reports `present=false, zero=true, data=false` (faithful

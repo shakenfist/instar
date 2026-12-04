@@ -65,15 +65,23 @@ pub fn scan_allocation(virtual_size: u64, target_unit_size: u64) -> shared::Allo
 /// nobody stated, not a second opinion about one that was.
 ///
 /// Two inputs state zero rather than nothing, and the sentinel cannot
-/// tell them from "did not say". A genuinely empty file is harmless,
-/// because the capacity is zero too. A block or character device is
-/// not: `std::fs::metadata(..).len()` is zero for one while the
-/// device has real content, so such an input falls back to the
-/// capacity -- which is what every raw source did before #907, so it
-/// is no worse, but it does mean a device input gets the padded
-/// answer and not its own length. If a caller ever needs the two
-/// distinguished, the length wants a "this is authoritative" flag bit
-/// in `MapConfig`/`MeasureConfig` rather than a wider sentinel.
+/// tell them from "did not say" -- but neither reaches here with a
+/// wrong answer, because the capacity is derived from the same
+/// `std::fs::metadata(..).len()` the declared length is. For an empty
+/// file and for a block or character device (whose length that call
+/// reports as zero) the capacity is zero too, so the fallback is zero
+/// rather than a padded size, and the operation fails to read the
+/// device at all. Measured on `/dev/zero` and on a zero-length file:
+/// `instar map`, `measure` and `info` all error, where qemu-img
+/// 10.0.13 answers `0`. That divergence predates #907 and is issue
+/// #1030; what matters here is that the sentinel cannot make a device
+/// look 64 KiB long.
+///
+/// If a caller ever does need "nothing" and "zero" distinguished --
+/// because the host learned a device's real length from
+/// `BLKGETSIZE64`, say -- the length wants a "this is authoritative"
+/// flag bit in `MapConfig`/`MeasureConfig` rather than a wider
+/// sentinel.
 pub fn source_byte_length(declared: u64, input_capacity: u64, sector_size: usize) -> Option<u64> {
     if declared != 0 {
         return Some(declared);

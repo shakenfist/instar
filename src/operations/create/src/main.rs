@@ -316,6 +316,22 @@ unsafe fn probe_backing(
 
     let (virtual_size, identity) = match format {
         ImageFormat::Raw => (
+            // `capacity * sector_size` *is* the parent's length rounded
+            // up to a 512-byte sector here, which is the rule
+            // `raw::source_virtual_size` states and what qemu-img
+            // records for an inherited raw size (`DIV_ROUND_UP` of
+            // `total_sectors`). It is not the 64 KiB padding #907
+            // removed from `map` and `measure`, because `create`
+            // refuses any `--sector-size` but 512 (see
+            // `validate_create_args`), so the host attaches the parent
+            // with a capacity counted in 512-byte sectors and the
+            // product cannot be padded further. Measured on qemu-img
+            // 10.0.13 against a 1025-byte raw parent: both tools
+            // record 1536. If the 512-only restriction is ever lifted,
+            // this arm needs the host-stat'd length threaded into
+            // `CreateConfig` the way `MapConfig` carries
+            // `input_byte_length`.
+            //
             // Zero capacity is a block or character device, which
             // stats as zero-length: no size, rather than a size of
             // zero. Overflow is likewise "no size we can state".

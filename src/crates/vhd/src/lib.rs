@@ -2918,6 +2918,12 @@ mod tests {
     ];
 
     /// qemu rounds a VHD up to its CHS geometry, so the 64M/8M/64G
+    /// images above declare these `current_size` values rather than the
+    /// round numbers on the command line.
+    const QEMU_DYNAMIC_CURRENT_SIZE: u64 = 67_125_248;
+    const QEMU_FIXED_CURRENT_SIZE: u64 = 8_390_656;
+    const QEMU_DYN64G_CURRENT_SIZE: u64 = 68_720_517_120;
+
     /// A footer with the fields `resolved_virtual_size` reads, built
     /// by hand so the rule can be tested without a fixture per
     /// creator application.
@@ -2974,12 +2980,6 @@ mod tests {
         let agreeing = footer_with(b"vpc ", 65278 * 16 * 255 * 512, (65278, 16, 255));
         assert_eq!(agreeing.resolved_virtual_size(), 65278 * 16 * 255 * 512);
     }
-
-    /// images above declare these `current_size` values rather than the
-    /// round numbers on the command line.
-    const QEMU_DYNAMIC_CURRENT_SIZE: u64 = 67_125_248;
-    const QEMU_FIXED_CURRENT_SIZE: u64 = 8_390_656;
-    const QEMU_DYN64G_CURRENT_SIZE: u64 = 68_720_517_120;
 
     /// Copy a footer fixture into `sector` at `offset`, zero-padding it
     /// out to the full 512 bytes the real footer occupies.

@@ -562,9 +562,14 @@ nowhere in the scanner path, which read `current_size` directly -- so
 `instar measure` and `instar map` answered about 2 MiB more than `instar
 info` for the same Virtual PC image.
 
-Every reader of a VHD's size is one of these three, and which it is
-derivable rather than asserted: grep for `current_size` and each hit is
-in the list below or inside `crates/vhd` itself.
+Every reader of a VHD's size is one of these three, and which one any
+call site is can be checked rather than taken on trust: grep for
+`current_size` outside `crates/vhd` and every hit that *reads* a VHD's
+size is in the table below. The grep also shows three kinds of hit
+that do not -- `src/vmm/src/backing.rs`'s identically-named
+`BackingStore` field, which has nothing to do with VHD; the `create`
+and `resize` code that *writes* the field; and the fuzz targets and
+crate tests.
 
 | Reader | Size it uses | Why |
 |---|---|---|
@@ -1398,6 +1403,15 @@ answered it, while `instar info` said 1536 for the same file. The host
 now states the length in the operation's config
 (`MapConfig::input_byte_length`, `MeasureConfig::input_byte_length`)
 and the guest rounds that rather than the geometry.
+
+One input shape still answers differently, and it is a refusal rather
+than a wrong size: a raw input whose `stat` length is zero -- an empty
+file, or a block or character device, for which Linux reports no length
+-- is attached with no capacity and errors out of `info`, `map` and
+`measure`, where qemu-img answers `0` for the empty file and the real
+disk size for a block device. That predates #907, because the stated
+length and the capacity it falls back to come from the same `stat`, so
+there is no shape in which the padded answer survives -- see #1030.
 
 `map` also splits the final partial sector, as qemu-img does, because
 the file's own bytes end before the virtual size does:
