@@ -1,6 +1,6 @@
 //! Coverage-guided fuzzing for the `crates/rebase/` planners.
 //!
-//! Decodes a 32-byte structured header into a `(format_selector,
+//! Decodes a 48-byte structured header into a `(format_selector,
 //! mode_selector, opts, synthetic existing-state slices)` tuple
 //! and dispatches to one of the two `plan_rebase_*` functions
 //! (`plan_rebase_qcow2`, `plan_rebase_vmdk`). On every successful
@@ -18,6 +18,18 @@
 //! that enforcement being weakened, and because the harness
 //! asserts them on plans it did not build.
 //!   5. No two `Write` patches overlap.
+//!
+//! Invariant 3 is also the oracle for the vmdk descriptor slot's
+//! own bounds check. The descriptor's offset and size are drawn
+//! from the input rather than synthesised from
+//! `overlay_file_size`, so the planner is routinely handed a slot
+//! that starts or ends past EOF; the descriptor patch is written
+//! at that offset, so a planner that stopped refusing the
+//! out-of-file case would emit a `Write` past
+//! `total_file_size` and fail invariant 3 on the next execution.
+//! The offsets are as untrusted in production as they are here:
+//! `run_vmdk_unsafe` takes them from the overlay's own vmdk
+//! header.
 //!
 //! For safe-mode `RebaseQcow2SafeContext` (plain overlay
 //! geometry; the staged refblock copy and dirty bitmap live in
@@ -48,7 +60,41 @@ use rebase::{
     RebaseVmdkSafeContext, VmdkRebaseOpts, VmdkRebaseOutput,
 };
 
-const HEADER_BYTES: usize = 32;
+/// Structured header width (LE throughout):
+///
+/// ```text
+///   0:      format selector (bit 0), mode selector (bit 1)
+///   1:      flags: bit 0 detach
+///   2:      refblock_count nibble
+///   3:      allocated_gt_count nibble
+///   4:      cluster-size selector (3 bits)
+///   5:      num_gtes_per_gt selector (2 bits)
+///   6:      descriptor-size shape selector (2 bits)
+///   7:      descriptor-offset shape selector (2 bits)
+///   8..16:  overlay_file_size
+///  16..24:  new_backing_virtual_size
+///  24..32:  overlay_virtual_size
+///  32..40:  overlay_descriptor_offset
+///  40..44:  overlay_descriptor_size
+///  44..48:  new_parent_cid
+/// ```
+///
+/// The last three fields are what issue #537 added. Before them the
+/// descriptor's coordinates were synthesised — the offset as
+/// `overlay_file_size - 64 KiB` and the size capped at exactly that
+/// 64 KiB — so `descriptor_offset + descriptor_size` could never
+/// exceed `overlay_file_size` and the slot's bounds check was
+/// structurally unreachable. `new_parent_cid` moved here in the same
+/// change: it shared bytes 4..8 with the descriptor size, which tied
+/// a free-ranging size to the parent CID the fuzzer wants to vary
+/// independently.
+///
+/// Widening the header shifts the pool, so every accumulated input
+/// for this target decodes differently from the run that recorded
+/// it. That costs the corpus's coverage, not its validity, and
+/// issue #537 asks for it deliberately rather than as a rider on a
+/// narrower fix.
+const HEADER_BYTES: usize = 48;
 
 /// Scratch buffer size. Sized generously to cover both formats'
 /// worst case in v1: qcow2 stages up to
@@ -107,13 +153,14 @@ fuzz_target!(|data: &[u8]| {
     // Clamp the u64 size fields to a realistic envelope (48 bits
     // = 256 TiB). The same pattern as `fuzz_resize_planners`.
     //
-    // `overlay_file_size` is floored at 8 MiB so the synthesised
-    // `overlay_descriptor_offset` (`file_size - 64 KiB`) lands at
-    // a plausible position — the planner unconditionally emits a
-    // descriptor patch, so passing a file_size smaller than the
-    // descriptor slot is nonsensical and would only exercise the
-    // arithmetic-saturation path. The resize harness floors
-    // `current_file_size` at 8 MiB for the equivalent reason.
+    // `overlay_file_size` keeps its 8 MiB floor, which is now the
+    // only thing keeping ordinary descriptor geometry in play: the
+    // slot's offset is drawn independently below, so without a
+    // file large enough to hold one, almost every draw would land
+    // past EOF and the fuzzer would spend its budget on the
+    // refusal rather than on the planners behind it. The resize
+    // harness floors `current_file_size` at 8 MiB for the
+    // equivalent reason.
     const SIZE_MASK: u64 = (1 << 48) - 1;
     let overlay_file_size =
         (u64::from_le_bytes(data[8..16].try_into().unwrap()) & SIZE_MASK)
@@ -122,6 +169,51 @@ fuzz_target!(|data: &[u8]| {
         u64::from_le_bytes(data[16..24].try_into().unwrap()) & SIZE_MASK;
     let overlay_virtual_size =
         u64::from_le_bytes(data[24..32].try_into().unwrap()) & SIZE_MASK;
+
+    // The vmdk descriptor slot's coordinates, from the input
+    // rather than derived from `overlay_file_size`: the pair is a
+    // write offset taken from the overlay's own header in
+    // production, so an offset past EOF and a size that carries
+    // the slot past EOF are both shapes the planner has to refuse
+    // rather than index past.
+    //
+    // Offset and size are both drawn through a shape selector
+    // rather than taken raw, because the bounds they have to reach
+    // are decades apart and a uniform draw would effectively only
+    // reach the largest.
+    let raw_descriptor_offset = u64::from_le_bytes(data[32..40].try_into().unwrap());
+    let overlay_descriptor_offset = match data[7] & 0b11 {
+        // Inside the file: the ordinary case, and the only one
+        // that reaches the planners behind the bounds check.
+        0 | 1 => raw_descriptor_offset % overlay_file_size,
+        // Within the size envelope, so usually past EOF.
+        2 => raw_descriptor_offset & SIZE_MASK,
+        // Free: the top of the u64 range, where the bounds check's
+        // `checked_add` overflows rather than comparing.
+        _ => raw_descriptor_offset,
+    };
+
+    // The same for the size. An unshaped u32 draw is under the
+    // 8 MiB scratch for 0.2% of its range, so the descriptor
+    // rewrite the planner exists for — the whole path behind
+    // `ScratchTooSmall` — would become the rare case rather than
+    // the common one.
+    const DESCRIPTOR_SLOT_MAX: u32 = 64 * 1024;
+    let raw_descriptor_size = u32::from_le_bytes(data[40..44].try_into().unwrap());
+    let overlay_descriptor_size = match data[6] & 0b11 {
+        // Ordinary geometry: a slot the scratch holds, so the
+        // rewrite runs and the plan is asserted against.
+        0 | 1 => raw_descriptor_size % (DESCRIPTOR_SLOT_MAX + 1),
+        // Around the harness's scratch bound, which is where
+        // `ScratchTooSmall` starts and stops firing.
+        2 => raw_descriptor_size % (SCRATCH_BYTES as u32 + 1),
+        // Free: a slot larger than any scratch, and — paired with
+        // a high offset — the `checked_add` overflow arm of the
+        // bounds check.
+        _ => raw_descriptor_size,
+    };
+
+    let new_parent_cid = u32::from_le_bytes(data[44..48].try_into().unwrap());
 
     // ------------------------------------------------------------------
     // Carve the post-header pool into per-format slices.
@@ -222,15 +314,11 @@ fuzz_target!(|data: &[u8]| {
                     mode,
                     overlay_virtual_size,
                     overlay_descriptor: slice(0, 10 * 1024),
-                    overlay_descriptor_size:
-                        u32::from_le_bytes(data[4..8].try_into().unwrap())
-                            .min(64 * 1024),
-                    overlay_descriptor_offset:
-                        overlay_file_size.saturating_sub(64 * 1024),
+                    overlay_descriptor_size,
+                    overlay_descriptor_offset,
                     new_backing_virtual_size,
                     new_backing_path,
-                    new_parent_cid:
-                        u32::from_le_bytes(data[4..8].try_into().unwrap()),
+                    new_parent_cid,
                     detach,
                     overlay_grain_size_sectors: (cluster_size / 512).max(1),
                     num_gtes_per_gt,
