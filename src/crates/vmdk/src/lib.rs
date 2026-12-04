@@ -88,7 +88,11 @@ pub const VMDK4_MAGIC: u32 = 0x564D_444B;
 /// The sector a sparse VMDK counts in, whatever the sector size of the
 /// device it is read from: its header is one of these, and every
 /// offset and capacity in it is a number of them.
-const VMDK_SECTOR: u64 = 512;
+///
+/// An alias of `shared::VMDK_SECTOR_SIZE`, which the host's extent
+/// layout and the guest's output extent table measure in too, rather
+/// than a copy of 512 that could drift from them.
+const VMDK_SECTOR: u64 = shared::VMDK_SECTOR_SIZE;
 
 // ============================================================================
 // Metadata marker types (streamOptimized)
@@ -3798,6 +3802,12 @@ mod extent_tests {
                 len: 0,
             }
         }
+        unsafe extern "C" fn s_get_output_cfg() -> shared::ConfigResult {
+            shared::ConfigResult {
+                ptr: core::ptr::null(),
+                len: 0,
+            }
+        }
         unsafe extern "C" fn s_send_info(
             _: *const u8,
             _: u32,
@@ -3899,6 +3909,7 @@ mod extent_tests {
             verbose_print: s_verb,
             get_operation_config: s_get_op_cfg,
             get_chain_config: s_get_chain_cfg,
+            get_output_config: s_get_output_cfg,
             send_info_result: s_send_info,
             send_info_result_qcow2: s_send_info_q,
             send_info_result_vmdk: s_send_info_v,

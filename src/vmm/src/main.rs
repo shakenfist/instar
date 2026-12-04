@@ -5098,7 +5098,13 @@ fn print_backing_chain_json(chain: &BackingChain, apparent: bool) {
 
 /// The 512-byte unit sparse VMDK counts its sectors in, whatever
 /// sector size the virtio device is configured with.
-const VMDK_SECTOR_SIZE: u64 = 512;
+///
+/// An alias of `shared::VMDK_SECTOR_SIZE` rather than a second 512:
+/// the rounding this name is used for is what makes a read-side
+/// extent boundary land on a sector, and the write side's extent
+/// table requires the same of its reserved runs, so the two cannot be
+/// allowed to drift apart.
+const VMDK_SECTOR_SIZE: u64 = shared::VMDK_SECTOR_SIZE;
 
 /// Byte address in guest memory of the chain config's device array.
 const fn chain_devices_base() -> u64 {

@@ -91,6 +91,17 @@ chain, the new backing chain, and so on. See
 [docs/chain-discovery.md](docs/chain-discovery.md) for how the VMM
 discovers backing chains in the first place.
 
+Writing an output as a set of extent files concatenated behind a
+single device, mirroring the read side, is work in progress. The ABI
+is defined — an `OutputConfig` structure at `OUTPUT_CONFIG_ADDR` that
+states each extent's reserved run of the device — but nothing writes
+that page yet, and a write to a concatenated store is still refused
+outright, so an output today is always a single file. See
+[docs/plans/PLAN-multi-extent-vmdk.md](docs/plans/PLAN-multi-extent-vmdk.md)
+for the plan and
+[docs/vmdk/vmdk-extents.md](docs/vmdk/vmdk-extents.md) for the read
+side, which does work.
+
 Commit is the only v1 operation that opens an **input** device RW: the
 overlay attaches at input slot 0 RW so the guest's overlay-clear pass
 can write through the call-table primitive `write_input_sector(0, ...)`.

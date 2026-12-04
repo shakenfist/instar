@@ -573,8 +573,8 @@ macro_rules! cached_read {
 /// (0x30000, 128 KiB max). The operation binary is loaded at 0x30000 and may
 /// extend to 0xF0000 (768 KiB max), so we place the data pages at 0xF0000:
 /// call table (0xF0000), operation config (0xF1000), chain config (0xF2000),
-/// VMM params (0xF3000). [0xF4000, 0x100000) is a 48 KiB guard gap below the
-/// virtqueue region.
+/// VMM params (0xF3000), output config (0xF4000). [0xF5000, 0x100000) is a
+/// 44 KiB guard gap below the virtqueue region.
 pub const CALL_TABLE_ADDR: usize = 0x000F0000;
 
 /// Address where operation config is stored (set by VMM/core)
@@ -616,6 +616,19 @@ pub const CHAIN_CONFIG_MAX_SIZE: usize = VMM_PARAMS_ADDR - CHAIN_CONFIG_ADDR;
 /// Layout: mmio_base (u64 at offset 0).
 /// If mmio_base is 0, the guest uses the default (0x10000000).
 pub const VMM_PARAMS_ADDR: usize = 0x000F3000;
+
+/// Address where the output extent table is stored (set by VMM).
+/// This describes an output made of several extent files behind one
+/// device, for the operations that write one.
+pub const OUTPUT_CONFIG_ADDR: usize = 0x000F4000;
+
+/// Maximum size of output config in bytes.
+///
+/// A literal page rather than the distance to the region above, as
+/// [`CHAIN_CONFIG_MAX_SIZE`] is: nothing but guard gap follows this
+/// page, so the page size is the bound. The compile-time assert beside
+/// [`OutputConfig`] is what holds the structure to it.
+pub const OUTPUT_CONFIG_MAX_SIZE: usize = 4096;
 
 /// Address where operation binaries are loaded.
 ///
@@ -662,8 +675,18 @@ const _: () = assert!(
 );
 
 // Compile-time check: the data pages must end below the virtqueue region.
+// The highest of them is the output config page, and what is left between
+// its end and VQ_BASE_START is a 44 KiB guard gap, which exists so that an
+// overrun of the data pages cannot reach the virtqueues.
+//
+// Note what this does and does not hold. It proves that the highest page
+// named here clears the region, so moving that page up fails the build; it
+// does not reserve the gap, and 0xFF000 would still satisfy it with no gap
+// left at all. A new page carved out of the gap is covered only once it is
+// named here, which is a convention rather than something the compiler can
+// enforce on its own.
 const _: () = assert!(
-    VMM_PARAMS_ADDR + 0x1000 <= VQ_BASE_START,
+    OUTPUT_CONFIG_ADDR + OUTPUT_CONFIG_MAX_SIZE <= VQ_BASE_START,
     "guest data pages overlap the virtqueue region (VQ_BASE_START)"
 );
 
@@ -1385,6 +1408,24 @@ pub struct CallTable {
     /// end of `CallTable` for the same back-compat reason as
     /// `send_bench_start`.
     pub send_bench_result: unsafe extern "C" fn(*const BenchResult),
+
+    /// Get the output configuration (the extent list describing how
+    /// the output device is split across files).
+    /// Returns: ConfigResult with pointer and length.
+    /// The config is an OutputConfig structure at OUTPUT_CONFIG_ADDR;
+    /// the pointer refers to that page directly, never to a copy.
+    /// Returns a null pointer and len=0 if no output config is
+    /// available (magic invalid).
+    ///
+    /// Appended at the end of `CallTable` so existing operation
+    /// binaries do not need to recompile against shifted offsets.
+    /// That is true of field offsets but misleading about binaries:
+    /// `validate_call_table!` compares `version` against
+    /// `CallTable::VERSION` for exact equality, not as a floor, so an
+    /// operation binary built against an older version refuses to run
+    /// after a bump. `make instar` builds core and every operation
+    /// together, which is what makes that cost nothing in practice.
+    pub get_output_config: unsafe extern "C" fn() -> ConfigResult,
 }
 
 /// Backing format type for QCOW2 header extension
@@ -1712,8 +1753,9 @@ impl CallTable {
     /// subcommand and its durability checkpoints);
     /// `send_amend_result` (amend); `send_bitmap_result` (bitmap);
     /// and `send_bench_start` and `send_bench_result` (the bench
-    /// subcommand's timing bracket).
-    pub const VERSION: u32 = 20;
+    /// subcommand's timing bracket); and `get_output_config` (the
+    /// output extent list).
+    pub const VERSION: u32 = 21;
 }
 
 // ============================================================================
@@ -5446,6 +5488,11 @@ pub struct ChainExtent {
     /// Length in bytes of the extent's own file. For a sparse extent
     /// this is where its metadata and grains live, not how much of the
     /// virtual disk it covers.
+    ///
+    /// A measurement of a file that exists: the host opened it to
+    /// attach it. [`OutputExtent::reserved_length`] is the write
+    /// side's field of the same width and is the other thing, a budget
+    /// for a file not yet created, which is why it is not called this.
     pub file_length: u64,
 
     /// Bytes of the virtual disk this extent covers, from the sector
@@ -6013,6 +6060,418 @@ impl ChainConfig {
 }
 
 impl Default for ChainConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Maximum number of extents a single [`OutputConfig`] can describe.
+///
+/// [`MAX_CHAIN_EXTENTS`] under another name rather than a second
+/// number: what instar writes as a multi-extent image it must also be
+/// able to read back, so a writable ceiling above the readable one
+/// would produce images instar itself refuses to open. Keeping it an
+/// alias means the two cannot drift apart in a later edit.
+pub const MAX_OUTPUT_EXTENTS: usize = MAX_CHAIN_EXTENTS;
+
+/// The VMDK sector: the granularity a descriptor states every length
+/// in, and so the granularity every extent boundary lands on.
+///
+/// One number under three names rather than three copies of 512, the
+/// way [`MAX_OUTPUT_EXTENTS`] is one number under two. The others are
+/// `vmdk::VMDK_SECTOR`, which parses and writes descriptors in these
+/// units, and `VMDK_SECTOR_SIZE` in the host's `layout_descriptor_extents`,
+/// which rounds each read-side extent's file length up to one of these
+/// before laying the next extent after it. Both are aliases of this.
+///
+/// [`OutputConfig::extents_are_sound`] requires the write side's
+/// lengths to be whole sectors for the same reason: the guest writes
+/// through virtio in sector units, so a boundary inside a sector
+/// leaves a sector of the device that no write can ever reach.
+pub const VMDK_SECTOR_SIZE: u64 = 512;
+
+/// One extent of a multi-extent output, in [`OutputConfig::extents`].
+///
+/// The write side's counterpart of [`ChainExtent`]. A multi-extent
+/// output is one device whose address space is the extent files laid
+/// end to end: a write at `device_offset + n` lands `n` bytes into
+/// this extent's file, and a write that would span two extents' runs
+/// is refused rather than divided between their files. The table is
+/// published to the guest so that a guest
+/// writing sparse extents can lay each extent's own header, grain
+/// directory and grain tables at that extent's own base, the way a
+/// reader of the finished image will look for them.
+///
+/// This is a separate structure from [`ChainExtent`] rather than the
+/// same one reused, because its length field is not the same quantity:
+/// see [`Self::reserved_length`]. The two agree on their width and on
+/// nothing else.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct OutputExtent {
+    /// Byte offset within the output device where this extent's file
+    /// begins: the running sum of the preceding entries'
+    /// [`reserved_length`](Self::reserved_length)s.
+    pub device_offset: u64,
+
+    /// Bytes of the device's address space reserved for this extent's
+    /// file, a whole number of [`VMDK_SECTOR_SIZE`] sectors. A budget
+    /// for a file that does not exist yet, not a measurement of one
+    /// that does.
+    ///
+    /// `DescriptorExtent::device_len` in the host's
+    /// `layout_descriptor_extents` is the quantity this corresponds
+    /// to: the run of the device an extent occupies, which on the read
+    /// side is the measured file length rounded up to a sector. The
+    /// read side holds both quantities under both names; here there is
+    /// no measurement to hold, which is the whole of the difference.
+    ///
+    /// [`ChainExtent::file_length`] is the read side's field of the
+    /// same width, and it is the opposite thing: the length of a file
+    /// the host opened and measured. Here the extent files have not
+    /// been created, and a sparse extent's final length cannot be
+    /// known until the guest has finished writing it, because its
+    /// header, grain directory, grain tables and allocated grains all
+    /// grow as data arrives. So the host states a ceiling, and the
+    /// file ends up as long as the guest's highest write into it.
+    ///
+    /// The two fields are deliberately named differently because
+    /// conflating them is a wrong-bytes-reported-as-success failure. A
+    /// reader who believes this number was measured computes a
+    /// descriptor's extent length, or a total image size, from a
+    /// ceiling; the image it writes then has every file present and
+    /// every length plausible, and holds the wrong bytes, which no
+    /// reader of the result has any way to notice.
+    pub reserved_length: u64,
+
+    /// Bytes of the virtual disk this extent covers, which is the
+    /// sector count the descriptor written for the output declares for
+    /// it.
+    ///
+    /// A whole number of [`VMDK_SECTOR_SIZE`] sectors and never zero:
+    /// a descriptor states this in sectors, so a span that is not a
+    /// whole sector cannot be written into one, and an extent covering
+    /// nothing is not an extent instar would lay out.
+    pub virtual_span: u64,
+
+    /// How the file is to hold its span: [`Self::KIND_FLAT`] or
+    /// [`Self::KIND_SPARSE`]. Zero is neither, so an entry whose
+    /// writer never stated a kind is refused rather than written as
+    /// one of them.
+    pub kind: u32,
+
+    /// Reserved, zero. Stated rather than left as padding so that all
+    /// 32 bytes of the entry are named.
+    pub _reserved: u32,
+}
+
+impl OutputExtent {
+    /// The file is to be the extent's sectors, byte for byte from its
+    /// start.
+    pub const KIND_FLAT: u32 = 1;
+
+    /// The file is to be a sparse VMDK image of its own covering only
+    /// this extent's span: a header, a grain directory and grain
+    /// tables, with every offset in them counted from the start of the
+    /// file.
+    pub const KIND_SPARSE: u32 = 2;
+
+    /// Create an empty extent.
+    pub const fn new() -> Self {
+        Self {
+            device_offset: 0,
+            reserved_length: 0,
+            virtual_span: 0,
+            kind: 0,
+            _reserved: 0,
+        }
+    }
+
+    /// Whether the entry states a kind the writer knows.
+    pub fn has_known_kind(&self) -> bool {
+        self.kind == Self::KIND_FLAT || self.kind == Self::KIND_SPARSE
+    }
+}
+
+/// Description of a multi-extent output, written by the host at
+/// [`OUTPUT_CONFIG_ADDR`].
+///
+/// The output stays one device, whose address space is the extent
+/// files laid end to end, and the host routes each write to the file
+/// whose run contains it. This table is how the guest learns where the
+/// boundaries are. Without it a sparse split image would be written
+/// wrongly and silently -- every extent's header and grain directory
+/// laid at the start of the device, which is the first file -- because
+/// nothing in the data says where one extent's metadata should go.
+///
+/// [`ChainConfig`] is the read side's equivalent and the structure to
+/// compare this one against, but the two are deliberately separate:
+/// that one describes an input chain and keys its extent slices off
+/// the device they belong to, while an output has one device and its
+/// entries mean something else (see
+/// [`OutputExtent::reserved_length`]).
+///
+/// # The header is not laid out like ChainConfig's
+///
+/// The two headers read alike and are not: [`ChainConfig`] is
+/// `magic, device_count, version, segment_count`, so its count is at
+/// `+4` and its version at `+8`, while this one is
+/// `magic, version, extent_count, _pad` and has them the other way
+/// round. A host that writes these fields one at a time -- which is
+/// how `write_chain_config` writes that page, at
+/// `CHAIN_CONFIG_ADDR + 4` and `+ 8` -- must not carry the
+/// chain-config offsets over to this page: the same two offsets here
+/// mean the opposite fields, and writing them swapped is the silent
+/// misparse this structure's version field exists to refuse, with
+/// nothing to refuse it because both values would be plausible.
+/// `output_extent_layout_is_what_the_host_writes_by_hand` pins the
+/// offsets a writer must use.
+///
+/// # Size and ConfigResult.len
+///
+/// [`OUTPUT_CONFIG_MAX_SIZE`] is the whole page the structure is
+/// written into, which is larger than the structure itself; the
+/// compile-time assert below this definition is what keeps it inside
+/// the page. Guest code should use `extent_count` for how much of the
+/// extent table is valid, not `ConfigResult.len`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OutputConfig {
+    /// Magic number to verify config is valid (0x4F455854 = "OEXT")
+    pub magic: u32,
+
+    /// Structure version for future extensibility (currently 1)
+    pub version: u32,
+
+    /// Number of valid entries in `extents`. Never zero in a config
+    /// the guest accepts: a host that has not stated the extents has
+    /// not described the output.
+    pub extent_count: u32,
+
+    /// Reserved, zero. Keeps `extents` 8-aligned and names the
+    /// padding, because the host writes these offsets field by field
+    /// rather than copying a structure in.
+    pub _pad: u32,
+
+    /// The extents of the output, in ascending device order (only the
+    /// first `extent_count` entries are valid). Their reserved runs
+    /// tile the device from offset zero; see
+    /// [`Self::extents_are_sound`].
+    pub extents: [OutputExtent; MAX_OUTPUT_EXTENTS],
+
+    /// Reserved for future use (flags, etc.)
+    pub _reserved: [u8; 64],
+}
+
+// Compile-time check: the output config must fit the page it is written
+// into. The region starts at OUTPUT_CONFIG_ADDR and nothing but guard gap
+// follows it, so the bound is the page itself; a structure past it would
+// have the guest reading its own tail out of the gap that keeps a data
+// page overrun away from the virtqueues. A field added to OutputConfig or
+// an extent added to the table fails the build here rather than at run
+// time.
+const _: () = assert!(
+    core::mem::size_of::<OutputConfig>() <= OUTPUT_CONFIG_MAX_SIZE,
+    "OutputConfig does not fit the page reserved for it at OUTPUT_CONFIG_ADDR"
+);
+
+impl OutputConfig {
+    /// Magic value for output config
+    pub const MAGIC: u32 = 0x4F455854; // "OEXT"
+
+    /// Current structure version (1 = a header and the extent table,
+    /// the first version of this structure).
+    ///
+    /// A guest refuses a version it does not know rather than reading
+    /// it. A field added or moved here is a silent misparse on the
+    /// write side: an entry read at the wrong offset reserves the
+    /// wrong run of the device, and the guest then lays one extent's
+    /// metadata into its neighbour's file.
+    pub const VERSION: u32 = 1;
+
+    /// Create a new empty output config
+    pub const fn new() -> Self {
+        Self {
+            magic: Self::MAGIC,
+            version: Self::VERSION,
+            extent_count: 0,
+            _pad: 0,
+            extents: [OutputExtent::new(); MAX_OUTPUT_EXTENTS],
+            _reserved: [0; 64],
+        }
+    }
+
+    /// Check if config is valid (correct magic, a version this build
+    /// understands, and at least one extent).
+    ///
+    /// The version check is the whole of the skew defence, exactly as
+    /// it is for [`ChainConfig::is_valid`]. Operation binaries are
+    /// separate files the host loads at run time, so a guest built
+    /// against one layout can be handed a page written in another;
+    /// without this, a field added at an offset the guest reads as
+    /// something else is a silent misparse rather than a refusal, and
+    /// on this page a misparsed entry reserves the wrong run of the
+    /// device and the guest lays one extent's metadata into its
+    /// neighbour's file.
+    ///
+    /// **Every guest reader of this page gates on `is_valid` before
+    /// reading any other field**, so putting the check here covers all
+    /// of them. Core's `ct_get_output_config` deliberately does not:
+    /// it checks the magic only, the same as `ct_get_chain_config`, so
+    /// that "no output config" and "an output config this build cannot
+    /// read" are not collapsed into the same empty result before a
+    /// reader has seen either. [`Self::extents_are_sound`] is the
+    /// separate question of whether a config this build *can* read
+    /// describes a layout it should act on; a reader asks both.
+    pub fn is_valid(&self) -> bool {
+        self.magic == Self::MAGIC && self.version == Self::VERSION && self.extent_count > 0
+    }
+
+    /// The output's extents, in device order.
+    ///
+    /// Clamped to the table, so a caller indexing what this returns
+    /// stays inside the table whatever the config says.
+    /// [`Self::extents_are_sound`] is what refuses such a config; this
+    /// only keeps a reader that was never shown one in bounds.
+    pub fn extents(&self) -> &[OutputExtent] {
+        &self.extents[..(self.extent_count as usize).min(MAX_OUTPUT_EXTENTS)]
+    }
+
+    /// The extent whose reserved run contains `device_offset`, with
+    /// its index, or `None` when no extent's run does.
+    ///
+    /// The run is `[device_offset, device_offset + reserved_length)`,
+    /// so the byte one past an extent's run belongs to the next
+    /// extent, and an offset past the last run belongs to no extent at
+    /// all rather than to the last one.
+    ///
+    /// An entry whose run end overflows is skipped and the search
+    /// carries on into the entries after it, rather than ending the
+    /// search. [`Self::extents_are_sound`] refuses such a table, so
+    /// this is only what a caller that never checked gets: a hit from
+    /// an entry past the broken one, not a refusal. Like
+    /// [`Self::extents`]'s clamping, it keeps a reader that was never
+    /// shown a sound config in bounds; it is not a substitute for
+    /// checking.
+    pub fn extent_of(&self, device_offset: u64) -> Option<(usize, &OutputExtent)> {
+        for (idx, extent) in self.extents().iter().enumerate() {
+            let Some(end) = extent.device_offset.checked_add(extent.reserved_length) else {
+                continue;
+            };
+            if device_offset >= extent.device_offset && device_offset < end {
+                return Some((idx, extent));
+            }
+        }
+        None
+    }
+
+    /// True if the extent table describes an output the way the host
+    /// lays one out.
+    ///
+    /// The host computes the layout itself, before any extent file
+    /// exists, and the guest writes each extent's metadata at the base
+    /// this table gives it. So a table that breaks the rule is the
+    /// host and the guest disagreeing about where an extent begins,
+    /// and a write made on that disagreement is bytes landing in the
+    /// wrong file and reported as success.
+    ///
+    /// The rule, all of which the host's own layout satisfies:
+    ///
+    /// 1. `extent_count` is non-zero and fits the table. A config
+    ///    naming no extents does not describe an output.
+    /// 2. The first entry's `device_offset` is zero: the extents start
+    ///    at the start of the device.
+    /// 3. Every entry states a kind, [`OutputExtent::KIND_FLAT`] or
+    ///    [`OutputExtent::KIND_SPARSE`].
+    /// 4. Every later entry's `device_offset` is **exactly** the
+    ///    running sum of the `reserved_length`s before it, so the runs
+    ///    tile the device with no gap and no overlap. This is stricter
+    ///    than the read side's ascending-and-non-overlapping rule, and
+    ///    deliberately: a short input file reads as zeros, but on the
+    ///    write side the host computes this layout and splits writes
+    ///    by it, so a gap means the two sides disagree about where
+    ///    extent *k + 1* begins. Refusing a write that runs past an
+    ///    extent's reserved run -- rather than letting it land in the
+    ///    next extent's file -- rests on the tiling being exact.
+    /// 5. `reserved_length` is non-zero for every entry: an extent
+    ///    with no room reserved has nowhere for its bytes to go.
+    /// 6. No entry's `device_offset + reserved_length` overflows, so a
+    ///    reader can take the end of a run unchecked.
+    /// 7. The `virtual_span`s sum without overflowing, which is what
+    ///    lets a writer add them up unchecked.
+    /// 8. Every `reserved_length` is a whole number of
+    ///    [`VMDK_SECTOR_SIZE`] sectors. With rules 2 and 4 that makes
+    ///    every boundary sector-aligned, which is the invariant the
+    ///    read side holds by rounding each file length up to a sector
+    ///    before laying the next extent after it
+    ///    (`layout_descriptor_extents`). The guest writes through
+    ///    virtio in sector units, so a boundary inside a sector is not
+    ///    a wrong-bytes failure but a permanently unwritable sector:
+    ///    every write covering it spans two runs, and rule 4 is what
+    ///    lets such a write be refused rather than divided.
+    /// 9. `virtual_span` is non-zero for every entry. The counterpart
+    ///    of rule 5 for the virtual side: an extent covering no part
+    ///    of the virtual disk is not one a descriptor instar writes
+    ///    could name.
+    /// 10. Every `virtual_span` is a whole number of
+    ///     [`VMDK_SECTOR_SIZE`] sectors, because the descriptor line
+    ///     written for an extent states its span in sectors. A span
+    ///     that is not a whole sector cannot be written into a
+    ///     descriptor, so it would be rounded there and the stated
+    ///     spans would no longer sum to the capacity the image
+    ///     declares.
+    pub fn extents_are_sound(&self) -> bool {
+        let declared = self.extent_count as usize;
+        if declared == 0 || declared > MAX_OUTPUT_EXTENTS {
+            return false;
+        }
+        let extents = &self.extents[..declared];
+
+        // The first entry's offset is checked here rather than as the
+        // zero start of the running sum below, so that each rule is
+        // broken on its own by a table that breaks only it.
+        match extents.first() {
+            Some(first) if first.device_offset == 0 => {}
+            _ => return false,
+        }
+
+        let mut run_end: Option<u64> = None;
+        let mut span_total = 0u64;
+        for extent in extents {
+            if !extent.has_known_kind() {
+                return false;
+            }
+            if let Some(expected) = run_end {
+                if extent.device_offset != expected {
+                    return false;
+                }
+            }
+            if extent.reserved_length == 0 {
+                return false;
+            }
+            if !extent.reserved_length.is_multiple_of(VMDK_SECTOR_SIZE) {
+                return false;
+            }
+            if extent.virtual_span == 0 {
+                return false;
+            }
+            if !extent.virtual_span.is_multiple_of(VMDK_SECTOR_SIZE) {
+                return false;
+            }
+            run_end = match extent.device_offset.checked_add(extent.reserved_length) {
+                Some(end) => Some(end),
+                None => return false,
+            };
+            span_total = match span_total.checked_add(extent.virtual_span) {
+                Some(total) => total,
+                None => return false,
+            };
+        }
+        true
+    }
+}
+
+impl Default for OutputConfig {
     fn default() -> Self {
         Self::new()
     }
@@ -7998,12 +8457,13 @@ mod tests {
     }
 
     #[test]
-    fn call_table_version_is_twenty() {
+    fn call_table_version_is_twenty_one() {
         // Version 17 appended `send_snapshot_entry`,
         // `send_snapshot_result`, and `fsync_input`; 18 appended
         // `send_amend_result`; 19 appended `send_bitmap_result`;
-        // 20 appended `send_bench_start` and `send_bench_result`.
-        assert_eq!(CallTable::VERSION, 20);
+        // 20 appended `send_bench_start` and `send_bench_result`;
+        // 21 appended `get_output_config`.
+        assert_eq!(CallTable::VERSION, 21);
     }
 
     #[test]
@@ -8738,6 +9198,402 @@ mod tests {
         assert!(extent_config(&[2])
             .device_extents(MAX_CHAIN_DEVICES)
             .is_empty());
+    }
+
+    /// An output config of `count` extents laid out the way the host
+    /// lays them out: each a flat extent reserving 4096 bytes and
+    /// covering 4096 bytes of the virtual disk, runs end to end from
+    /// offset zero.
+    fn output_config(count: u32) -> OutputConfig {
+        let mut config = OutputConfig::new();
+        for i in 0..count {
+            config.extents[i as usize] = OutputExtent {
+                device_offset: i as u64 * 4096,
+                reserved_length: 4096,
+                virtual_span: 4096,
+                kind: OutputExtent::KIND_FLAT,
+                _reserved: 0,
+            };
+        }
+        config.extent_count = count;
+        config
+    }
+
+    /// Three extents with a distinct value in every field, so a
+    /// round trip that swapped two fields or two entries is caught.
+    fn mixed_output_config() -> OutputConfig {
+        let mut config = OutputConfig::new();
+        config.extents[0] = OutputExtent {
+            device_offset: 0,
+            reserved_length: 1 << 20,
+            virtual_span: 1 << 31,
+            kind: OutputExtent::KIND_SPARSE,
+            _reserved: 0,
+        };
+        config.extents[1] = OutputExtent {
+            device_offset: 1 << 20,
+            reserved_length: 4096,
+            virtual_span: 4096,
+            kind: OutputExtent::KIND_FLAT,
+            _reserved: 0,
+        };
+        config.extents[2] = OutputExtent {
+            device_offset: (1 << 20) + 4096,
+            reserved_length: 8192,
+            virtual_span: 1 << 20,
+            kind: OutputExtent::KIND_SPARSE,
+            _reserved: 0,
+        };
+        config.extent_count = 3;
+        config
+    }
+
+    #[test]
+    fn output_extent_layout_is_what_the_host_writes_by_hand() {
+        // The host writes these offsets one field at a time into guest
+        // memory rather than copying a structure, so the layout is an
+        // ABI and not an implementation detail. Measured rather than
+        // recomputed from the field list: an arithmetic comment cannot
+        // catch a reordered field or inserted padding, and a field
+        // added to the entry fails the size assertion here.
+        assert_eq!(core::mem::size_of::<OutputExtent>(), 32);
+        assert_eq!(core::mem::align_of::<OutputExtent>(), 8);
+
+        let extent = OutputExtent::new();
+        let base = &extent as *const OutputExtent as usize;
+        let within = |field: *const u8| field as usize - base;
+        assert_eq!(within(&extent.device_offset as *const u64 as *const u8), 0);
+        assert_eq!(
+            within(&extent.reserved_length as *const u64 as *const u8),
+            8
+        );
+        assert_eq!(within(&extent.virtual_span as *const u64 as *const u8), 16);
+        assert_eq!(within(&extent.kind as *const u32 as *const u8), 24);
+        assert_eq!(within(&extent._reserved as *const u32 as *const u8), 28);
+
+        // The extent array is 8-aligned and the count before it is a
+        // u32, so `_pad` names the four bytes between them: a field
+        // writer that computed the array's base by adding four would
+        // land in the gap.
+        let config = OutputConfig::new();
+        let config_base = &config as *const OutputConfig as usize;
+        let offset_of = |field: *const u8| field as usize - config_base;
+        assert_eq!(offset_of(&config.magic as *const u32 as *const u8), 0);
+        assert_eq!(offset_of(&config.version as *const u32 as *const u8), 4);
+        assert_eq!(
+            offset_of(&config.extent_count as *const u32 as *const u8),
+            8
+        );
+        assert_eq!(offset_of(&config._pad as *const u32 as *const u8), 12);
+        assert_eq!(offset_of(config.extents.as_ptr() as *const u8), 16);
+        assert_eq!(offset_of(config._reserved.as_ptr()), 2064);
+    }
+
+    #[test]
+    fn output_config_fits_its_page_with_a_full_table() {
+        // The bound is the page itself rather than the start of the
+        // next region, because nothing but guard gap follows it.
+        let config = output_config(MAX_OUTPUT_EXTENTS as u32);
+        assert_eq!(config.extents().len(), MAX_OUTPUT_EXTENTS);
+        assert!(config.extents_are_sound(), "a full table is a sound table");
+        assert!(
+            core::mem::size_of::<OutputConfig>() <= OUTPUT_CONFIG_MAX_SIZE,
+            "OutputConfig is {} bytes, past the {} reserved at OUTPUT_CONFIG_ADDR",
+            core::mem::size_of::<OutputConfig>(),
+            OUTPUT_CONFIG_MAX_SIZE
+        );
+        assert_eq!(
+            MAX_OUTPUT_EXTENTS, MAX_CHAIN_EXTENTS,
+            "one number, two names"
+        );
+    }
+
+    #[test]
+    fn output_config_round_trips_through_its_page() {
+        // Nothing reads this structure yet, so the only proof the ABI
+        // works is a write into a page-sized buffer and a read back
+        // through a pointer, which is what the host and the guest do
+        // to the page at OUTPUT_CONFIG_ADDR.
+        #[repr(align(8))]
+        struct Page([u8; OUTPUT_CONFIG_MAX_SIZE]);
+
+        let config = mixed_output_config();
+        let mut page = Page([0u8; OUTPUT_CONFIG_MAX_SIZE]);
+        unsafe {
+            (page.0.as_mut_ptr() as *mut OutputConfig).write_unaligned(config);
+        }
+        let read = unsafe { &*(page.0.as_ptr() as *const OutputConfig) };
+
+        assert_eq!(read.magic, OutputConfig::MAGIC);
+        assert_eq!(read.version, OutputConfig::VERSION);
+        assert_eq!(read.extent_count, 3);
+        assert_eq!(read._pad, 0);
+        assert_eq!(read._reserved, [0u8; 64]);
+        assert!(read.extents_are_sound());
+        assert_eq!(read.extents().len(), 3);
+
+        for (idx, (got, want)) in read.extents().iter().zip(config.extents()).enumerate() {
+            assert_eq!(got.device_offset, want.device_offset, "extent {idx} offset");
+            assert_eq!(
+                got.reserved_length, want.reserved_length,
+                "extent {idx} reserved length"
+            );
+            assert_eq!(got.virtual_span, want.virtual_span, "extent {idx} span");
+            assert_eq!(got.kind, want.kind, "extent {idx} kind");
+            assert_eq!(got._reserved, 0, "extent {idx} reserved");
+            assert!(got.has_known_kind(), "extent {idx} kind is known");
+        }
+
+        // The accessors agree with what went in, including the one
+        // that locates a write.
+        for (idx, extent) in config.extents().iter().enumerate() {
+            let found = read.extent_of(extent.device_offset);
+            assert_eq!(found.map(|(i, _)| i), Some(idx));
+            assert_eq!(
+                found.map(|(_, e)| e.reserved_length),
+                Some(extent.reserved_length)
+            );
+        }
+
+        // Nothing was written past the structure.
+        assert!(
+            page.0[core::mem::size_of::<OutputConfig>()..]
+                .iter()
+                .all(|&byte| byte == 0),
+            "the write ran past the structure"
+        );
+    }
+
+    #[test]
+    fn output_extent_table_accepts_what_the_host_lays_out() {
+        for count in [1u32, 3, MAX_OUTPUT_EXTENTS as u32] {
+            assert!(
+                output_config(count).extents_are_sound(),
+                "{count} flat extents"
+            );
+        }
+
+        // A sparse extent reserves far more room than its neighbour
+        // and covers a span of its own, and the runs still tile.
+        assert!(
+            mixed_output_config().extents_are_sound(),
+            "sparse and flat extents together"
+        );
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_count_the_table_cannot_hold() {
+        let mut config = output_config(1);
+        config.extent_count = 0;
+        assert!(!config.extents_are_sound(), "a config naming no extents");
+
+        let mut config = output_config(2);
+        config.extent_count = MAX_OUTPUT_EXTENTS as u32 + 1;
+        assert!(!config.extents_are_sound(), "a count past the table");
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_first_extent_away_from_zero() {
+        // The runs still tile each other exactly; they just do not
+        // start at the start of the device, so the first 4096 bytes
+        // written to it belong to no extent file.
+        let mut config = output_config(2);
+        config.extents[0].device_offset = 4096;
+        config.extents[1].device_offset = 8192;
+        assert!(!config.extents_are_sound());
+    }
+
+    #[test]
+    fn output_extent_table_refuses_an_entry_that_does_not_say_what_it_is() {
+        for kind in [0u32, 3, u32::MAX] {
+            let mut config = output_config(2);
+            config.extents[1].kind = kind;
+            assert!(!config.extents_are_sound(), "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_gap_or_an_overlap_between_runs() {
+        // A gap: the second run starts past the end of the first, so
+        // the host and the guest disagree about where it begins.
+        let mut config = output_config(3);
+        config.extents[1].device_offset = 8192;
+        assert!(!config.extents_are_sound(), "a gap between runs");
+
+        // An overlap: the second run starts inside the first, so a
+        // write at the end of the first lands in the second's file.
+        let mut config = output_config(2);
+        config.extents[1].device_offset = 2048;
+        assert!(!config.extents_are_sound(), "overlapping runs");
+
+        // Ascending and non-overlapping is not enough on its own: the
+        // read side accepts that, and this does not.
+        let mut config = output_config(2);
+        config.extents[1].device_offset = 4097;
+        assert!(!config.extents_are_sound(), "merely ascending runs");
+    }
+
+    #[test]
+    fn output_extent_table_refuses_an_extent_with_no_room_reserved() {
+        // The following run still starts where this one ends, so the
+        // tiling rule is satisfied and only the budget is missing.
+        let mut config = output_config(2);
+        config.extents[0].reserved_length = 0;
+        config.extents[1].device_offset = 0;
+        assert!(!config.extents_are_sound());
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_run_that_leaves_the_device() {
+        // The lengths here are whole sectors, so the run that ends at
+        // the very top of the device is refused for overflowing and
+        // not for its alignment.
+        let mut config = output_config(2);
+        config.extents[0].reserved_length = u64::MAX - 4607;
+        config.extents[1].device_offset = u64::MAX - 4607;
+        assert!(
+            config.extents_are_sound(),
+            "a run ending at the very top of the device"
+        );
+        config.extents[1].reserved_length = 4608;
+        assert!(!config.extents_are_sound(), "a run end that overflows");
+    }
+
+    #[test]
+    fn output_extent_table_refuses_spans_that_do_not_sum() {
+        // Both spans stay non-zero and whole sectors, so what the
+        // "just fits" case proves is that the sum is checked rather
+        // than the addition being avoided: `u64::MAX - 511` is the
+        // largest whole number of sectors a span can be, and the two
+        // together come to exactly that.
+        let mut config = output_config(2);
+        config.extents[0].virtual_span = u64::MAX - 511;
+        assert!(!config.extents_are_sound(), "spans that overflow");
+        config.extents[0].virtual_span = u64::MAX - 511 - 4096;
+        assert!(config.extents_are_sound(), "spans that just fit");
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_run_that_is_not_whole_sectors() {
+        // The runs still tile exactly -- the second starts where the
+        // first ends -- so only the alignment rule is broken. The read
+        // side rounds every file length up to a sector before laying
+        // the next extent after it, and a boundary inside a sector
+        // leaves a sector of the device that no write can reach: every
+        // write covering it spans two runs, and a write that spans two
+        // runs is refused rather than divided between their files.
+        let mut config = output_config(2);
+        config.extents[0].reserved_length = 4097;
+        config.extents[1].device_offset = 4097;
+        assert!(!config.extents_are_sound(), "a run of 4097 bytes");
+    }
+
+    #[test]
+    fn output_extent_table_refuses_an_extent_covering_no_span() {
+        // The counterpart of the no-room-reserved rule: the runs tile
+        // and the room is reserved, but the extent covers no part of
+        // the virtual disk, so no descriptor instar wrote could name
+        // it.
+        let mut config = output_config(2);
+        config.extents[1].virtual_span = 0;
+        assert!(!config.extents_are_sound());
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_span_that_is_not_whole_sectors() {
+        // A descriptor states an extent's span in sectors, so a span
+        // that is not a whole sector would be rounded when it was
+        // written there, and the stated spans would then no longer sum
+        // to the capacity the image declares.
+        let mut config = output_config(2);
+        config.extents[1].virtual_span = 4097;
+        assert!(!config.extents_are_sound());
+    }
+
+    #[test]
+    fn output_config_rejects_a_version_it_does_not_know() {
+        // Operation binaries are separate files loaded at run time, so
+        // a guest can be handed a page written by a host of another
+        // vintage. That must refuse, not misparse: a field read at the
+        // offset another layout put something else at reserves the
+        // wrong run of the device, and the guest then lays one
+        // extent's metadata into its neighbour's file.
+        let mut config = output_config(2);
+        assert!(config.is_valid());
+        config.version = OutputConfig::VERSION - 1;
+        assert!(!config.is_valid(), "an older layout must not validate");
+        config.version = OutputConfig::VERSION + 1;
+        assert!(!config.is_valid(), "a newer layout must not validate");
+        config.version = OutputConfig::VERSION;
+        assert!(config.is_valid());
+
+        // The magic and the count are the gate's other two halves.
+        config.magic = !OutputConfig::MAGIC;
+        assert!(!config.is_valid(), "a page that is not an output config");
+        config.magic = OutputConfig::MAGIC;
+        config.extent_count = 0;
+        assert!(!config.is_valid(), "a config naming no extents");
+    }
+
+    #[test]
+    fn output_extents_never_leaves_the_table() {
+        // Whatever a config that was never checked says, the slice a
+        // reader indexes is inside the table.
+        let mut config = output_config(2);
+        config.extent_count = MAX_OUTPUT_EXTENTS as u32 + 1;
+        assert_eq!(config.extents().len(), MAX_OUTPUT_EXTENTS);
+        config.extent_count = u32::MAX;
+        assert_eq!(config.extents().len(), MAX_OUTPUT_EXTENTS);
+        assert!(config.extent_of(u64::MAX).is_none());
+    }
+
+    #[test]
+    fn extent_of_steps_over_an_entry_whose_run_overflows() {
+        // What a caller that never checked `extents_are_sound` gets,
+        // pinned because the doc comment promises it: the entry whose
+        // run end overflows is skipped and the search carries on, so
+        // the answer comes from an entry past the broken one rather
+        // than being a refusal.
+        let mut config = output_config(2);
+        config.extents[0].device_offset = 4096;
+        config.extents[0].reserved_length = u64::MAX;
+        assert!(
+            !config.extents_are_sound(),
+            "the table this walks is not a sound one"
+        );
+        assert_eq!(
+            config.extent_of(4096).map(|(i, _)| i),
+            Some(1),
+            "the broken entry is stepped over, not treated as a match"
+        );
+    }
+
+    #[test]
+    fn extent_of_finds_the_run_each_offset_falls_in() {
+        let config = output_config(3);
+        for idx in 0..3u64 {
+            let base = idx * 4096;
+            assert_eq!(
+                config.extent_of(base).map(|(i, _)| i),
+                Some(idx as usize),
+                "the first byte of extent {idx}"
+            );
+            assert_eq!(
+                config.extent_of(base + 4095).map(|(i, _)| i),
+                Some(idx as usize),
+                "the last byte of extent {idx}"
+            );
+            // One past the end of a run is the next extent's first
+            // byte, and past the last run it is no extent's byte: an
+            // offset off the end of the device is not clamped into
+            // the last extent's file.
+            let next = (idx as usize + 1 < 3).then_some(idx as usize + 1);
+            assert_eq!(
+                config.extent_of(base + 4096).map(|(i, _)| i),
+                next,
+                "one past the end of extent {idx}"
+            );
+        }
     }
 
     #[test]
