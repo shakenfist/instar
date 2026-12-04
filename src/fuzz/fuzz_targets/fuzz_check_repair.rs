@@ -14,8 +14,9 @@
 //! Header layout (LE):
 //!
 //! ```text
-//!   0:      op selector (% 4)
-//!   1:      flags: bit0 extended_l2 (op 3)
+//!   0:      op selector (% 5)
+//!   1:      flags: bit0 extended_l2 (op 3); bits 0-1 arena-size
+//!           shape (op 4)
 //!   2:      refcount_bits selector (% 7 -> 1/2/4/8/16/32/64)
 //!   3:      cluster_bits = 9 + (% 6)  (9..=14)            (op 3)
 //!   4:      block byte length = 1 + data[4]  (1..=256)    (ops 0-2);
@@ -77,6 +78,17 @@
 //!    containment to bit 63 — are owned by `fuzz_snapshot_refcount`
 //!    op 3 against the same primitive and are **not** re-derived
 //!    here.
+//! 5. **`L2StagingArena::next_slot` (op 4).** A slot the arena
+//!    admits is inside it, at the offset the staged count implies,
+//!    and addressable to its end; a refusal has a reason, so a
+//!    bound that refused everything would be caught too. This is
+//!    the bound `repair_all_qcow2` stages the active L2 set
+//!    against. Op 4 takes its geometry from the header's u64
+//!    words rather than from a staged image, because the bound is
+//!    arithmetic over a count and a cluster size and nothing
+//!    else; the arena's size comes from a different word than the
+//!    cluster, so each half of the bound is the deciding one for
+//!    some draws.
 
 #![no_main]
 use libfuzzer_sys::fuzz_target;
@@ -88,6 +100,7 @@ use check::qcow2::{
     reconcile_copied_flags_for_l1, RefcountFixTally,
 };
 use check::RepairError;
+use shared::l2_staging::L2StagingArena;
 use snapshot::qcow2::{read_refcount_in_block, set_refcount_in_block, update_copied_flags_for_l1};
 
 const HEADER_BYTES: usize = 32;
@@ -181,7 +194,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    let op = data[0] % 4;
+    let op = data[0] % 5;
     let refcount_bits = decode_refcount_bits(data[2]);
     let ref_mask = u64::from_le_bytes(data[8..16].try_into().unwrap());
     let driver = u64::from_le_bytes(data[16..24].try_into().unwrap());
@@ -194,10 +207,111 @@ fuzz_target!(|data: &[u8]| {
             0 => run_reclaim(s, pool, refcount_bits, data[4], data[5], ref_mask),
             1 => run_account(s, pool, refcount_bits, data[4], driver, misc),
             2 => run_correct(s, pool, refcount_bits, data[4], data[5], driver, misc),
-            _ => run_reconcile(s, pool, refcount_bits, data),
+            3 => run_reconcile(s, pool, refcount_bits, data),
+            _ => run_l2_staging_arena(ref_mask, driver, misc, data[1]),
         }
     });
 });
+
+// ---------------------------------------------------------------------------
+// Op 4: the L2 staging arena bound (invariant 5).
+// ---------------------------------------------------------------------------
+
+/// Drive `L2StagingArena::next_slot` over arbitrary geometry.
+///
+/// The arena this exercises is the one `repair_all_qcow2` stages the
+/// active L2 set in, which no fuzz target could reach: the arithmetic
+/// lived in the check operation's binary, and this crate links no
+/// `operations/` crate. Op 3's `MAX_L1` cap was read as the reason
+/// (issue #992), but raising it would have changed nothing, because
+/// the op-3 arm calls `reconcile_copied_flags_for_l1` and never the
+/// staging loop at all. Lifting the bound into `shared` is what makes
+/// it reachable, and this arm is the thing that would notice half of
+/// it going missing again.
+fn run_l2_staging_arena(base_word: u64, limit_word: u64, geometry: u64, limit_shape: u8) {
+    // The base takes a whole word, so the top of the address space is
+    // reachable: the bound has to refuse an arena it cannot address
+    // rather than wrapping into one it can.
+    let base = base_word as usize;
+    // The count, the bound on the count and the cluster size come from
+    // one word and the arena's size from another, because they have to
+    // be independent. Deriving the cluster size from the same word as
+    // the size made the arena about 2^40 times the cluster every time,
+    // so the byte-extent half of the bound could never be the half
+    // that refused -- the same shape of mistake this whole target is
+    // about.
+    let max_staged = (geometry >> 48) as usize;
+    let staged_count = ((geometry >> 32) & 0xffff) as usize;
+    let cluster_size = (geometry & 0xffff_ffff) as usize;
+    // An arena's size is shaped rather than taken raw, so that each
+    // half of the bound is the deciding one for some draws: a 4 MiB
+    // envelope around the real arena's 2 MiB, a whole word, and the
+    // size that exactly fits the cluster being asked for.
+    let limit = match limit_shape & 0b11 {
+        0 | 1 => (limit_word & 0x3f_ffff) as usize,
+        2 => limit_word as usize,
+        _ => staged_count
+            .saturating_mul(cluster_size)
+            .saturating_add(cluster_size),
+    };
+
+    let arena = L2StagingArena::new(base, limit, max_staged);
+    match arena.next_slot(staged_count, cluster_size) {
+        Some(addr) => {
+            // A slot the arena admitted has to be one a caller can
+            // stage a whole cluster in: inside the arena, at the
+            // offset the staged count implies, and addressable to its
+            // end. Each clause is a way the bound could be wrong
+            // while still answering.
+            assert!(cluster_size > 0, "admitted a zero-length cluster at {addr}");
+            assert!(
+                staged_count < max_staged,
+                "admitted staged_count {staged_count} at or past max_staged {max_staged}",
+            );
+            let offset = staged_count
+                .checked_mul(cluster_size)
+                .expect("admitted a slot whose offset overflows");
+            assert_eq!(
+                addr,
+                base.checked_add(offset)
+                    .expect("admitted a slot whose address overflows"),
+                "slot {addr} is not base {base} + offset {offset}",
+            );
+            let end = offset
+                .checked_add(cluster_size)
+                .expect("admitted a slot whose end overflows the offset");
+            assert!(
+                end <= limit,
+                "slot ends at {end} in an arena of {limit} bytes",
+            );
+            assert!(
+                addr.checked_add(cluster_size).is_some(),
+                "slot {addr} plus cluster {cluster_size} is not addressable",
+            );
+        }
+        None => {
+            // The refusal has to have a reason. Without this the
+            // bound could refuse everything -- which is how a
+            // mutation that inverted it would otherwise pass unseen.
+            let offset = staged_count.checked_mul(cluster_size);
+            let fits_by_bytes = offset
+                .and_then(|o| o.checked_add(cluster_size))
+                .is_some_and(|end| end <= limit);
+            let addressable = offset
+                .and_then(|o| base.checked_add(o))
+                .and_then(|addr| addr.checked_add(cluster_size))
+                .is_some();
+            assert!(
+                cluster_size == 0
+                    || staged_count >= max_staged
+                    || !fits_by_bytes
+                    || !addressable,
+                "refused staged_count {staged_count} of cluster {cluster_size} in an \
+                 arena of {limit} bytes at {base} holding {max_staged}, which fits",
+            );
+        }
+    }
+}
 
 /// is_referenced over the staged reference bitmask.
 fn is_referenced(ref_mask: u64, idx: u64) -> bool {
