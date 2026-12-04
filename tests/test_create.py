@@ -1328,6 +1328,184 @@ class TestCreateFractionalSize(_CreateCommandHelpers, InstarTestBase):
             self.assertFalse(path.exists(), 'nothing should have been created')
 
 
+class TestCreateSubSectorSize(_CreateCommandHelpers, InstarTestBase):
+    """A SIZE that is not a whole sector is rounded up, as qemu-img rounds it.
+
+    The unit tests in `src/vmm` pin the arithmetic
+    (`create_rounds_a_recorded_size_up_to_a_sector`); these pin that the
+    rounded value actually reaches the header emitters in the guest and
+    the raw preallocation syscall on the host, which is a different
+    claim and the one #903 was about. Before that fix instar recorded
+    the requested size verbatim for raw and rounded *down* for the
+    formats that state their size in sectors, so `create -f qcow2 x 511`
+    wrote a zero-byte image and reported nothing wrong.
+
+    Two formats are deliberately absent, both documented divergences:
+
+    * `vpc`. `qemu-img create -f vpc` rounds to a CHS-representable
+      size instead of a sector -- every size below 34816 comes out
+      34816 -- while instar records the sector-rounded size and stamps
+      `qem2` so the declared size is authoritative.
+    * `vmdk`. A sparse VMDK's recorded capacity is still rounded up to
+      a grain, so `create -f vmdk x 511` records 65536 where qemu-img
+      records 512. That is issue #904, left open because it sits in the
+      active multi-extent VMDK plan's area; this test was written
+      against vmdk first and is what measured the number.
+    """
+
+    # Measured against qemu-img 10.0.13: for raw, qcow2, vmdk and vhdx
+    # every one of these sizes comes out as the next multiple of 512,
+    # both in the recorded virtual size and (for raw) in the file
+    # length.
+    ROUNDED = {1: 512, 511: 512, 1025: 1536, 1537: 2048}
+
+    def _qemu_virtual_size(self, path):
+        r = subprocess.run(['qemu-img', 'info', '--output=json', str(path)],
+                           capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+        self.assertEqual(0, r.returncode, f'qemu-img info {path}: {r.stderr}')
+        return json.loads(r.stdout)['virtual-size']
+
+    def _qemu_create(self, path, fmt, size):
+        r = subprocess.run(['qemu-img', 'create', '-q', '-f', fmt, str(path), str(size)],
+                           capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+        self.assertEqual(0, r.returncode, f'qemu-img create {fmt} {size}: {r.stderr}')
+
+    def test_raw_file_length_is_the_rounded_size(self):
+        """A raw file is as long as the rounded size, and as long as qemu-img's.
+
+        The raw path is the one that used to be able to produce a
+        zero-length file, because it preallocated the requested byte
+        count rather than a whole number of sectors.
+        """
+        self.skip_unless_qemu_supports('raw')
+        for asked, expected in sorted(self.ROUNDED.items()):
+            with tempfile.TemporaryDirectory() as td:
+                ours = Path(td) / 'ours.raw'
+                theirs = Path(td) / 'theirs.raw'
+                _, stderr, rc = self.run_instar_create('-f', 'raw', ours, str(asked))
+                self.assertEqual(0, rc, f'create -f raw {asked}: {stderr}')
+                self._qemu_create(theirs, 'raw', asked)
+                self.assertEqual(expected, ours.stat().st_size,
+                                 f'create -f raw {asked} should write {expected} bytes')
+                self.assertEqual(theirs.stat().st_size, ours.stat().st_size,
+                                 f'raw file length should match qemu-img for {asked}')
+                out, _, info_rc = self.run_instar_info(ours, output='json')
+                self.assertEqual(0, info_rc)
+                self.assertEqual(expected, json.loads(out)['virtual-size'])
+                self.assertEqual(self._qemu_virtual_size(theirs),
+                                 json.loads(out)['virtual-size'])
+
+    def test_a_hexadecimal_size_reaches_create_and_resize(self):
+        """`0x10` is 16 bytes at the CLI, rounded to 512, as qemu-img takes it.
+
+        #902's grammar is unit-tested at `parse_qemu_size_classified`,
+        which every size-taking subcommand shares, but nothing ran a hex
+        size through an actual invocation. Measured against qemu-img
+        10.0.13: `create -f raw x 0x10` is 512 bytes, `0x1000` is 4096,
+        and `resize +0x1000` adds 4096.
+        """
+        self.skip_unless_qemu_supports('raw')
+        with tempfile.TemporaryDirectory() as td:
+            tiny = Path(td) / 'tiny.raw'
+            _, stderr, rc = self.run_instar_create('-f', 'raw', tiny, '0x10')
+            self.assertEqual(0, rc, f'create -f raw 0x10: {stderr}')
+            self.assertEqual(512, tiny.stat().st_size)
+
+            grown = Path(td) / 'grown.raw'
+            _, stderr, rc = self.run_instar_create('-f', 'raw', grown, '0x1000')
+            self.assertEqual(0, rc, f'create -f raw 0x1000: {stderr}')
+            self.assertEqual(4096, grown.stat().st_size)
+
+            r = subprocess.run(
+                [str(self.get_instar_binary()), 'resize', '-f', 'raw',
+                 str(grown), '+0x1000'],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(0, r.returncode, f'resize +0x1000: {r.stderr}')
+            self.assertEqual(8192, grown.stat().st_size)
+
+            # A multiplier suffix after a hex number is refused, which is
+            # qemu-img's behaviour from 8.0.0 on. The message is checked
+            # too: without it any other failure of this invocation --
+            # a missing binary, an unwritable directory -- passes the
+            # assertion as if the size had been refused.
+            _, stderr, rc = self.run_instar_create(
+                '-f', 'raw', Path(td) / 'bad.raw', '0x10M')
+            self.assertNotEqual(0, rc, 'a suffixed hex size should be refused')
+            self.assertIn('0x10M', stderr,
+                          f'the refusal should name the size it refused: {stderr}')
+
+    def test_a_sub_sector_raw_parent_is_inherited_as_qemu_img_inherits_it(self):
+        """`-b` on a 1025-byte raw parent records 1536, as qemu-img does.
+
+        The inherited size is resolved in the guest, from the virtio
+        capacity rather than from a host-stat'd length, so it is the one
+        raw size path #907 did not touch. It needs no threading of the
+        file length: `create` refuses any `--sector-size` but 512, so
+        the capacity is counted in 512-byte sectors and the product is
+        the length rounded up to a sector already. This test is what
+        makes that argument checkable rather than read off the
+        restriction, in both directions -- the recorded size matches
+        qemu-img, and it matches what `instar info` says about the
+        parent itself.
+        """
+        self.skip_unless_qemu_supports('raw', 'qcow2')
+        with tempfile.TemporaryDirectory() as td:
+            parent = Path(td) / 'short.raw'
+            parent.write_bytes(b'\xab' * 1025)
+            parent_size = self._qemu_virtual_size(parent)
+            self.assertEqual(1536, parent_size)
+
+            ours = Path(td) / 'ours.qcow2'
+            _, stderr, rc = self.run_instar_create(
+                '-f', 'qcow2', '-b', 'short.raw', '-F', 'raw', ours)
+            self.assertEqual(0, rc, f'create -b short.raw: {stderr}')
+
+            theirs = Path(td) / 'theirs.qcow2'
+            r = subprocess.run(
+                ['qemu-img', 'create', '-q', '-f', 'qcow2',
+                 '-b', 'short.raw', '-F', 'raw', str(theirs)],
+                capture_output=True, text=True, cwd=td, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(0, r.returncode, f'qemu-img create -b: {r.stderr}')
+
+            out, _, info_rc = self.run_instar_info(ours, output='json')
+            self.assertEqual(0, info_rc, 'info on the child failed')
+            recorded = json.loads(out)['virtual-size']
+            self.assertEqual(parent_size, recorded,
+                             'the child should inherit the virtual size of its parent')
+            self.assertEqual(self._qemu_virtual_size(theirs), recorded,
+                             'the inherited size should match qemu-img')
+
+    def test_structured_headers_record_the_rounded_size(self):
+        """qcow2 and vhdx headers record the rounded size, as qemu-img's do.
+
+        511 and 1025 are the two shapes that mattered: 511 rounded down
+        to zero sectors and produced an image declaring nothing, and
+        1025 rounded down to 1024 where qemu-img records 1536.
+        """
+        # Checked once, ahead of the loop: a mid-loop skip would retire
+        # the whole guard on the first unsupported format rather than
+        # the arm that needs it.
+        self.skip_unless_qemu_supports('qcow2', 'vhdx')
+        for fmt, suffix in (('qcow2', 'qcow2'), ('vhdx', 'vhdx')):
+            for asked in (511, 1025):
+                expected = self.ROUNDED[asked]
+                with tempfile.TemporaryDirectory() as td:
+                    ours = Path(td) / f'ours.{suffix}'
+                    theirs = Path(td) / f'theirs.{suffix}'
+                    _, stderr, rc = self.run_instar_create('-f', fmt, ours, str(asked))
+                    self.assertEqual(0, rc, f'create -f {fmt} {asked}: {stderr}')
+                    self._qemu_create(theirs, fmt, asked)
+                    out, _, info_rc = self.run_instar_info(ours, output='json')
+                    self.assertEqual(0, info_rc, f'info on {fmt} {asked} failed')
+                    recorded = json.loads(out)['virtual-size']
+                    self.assertEqual(expected, recorded,
+                                     f'create -f {fmt} {asked} should record {expected}')
+                    self.assertEqual(self._qemu_virtual_size(theirs), recorded,
+                                     f'{fmt} recorded size should match qemu-img for {asked}')
+                    self.assertGreater(ours.stat().st_size, 0,
+                                       f'create -f {fmt} {asked} wrote an empty file')
+
+
 class TestCreateOOptions(InstarTestBase):
     """Integration tests for `-o key=value,...` parsing wired through to run_create."""
 
@@ -1512,6 +1690,58 @@ class TestCreateBackingChain(InstarTestBase):
         stdout, stderr, rc = self.run_instar_info(path)
         self.assertEqual(rc, 0, f'info on {path} failed: {stderr}')
         return json.loads(stdout)
+
+    def test_vpc_backing_inherits_the_resolved_size(self):
+        """A `vpc `-created VHD parent is inherited at its resolved size.
+
+        A VHD footer states its size twice -- in `current_size` and in
+        the CHS geometry -- and for a `vpc ` or `qemu` creator the CHS
+        product is the one a reader sees. `qemu-img create -b` takes the
+        inherited size from `bs->total_sectors`, which `vpc_open` has
+        already resolved, so a child of instar-testdata's
+        virtualpc-dynamic.vhd records 136363130880 and not the footer's
+        136365211648.
+
+        instar read the footer field here until the #1015 series: the
+        rename that found the scanner path's copy of the rule did not
+        catch this call site, because it goes through `VhdFooter`
+        directly rather than `VhdState`. qemu-img is the oracle rather
+        than a hard-coded number on both sides.
+        """
+        self.skip_unless_qemu_supports('vpc')
+        image = self.get_image('virtualpc-vhd')
+        if not image.path.exists():
+            self.skipTest(f'Image not found: {image.path}')
+        self.skip_if_hash_mismatch(image)
+
+        with tempfile.TemporaryDirectory() as td:
+            parent = Path(td) / 'parent.vhd'
+            shutil.copy(image.path, parent)
+            ours = Path(td) / 'ours.qcow2'
+            theirs = Path(td) / 'theirs.qcow2'
+
+            _, stderr, rc = self.run_instar_create(
+                '-f', 'qcow2', '-b', str(parent), '-F', 'vpc', str(ours))
+            self.assertEqual(rc, 0, f'qcow2-with-vpc-backing failed: {stderr}')
+
+            r = subprocess.run(
+                ['qemu-img', 'create', '-q', '-f', 'qcow2',
+                 '-b', str(parent), '-F', 'vpc', str(theirs)],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(0, r.returncode, f'qemu-img create -b: {r.stderr}')
+            expected = json.loads(subprocess.run(
+                ['qemu-img', 'info', '--output=json', str(theirs)],
+                capture_output=True, text=True,
+                timeout=QEMU_TOOL_TIMEOUT).stdout)['virtual-size']
+
+            inherited = self._info_json(ours)['virtual-size']
+            self.assertEqual(
+                expected, inherited,
+                'a vpc parent should be inherited at the size qemu-img reads '
+                f'from it ({expected}), not its declared current_size')
+            # And the parent's own reported size agrees, which is the
+            # self-consistency #1015 was about.
+            self.assertEqual(expected, self._info_json(parent)['virtual-size'])
 
     def test_vhdx_as_backing(self):
         """Create a vhdx parent, use it as backing for a qcow2 child.

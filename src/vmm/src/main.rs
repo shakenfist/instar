@@ -521,6 +521,70 @@ fn qemu_size_suffix_mul(suffix: u8) -> Option<u64> {
     }
 }
 
+/// Parse a hexadecimal size -- `0x` or `0X` and one or more hex
+/// digits, and nothing else -- into bytes, as qemu's `do_strtosz`
+/// does once its decimal parse has told it the number is hex.
+///
+/// `digits` starts at the first digit of the integral part, with any
+/// leading `+` already consumed, so it is exactly what C's
+/// `strtoull(.., 16)` sees. Two consequences of that are worth
+/// stating, because both look like oversights and neither is:
+///
+/// * **`b` and `e` after `0x` are digits, not suffixes.** `strtoull`
+///   consumes hex digits greedily, so `0x200b` is 8203 bytes rather
+///   than 0x200 bytes, and `0x1000e` is 65550 rather than 0x1000
+///   exbibytes. Measured on every static build from 6.0.0 to 10.2.0.
+/// * **`00x10` is refused.** The `0x` prefix is only skipped when the
+///   number starts with it, so the second `0` is the whole number and
+///   the `x` is trailing input. qemu-img refuses it too (measured at
+///   10.2.0).
+///
+/// A multiplier suffix that is not a hex digit (`0x200k`, `0x10g`) is
+/// refused, which is qemu-img's behaviour from 8.0.0 onwards: before
+/// that it warned and accepted, making `0x10g` 16 GiB. The boundary
+/// was measured across all 80 builds -- warn-and-accept through
+/// 7.2.22, refused at 8.0.0 -- and instar takes the 8.0.0 rule on
+/// every profile, which the size-grammar section of `docs/quirks.md`
+/// records as the one remaining divergence for an emulated qemu
+/// older than that. A fraction (`0x10.0`) is refused on every
+/// version.
+fn parse_qemu_hex_size(digits: &str) -> Result<u64, QemuImgSizeError> {
+    let b = digits.as_bytes();
+    let mut i = 0usize;
+    // The `0x` / `0X` prefix `strtoull` skips. `| 0x20` lower-cases an
+    // ASCII letter, so it matches both spellings.
+    if b.len() >= 2 && b[0] == b'0' && (b[1] | 0x20) == b'x' {
+        i = 2;
+    }
+    let start = i;
+    while i < b.len() && b[i].is_ascii_hexdigit() {
+        i += 1;
+    }
+    if i == start || i != b.len() {
+        // No digits at all (`0x`), or something left over: a fraction,
+        // a multiplier suffix, or the `x` of `00x10`.
+        return Err(QemuImgSizeError::Invalid);
+    }
+    // A number too long for u64 is a value out of range rather than a
+    // syntax error, which is the distinction `bench` renders.
+    //
+    // This classifies the *same* condition as the decimal integral
+    // parse in `parse_qemu_size_classified`, which answers `Invalid`
+    // instead, and the asymmetry is deliberate: both routes have to
+    // reach qemu's range form, and they get there differently.
+    // `Invalid` sends `parse_bench_size` on to `parse_bench_plain_int`,
+    // which recognises a too-wide *decimal* integer as a number out of
+    // range -- but not `0xffffffffffffffffff`, which it would call
+    // unparseable and render with the value-echoing message qemu does
+    // not use here. Answering `Overflow` directly is what keeps the hex
+    // case on the range form. qemu prints one message for both
+    // (`Invalid step size specified. Must be between 0 and 2147483647.`
+    // for either, measured against qemu-img 10.0.13), so the only
+    // visible difference is instar's own `resize` wording. Pinned by
+    // `bench_too_wide_sizes_take_the_range_form_in_both_bases`.
+    u64::from_str_radix(&digits[start..i], 16).map_err(|_| QemuImgSizeError::Overflow)
+}
+
 /// Parse a size string -- an integer, an optional decimal fraction and
 /// an optional one-character multiplier suffix -- into bytes, as
 /// qemu's `qemu_strtosz` does.
@@ -537,11 +601,16 @@ fn qemu_size_suffix_mul(suffix: u8) -> Option<u64> {
 /// are left over as trailing input. A bare `E` is that same suffix, so
 /// `1.5E` is 1.5 EiB.
 ///
+/// A hexadecimal size goes to [`parse_qemu_hex_size`], which qemu
+/// reaches the same way: the decimal parse of the integral part stops
+/// at the `x` of `0x...` with a zero value, and that is the condition
+/// `do_strtosz` reparses on.
+///
 /// Measured against qemu-img 10.0.13 rather than transcribed from one
 /// version, because the two disagree: 10.0.13 takes an absent integral
 /// part (`.5M` is 524288) where qemu 7.0.0's `qemu_strtou64` refused
-/// it, and refuses a suffix on a hex number (`0x10M`) where 7.0.0
-/// warned and accepted. Hex sizes are refused here either way; see
+/// it, and refuses a multiplier suffix on a hex number (`0x10M`) where
+/// 7.0.0 warned and accepted. The boundary for that one is 8.0.0; see
 /// the size-grammar section of `docs/quirks.md`.
 ///
 /// Returns the structured failure reason rather than a display string;
@@ -571,6 +640,15 @@ fn parse_qemu_size_classified(s: &str) -> Result<u64, QemuImgSizeError> {
             .parse()
             .map_err(|_| QemuImgSizeError::Invalid)?
     };
+
+    // Hexadecimal. qemu parses the integral part in base 10 first and
+    // reparses the number in base 16 when that parse stopped at an `x`
+    // with a zero value, which is the condition tested here. The
+    // reparse starts where the digits do, so a leading `+` is already
+    // behind us, as it is for qemu's `strtoull`.
+    if int_val == 0 && matches!(b.get(i), Some(b'x') | Some(b'X')) {
+        return parse_qemu_hex_size(&s[int_start..]);
+    }
 
     // Fractional part, as a 64.64 fixed-point value.
     let mut frac_fixed: u64 = 0;
@@ -638,6 +716,35 @@ fn parse_memory_size(s: &str) -> Result<u64, Box<dyn std::error::Error>> {
         QemuImgSizeError::Invalid => format!("invalid memory size: '{s}'").into(),
         QemuImgSizeError::Overflow => format!("memory size overflow: '{s}'").into(),
     })
+}
+
+/// The virtual size `create` records for a requested `SIZE`: the
+/// parsed byte count rounded **up** to a 512-byte sector, which is
+/// what qemu-img records for every format.
+///
+/// qemu rounds in each driver's create path -- qcow2 with
+/// `ROUND_UP(size, BDRV_SECTOR_SIZE)`, and the raw file ends up
+/// sector-sized the same way -- so it applies to a bare byte count as
+/// well as to a fraction that lands between sectors. Measured against
+/// qemu-img 10.0.13: a 1025-byte ask gives a 1536-byte raw file and a
+/// qcow2, VHDX and VMDK header that all say 1536.
+///
+/// instar used to round the other way. The raw path recorded the exact
+/// byte count (1025), and the formats that state a size in sectors
+/// truncated it: `create -f qcow2 x 1025` wrote a header saying 1024,
+/// and `create -f qcow2 x 511` wrote a **zero-byte** image, because
+/// the guest divides the size it is given into sectors. Rounding here,
+/// once, before any path sees the value, is what makes all of them
+/// agree with qemu-img: the guest's division is then exact.
+///
+/// `vpc` and `vmdk` round further still -- a VHD footer to its CHS
+/// geometry, a sparse VMDK's recorded capacity to a grain (#904) --
+/// and that is each format's own rounding on top of this one.
+fn create_recorded_size(size: &str) -> Result<u64, Box<dyn std::error::Error>> {
+    let parsed = parse_memory_size(size)?;
+    parsed
+        .checked_next_multiple_of(512)
+        .ok_or_else(|| format!("create: SIZE {parsed} rounded up to a sector overflows").into())
 }
 
 /// Why a qemu-img size string failed to parse. `bench`'s message
@@ -2706,8 +2813,14 @@ fn format_size_human(bytes: u64, qemu_compat: bool) -> String {
     const TIB: f64 = 1024.0 * 1024.0 * 1024.0 * 1024.0;
 
     if bytes == 0 {
-        // qemu-img's info output emits just "0" for zero bytes, no unit.
-        return "0".to_string();
+        // qemu's `size_to_str` has no zero case: for `val == 0` it
+        // computes `i = 0` and `div = 1` and prints `"%0.3g %sB"` with
+        // an empty prefix, which is `0 B`. Measured on qemu-img
+        // 10.0.13, which renders a fully sparse image's allocation as
+        // `disk size: 0 B`. Spelled out here rather than left to the
+        // arithmetic below, which would have to cast a negative
+        // exponent to an index.
+        return "0 B".to_string();
     }
 
     if qemu_compat {
@@ -9174,6 +9287,35 @@ mod bench_validate_tests {
             validate_bench_args(&args).unwrap_err(),
             "Invalid step size specified. Must be between 0 and 2147483647."
         );
+    }
+
+    #[test]
+    fn bench_too_wide_sizes_take_the_range_form_in_both_bases() {
+        // A number wider than u64 in either base is a value out of
+        // range, and qemu-img prints the same message for both:
+        // measured against qemu-img 10.0.13, `-S 99999999999999999999`
+        // and `-S 0xffffffffffffffffff` each answer "Invalid step size
+        // specified. Must be between 0 and 2147483647."
+        //
+        // This is why `parse_qemu_hex_size` classifies a too-wide hex
+        // number as `Overflow` while the decimal integral parse
+        // classifies the same condition as `Invalid`. The decimal case
+        // reaches the range form through `parse_bench_plain_int`, which
+        // reads it as a number; a hex string is not a plain integer, so
+        // without the direct `Overflow` it would fall through to the
+        // value-echoing form instead. Unifying the two classifications
+        // would break one of these two assertions.
+        for value in ["99999999999999999999", "0xffffffffffffffffff"] {
+            let args = BenchArgs {
+                step_size: Some(value.to_string()),
+                ..default_bench_args()
+            };
+            assert_eq!(
+                validate_bench_args(&args).unwrap_err(),
+                "Invalid step size specified. Must be between 0 and 2147483647.",
+                "step size {value} should take qemu's range form"
+            );
+        }
     }
 
     #[test]
@@ -19731,7 +19873,39 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 
     // Resolve --size into a u64 virtual size override; 0 means "scan source".
     let virtual_size_override: u64 = if let Some(ref s) = args.size {
-        parse_memory_size(s)?
+        let size = parse_memory_size(s)?;
+        // qemu-img bounds a hypothetical size at `i64::MAX` and refuses
+        // anything above it outright, the same ceiling `create` applies:
+        //
+        //   qemu-img measure -O raw --size 9223372036854775807
+        //     -> required size: 9223372036854775808
+        //   qemu-img measure -O raw --size 9223372036854775808
+        //     -> Invalid image size specified. Must be between 0 and
+        //        9223372036854775807.
+        //
+        // measured against qemu-img 10.0.13. The bound is checked here
+        // rather than left to the guest because everything above it is
+        // refused for one reason -- it is not a size qemu-img would
+        // take -- and saying so names the limit, where the guest can
+        // only answer a generic overflow result code. The wording is
+        // instar's, matching `create`'s ceiling message rather than
+        // qemu's, so measure's validation reads in one voice.
+        //
+        // This does not make every accepted size answerable: `-O raw`
+        // rounds up to a sector, so the 511 sizes from `2^63 - 511` to
+        // `i64::MAX` round to `2^63`, which `MeasureOutput::try_new`
+        // refuses because `required + fully_allocated` would be `2^64`.
+        // Those still surface as an overflow; the divergence is
+        // recorded in docs/quirks.md and pinned by
+        // `raw_measure_near_the_i64_ceiling_chooses_its_failure_mode`.
+        if size > i64::MAX as u64 {
+            return Err(format!(
+                "measure: --size {size} exceeds the maximum representable size ({})",
+                i64::MAX
+            )
+            .into());
+        }
+        size
     } else {
         0
     };
@@ -19827,8 +20001,18 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     guest_mem.write_slice(&operation_code, GuestAddress(OPERATION_LOAD_ADDR))?;
     debug!("Loaded operation binary at 0x{OPERATION_LOAD_ADDR:x}");
 
+    // The source's own length in bytes, for the raw arm's virtual size
+    // (#907): a raw image has no header stating one, and the virtio
+    // capacity the guest would otherwise use is counted in input
+    // sectors. Zero in `--size` mode, which has no input file and
+    // never reads the device.
+    let input_byte_length: u64 = match args.input {
+        Some(ref input_str) => std::fs::metadata(input_str)?.len(),
+        None => 0,
+    };
+
     // --- Write MeasureConfig (per-field at known offsets) ---------------
-    // Layout (must match shared::MeasureConfig exactly, 56 bytes total):
+    // Layout (must match shared::MeasureConfig exactly, 64 bytes total):
     //   0:  magic               u32
     //   4:  target_format       u32
     //   8:  flags               u32
@@ -19844,6 +20028,7 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     //  40:  block_size          u32
     //  44:  _pad4               u32
     //  48:  luks_header_overhead u64
+    //  56:  input_byte_length   u64
     guest_mem.write_obj(MEASURE_CONFIG_MAGIC, GuestAddress(OPERATION_CONFIG_ADDR))?;
     guest_mem.write_obj(target_format, GuestAddress(OPERATION_CONFIG_ADDR + 4))?;
     guest_mem.write_obj(measure_flags, GuestAddress(OPERATION_CONFIG_ADDR + 8))?;
@@ -19863,6 +20048,10 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // _pad4 (offset 44, u32) left zero.
     // luks_header_overhead (offset 48): the CLI does not expose LUKS measure
     // yet; leave at zero (no LUKS overhead added).
+    // The source's own length, so the raw arm does not have to infer one
+    // from the device geometry (#907). Zero in `--size` mode, which has
+    // no input file and never reads the device.
+    guest_mem.write_obj(input_byte_length, GuestAddress(OPERATION_CONFIG_ADDR + 56))?;
     debug!(
         "Wrote measure config at 0x{:x} (target={}, flags=0x{:x}, sector_size={}, \
          virtual_size_override={}, cluster_size={}, refcount_bits={}, \
@@ -19901,10 +20090,11 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 
     let (input_path_buf, input_size) = if let Some(ref input_str) = args.input {
         let p = std::path::PathBuf::from(input_str);
-        let md = std::fs::metadata(&p)?;
-        let sz = md.len();
+        // The length stat'd for the config above: one stat, one answer,
+        // so the device capacity and the guest's view of the file
+        // cannot disagree.
         _size_mode_stub = None;
-        (p, sz)
+        (p, input_byte_length)
     } else {
         // --size mode: create a 1-sector stub file as device 0. The guest's
         // measure binary short-circuits the scan path on
@@ -20335,7 +20525,8 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     //  12:  input_device_count    u32  (always 1 in v1)
     //  16:  start_offset          u64
     //  24:  max_length            u64
-    //  32..64: _reserved          [u8; 32]  (left zero from page-zeroed memory)
+    //  32:  input_byte_length     u64
+    //  40..64: _reserved          [u8; 24]  (left zero from page-zeroed memory)
     let map_flags: u32 = if verbose { MAP_CONFIG_FLAG_VERBOSE } else { 0 };
     guest_mem.write_obj(MAP_CONFIG_MAGIC, GuestAddress(OPERATION_CONFIG_ADDR))?;
     guest_mem.write_obj(map_flags, GuestAddress(OPERATION_CONFIG_ADDR + 4))?;
@@ -20343,9 +20534,13 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     guest_mem.write_obj(1u32, GuestAddress(OPERATION_CONFIG_ADDR + 12))?;
     guest_mem.write_obj(start_offset, GuestAddress(OPERATION_CONFIG_ADDR + 16))?;
     guest_mem.write_obj(max_length, GuestAddress(OPERATION_CONFIG_ADDR + 24))?;
+    // The source's own length, so the raw arm does not have to infer
+    // one from the device geometry (#907).
+    guest_mem.write_obj(input_size, GuestAddress(OPERATION_CONFIG_ADDR + 32))?;
     debug!(
-        "Wrote map config at 0x{:x} (sector_size={}, start_offset={}, max_length={})",
-        OPERATION_CONFIG_ADDR, args.sector_size, start_offset, max_length
+        "Wrote map config at 0x{:x} (sector_size={}, start_offset={}, max_length={}, \
+         input_byte_length={})",
+        OPERATION_CONFIG_ADDR, args.sector_size, start_offset, max_length, input_size
     );
 
     // --- Set up source device 0 (read-only) -----------------------------
@@ -21918,7 +22113,7 @@ impl<'a, W: std::io::Write> SnapshotRenderer<'a, W> {
 
                 let date_sec: u64 = ((entry.date_sec_hi as u64) << 32) | (entry.date_sec_lo as u64);
                 let date_str = format_qemu_snapshot_date_local(date_sec);
-                let vm_size_str = format_snapshot_vm_size(entry.vm_state_size);
+                let vm_size_str = format_size_human(entry.vm_state_size, true);
                 let clock_str = if modern {
                     format_qemu_snapshot_clock(entry.vm_clock_nsec)
                 } else {
@@ -22016,21 +22211,6 @@ impl<'a, W: std::io::Write> SnapshotRenderer<'a, W> {
                 writeln!(self.writer, "]")
             }
         }
-    }
-}
-
-/// Format the snapshot `vm_state_size` for the `VM_SIZE` column.
-/// qemu-img's snapshot dump uses `size_to_str()` which emits
-/// `"0 B"` for a zero size; the existing
-/// `format_size_human(_, qemu_compat=true)` helper emits `"0"` in
-/// that case (matching qemu-img's info output, not the snapshot
-/// dump). Wrap the helper so the snapshot path matches qemu-img
-/// snapshot's actual `0 B` output.
-fn format_snapshot_vm_size(bytes: u64) -> String {
-    if bytes == 0 {
-        "0 B".to_string()
-    } else {
-        format_size_human(bytes, true)
     }
 }
 
@@ -22258,7 +22438,7 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
     let virtual_size = args
         .size
         .as_ref()
-        .map(|s| parse_memory_size(s))
+        .map(|s| create_recorded_size(s))
         .transpose()?
         .unwrap_or(0);
 
@@ -23240,7 +23420,7 @@ fn create_error_detail(code: u32) -> &'static str {
 /// qemu-img leaves behind too.
 fn run_create_raw(args: &CreateArgs) -> Result<(), Box<dyn std::error::Error>> {
     let size_str = args.size.as_ref().ok_or("create: -f raw requires SIZE")?;
-    let virtual_size = parse_memory_size(size_str)?;
+    let virtual_size = create_recorded_size(size_str)?;
 
     let path = Path::new(&args.filename);
     // Opened through the shared bookkeeping, which records whether this
@@ -23719,22 +23899,55 @@ fn validate_create_args(args: &CreateArgs) -> Result<(), Box<dyn std::error::Err
     // wrap to negative offsets, which would fail with EINVAL but
     // shouldn't reach the syscall in the first place.
     if let Some(ref s) = args.size {
-        let parsed = parse_memory_size(s)?;
-        if parsed == 0 {
+        // Two sizes, because two checks want different ones. The
+        // recorded size is the rounded one -- it is what gets written
+        // into the header and passed to the preallocation syscall, so
+        // it is the value that has to fit in an `off_t`.
+        let requested = parse_memory_size(s)?;
+        let recorded = create_recorded_size(s)?;
+        if recorded == 0 {
             return Err("create: SIZE must be greater than zero".into());
         }
-        if parsed > i64::MAX as u64 {
+        if recorded > i64::MAX as u64 {
+            // The check is on the recorded size, because that is what
+            // reaches the preallocation syscall, but the message names
+            // the size the user typed -- and says what it rounded to
+            // when the two differ, so a number below the stated
+            // maximum does not look like a contradiction, which is
+            // how it read when this named `recorded`.
+            //
+            // Rounding moved this boundary down by up to 511 bytes,
+            // and nothing usable is on the far side of it. Measured
+            // against qemu-img 10.0.13 at 9223372036854775300: raw,
+            // qcow2, vpc and vhdx all refuse it outright, and vmdk
+            // writes a descriptor it then cannot reopen ("Could not
+            // refresh total sector count: File too large"). So the
+            // only parity instar gives up here is the right to
+            // produce an image no tool can read.
+            if recorded == requested {
+                return Err(format!(
+                    "create: SIZE {requested} exceeds the maximum representable \
+                     size ({})",
+                    i64::MAX
+                )
+                .into());
+            }
             return Err(format!(
-                "create: SIZE {parsed} exceeds the maximum representable \
-                 size ({})",
+                "create: SIZE {requested} rounds up to {recorded}, which exceeds \
+                 the maximum representable size ({})",
                 i64::MAX
             )
             .into());
         }
+        // The VHDX ceiling is checked against the size as asked for, so
+        // the message names the number the user typed. The outcome is
+        // the same either way: the maximum is itself a multiple of 512,
+        // so no size rounds across it.
+        //
         // A size taken from `-b` instead is only known in the guest,
         // whose layout refuses it there.
         if args.target_format == "vhdx" {
-            check_vhdx_virtual_size("create", parsed)?;
+            check_vhdx_virtual_size("create", requested)?;
         }
     }
 
@@ -24288,6 +24501,46 @@ mod create_option_tests {
     }
 
     const FLAT_O: &str = "subformat=monolithicFlat";
+
+    #[test]
+    fn create_refuses_the_top_sector_and_names_the_size_that_was_typed() {
+        // Rounding every create size up to a sector moved this
+        // boundary: a size in the last 511 bytes below 2^63 rounds up
+        // to 2^63, which no longer fits an `off_t`, so it is refused
+        // where it previously reached the preallocation syscall.
+        // Measured against qemu-img 10.0.13, nothing usable is lost:
+        // raw, qcow2, vpc and vhdx refuse those sizes too, and vmdk
+        // writes a descriptor it cannot reopen.
+        //
+        // What the message says is the point of the test: it names the
+        // number the user typed, not the rounded one, which would read
+        // as a contradiction for any size below the stated maximum.
+        let max = i64::MAX as u64; // 9223372036854775807, not a sector multiple
+        let err = resolve(&["-f", "qcow2", "t.qcow2", &max.to_string()]).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "create: SIZE {max} rounds up to {}, which exceeds the maximum \
+                 representable size ({max})",
+                1u64 << 63,
+            )
+        );
+        // Every size in that 511-byte window rounds, so the arm that
+        // names one number needs a size that is a sector multiple
+        // already and still above the ceiling: 2^63 exactly, the
+        // first one there.
+        let exact = 1u64 << 63;
+        let err = resolve(&["-f", "qcow2", "t.qcow2", &exact.to_string()]).unwrap_err();
+        assert_eq!(
+            err,
+            format!("create: SIZE {exact} exceeds the maximum representable size ({max})")
+        );
+        // The last sector multiple below the ceiling is accepted here:
+        // the host check is about `off_t`, and the per-format limits
+        // are the guest's to apply.
+        let top_sector = (1u64 << 63) - 512;
+        assert!(resolve(&["-f", "qcow2", "t.qcow2", &top_sector.to_string()]).is_ok());
+    }
 
     #[test]
     fn vhdx_size_above_the_ceiling_is_refused_before_any_file_is_opened() {
@@ -25281,8 +25534,74 @@ mod resize_size_parser_tests {
         // a later change to the grammar is a deliberate one.
         assert!(parse_qemu_img_size("1.5M ").is_ok());
         assert!(parse_qemu_img_size("1.5 M").is_err());
-        // Hex is qemu's and not instar's; see docs/quirks.md.
-        assert!(parse_qemu_img_size("0x10").is_err());
+    }
+
+    #[test]
+    fn qemu_img_size_takes_hexadecimal() {
+        // Every value here was measured against the static qemu-img
+        // builds in instar-testdata, by creating a raw file of that
+        // size and reading its length back.
+        assert_eq!(parse_qemu_img_size("0x10").unwrap(), 16);
+        assert_eq!(parse_qemu_img_size("0X10").unwrap(), 16);
+        assert_eq!(parse_qemu_img_size("0x1f").unwrap(), 31);
+        assert_eq!(parse_qemu_img_size("0X1F").unwrap(), 31);
+        assert_eq!(parse_qemu_img_size("0x0").unwrap(), 0);
+        assert_eq!(parse_memory_size("0x10").unwrap(), 16);
+        // A leading `+` is consumed before the base-16 reparse, as
+        // qemu's `strtoull` consumes it.
+        assert_eq!(parse_qemu_img_size("+0x10").unwrap(), 16);
+        // `b` and `e` are hex digits, so they are part of the number
+        // rather than the byte and EiB suffixes: 0x200b is 8203 and
+        // 0x1000e is 65550, on 6.0.0 through 10.2.0.
+        assert_eq!(parse_qemu_img_size("0x200b").unwrap(), 8203);
+        assert_eq!(parse_qemu_img_size("0x1000e").unwrap(), 65550);
+        // A multiplier suffix that is not a hex digit is refused, as
+        // qemu-img has refused it since 8.0.0 (through 7.2.22 it
+        // warned and accepted, making `0x10g` 16 GiB).
+        assert!(parse_qemu_img_size("0x200k").is_err());
+        assert!(parse_qemu_img_size("0x10M").is_err());
+        assert!(parse_qemu_img_size("0x10g").is_err());
+        assert!(parse_qemu_img_size("0x1p").is_err());
+        // A fraction after a hex number is refused on every version,
+        // and so is a hex prefix with no digits behind it.
+        assert!(parse_qemu_img_size("0x10.0").is_err());
+        assert!(parse_qemu_img_size("0x1.8").is_err());
+        assert!(parse_qemu_img_size("0x").is_err());
+        assert!(parse_qemu_img_size("0xg").is_err());
+        // The `0x` prefix is only skipped at the start of the number,
+        // so these keep the `x` as trailing input, as qemu-img does.
+        assert!(parse_qemu_img_size("00x10").is_err());
+        assert!(parse_qemu_img_size("10x5").is_err());
+        assert!(parse_qemu_img_size("0x10x").is_err());
+        assert!(parse_qemu_img_size("0.0x10").is_err());
+        // Wider than u64: a number out of range, not a syntax error.
+        assert!(matches!(
+            parse_qemu_size_classified("0xffffffffffffffffff"),
+            Err(QemuImgSizeError::Overflow)
+        ));
+    }
+
+    #[test]
+    fn create_rounds_a_recorded_size_up_to_a_sector() {
+        // qemu-img rounds a create size up to a sector for every
+        // format; measured against qemu-img 10.0.13, a 1025-byte ask
+        // gives a 1536-byte raw file and a qcow2, VHDX and VMDK header
+        // that all say 1536.
+        assert_eq!(create_recorded_size("1025").unwrap(), 1536);
+        assert_eq!(create_recorded_size("511").unwrap(), 512);
+        assert_eq!(create_recorded_size("1").unwrap(), 512);
+        assert_eq!(create_recorded_size("1537").unwrap(), 2048);
+        // A sector-multiple size is recorded exactly, which is every
+        // size any existing baseline uses.
+        assert_eq!(create_recorded_size("512").unwrap(), 512);
+        assert_eq!(create_recorded_size("1M").unwrap(), 1 << 20);
+        assert_eq!(create_recorded_size("0").unwrap(), 0);
+        // The hex grammar reaches the same rounding, so `0x10` is a
+        // 512-byte image as it is under qemu-img.
+        assert_eq!(create_recorded_size("0x10").unwrap(), 512);
+        // Rounding up must not wrap: a size in the top sector is
+        // refused rather than becoming a small one.
+        assert!(create_recorded_size("18446744073709551615").is_err());
     }
 
     #[test]
@@ -26781,13 +27100,26 @@ Offset          Length          Mapped to       File
     #[test]
     fn snapshot_human_vm_size_spot_checks() {
         // Spot-check the qemu-compat VM_SIZE rendering for a few
-        // representative values. format_snapshot_vm_size returns
-        // "0 B" for zero (matching qemu-img snapshot's
-        // size_to_str output) and delegates to format_size_human
-        // for the nonzero cases.
-        assert_eq!(format_snapshot_vm_size(0), "0 B");
-        assert_eq!(format_snapshot_vm_size(1024), "1 KiB");
-        assert_eq!(format_snapshot_vm_size(64 * 1024), "64 KiB");
+        // representative values. The snapshot column had its own
+        // wrapper for the zero case until `format_size_human` stopped
+        // dropping the unit; both renderings are `size_to_str`, so
+        // there is one function again.
+        assert_eq!(format_size_human(0, true), "0 B");
+        assert_eq!(format_size_human(1024, true), "1 KiB");
+        assert_eq!(format_size_human(64 * 1024, true), "64 KiB");
+    }
+
+    #[test]
+    fn human_sizes_render_zero_with_its_unit() {
+        // qemu-img renders a zero byte count as `0 B` in every place
+        // it renders a size: measured on 10.0.13 against a fully
+        // sparse 1 MiB raw file, whose `disk size:` and child node's
+        // `disk size:` are both `0 B`. instar printed a bare `0` for
+        // both until #941, and the comparison could not see it
+        // because the test oracle rewrote qemu's rendering into
+        // instar's (`tests/helpers/comparators.py`).
+        assert_eq!(format_size_human(0, true), "0 B");
+        assert_eq!(format_size_human(0, false), "0 B");
     }
 
     #[test]

@@ -316,6 +316,22 @@ unsafe fn probe_backing(
 
     let (virtual_size, identity) = match format {
         ImageFormat::Raw => (
+            // `capacity * sector_size` *is* the parent's length rounded
+            // up to a 512-byte sector here, which is the rule
+            // `raw::source_virtual_size` states and what qemu-img
+            // records for an inherited raw size (`DIV_ROUND_UP` of
+            // `total_sectors`). It is not the 64 KiB padding #907
+            // removed from `map` and `measure`, because `create`
+            // refuses any `--sector-size` but 512 (see
+            // `validate_create_args`), so the host attaches the parent
+            // with a capacity counted in 512-byte sectors and the
+            // product cannot be padded further. Measured on qemu-img
+            // 10.0.13 against a 1025-byte raw parent: both tools
+            // record 1536. If the 512-only restriction is ever lifted,
+            // this arm needs the host-stat'd length threaded into
+            // `CreateConfig` the way `MapConfig` carries
+            // `input_byte_length`.
+            //
             // Zero capacity is a block or character device, which
             // stats as zero-length: no size, rather than a size of
             // zero. Overflow is likewise "no size we can state".
@@ -335,8 +351,24 @@ unsafe fn probe_backing(
             if footer.disk_type == vhd::DISK_TYPE_DIFFERENCING {
                 return Err(DIFFERENCING);
             }
+            // The *resolved* size, not the declared field: a parent is
+            // being read, and the size a reader sees is the one the
+            // creator-application rule gives. qemu-img does the same
+            // thing by construction -- `bdrv_img_create` takes the
+            // parent's size from `bs->total_sectors`, which `vpc_open`
+            // has already resolved -- and it is measurable:
+            //
+            //   qemu-img create -f qcow2 -b virtualpc-dynamic.vhd \
+            //       -F vpc child.qcow2
+            //
+            // records size=136363130880, the CHS product, where the
+            // footer's `current_size` says 136365211648 (measured
+            // against qemu-img 10.0.13). Reading the field here was
+            // the one VHD size reader the #1015 rename did not catch,
+            // because it goes through `VhdFooter` rather than
+            // `VhdState`.
             (
-                Some(footer.current_size),
+                Some(footer.resolved_virtual_size()),
                 ParentIdentity::Vhd {
                     uuid: footer.uuid,
                     timestamp: footer.timestamp,

@@ -1424,7 +1424,7 @@ class TestAdversarialQcow1Manifest(InstarTestBase):
     backing-name, so on EVERY one of these five fixtures the parse FAILS
     and the info arm falls back to the default/empty result -- detection
     still routes the image to ``qcow`` (magic + version 1 are intact), so
-    info prints ``file format: qcow`` with ``virtual size: 0 (0 bytes)``
+    info prints ``file format: qcow`` with ``virtual size: 0 B (0 bytes)``
     and exits 0 (empirically pinned 2026-07-18).  This zero virtual size is exactly
     why convert and dd refuse: they surface "input image has zero virtual
     size" rather than a format-detection failure.
@@ -1433,7 +1433,7 @@ class TestAdversarialQcow1Manifest(InstarTestBase):
     / non-empty output; additionally, because the behaviour is uniform
     and load-bearing (it is the mechanism behind the convert/dd
     refusals), each info result is pinned to exactly ``file format:
-    qcow`` + ``virtual size: 0 (0 bytes)`` + rc 0.
+    qcow`` + ``virtual size: 0 B (0 bytes)`` + rc 0.
     """
 
     MALFORMED_IDS = [
@@ -1500,7 +1500,7 @@ class TestAdversarialQcow1Manifest(InstarTestBase):
                 'file format: qcow', i_out,
                 f'info on {image_id} should still detect qcow: {i_out!r}')
             self.assertIn(
-                'virtual size: 0 (0 bytes)', i_out,
+                'virtual size: 0 B (0 bytes)', i_out,
                 f'info on {image_id} should report zero virtual size '
                 f'(failed parse -> default result): {i_out!r}')
 

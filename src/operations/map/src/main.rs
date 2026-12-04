@@ -198,19 +198,26 @@ pub unsafe extern "C" fn _start() -> u64 {
     // Resolve virtual_size and refuse backing/parent sources
     // before starting the walk.
     let virtual_size: u64 = match format {
-        ImageFormat::Raw => match input_capacity.checked_mul(sector_size as u64) {
-            Some(v) => v,
-            None => {
-                return finish(
-                    call_table,
-                    source_format_u32,
-                    0,
-                    0,
-                    MapResult::ERROR_INVALID_SOURCE,
-                    bytes_read,
-                );
+        // A raw source's virtual size is its own file length rounded
+        // up to a 512-byte sector, which is what qemu-img reports and
+        // what `instar info` prints. The host states that length in
+        // the config; the device capacity is counted in 64 KiB input
+        // sectors and pads a short file (#907).
+        ImageFormat::Raw => {
+            match raw::source_virtual_size(config.input_byte_length, input_capacity, sector_size) {
+                Some(v) => v,
+                None => {
+                    return finish(
+                        call_table,
+                        source_format_u32,
+                        0,
+                        0,
+                        MapResult::ERROR_INVALID_SOURCE,
+                        bytes_read,
+                    );
+                }
             }
-        },
+        }
         ImageFormat::Qcow2 => {
             // Parse the header from the sector we already read so
             // we can both recover virtual_size and check for a
@@ -309,7 +316,27 @@ pub unsafe extern "C" fn _start() -> u64 {
                 // for the post-window range; we drop it.
                 e.start.saturating_add(e.length) < win_end
             };
-            match raw::map_extents(virtual_size, &mut emit) {
+            // The walker takes the unrounded length: the data extent
+            // ends where the file does, and the padding up to the
+            // virtual size is a separate zero extent.
+            let byte_length = match raw::source_byte_length(
+                config.input_byte_length,
+                input_capacity,
+                sector_size,
+            ) {
+                Some(v) => v,
+                None => {
+                    return finish(
+                        call_table,
+                        source_format_u32,
+                        0,
+                        virtual_size,
+                        MapResult::ERROR_INVALID_SOURCE,
+                        bytes_read,
+                    );
+                }
+            };
+            match raw::map_extents(byte_length, &mut emit) {
                 Some(()) => MapResult::ERROR_OK,
                 None => MapResult::ERROR_IO,
             }
@@ -469,12 +496,12 @@ pub unsafe extern "C" fn _start() -> u64 {
                     call_table,
                     source_format_u32,
                     0,
-                    state.current_size,
+                    state.virtual_size,
                     MapResult::ERROR_HAS_BACKING,
                     bytes_read,
                 );
             }
-            let vsize = state.current_size;
+            let vsize = state.virtual_size;
             let (win_start, win_end) = resolve_window(vsize);
             let mut emit = |e: MapExtent| -> bool {
                 if let Some(clipped) = clip_to_window(e, win_start, win_end) {

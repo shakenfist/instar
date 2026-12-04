@@ -3036,6 +3036,13 @@ pub struct MeasureConfig {
     pub _pad4: u32,
     /// LUKS-in-qcow2 header overhead in bytes. 0 = no LUKS.
     pub luks_header_overhead: u64,
+    /// The input file's own length in bytes, as the host stat'd it,
+    /// for the same reason `MapConfig` carries it: a raw source's
+    /// virtual size is its file length rounded up to a 512-byte
+    /// sector, not the virtio capacity counted in 64 KiB input
+    /// sectors. Zero means the host did not say -- which is every
+    /// `--size` run, where there is no input file.
+    pub input_byte_length: u64,
 }
 
 impl MeasureConfig {
@@ -3177,9 +3184,20 @@ pub struct MapConfig {
     /// window; trimming happens at extent boundaries, matching
     /// qemu-img map.
     pub max_length: u64,
+    /// The input file's own length in bytes, as the host stat'd it.
+    ///
+    /// A raw or unknown source has no header stating a virtual size,
+    /// and the virtio device's capacity is counted in input sectors
+    /// (64 KiB by default), so deriving one from the capacity pads a
+    /// short file up to a sector of its own geometry. This carries
+    /// the real length instead, which the raw arm rounds up to a
+    /// 512-byte sector for the virtual size and uses unrounded as the
+    /// end of the data extent. Zero means the host did not say, and
+    /// the capacity is used as before.
+    pub input_byte_length: u64,
     /// Reserved padding for forward compat. Future fields:
     /// snapshot ID length + bytes, image-opts descriptor.
-    pub _reserved: [u8; 32],
+    pub _reserved: [u8; 24],
 }
 
 impl MapConfig {
@@ -6165,6 +6183,7 @@ mod tests {
             block_size: 0,
             _pad4: 0,
             luks_header_overhead: 0,
+            input_byte_length: 0,
         };
         assert!(cfg.is_valid());
         cfg.magic = 0;
@@ -6416,6 +6435,7 @@ mod tests {
             block_size: 0,
             _pad4: 0,
             luks_header_overhead: 0,
+            input_byte_length: 0,
         };
         assert_eq!(cfg.preallocation(), MeasureConfig::PREALLOC_FALLOC);
     }
@@ -7357,7 +7377,8 @@ mod tests {
             input_device_count: 1,
             start_offset: 0,
             max_length: 0,
-            _reserved: [0; 32],
+            input_byte_length: 0,
+            _reserved: [0; 24],
         };
         assert!(c.is_valid());
         c.magic = 0;
@@ -7698,6 +7719,54 @@ mod tests {
         // verbosity so subsequent flags can extend from bit 0
         // upwards without colliding.
         assert_eq!(MapConfig::FLAG_VERBOSE, 1 << 31);
+    }
+
+    #[test]
+    fn map_and_measure_config_layouts_are_pinned() {
+        // Both of these are written field-by-field at hard-coded
+        // guest addresses by the VMM (`run_map` and `run_measure`
+        // write `OPERATION_CONFIG_ADDR + <offset>`) and read back by
+        // the guest as `&*(OPERATION_CONFIG_ADDR as *const _)`. The
+        // comment block above each write site is the only other
+        // statement of the layout, and a comment cannot fail. Pin
+        // the sizes and every offset the host writes to, so a field
+        // added on one side only fails here rather than being read
+        // as a stray value -- which for `input_byte_length` means a
+        // wrong virtual size reported for a raw source, with no
+        // error anywhere.
+        //
+        // `input_byte_length` was added in #907. `MapConfig` took it
+        // from the front of its `_reserved` bytes and kept its size;
+        // `MeasureConfig` had no reserved bytes and grew from 56 to
+        // 64. Neither moved a pre-existing field.
+        use core::mem::offset_of;
+
+        assert_eq!(core::mem::size_of::<MapConfig>(), 64);
+        assert_eq!(core::mem::align_of::<MapConfig>(), 8);
+        assert_eq!(offset_of!(MapConfig, magic), 0);
+        assert_eq!(offset_of!(MapConfig, flags), 4);
+        assert_eq!(offset_of!(MapConfig, sector_size), 8);
+        assert_eq!(offset_of!(MapConfig, input_device_count), 12);
+        assert_eq!(offset_of!(MapConfig, start_offset), 16);
+        assert_eq!(offset_of!(MapConfig, max_length), 24);
+        assert_eq!(offset_of!(MapConfig, input_byte_length), 32);
+        assert_eq!(offset_of!(MapConfig, _reserved), 40);
+
+        assert_eq!(core::mem::size_of::<MeasureConfig>(), 64);
+        assert_eq!(core::mem::align_of::<MeasureConfig>(), 8);
+        assert_eq!(offset_of!(MeasureConfig, magic), 0);
+        assert_eq!(offset_of!(MeasureConfig, target_format), 4);
+        assert_eq!(offset_of!(MeasureConfig, flags), 8);
+        assert_eq!(offset_of!(MeasureConfig, sector_size), 12);
+        assert_eq!(offset_of!(MeasureConfig, virtual_size_override), 16);
+        assert_eq!(offset_of!(MeasureConfig, qcow2_cluster_size), 24);
+        assert_eq!(offset_of!(MeasureConfig, qcow2_refcount_bits), 28);
+        assert_eq!(offset_of!(MeasureConfig, vmdk_subformat), 29);
+        assert_eq!(offset_of!(MeasureConfig, vmdk_grain_size), 32);
+        assert_eq!(offset_of!(MeasureConfig, vhd_subformat), 36);
+        assert_eq!(offset_of!(MeasureConfig, block_size), 40);
+        assert_eq!(offset_of!(MeasureConfig, luks_header_overhead), 48);
+        assert_eq!(offset_of!(MeasureConfig, input_byte_length), 56);
     }
 
     // ------------------------------------------------------------------

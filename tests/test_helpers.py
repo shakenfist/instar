@@ -776,6 +776,25 @@ class TestDiskSizeSubstitution(unittest.TestCase):
         # rest is not an option, or the next reader will make it one.
         self.assertIn('short total', message)
 
+    def test_zero_renders_with_its_unit_like_qemu(self):
+        # The substitution rewrites every `disk size:` line with its own
+        # rendering of the measured allocation, so the baseline's value
+        # for that field is discarded and what has to agree is this
+        # rendering against instar's. They disagreed at zero: qemu-img
+        # and instar say `0 B`, and this said `0`, which is what hid
+        # #941 -- the comparison passed whichever one instar emitted.
+        #
+        # No baseline fixture catches it. A zero only arises for a
+        # sparse image, and a test image is sparse only where the
+        # filesystem kept it that way: sparse-empty.raw measures
+        # 104861696 allocated bytes on an ext4 checkout and 0 on a CI
+        # runner after the resparsify step, so the branch is unreachable
+        # on the machine most likely to be running this.
+        self.assertEqual('0 B', comparators._format_human_size(0))
+        # The neighbouring values, so a fix by special case is visible.
+        self.assertEqual('512 B', comparators._format_human_size(512))
+        self.assertEqual('1 KiB', comparators._format_human_size(1024))
+
     def test_duplicate_names_are_counted_once(self):
         # A single-file image is named as both the image and its '/file'
         # protocol child, and each VMDK extent as both a child and an

@@ -241,12 +241,14 @@ KNOWN_MAP_DIVERGENCES = {
     'hyperv-dynamic-vhd':
         ('json', 'instar vhd walker reports present=false for '
                  'unallocated VHD; qemu-img reports present=true'),
-    # virtualpc-vhd has the same present:false vs true divergence
-    # AND the CHS-only virtual_size divergence already documented
-    # in test_measure.py's KNOWN_SOURCE_SCANNER_DIVERGENCES.
+    # virtualpc-vhd has the same present:false vs true divergence.
+    # It also used to walk ~2 MiB further than qemu-img, because the
+    # scanner read the footer's current_size where qemu applies the
+    # creator-app rule; that half is fixed (#1015) and the extent
+    # lengths now agree.
     'virtualpc-vhd':
-        ('json', 'instar vhd walker reports present=false; also '
-                 'CHS-only virtual_size differs by ~2 MiB'),
+        ('json', 'instar vhd walker reports present=false for '
+                 'unallocated VHD; qemu-img reports present=true'),
 
     # ---------- VMDK divergences ----------
     # instar's vmdk monolithicSparse walker reports the file as
@@ -787,19 +789,18 @@ class TestMapErrorPaths(TestMapSmoke):
 
 
 class TestMapRawVirtualSize(InstarTestBase):
-    """map pads a short raw source's extent, and that is a divergence.
+    """map sizes a short raw source from the file, not the capacity.
 
-    A raw image has no header stating a virtual size, so the guest
-    reports the capacity of the virtio device it was handed, counted
-    in 64 KiB input sectors. `instar info` and the operations that go
-    through chain discovery correct that to the file's own length
-    rounded up to a sector (#821); `map` has its own path to the
-    guest and does not, so a 1536-byte raw file maps as one extent of
-    65536 bytes where qemu-img says 1536.
+    A raw image has no header stating a virtual size, and the guest
+    sees a virtio device whose capacity is counted in 64 KiB input
+    sectors, so it used to report a 1536-byte file as one extent of
+    65536 bytes where qemu-img says 1536 (#907). The host now states
+    the file's own length in `MapConfig`, and the guest rounds that up
+    to a 512-byte sector for the virtual size.
 
-    This pins the divergence rather than the right answer, with the
-    qemu-img value measured alongside it: when #907 fixes the guest's
-    view of a raw source's length, this test fails and says so.
+    Each case is compared against `qemu-img map` on the same file
+    rather than against a recorded number, so the padding cannot come
+    back in a shape that still looks plausible.
     """
 
     def run_instar_map(self, *args, timeout=60):
@@ -814,29 +815,52 @@ class TestMapRawVirtualSize(InstarTestBase):
         except subprocess.TimeoutExpired:
             return '', f'Timeout after {timeout}s', -1
 
-    def test_a_short_raw_sources_extent_is_padded_to_the_input_sector(self):
-        """1536 bytes of file, one 65536-byte extent (#907)."""
+    @staticmethod
+    def _qemu_map(path):
+        r = subprocess.run(
+            ['qemu-img', 'map', '--output=json', str(path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    def _write_raw(self, directory, name, length):
+        src = Path(directory) / name
+        filler = bytes(range(256)) * ((length // 256) + 1)
+        src.write_bytes(filler[:length])
+        self.assertEqual(length, src.stat().st_size)
+        return src
+
+    def test_a_short_raw_source_maps_its_own_length(self):
+        """1536 bytes of file, one 1536-byte extent (#907)."""
         self._require_qemu_img()
         with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / 'short.raw'
-            src.write_bytes((bytes(range(256)) * 6))
-            self.assertEqual(1536, src.stat().st_size)
-
+            src = self._write_raw(td, 'short.raw', 1536)
             stdout, stderr, rc = self.run_instar_map(src, '--output', 'json')
             self.assertEqual(rc, 0, f'stderr: {stderr}')
             extents = json.loads(stdout)
             self.assertEqual(1, len(extents), stdout)
-            self.assertEqual(65536, extents[0]['length'],
-                             'instar still reports the padded capacity')
+            self.assertEqual(1536, extents[0]['length'], stdout)
+            self.assertEqual(self._qemu_map(src), extents)
 
-            r = subprocess.run(
-                ['qemu-img', 'map', '--output=json', str(src)],
-                capture_output=True, text=True, timeout=60,
-            )
-            self.assertEqual(0, r.returncode, r.stderr)
-            theirs = json.loads(r.stdout)
-            self.assertEqual(1536, theirs[0]['length'],
-                             'qemu-img reports the file length')
+    def test_a_sub_sector_raw_source_pads_with_a_zero_extent(self):
+        """1025 bytes of data, then the 511-byte sector tail (#907)."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            src = self._write_raw(td, 'odd.raw', 1025)
+            stdout, stderr, rc = self.run_instar_map(src, '--output', 'json')
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
+            extents = json.loads(stdout)
+            # qemu-img reports the file's bytes as data and the tail of
+            # the final partial sector as present-but-zero.
+            self.assertEqual(2, len(extents), stdout)
+            self.assertEqual(1025, extents[0]['length'], stdout)
+            self.assertTrue(extents[0]['data'], stdout)
+            self.assertEqual(1025, extents[1]['start'], stdout)
+            self.assertEqual(511, extents[1]['length'], stdout)
+            self.assertFalse(extents[1]['data'], stdout)
+            self.assertTrue(extents[1]['zero'], stdout)
+            self.assertEqual(self._qemu_map(src), extents)
 
 
 class TestMapDivergenceRegression(TestMapSmoke):

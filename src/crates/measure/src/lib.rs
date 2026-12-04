@@ -136,10 +136,17 @@ pub enum VhdxSubformat {
 
 /// Measure a raw output image.
 ///
-/// For raw images `required` and `fully_allocated` are both equal to
-/// `virtual_size`; there is no format overhead.
+/// For raw images `required` and `fully_allocated` are both the
+/// virtual size rounded up to a 512-byte sector; there is no format
+/// overhead beyond that. The rounding is qemu's: `raw_measure`
+/// (`block/raw-format.c`) answers a hypothetical size with
+/// `ROUND_UP(size, BDRV_SECTOR_SIZE)`, so `qemu-img measure -O raw
+/// --size 1025` is 1536 and `--size 1` is 512 (measured against
+/// qemu-img 10.0.13). A size that came from scanning a source is
+/// already sector-rounded, so this changes nothing for it.
 pub fn measure_raw(virtual_size: u64) -> MeasureResult {
-    MeasureOutput::try_new(virtual_size, virtual_size)
+    let rounded = round_up_u64(virtual_size, 512)?;
+    MeasureOutput::try_new(rounded, rounded)
 }
 
 // ---------------------------------------------------------------------------
@@ -1147,25 +1154,73 @@ mod tests {
 
     #[test]
     fn raw_one_byte() {
+        // Rounded up to a sector, as qemu's `raw_measure` rounds it:
+        // `qemu-img measure -O raw --size 1` is 512.
         assert_eq!(
             measure_raw(1),
             Ok(MeasureOutput {
-                required: 1,
-                fully_allocated: 1
+                required: 512,
+                fully_allocated: 512
             })
         );
     }
 
     #[test]
-    fn raw_511_bytes() {
-        // raw has no sector rounding; 511 bytes in → 511 bytes out
+    fn raw_sub_sector_sizes_round_up() {
+        // Measured against qemu-img 10.0.13: `--size 511` is 512,
+        // `--size 1023` is 1024 and `--size 1025` is 1536. instar
+        // answered the unrounded size for each of these until #903.
+        for (asked, expected) in [(511u64, 512u64), (1023, 1024), (1025, 1536)] {
+            assert_eq!(
+                measure_raw(asked),
+                Ok(MeasureOutput {
+                    required: expected,
+                    fully_allocated: expected
+                }),
+                "measure -O raw --size {asked}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_measure_near_the_i64_ceiling_chooses_its_failure_mode() {
+        // The top of the range, pinned so the failure mode is chosen
+        // rather than incidental.
+        //
+        // The largest size the host accepts is `i64::MAX`, qemu-img's
+        // own ceiling. Below `2^63 - 512` the rounded answer is
+        // summable and instar agrees with qemu-img. For the 511 sizes
+        // from `2^63 - 511` to `i64::MAX` the rounding lands on exactly
+        // `2^63`, and `MeasureOutput::try_new` refuses that: `required`
+        // and `fully_allocated` are both `2^63`, whose sum is `2^64`.
+        // That summability invariant is the one `fuzz_measure_calc`
+        // checks and fifteen issues were filed against, so these sizes
+        // answer `Overflow` rather than qemu-img's
+        // `required size: 9223372036854775808` (measured against
+        // qemu-img 10.0.13).
+        //
+        // An error for an absurd input is the deliberate choice here:
+        // before the #903 rounding these sizes answered the unrounded
+        // size, which was simply the wrong number. The divergence is
+        // recorded in docs/quirks.md.
+        let largest_summable = (1u64 << 63) - 512;
         assert_eq!(
-            measure_raw(511),
+            measure_raw(largest_summable),
             Ok(MeasureOutput {
-                required: 511,
-                fully_allocated: 511
+                required: largest_summable,
+                fully_allocated: largest_summable
             })
         );
+        // The first size that rounds to 2^63, and the last the host
+        // accepts: both unanswerable, for the same reason.
+        assert_eq!(
+            measure_raw(largest_summable + 1),
+            Err(MeasureError::Overflow)
+        );
+        assert_eq!(measure_raw(i64::MAX as u64), Err(MeasureError::Overflow));
+        // Above the host's ceiling `run_measure` refuses before the
+        // guest runs, so this is only reachable from the crate.
+        assert_eq!(measure_raw(u64::MAX), Err(MeasureError::Overflow));
     }
 
     #[test]

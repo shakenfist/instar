@@ -55,11 +55,66 @@ pub fn scan_allocation(virtual_size: u64, target_unit_size: u64) -> shared::Allo
     }
 }
 
-/// Emit the extent map for a raw source image.
+/// A raw source's own length in bytes.
 ///
-/// Raw images carry no allocation metadata: the entire virtual
-/// range is one Data extent at file offset 0. `virtual_size == 0`
-/// emits nothing.
+/// `declared` is what the host stat'd and put in the operation's
+/// config; zero means it did not say, and the length falls back to
+/// the virtio device's capacity as it did before #907. That fallback
+/// is the padded answer -- the capacity counts input sectors, 64 KiB
+/// by default -- so it is a floor for a source whose real length
+/// nobody stated, not a second opinion about one that was.
+///
+/// Two inputs state zero rather than nothing, and the sentinel cannot
+/// tell them from "did not say" -- but neither reaches here with a
+/// wrong answer, because the capacity is derived from the same
+/// `std::fs::metadata(..).len()` the declared length is. For an empty
+/// file and for a block or character device (whose length that call
+/// reports as zero) the capacity is zero too, so the fallback is zero
+/// rather than a padded size, and the operation fails to read the
+/// device at all. Measured on `/dev/zero` and on a zero-length file:
+/// `instar map`, `measure` and `info` all error, where qemu-img
+/// 10.0.13 answers `0`. That divergence predates #907 and is issue
+/// #1030; what matters here is that the sentinel cannot make a device
+/// look 64 KiB long.
+///
+/// If a caller ever does need "nothing" and "zero" distinguished --
+/// because the host learned a device's real length from
+/// `BLKGETSIZE64`, say -- the length wants a "this is authoritative"
+/// flag bit in `MapConfig`/`MeasureConfig` rather than a wider
+/// sentinel.
+pub fn source_byte_length(declared: u64, input_capacity: u64, sector_size: usize) -> Option<u64> {
+    if declared != 0 {
+        return Some(declared);
+    }
+    input_capacity.checked_mul(sector_size as u64)
+}
+
+/// A raw source's virtual size: [`source_byte_length`] rounded up to
+/// a 512-byte sector, which is what qemu-img reports for a raw image
+/// and what `instar info` prints for one. A capacity-derived length
+/// is already a multiple of 512, so the rounding only bites when the
+/// host stated a real one.
+pub fn source_virtual_size(declared: u64, input_capacity: u64, sector_size: usize) -> Option<u64> {
+    source_byte_length(declared, input_capacity, sector_size)?.checked_next_multiple_of(512)
+}
+
+/// Emit the extent map for a raw source image of `byte_length`
+/// bytes, whose virtual size is that length rounded up to a
+/// 512-byte sector.
+///
+/// Raw images carry no allocation metadata, so the file's own bytes
+/// are one Data extent at file offset 0. When the length is not a
+/// whole sector, the bytes between it and the virtual size are the
+/// padding the block layer reads as zeroes, and qemu-img reports
+/// them as a second extent: present, zero, not data, and carrying
+/// an offset. Measured on qemu-img 10.0.13 against a 1025-byte file:
+///
+/// ```text
+/// [{ "start": 0, "length": 1025, ... "zero": false, "data": true, "offset": 0},
+///  { "start": 1025, "length": 511, ... "zero": true, "data": false, "offset": 1025}]
+/// ```
+///
+/// `byte_length == 0` emits nothing.
 ///
 /// The qemu-img map command probes `SEEK_HOLE` / `SEEK_DATA` on
 /// raw inputs to split sparse files into multiple extents; the
@@ -71,17 +126,32 @@ pub fn scan_allocation(virtual_size: u64, target_unit_size: u64) -> shared::Allo
 /// termination via `emit` returning `false`). Raw is infallible:
 /// there is no I/O.
 pub fn map_extents<F: FnMut(shared::MapExtent) -> bool>(
-    virtual_size: u64,
+    byte_length: u64,
     emit: &mut F,
 ) -> Option<()> {
-    if virtual_size == 0 {
+    if byte_length == 0 {
         return Some(());
     }
-    let _ = emit(shared::MapExtent {
+    if !emit(shared::MapExtent {
         start: 0,
-        length: virtual_size,
+        length: byte_length,
         state: shared::MapExtentState::Data { file_offset: 0 },
-    });
+    }) {
+        return Some(());
+    }
+    // The tail of the final partial sector. `virtual_size` is the
+    // length rounded up, so this is empty for every file that is a
+    // whole number of sectors, which is almost all of them.
+    let tail = byte_length % 512;
+    if tail != 0 {
+        let _ = emit(shared::MapExtent {
+            start: byte_length,
+            length: 512 - tail,
+            state: shared::MapExtentState::ZeroAllocatedAt {
+                file_offset: byte_length,
+            },
+        });
+    }
     Some(())
 }
 
@@ -188,7 +258,7 @@ mod tests {
 
     // ---- map_extents ----
 
-    fn collect_extents(virtual_size: u64) -> ([shared::MapExtent; 4], usize) {
+    fn collect_extents(byte_length: u64) -> ([shared::MapExtent; 4], usize) {
         let mut buf = [shared::MapExtent {
             start: 0,
             length: 0,
@@ -204,9 +274,58 @@ mod tests {
             count += 1;
             true
         };
-        let result = map_extents(virtual_size, &mut emit);
+        let result = map_extents(byte_length, &mut emit);
         assert!(result.is_some());
         (buf, count)
+    }
+
+    #[test]
+    fn raw_source_sizes_come_from_the_declared_length() {
+        // A stated length wins, and the virtual size is it rounded up
+        // to a sector: qemu-img reports 1536 for a 1025-byte file, and
+        // so does `instar info`.
+        assert_eq!(source_byte_length(1025, 1, 65536), Some(1025));
+        assert_eq!(source_virtual_size(1025, 1, 65536), Some(1536));
+        assert_eq!(source_virtual_size(1536, 1, 65536), Some(1536));
+        // Zero means the host did not state one, so the capacity
+        // stands in as it did before #907. It counts input sectors, so
+        // it is already a multiple of 512.
+        assert_eq!(source_byte_length(0, 1, 65536), Some(65536));
+        assert_eq!(source_virtual_size(0, 1, 65536), Some(65536));
+        assert_eq!(source_virtual_size(0, 0, 65536), Some(0));
+        // Neither answer may wrap.
+        assert_eq!(source_virtual_size(u64::MAX, 0, 512), None);
+        assert_eq!(source_byte_length(0, u64::MAX, 65536), None);
+    }
+
+    #[test]
+    fn raw_map_extents_pads_a_short_file_with_a_zero_extent() {
+        // Measured on qemu-img 10.0.13 against a 1025-byte raw file:
+        // 1025 bytes of data, then the 511 bytes of the final partial
+        // sector as present-but-zero, carrying an offset.
+        let (buf, count) = collect_extents(1025);
+        assert_eq!(count, 2);
+        assert_eq!(buf[0].start, 0);
+        assert_eq!(buf[0].length, 1025);
+        assert_eq!(
+            buf[0].state,
+            shared::MapExtentState::Data { file_offset: 0 }
+        );
+        assert_eq!(buf[1].start, 1025);
+        assert_eq!(buf[1].length, 511);
+        assert_eq!(
+            buf[1].state,
+            shared::MapExtentState::ZeroAllocatedAt { file_offset: 1025 }
+        );
+        // A whole number of sectors has no tail, which is the case
+        // every existing baseline covers.
+        let (_, count) = collect_extents(1536);
+        assert_eq!(count, 1);
+        // One byte: one byte of data and 511 of padding.
+        let (buf, count) = collect_extents(1);
+        assert_eq!(count, 2);
+        assert_eq!(buf[0].length, 1);
+        assert_eq!(buf[1].length, 511);
     }
 
     #[test]
