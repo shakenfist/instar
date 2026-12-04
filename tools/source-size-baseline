@@ -11,7 +11,7 @@
 # Comments here are not preserved when the tool rewrites this file.
 
 2006 scripts/create-vhd-testdata.sh
-6180 scripts/differential-fuzz.py
+6271 scripts/differential-fuzz.py
 3042 src/crates/create/src/lib.rs
 3308 src/crates/create/tests/round_trip.rs
 1503 src/crates/dmg/src/tests.rs

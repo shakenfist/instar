@@ -22,6 +22,10 @@ on success.
 """
 
 import io
+import pathlib
+import random
+import shutil
+import tempfile
 import os
 import types
 import unittest
@@ -265,6 +269,265 @@ class TestStructuralOracleCounters(unittest.TestCase):
         )
         self.assertTrue(failed)
         self.assertIn('3 divergence(s) were also found', output)
+
+
+class CreateStructuralShapeTest(unittest.TestCase):
+    """The create arm's decision about whether a pin can referee a draw.
+
+    `op_create` compared exit codes and `qemu-img info` output only, so
+    instar's *created* fixed VHDX had no qemu-backed structural oracle
+    (#893). What it compares against is the pin, and the pin does not
+    hold a case for every draw, so the picker says up front which draws
+    are refereeable. These tests hold that decision, because getting it
+    wrong in either direction is quiet: too permissive reports the
+    wrong pin's BAT as a divergence on every iteration, too strict
+    leaves the arm comparing nothing with the run still green.
+    """
+
+    def test_a_fixed_draw_with_block_state_zero_off_is_refereed(self):
+        shape = df._create_vhdx_structural_shape('fixed', '16M', 'off', '64M')
+        self.assertEqual(shape['subformat'], 'fixed')
+        self.assertEqual(shape['block_size'], 16 * 1024 * 1024)
+        self.assertEqual(shape['virtual_size'], 64 * 1024 * 1024)
+
+    def test_a_fixed_draw_with_block_state_zero_on_is_not_refereed(self):
+        # The pin keeps the fixed cases written with
+        # block_state_zero=off, because that is the BAT layout instar's
+        # writer copies. The `on` draw's every payload entry is
+        # PAYLOAD_BLOCK_ZERO instead, so judging it against that pin
+        # would report a BAT difference every time.
+        self.assertIsNone(
+            df._create_vhdx_structural_shape('fixed', '16M', 'on', '64M')
+        )
+
+    def test_an_unset_subformat_is_refereed_as_dynamic(self):
+        shape = df._create_vhdx_structural_shape(None, None, None, '256M')
+        self.assertEqual(shape['subformat'], 'dynamic')
+        self.assertIsNone(shape['block_size'])
+
+    def test_an_unset_block_size_is_left_for_the_image_to_answer(self):
+        # None means "the tool's own default picked it", which the
+        # comparator reads back out of the image rather than keying the
+        # pin on a value nobody asked for.
+        shape = df._create_vhdx_structural_shape('dynamic', None, None, '1G')
+        self.assertIsNone(shape['block_size'])
+        self.assertEqual(shape['virtual_size'], 1024 ** 3)
+
+    def test_every_vhdx_draw_carries_a_shape_or_a_reason(self):
+        # Over the whole draw space, not a sampled one: a vhdx create
+        # either has a pinned case to judge it or is one of the draws
+        # named above. A new option that silently removed the shape
+        # from every draw would leave the arm comparing nothing.
+        refereed = 0
+        for subformat in (None, 'dynamic', 'fixed'):
+            for bsz in (None, 'on', 'off'):
+                shape = df._create_vhdx_structural_shape(
+                    subformat, '16M', bsz, '64M'
+                )
+                if shape is None:
+                    self.assertEqual(subformat, 'fixed')
+                    self.assertNotEqual(bsz, 'off')
+                    continue
+                refereed += 1
+        self.assertGreater(refereed, 0)
+
+    def test_a_non_vhdx_target_gets_no_structural_shape(self):
+        # The picker returns four values for every target; only the
+        # vhdx arm fills the fourth. A target whose structure no pin
+        # describes must not reach the comparator, which would count a
+        # certain `no_pin_for_geometry` against the create arm.
+        rng = random.Random(7)
+        seen = set()
+        for _ in range(400):
+            target, _size, _options, shape = df._create_option_picker(rng)
+            seen.add(target)
+            if target != 'vhdx':
+                self.assertIsNone(shape, target)
+        self.assertEqual(seen, {'qcow2', 'vmdk', 'vhdx', 'raw'})
+
+    def test_the_picker_returns_the_shape_alongside_the_command(self):
+        # The signature itself, because op_create unpacks four values
+        # and a three-value return from a new arm is a TypeError in a
+        # nightly rather than in a test.
+        rng = random.Random(11)
+        for _ in range(200):
+            self.assertEqual(len(df._create_option_picker(rng)), 4)
+
+
+class CreateReachesTheComparatorTest(unittest.TestCase):
+    """`op_create` calls the structural comparator, and only when told to.
+
+    This is #893 itself. Everything else about the create arm can be
+    right -- a pinned geometry drawn, a shape returned, the pin
+    readable -- and the arm still compare nothing, because the
+    comparator had one call site and it was in `op_create`'s sibling.
+    So the call is asserted here rather than left to a nightly to
+    discover, with the subprocesses stubbed because the claim is about
+    the wiring and not about what the tools write.
+    """
+
+    def setUp(self):
+        self.compared = []
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _run(self, shape, info=None):
+        info = info or '{"virtual-size": 67108864, "format": "vhdx"}'
+
+        def fake_instar(_bin, _argv, _args, timeout=None):
+            return '', '', 0
+
+        def fake_qemu(argv, _args, timeout=None):
+            return (info, '', 0) if 'info' in argv else ('', '', 0)
+
+        def fake_compare(image, subformat, virtual_size, operation,
+                         context, block_size=None):
+            self.compared.append({
+                'image': image, 'subformat': subformat,
+                'virtual_size': virtual_size, 'operation': operation,
+                'block_size': block_size, 'context': context,
+            })
+            return None
+
+        with mock.patch.object(df, '_create_option_picker',
+                               lambda rng: ('vhdx', '64M', ['subformat=fixed'], shape)), \
+                mock.patch.object(df, 'run_instar', fake_instar), \
+                mock.patch.object(df, 'run_qemu_img', fake_qemu), \
+                mock.patch.object(df, 'normalise_info_json',
+                                  lambda j, t, p: {'format': t}), \
+                mock.patch.object(df, 'compare_vhdx_structure', fake_compare):
+            return df.op_create(
+                'instar', pathlib.Path(self.tmp) / 'i.img',
+                pathlib.Path(self.tmp) / 'q.img', 'vhdx', 30,
+                random.Random(1),
+            )
+
+    def test_a_refereeable_draw_reaches_the_comparator(self):
+        shape = {'subformat': 'fixed', 'block_size': 16 * 1024 * 1024,
+                 'virtual_size': 64 * 1024 * 1024}
+        self.assertIsNone(self._run(shape))
+        self.assertEqual(len(self.compared), 1)
+        call = self.compared[0]
+        self.assertEqual(call['subformat'], 'fixed')
+        self.assertEqual(call['block_size'], 16 * 1024 * 1024)
+        self.assertEqual(call['virtual_size'], 64 * 1024 * 1024)
+        # The op name reaches the divergence `type` and the outcome
+        # counters, which are per-operation: naming it 'convert' here
+        # would credit the convert arm with this arm's comparisons and
+        # leave `structural_oracle_problems` unable to see the create
+        # arm at all.
+        self.assertEqual(call['operation'], 'create')
+        # instar's own output, not qemu's: the pin is the other side.
+        self.assertTrue(
+            call['image'].endswith('create-instar.vhdx'), call['image']
+        )
+
+    def test_a_draw_with_no_referee_does_not_reach_the_comparator(self):
+        self.assertIsNone(self._run(None))
+        self.assertEqual(self.compared, [])
+
+    def test_a_structural_divergence_is_returned(self):
+        shape = {'subformat': 'fixed', 'block_size': None,
+                 'virtual_size': 64 * 1024 * 1024}
+
+        def fake_compare(*_a, **_k):
+            return {'type': 'create_vhdx_structure_divergence'}
+
+        with mock.patch.object(df, '_create_option_picker',
+                               lambda rng: ('vhdx', '64M', [], shape)), \
+                mock.patch.object(df, 'run_instar',
+                                  lambda *_a, **_k: ('', '', 0)), \
+                mock.patch.object(
+                    df, 'run_qemu_img',
+                    lambda argv, _args, timeout=None:
+                    ('{"virtual-size": 1}', '', 0) if 'info' in argv
+                    else ('', '', 0)), \
+                mock.patch.object(df, 'normalise_info_json',
+                                  lambda j, t, p: {'format': t}), \
+                mock.patch.object(df, 'compare_vhdx_structure', fake_compare):
+            div = df.op_create(
+                'instar', pathlib.Path(self.tmp) / 'i.img',
+                pathlib.Path(self.tmp) / 'q.img', 'vhdx', 30,
+                random.Random(1),
+            )
+        self.assertEqual(div['type'], 'create_vhdx_structure_divergence')
+
+
+class CreatePinnedGeometryTest(unittest.TestCase):
+    """Half the vhdx draws take their geometry from the pin.
+
+    Without that, every structural outcome the create arm recorded
+    would be `no_pin_for_geometry` -- the state #892 was filed over --
+    and `structural_oracle_problems` would fail a CI run that was
+    otherwise fine.
+    """
+
+    def test_the_free_draw_is_kept_for_half_the_iterations(self):
+        # The free draw is the half above the threshold. Its value is
+        # the geometries the pin does not cover: a default block size
+        # at an unpinned virtual size is exactly where a size-scaled
+        # default goes wrong.
+        class Rng:
+            def __init__(self, value):
+                self.value = value
+
+            def random(self):
+                return self.value
+
+            def choice(self, seq):
+                return sorted(seq)[0]
+
+        self.assertIsNone(df._create_vhdx_pinned_geometry(Rng(0.5), 'fixed'))
+        self.assertIsNone(df._create_vhdx_pinned_geometry(Rng(0.9), 'fixed'))
+        self.assertIsNotNone(df._create_vhdx_pinned_geometry(Rng(0.0), 'fixed'))
+
+    def test_an_unreadable_pin_falls_back_to_the_free_draw(self):
+        class Rng:
+            def random(self):
+                return 0.0
+
+            def choice(self, seq):
+                return sorted(seq)[0]
+
+        with mock.patch.object(
+            df, '_vhdx_pin_geometries', lambda: {'fixed': {}, 'dynamic': {}}
+        ):
+            self.assertIsNone(df._create_vhdx_pinned_geometry(Rng(), 'fixed'))
+
+    def test_a_pinned_geometry_is_returned_as_qemu_size_strings(self):
+        class Rng:
+            def random(self):
+                return 0.0
+
+            def choice(self, seq):
+                return sorted(seq)[0]
+
+        pinned = {
+            'fixed': {(64 * 1024 * 1024, 16 * 1024 * 1024): 'case'},
+            'dynamic': {},
+        }
+        with mock.patch.object(df, '_vhdx_pin_geometries', lambda: pinned):
+            size, block = df._create_vhdx_pinned_geometry(Rng(), 'fixed')
+        self.assertEqual(df._resize_parse_qemu_size(size), 64 * 1024 * 1024)
+        self.assertEqual(df._resize_parse_qemu_size(block), 16 * 1024 * 1024)
+
+    def test_a_partial_last_block_geometry_is_not_drawn(self):
+        # Issue #879: `--subformat fixed` fails when the partial last
+        # block holds data, so such a geometry would report a known bug
+        # rather than coverage.
+        class Rng:
+            def random(self):
+                return 0.0
+
+            def choice(self, seq):
+                return sorted(seq)[0]
+
+        pinned = {
+            'fixed': {(65 * 1024 * 1024, 16 * 1024 * 1024): 'case'},
+            'dynamic': {},
+        }
+        with mock.patch.object(df, '_vhdx_pin_geometries', lambda: pinned):
+            self.assertIsNone(df._create_vhdx_pinned_geometry(Rng(), 'fixed'))
 
 
 if __name__ == '__main__':
