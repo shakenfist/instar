@@ -664,7 +664,16 @@ fuzz-build: instar-devcontainer
 
 # Run a single fuzz target for a bounded wall-clock budget (seconds).
 # Usage: make fuzz-run FUZZ_TARGET=fuzz_resize_planners FUZZ_DURATION=60
+#
+# FUZZ_RUN_FLAGS carries the libFuzzer flags the coverage-fuzz
+# workflow passes, so a local run explores the same input space CI
+# does. Without them a local run uses libFuzzer's own 4 KiB input
+# cap against CI's 4 MiB, which is a different experiment: a target
+# whose structured header is wider than its ordinary input, or
+# whose pool is carved at large offsets, behaves differently at the
+# two lengths.
 FUZZ_DURATION ?= 60
+FUZZ_RUN_FLAGS ?= -max_len=4194304 -rss_limit_mb=4096
 fuzz-run: instar-devcontainer
 	@if [ -z "$(FUZZ_TARGET)" ]; then \
 		echo "Error: FUZZ_TARGET=<name> is required"; \
@@ -680,7 +689,7 @@ fuzz-run: instar-devcontainer
 		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/git:/build/.cargo/git" \
 		-w "/workspace/src/fuzz" \
 		"$(INSTAR_DEV_IMAGE)" \
-		bash -c "cargo fuzz run $(FUZZ_TARGET) -- -max_total_time=$(FUZZ_DURATION)"
+		bash -c "cargo fuzz run $(FUZZ_TARGET) -- -max_total_time=$(FUZZ_DURATION) $(FUZZ_RUN_FLAGS)"
 
 # Produce a per-function coverage report for one fuzz target against
 # its current corpus. Used to answer "does this target actually reach
