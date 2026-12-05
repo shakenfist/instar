@@ -10383,8 +10383,14 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // Relative paths resolve against the overlay's parent
     // directory to match qemu-img's semantics.
     let is_detach = args.backing.is_empty();
-    let resolved_new_backing = if is_detach {
-        None
+    // `new_backing_is_absent` is the `-u` case the existence check
+    // above it agreed to allow: a reference to a file that is not there
+    // yet. Nothing below may open it, which is why the absence is
+    // carried rather than tested again -- the chain discovery a few
+    // lines down used to open it unconditionally, so `-u` failed on
+    // exactly the input it exists for (issue #979).
+    let (resolved_new_backing, new_backing_is_absent) = if is_detach {
+        (None, false)
     } else {
         let p = Path::new(&args.backing);
         let resolved = if p.is_absolute() {
@@ -10395,14 +10401,15 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
                 .unwrap_or_else(|| Path::new("."))
                 .join(p)
         };
-        if !args.unsafe_mode && !resolved.exists() {
+        let absent = !resolved.exists();
+        if absent && !args.unsafe_mode {
             return Err(format!(
                 "rebase: new backing file '{}' does not exist; pass -u to skip this check",
                 resolved.display()
             )
             .into());
         }
-        Some(resolved)
+        (Some(resolved), absent)
     };
 
     // Validate the path length against the embedded buffer
@@ -10422,14 +10429,28 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     let security_config = config::SecurityConfig::default();
     let sector_size = 512u32;
 
-    let old_chain_full = discover_backing_chain(
-        overlay_path,
-        sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| -> Box<dyn std::error::Error> { format!("rebase: {e}").into() })?;
+    // `-u` never reads those parents: it rewrites the overlay's own
+    // backing reference and copies nothing, so discovering them only
+    // adds a way for the run to fail -- and it did fail, on an overlay
+    // whose current backing has been moved away, which is one of the
+    // two reasons to reach for `-u` at all. `qemu-img rebase -u` does
+    // not open the old chain either: measured on qemu-img 10.0.13, it
+    // rewrites the reference and exits 0 where instar reported
+    // "Backing file not found". This is the same defect as the absent
+    // *new* backing below, at the other end of the chain; issue #979
+    // filed only that half.
+    let old_chain_full = if args.unsafe_mode {
+        BackingChain::new()
+    } else {
+        discover_backing_chain(
+            overlay_path,
+            sector_size,
+            &security_config,
+            ChainUse::Compose,
+            DifferencingComposition::Supported,
+        )
+        .map_err(|e| -> Box<dyn std::error::Error> { format!("rebase: {e}").into() })?
+    };
     let old_chain_images = old_chain_full.images();
     let old_chain_parent_count = if old_chain_images.is_empty() {
         0
@@ -10437,8 +10458,16 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
         old_chain_images.len() - 1
     };
 
-    // Discover the new chain (only if not detaching).
-    let new_chain_full = if let Some(ref p) = resolved_new_backing {
+    // Discover the new chain (only if not detaching, and only if the
+    // new backing is there to discover). `-u` naming a file that does
+    // not exist yet has no chain to open, and opening it is what the
+    // flag says not to do.
+    let discoverable_new_backing = if new_backing_is_absent {
+        None
+    } else {
+        resolved_new_backing.as_deref()
+    };
+    let new_chain_full = if let Some(p) = discoverable_new_backing {
         Some(
             discover_backing_chain(
                 p,
@@ -10495,10 +10524,11 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
 
     // Resolve the new-backing-format hint. Honour `-F`; without it,
     // state the format chain discovery found for the new backing,
-    // and fall back to 0 ("no format stated") only when there is no
-    // new chain to have discovered one, which is a detach. `-u` is
-    // not that case: it still opens the new backing to discover its
-    // chain, so it states the discovered format like a safe rebase.
+    // and fall back to 0 ("no format stated") when there is no new
+    // chain to have discovered one: a detach, or a `-u` whose new
+    // backing does not exist yet. A `-u` onto a file that is there
+    // opens it to discover its chain, so it states the discovered
+    // format like a safe rebase.
     //
     // The guest records this in the overlay's backing-format header
     // extension, so "no format stated" is not free: an overlay

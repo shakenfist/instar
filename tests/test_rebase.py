@@ -255,6 +255,82 @@ class TestRebaseSuccessPaths(TestRebaseSmoke):
             info = json.loads(stdout)
             self.assertEqual(info.get('backing-filename'), 'next.qcow2')
 
+    def test_unsafe_rebase_onto_a_backing_file_that_does_not_exist_yet(self):
+        """`-u -b` records a reference to a file that is not there yet.
+
+        That is most of what `-u` is for. instar used to refuse it: the
+        argument check `-u` relaxes was followed by a chain discovery
+        that opened the same path unconditionally, so the run failed on
+        exactly the input the flag exists for (#979).
+        """
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            old_backing = td / 'base.qcow2'
+            overlay = td / 'overlay.qcow2'
+
+            _, _, rc = self.run_instar_create(
+                '-f', 'qcow2', str(old_backing), '1M')
+            self.assertEqual(rc, 0)
+            _, _, rc = self.run_instar_create(
+                '-f', 'qcow2', '-b', 'base.qcow2', '-F', 'qcow2',
+                str(overlay), '1M')
+            self.assertEqual(rc, 0)
+
+            self.assertFalse((td / 'notyet.raw').exists())
+            _, stderr, rc = self.run_instar_rebase(
+                overlay, '-u', '-F', 'raw', '-b', 'notyet.raw')
+            self.assertEqual(
+                rc, 0,
+                f'rebase -u onto an absent backing failed: stderr={stderr!r}')
+
+            stdout, stderr, rc = self.run_instar_info(
+                overlay, output_format='json')
+            self.assertEqual(rc, 0, f'info failed: stderr={stderr!r}')
+            info = json.loads(stdout)
+            self.assertEqual(info.get('backing-filename'), 'notyet.raw')
+            self.assertEqual(info.get('backing-filename-format'), 'raw')
+
+    def test_unsafe_rebase_when_the_current_backing_is_missing(self):
+        """`-u` works on an overlay whose current backing is gone.
+
+        Repointing an overlay whose base has been moved away is the
+        other reason to reach for `-u`, and instar used to fail it
+        before the guest ran: the old chain was discovered
+        unconditionally, so the run died with "Backing file not found"
+        naming a file it was never going to read. `qemu-img rebase -u`
+        opens neither chain and exits 0 (measured on qemu-img 10.0.13).
+        #979 filed only the new-backing half of this.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            old_backing = td / 'base.qcow2'
+            overlay = td / 'overlay.qcow2'
+            new_backing = td / 'there.raw'
+
+            _, _, rc = self.run_instar_create(
+                '-f', 'qcow2', str(old_backing), '1M')
+            self.assertEqual(rc, 0)
+            _, _, rc = self.run_instar_create(
+                '-f', 'qcow2', '-b', 'base.qcow2', '-F', 'qcow2',
+                str(overlay), '1M')
+            self.assertEqual(rc, 0)
+            new_backing.write_bytes(b'\x00' * (1024 * 1024))
+            old_backing.unlink()
+
+            _, stderr, rc = self.run_instar_rebase(
+                overlay, '-u', '-F', 'raw', '-b', 'there.raw')
+            self.assertEqual(
+                rc, 0,
+                f'rebase -u with the old backing gone failed: '
+                f'stderr={stderr!r}')
+
+            stdout, stderr, rc = self.run_instar_info(
+                overlay, output_format='json')
+            self.assertEqual(rc, 0, f'info failed: stderr={stderr!r}')
+            info = json.loads(stdout)
+            self.assertEqual(info.get('backing-filename'), 'there.raw')
+            self.assertEqual(info.get('backing-filename-format'), 'raw')
+
     def test_qcow2_unsafe_detach(self):
         """qcow2 `-u -b ""` clears the overlay's backing reference."""
         with tempfile.TemporaryDirectory() as td:
@@ -471,6 +547,15 @@ class TestRebaseRoundTrip(TestRebaseSmoke):
             instar_flags=[],
             qemu_flags=[],
         )
+
+    def test_unsafe_round_trip_onto_an_absent_backing_matches_qemu(self):
+        """`-u -b <absent file>` output matches qemu-img's exactly."""
+        self._assert_round_trip(
+            target='qcow2',
+            overlay_factory=self._qcow2_overlay,
+            backing_pair=('notyet.raw', 'raw'),
+            instar_flags=[],
+            qemu_flags=[])
 
     def test_qcow2_unsafe_detach_round_trip_matches_qemu(self):
         """qcow2 `-u -b ""` detach output matches qemu-img's exactly."""
