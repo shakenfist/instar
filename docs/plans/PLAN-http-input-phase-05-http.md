@@ -422,6 +422,305 @@ else starts.
 | 5g | high | opus | none | **Prove it end to end, and prove the tests bite.** Build decision 12's misbehaving server in the integration suite, in a module the suite already claims -- run `tools/ci/check-test-partition.sh` and confirm it exits 0. Tests: `instar info` over `http://` and over `https://` with a minted certificate passed per decision 10 produces stdout identical to the same image served `file://`, in both `human` and `json` output, except for the disk-size column that step 5f settled; a server that ignores `Range` is refused naming `--spool`; a server that changes its `ETag` mid-read fails as a changed source; a server with neither validator is refused at open; a `404`, a `403` and a `302` each produce their own sentence and a non-zero exit; a body that stops early and a server that stalls each fail within the bound rather than hanging; `http://127.0.0.1/x`, `http://169.254.169.254/x` and a URL with userinfo are each refused by the parent before any connection, which the test proves by the server never being reached. Then prove the tests bite, per the `mutation-check` skill: break five things in a scratch copy and confirm a **named** test fails for each -- (i) accept a `200` at probe time as if it were a `206`; (ii) drop `If-Range` from the per-read request; (iii) let the address deny list pass link-local; (iv) have the reconnect path re-resolve the name instead of using the pinned address; (v) remove `recvmsg` from `HTTP_SOURCE_POLICY`. Restore from the copy, never `git checkout <dir>`; clear `__pycache__` and bump mtimes after restoring a Python file, since CPython trusts a `.pyc` on (mtime, size) at one-second granularity. Record each mutation and its catching test in a `## Mutation results` section, and classify the run with `tools/ci/check-stestr-run.sh` rather than the totals block, recording the `Ran: N` line as read. Commit subject: `Test instar info over HTTP end to end.` |
 | 5h | medium | sonnet | none | **Document it, then close the phase.** `docs/info.md` gains what an `http://` and `https://` input is, what is refused and why -- redirects, userinfo, credentials, a server that cannot range, a source with no validator, a private or link-local address -- and the disk-size column's behaviour. `docs/crates/fetch-protocol.md` gains the new statuses, the `OpenRequest`, descriptor passing, and the `VERSION` 2 bump. Add a page under `docs/` for the remote-input threat model only if phase 10 does not already own it -- check the plan before adding, and leave a summary and a link rather than prose in `ARCHITECTURE.md`. Judge whether `AGENTS.md` needs anything: the rule that the fetcher never resolves or connects is a convention an agent cannot infer from one file, so it probably does -- one line, with the detail in `docs/`. Then fold this phase's findings back into `PLAN-http-input.md`: finding 16 against phase 6, decision 5's `--no-pin` and decision 7's opt-in into Future work, and a note of what step 5a measured about the provider. Check that the corrections this phase's survey made at source are still there and still accurate. Confirm `git diff origin/develop...HEAD -- src/ docs/ tests/ .github/ ':!docs/plans' \| grep -nE 'PLAN-\|[Pp]hase [0-9]\|step 5[a-h]'` prints nothing. Confirm `cargo tree -p instar` still names no crate it does not name on `develop`. Do not change the Execution table's status for this phase; the next phase's first commit closes it out. Commit subject: `Record phase 5's findings in the master plan.` |
 
+## Measurements
+
+Measured 2026-12-05 on kasm (kernel 6.12.118+deb13-amd64, host glibc
+2.41, 16 cores), in the worktree `instar-wt-http-p05` at base
+`9fb87e8e`. Every command below was run from the worktree root. The
+full outputs, the probe source, the probe driver and the traces are in
+the step's scratch directory,
+`/srv/nobackups/claude-tmp/claude-1000/s/101817134425/scratchpad/step-5a/`,
+and each entry names the file it came from.
+
+**How the probe was built and run, because it bounds what the numbers
+mean.** This repository's permission policy forbids invoking `cargo`,
+`rustc`, `docker run` and `docker build` directly: all Rust work goes
+through the Makefile's container targets, and no target compiles a
+crate from outside the repository tree. So the probe could not be
+built as a standalone crate in the scratch directory. It was built
+instead as a cargo *example* of `instar-fetch`
+(`src/fetch/examples/connector_seam.rs`), which gives it a `main` of
+its own with no test harness around it, is never built by
+`cargo build --release` and so can never reach a package, and is
+compiled by `make test-rust-one RUST_TEST_CRATE=instar-fetch`. The
+file was removed from the worktree when the measuring was done; the
+source of record is `connector_seam.rs` in the scratch directory. One
+consequence to keep in mind: that build runs in the dev image, not the
+release image, so the binary traced below was linked against the dev
+image's C library. It runs against the host's glibc 2.41 either way,
+which is what chooses the syscalls, and the entry for (vi) says which
+of them are that glibc's choice rather than the client's.
+
+### (i) The ureq version, and whether its connector takes a connected descriptor
+
+**Yes, and nothing had to be worked around.** Measured against **ureq
+3.5.2**, which is the current stable release
+(`https://crates.io/api/v1/crates/ureq` reports
+`"max_stable_version":"3.5.2"`, published 2026-11-12).
+
+The seam is at **`ureq::unversioned::transport`**, and that is the
+answer to finding 14's open point about the documentation and the
+third-party example disagreeing: the traits are
+`ureq::unversioned::transport::{Connector, Transport}`, with
+`Buffers`, `LazyBuffers`, `Either`, `NextTimeout`,
+`ConnectionDetails`, `TcpConnector` and `RustlsConnector` beside them,
+and the resolver trait is at `ureq::unversioned::resolver::Resolver`.
+ureq's own module documentation says the module does not follow
+semver, so the version must stay pinned and a bump is a code change
+until ureq stabilises it.
+
+```
+$ make test-rust-one RUST_TEST_CRATE=instar-fetch      # builds the example
+$ bash <scratch>/run-probes.sh
+### plain http, adopted descriptor
+seam: first half connected to 127.0.0.1:18801
+seam: RLIMIT_NPROC is now 0, so a thread cannot be made
+seam: connector adopting fd 3, resolver offered ArrayVec { len: 1, arr: [127.0.0.1:18801] }
+SEAM_RESULT ok
+adopted_fd true
+scheme http
+status 206
+content-range bytes 0-0/4096
+etag "335ffe8bc68e7f09"
+body_len 1
+body_hex 0b
+threads before 1 during 1 after 1
+```
+
+The probe plays both halves. The first half connects a `TcpStream` to
+a `TcpListener` the test itself opened -- a `http.server` subclass
+serving ranged GETs, `range-server.py` in the scratch directory -- and
+hands on the raw descriptor. The second half installs a `Connector`
+whose `connect` takes that descriptor with `TcpStream::from_raw_fd`,
+wraps it in a hand-written `Transport` over `LazyBuffers`, and never
+calls `TcpStream::connect`; and a `Resolver` that answers with one
+pinned address without resolving anything. The agent is built with
+`Agent::with_parts(config, connector, resolver)`. The full run log is
+`probe-runs.txt`, and the same thing succeeds over `https://` -- see
+(iii) and (vi).
+
+The syscall trace is what proves the connector opened nothing: the
+whole process makes **exactly one `socket` and one `connect`**, both
+before the descriptor is handed over, and none afterwards
+(`strace-full-https.txt`, and `attributed-https.txt` which splits the
+trace at the hand-over).
+
+Two things a later step needs:
+
+* **An injected trust anchor works, and the TLS path never touches the
+  filesystem.** `ureq::tls::Certificate::from_pem` plus
+  `RootCerts::new_with_certs` on a `TlsConfig` passed through
+  `Config::builder().tls_config(...)` is enough; the probe verifies a
+  leaf signed by a throwaway CA with no public root involved. After the
+  descriptor is handed over the trace contains no `openat` and no
+  `statx` at all, so decision 10's claim that Landlock can stay
+  deny-all is measured rather than assumed. Note that rustls refuses a
+  self-signed CA offered as the end entity
+  (`CaUsedAsEndEntity`), so step 5g must mint a CA **and** a leaf, not
+  one `openssl req -x509`; `mint-certs.sh` in the scratch directory is
+  the recipe.
+* **`TcpTransport` is not part of ureq's public API.** Only
+  `TcpConnector` is re-exported
+  (`ureq-3.5.2/src/unversioned/transport/mod.rs:41`), so step 5d
+  writes its own `Transport`, as the probe did. That is about forty
+  lines: `buffers`, `transmit_output`, `await_input`, `is_open`.
+
+### (ii) Whether that path needs a thread
+
+**No.** Three independent measurements agree, which matters because
+`RLIMIT_NPROC` 0 and an allowlist with no `clone` make a single thread
+a hard requirement rather than a preference.
+
+1. The probe lowers its own `RLIMIT_NPROC` to zero *before* the
+   request (`--nproc-zero`, visible in the trace as
+   `prlimit64(0, RLIMIT_NPROC, {rlim_cur=0, rlim_max=0}, NULL) = 0`)
+   and the request still succeeds, over plain HTTP and over TLS.
+2. `/proc/self/task` holds one entry before, during and after the
+   request in every run: `threads before 1 during 1 after 1`.
+3. No trace contains a `clone`, `clone3`, `fork` or `vfork`:
+   `grep -cE 'clone|fork|vfork' strace-full-https.txt` prints `0`.
+
+The one thread ureq can create is in the resolver and only there.
+`grep -rn 'thread::spawn' ` over the vendored sources of ureq,
+ureq-proto, rustls, rustls-webpki, rustls-pki-types, webpki-roots and
+ring finds one occurrence outside a `#[cfg(test)]` module or the
+`_test` feature: `ureq-3.5.2/src/unversioned/resolver.rs:147`, inside
+`resolve_async`, which `DefaultResolver::resolve` reaches only when a
+timeout is set ("When timeout is not set, we do not spawn any
+threads"). Supplying a resolver, which decision 1 requires anyway
+because the fetcher must not resolve, removes that code path
+entirely. Evidence in `thread-spawn-grep.txt` and
+`thread-spawn-gates.txt`.
+
+### (iii) `ring` versus `aws-lc-rs`
+
+**Both build in the release image, so decision 9's stated reason is
+wrong -- and `ring` is still the right choice, for a better reason.**
+
+*Is `cmake` in the release image?* No. `src/.devcontainer/build/Dockerfile`
+installs exactly `build-essential`, `ca-certificates`, `curl`, `git`,
+`protobuf-compiler` and `rpm`, and `cmake` is in none of them. But
+that does not stop `aws-lc-rs`: with
+`ureq = { features = ["rustls-no-provider", "rustls-webpki-roots"] }`
+and `rustls = { features = ["aws-lc-rs", ...] }`, `make instar`
+succeeded, and `aws-lc-sys` 0.47.0 built its C and assembly through
+its own `cc`-based builder rather than through cmake -- 393 object
+files and no `CMakeCache.txt` anywhere under
+`src/target/release/build/aws-lc-sys/`. So the premise that the
+release image cannot build the default provider is refuted. Logs:
+`make-instar-ureq-awslc.log`, `aws-lc-sys-objects.txt`.
+
+| | `ring` (via ureq's `rustls` feature) | `aws-lc-rs` (via `rustls-no-provider`) |
+|---|---|---|
+| builds in `instar-release` | yes | yes, with no cmake binary |
+| `make instar` wall time | 13 s | 18 s (14.78 s in the fetch build) |
+| crates cargo compiled | 23 beside `instar-fetch` | those, less `ring`/`untrusted`/`subtle`, plus `aws-lc-rs`, `aws-lc-sys`, `cmake`, `dunce`, `fs_extra`, `jobserver`, `pkg-config` |
+| native objects built | 30 | 393 |
+| static archive | 6.7 MB `libring_core_0_17_14_.a` | 7.0 MB `libaws_lc_0_47_0_crypto.a` |
+| libc symbols its native half references | **`memset`, and nothing else** | `socket`, `connect`, `getaddrinfo`, `freeaddrinfo`, `open`, `fopen`, `read`, `write`, `recv`, `send`, `recvfrom`, `sendto`, `shutdown`, `ioctl`, `fcntl`, `getsockopt`, `setsockopt`, `nanosleep`, `madvise`, `mmap`, `munmap`, `syscall`, `sysconf`, `getauxval`, `getenv`, `tcgetattr`, `tcsetattr`, the `pthread_*` family, and the stdio family |
+
+That last row is the reason to keep decision 9's conclusion after
+losing its premise, and it is a better reason than build tooling. The
+crypto provider is linked into the half of the partition an attacker
+is trying to compromise. `ring`'s native code reaches for one libc
+function. `aws-lc`'s reaches for `socket`, `connect`, `getaddrinfo`
+and `open` -- in its BIO, socket and file helpers, which the TLS path
+does not call, but they are then gadgets resident in the address space
+of the process that is deliberately denied those calls. The syscall
+filter still stops the call, so this is defence in depth and not a
+hole; it is simply free to not have them there. Commands:
+`nm --undefined-only` over each archive, output in
+`native-libc-symbols.txt`.
+
+Chosen: **`ureq 3.5` with `default-features = false` and the `rustls`
+feature**, which selects `ring`
+(`ureq-3.5.2/Cargo.toml`: `rustls = ["rustls-no-provider", "_ring", "rustls-webpki-roots"]`
+and `_ring = ["rustls?/ring"]`). Note for the record that ureq's
+*default* provider is already `ring`, not `aws-lc-rs` -- decision 9
+reads as though `aws-lc-rs` had to be steered away from, and it does
+not. `default-features = false` is there to drop ureq's `gzip`, which
+has no business decoding a ranged read of a disk image.
+
+### (iv) `tools/ci/check-glibc-floor.sh` on the built `instar-fetch`
+
+```
+$ tools/ci/check-glibc-floor.sh src/target/release/instar-fetch
+glibc floor OK: src/target/release/instar-fetch requires at most GLIBC_2.30 (ceiling 2.31)
+```
+
+rc 0, unchanged from before the dependency was added
+(`glibc-floor-fetch.before.txt`). **Read this one narrowly.** No code
+in `instar-fetch` calls ureq yet, so cargo reports
+`warning: unused dependency 'ureq'` and the linker does not pull it
+in: the number above is the floor of the binary as it stands, not a
+measurement of ureq's code. Step 5d must re-run this once the HTTP
+source links. Two reasons to expect it to hold: the release image is
+`debian:bullseye`, whose own glibc is 2.31, so a binary built there
+structurally cannot reference a higher version; and `ring`'s native
+half references only `memset`, which has been in glibc since before
+any version this project supports.
+
+### (v) `cargo tree -p instar`, before and after
+
+**No crate enters `instar`.** The closure of the `instar` package is
+116 packages before and 116 after, and the two lists are identical:
+
+```
+$ python3 -I <scratch>/lock-closure.py src/Cargo.lock instar > closure-instar.before.txt   # before
+$ python3 -I <scratch>/lock-closure.py src/Cargo.lock instar > closure-instar.awslc.txt    # after
+$ diff closure-instar.before.txt closure-instar.awslc.txt
+$ echo $?
+0
+```
+
+This is a substitute for the command the step names, and the substitution
+is deliberate: `cargo tree` cannot be run here, because the repository's
+permission policy denies `cargo` and `docker run` directly and no
+Makefile target exposes `cargo tree`. `lock-closure.py` walks
+`src/Cargo.lock` instead. A lock file's `dependencies` lists are the
+union of the normal, build and dev edges with no target filtering and
+with optional dependencies included whether or not a feature enables
+them, so the closure it prints is a **superset** of
+`cargo tree -e normal,build,dev`. That makes it the conservative test
+for the question being asked: if the superset does not move, the tree
+cannot have moved. A later step with `cargo tree` available should
+confirm it, and the definition of done still asks for the real
+command.
+
+The `instar-fetch` closure for the record, same caveat about optional
+dependencies, is in `closure-instar-fetch.ring.txt` (49 entries) and
+`closure-instar-fetch.awslc.txt` (57). The crates cargo actually
+compiled, which is the honest count, are in `compiled-ring.txt` and
+`compiled-awslc.txt` and are summarised in (iii).
+
+### (vi) The syscalls a TLS handshake and a ranged GET actually make
+
+This is step 5e's input. The lists below are taken from `strace -f`
+traces of the probe, split at the exact instant the descriptor is
+handed over -- the probe writes a line to stderr immediately before
+doing so, and that `write` is in the trace, so the boundary is
+measured and not inferred. `attribute-trace.py` does the splitting and
+names which of the calls after the boundary are the probe's own
+(`write` for its diagnostics, and `openat`/`fstat`/`getdents64` for
+its three counts of `/proc/self/task`) rather than the client's.
+Everything before the boundary is process start-up and the connecting
+half, all of which happens before `apply()` in the real fetcher and so
+is outside the policy.
+
+Counts: `strace-count-http.txt`, `strace-count-https.txt`,
+`strace-count-https-faithful.txt`. Attributed lists:
+`attributed-http.txt`, `attributed-https.txt`,
+`attributed-https-faithful.txt`.
+
+| syscall | plain HTTP, one ranged GET | + TLS | + socket deadlines and a second GET on the same connection |
+|---|---|---|---|
+| `sendto` | 1 | 5 | 6 |
+| `recvfrom` | 2 | 4 | 9 (3 returning `EAGAIN`) |
+| `mmap` | 2 | 6 | 6 |
+| `munmap` | 2 | 4 | 4 |
+| `close` | 1 (the socket) | 1 | 1 |
+| `getrandom` | - | 7 | 7 |
+| `rt_sigprocmask` | - | 2 | 2 |
+| `setsockopt` | - | - | 12 |
+| `ioctl` | - | - | 6 |
+| `exit_group` | 1 | 1 | 1 |
+
+Readings that matter for step 5e:
+
+* **The socket is `sendto`/`recvfrom`, not `read`/`write` and not
+  `recvmsg`.** Rust's `TcpStream` uses `send`/`recv` with
+  `MSG_NOSIGNAL`, which is where phase 4's measured list already gets
+  `recvfrom` and `sendto` for the control socket. So the HTTP backend
+  needs no `read` and no `write` for the network. `recvmsg` is still
+  required, but for step 5b's `SCM_RIGHTS` hand-over, which this probe
+  does not exercise.
+* **`pread64` is genuinely absent** after the boundary, as the step
+  expected: the two in the trace are the dynamic loader reading libc
+  before `main`.
+* **`getrandom` is the TLS cost and it is already allowed** -- it is
+  in phase 4's margin list. Nothing opened `/dev/urandom`.
+* **Three calls are new to both of phase 4's lists:**
+  `rt_sigprocmask`, `setsockopt` and `ioctl`. `rt_sigprocmask`,
+  together with the `mmap(MAP_DROPPABLE)` beside it, is glibc 2.41's
+  vDSO `getrandom` path setting up its per-thread state; an older
+  glibc issues a bare `getrandom` syscall and makes neither call. That
+  is exactly the class of difference phase 4's margin list exists for,
+  so it belongs there rather than in the measured list, and the
+  measured list should be re-read on a second distribution before
+  release. `setsockopt` and `ioctl` are not glibc's choice but step
+  5d's: they appear only when the transport pushes each deadline onto
+  the socket with `set_read_timeout`/`set_write_timeout` and probes
+  the socket with `set_nonblocking` before the connection pool reuses
+  it, which is what ureq's own `TcpTransport` does. A transport that
+  enforces its deadlines some other way needs neither. **Step 5d and
+  step 5e have to agree on this**, and the cheap way to keep them
+  honest is for 5d to set the deadlines and 5e to allow both calls.
+* **No `clone`, `poll`, `epoll_*`, `open`, `openat`, `socket`,
+  `connect`, `nanosleep` or `futex`** after the boundary in any run.
+* The `close` count after the boundary is 3 in the attributed files;
+  two of those close the probe's `/proc/self/task` directory handles
+  and one closes the socket.
+
 ## Risks and mitigations
 
 | Risk | Mitigation |
@@ -484,6 +783,74 @@ Each item is falsifiable, and the ones needing a suite run say so.
     add`ed first, since it is blind to untracked files.
 16. The documentation of step 5h exists and no fact about what is
     refused is stated differently on two pages.
+
+## Execution notes
+
+**Back brief answered 2026-12-05 (AEDT).** Two gates settled before
+step 5a ran. The operator chose to **hold the gate after 5a either
+way** -- the measurements are reported and the phase stops, even when
+ureq works cleanly, so the provider choice and the measured syscall
+list are read before step 5b touches the protocol. And this session
+**may push the branch and open the pull request** once every step is
+committed and the definition of done has been run; it may not merge
+it.
+
+**Step 5a, 2026-12-05.** The gate is clear: ureq's connector takes an
+already-connected descriptor and needs no thread, so decision 9's
+fallback is not used and steps 5b to 5h build on ureq as planned. The
+measurements are in `## Measurements`. Three things the step settled
+that the plan had left open, and one it added:
+
+* **The seam's location**, which finding 14 could not settle from
+  documentation: `ureq::unversioned::transport`, with the resolver at
+  `ureq::unversioned::resolver`. ureq documents that module as outside
+  semver, so the dependency is pinned and a version bump is a code
+  change until ureq stabilises it.
+* **Decision 9's preference for `ring` was right, and its reason was
+  wrong.** The release image has no `cmake`, but `aws-lc-sys` builds
+  anyway through its `cc` path, so the stated reason does not hold.
+  `ring` is kept for a better reason the step measured: its native
+  half references one libc symbol, `memset`, where aws-lc's references
+  `socket`, `connect`, `getaddrinfo`, `open` and `read` -- unreachable
+  from the TLS path, but gadgets in the address space of the half the
+  sandbox denies those calls to. Noted also that `ring` is already
+  ureq's default, so the decision steers away from something that was
+  never selected.
+* **The syscall list depends on a choice step 5d has not made yet**,
+  which is the one thing 5a leaves open. A minimal transport makes
+  eight syscalls after the hand-over (`sendto`, `recvfrom`,
+  `getrandom`, `mmap`, `munmap`, `close`, `rt_sigprocmask`,
+  `exit_group`); one that sets socket deadlines and probes the socket
+  before reusing it from a pool adds `setsockopt` and `ioctl`.
+  **Settled here so 5d and 5e cannot disagree: 5d sets deadlines and
+  does not pool.** Deadlines are how a stalled server becomes a
+  `Timeout` status rather than a hang the parent's 60 s reply timeout
+  has to clean up, and that is what the definition of done asks for;
+  pooling is dead weight because decision 8 gives the fetcher one
+  connection at a time and every replacement comes from the parent. So
+  `setsockopt` is in step 5e's allowlist and `ioctl` is not -- the
+  custom `Transport`'s `is_open` returns cached state rather than
+  probing the socket. Phase 4's Landlock mask already handles
+  `IOCTL_DEV`, which is a second reason not to want it.
+* **An addition beyond the row, kept deliberately:**
+  `default-features = false` on ureq, which drops its `gzip` feature.
+  A content encoding applied to a ranged read of a disk image would
+  break offset addressing outright, so refusing to compile the decoder
+  in is better than refusing it at runtime.
+
+Two limits of the step, recorded rather than smoothed over. The probe
+was built as a cargo example inside `src/fetch` because this session's
+permissions forbid compiling a crate from outside the repository tree,
+so it was linked in the dev image rather than the release image; the
+syscalls are the host glibc's choice either way, and the entry for
+(vi) says which are the library's rather than the client's. And
+`cargo tree` cannot be run from this session at all -- `docker run` is
+denied and no Makefile target exposes it -- so the closure of (v) was
+measured by walking `src/Cargo.lock`, a conservative superset, and
+agrees with the structural argument of finding 4 that nothing added to
+the fetcher can enter `instar`'s tree because `instar` does not depend
+on the fetcher. Definition of done item 2 should be run with the real
+command where one is available, which is CI.
 
 ## Back brief
 
