@@ -693,7 +693,7 @@ this table whether it is merged.
 | 3. Read side: lift the extent ceiling | [PLAN-multi-extent-vmdk-phase-03-read-ceiling.md](PLAN-multi-extent-vmdk-phase-03-read-ceiling.md) | Complete | 64e6fbc6 |
 | 4. Multi-extent descriptor emitter | [PLAN-multi-extent-vmdk-phase-04-descriptor.md](PLAN-multi-extent-vmdk-phase-04-descriptor.md) | Complete | 3aa85cc5 |
 | 5. Host-only flat create | [PLAN-multi-extent-vmdk-phase-05-flat-create.md](PLAN-multi-extent-vmdk-phase-05-flat-create.md) | Complete | 31e8391c |
-| 6. ABI: the output extent table | [PLAN-multi-extent-vmdk-phase-06-abi.md](PLAN-multi-extent-vmdk-phase-06-abi.md) | In progress | |
+| 6. ABI: the output extent table | [PLAN-multi-extent-vmdk-phase-06-abi.md](PLAN-multi-extent-vmdk-phase-06-abi.md) | Complete | 2709e7e7 |
 | 7. Core: rotation in the guest | PLAN-multi-extent-vmdk-phase-07-core.md | Not started | |
 | 8. VMM: extent lifecycle and safety | PLAN-multi-extent-vmdk-phase-08-vmm.md | Not started | |
 | 9. Streaming grain tables | PLAN-multi-extent-vmdk-phase-09-grain-tables.md | Not started | |
