@@ -1118,7 +1118,16 @@ unsafe fn run_qcow2(call_table: &CallTable, config: &CommitConfig) -> CommitResu
             if e == 0 || e & OFLAG_COMPRESSED != 0 {
                 continue;
             }
-            if e & L2_OFFSET_MASK != 0 {
+            // Every entry the copy loop will commit needs counting,
+            // and a zero-flag entry is committed as zeros even when
+            // it names no host cluster (#795), so count by what the
+            // entry means rather than by whether it has an offset.
+            if matches!(
+                qcow2::subcluster_type(e, 0, 0, false, false),
+                qcow2::SubclusterType::Normal
+                    | qcow2::SubclusterType::ZeroPlain
+                    | qcow2::SubclusterType::ZeroAlloc
+            ) {
                 allocated_overlay += 1;
             }
         }
@@ -1232,17 +1241,38 @@ unsafe fn run_qcow2(call_table: &CallTable, config: &CommitConfig) -> CommitResu
         if overlay_l2_entry & OFLAG_COMPRESSED != 0 {
             return err(config, CommitResult::ERROR_UNSUPPORTED_FORMAT);
         }
-        let overlay_host_offset = overlay_l2_entry & L2_OFFSET_MASK;
-        if overlay_host_offset == 0 {
+        // What this entry means is qemu's cluster-type question, so
+        // ask the shared classifier rather than reading the host
+        // offset and guessing. The overlay is classic-L2 and has no
+        // external data file -- both are refused by the gate battery
+        // -- so one subcluster covers the cluster.
+        let overlay_kind = qcow2::subcluster_type(overlay_l2_entry, 0, 0, false, false);
+        let commits_zeros = matches!(
+            overlay_kind,
+            qcow2::SubclusterType::ZeroPlain | qcow2::SubclusterType::ZeroAlloc
+        );
+        if !commits_zeros && overlay_kind != qcow2::SubclusterType::Normal {
+            // UnallocatedPlain: reads through to the backing layer
+            // already, so there is nothing to commit. (Compressed and
+            // Invalid are refused above.)
             continue;
         }
 
-        // Read the overlay cluster's data.
-        if !read_input_byte_range(
+        if commits_zeros {
+            // #795: a zero-flag entry means "this range reads as
+            // zeros", whatever its host offset says. Committing it
+            // means writing zeros into the base: skipping it left the
+            // base's old bytes in place, and copying its host cluster
+            // committed stale bytes the overlay had already
+            // superseded. The zeros go through the same write planner
+            // as data, so the base's allocation and refcount handling
+            // is unchanged.
+            core::slice::from_raw_parts_mut(data_buf, cluster_size_usize).fill(0);
+        } else if !read_input_byte_range(
             call_table,
             0,
             sector_size,
-            overlay_host_offset,
+            overlay_l2_entry & L2_OFFSET_MASK,
             data_buf,
             cluster_size_usize,
         ) {
@@ -1388,33 +1418,52 @@ unsafe fn run_qcow2(call_table: &CallTable, config: &CommitConfig) -> CommitResu
         if overlay_l2_entry == 0 || overlay_l2_entry & OFLAG_COMPRESSED != 0 {
             continue;
         }
-        let overlay_host_offset = overlay_l2_entry & L2_OFFSET_MASK;
-        if overlay_host_offset == 0 {
+        let overlay_kind = qcow2::subcluster_type(overlay_l2_entry, 0, 0, false, false);
+        if !matches!(
+            overlay_kind,
+            qcow2::SubclusterType::Normal
+                | qcow2::SubclusterType::ZeroPlain
+                | qcow2::SubclusterType::ZeroAlloc
+        ) {
             continue;
         }
+        let overlay_host_offset = overlay_l2_entry & L2_OFFSET_MASK;
 
-        // Zero the overlay's L2 entry.
+        // Zero the overlay's L2 entry. An entry the copy loop
+        // committed must be cleared whether or not it named a host
+        // cluster: a zero-plain entry that stays behind would keep
+        // reading as zeros from the overlay, which is now the same
+        // answer the base gives, but it would also be an entry the
+        // emptying pass claims to have removed (#795). Only the
+        // refcount and cluster-freeing steps below are conditional on
+        // there being a host cluster.
         let l2_byte_offset = overlay_l2_host + (l2_inner_idx as u64) * 8;
         if !write_input_byte_range(call_table, 0, sector_size, l2_byte_offset, &zeros_8) {
             return err(config, CommitResult::ERROR_HEADER_MISMATCH);
         }
 
-        // Zero the overlay's refcount entry. 16-bit width
-        // only in v1.
-        let cluster_in_overlay = overlay_host_offset / cluster_size;
-        let refblock_idx = cluster_in_overlay / overlay_entries_per_refblock;
-        let entry_in_refblock = cluster_in_overlay % overlay_entries_per_refblock;
-        let rt_idx = (refblock_idx as usize) * 8;
-        if rt_idx + 8 > overlay_rt_size {
-            return err(config, CommitResult::ERROR_OVERLAY_CORRUPT);
-        }
-        let refblock_host = read_u64_be(overlay_rt, rt_idx) & L1_OFFSET_MASK;
-        if refblock_host == 0 {
-            return err(config, CommitResult::ERROR_OVERLAY_CORRUPT);
-        }
-        let rc_byte = refblock_host + entry_in_refblock * 2;
-        if !write_input_byte_range(call_table, 0, sector_size, rc_byte, &zeros_2) {
-            return err(config, CommitResult::ERROR_HEADER_MISMATCH);
+        // Zero the overlay's refcount entry, for the entries that
+        // have one. A zero-plain entry names no host cluster, and
+        // its masked offset is 0, so decrementing "its" refcount
+        // would decrement cluster 0 -- the overlay's own header.
+        // That is the same defect as #794, in this pass.
+        if qcow2::l2_entry_names_host_cluster(overlay_l2_entry, false, false) {
+            // 16-bit width only in v1.
+            let cluster_in_overlay = overlay_host_offset / cluster_size;
+            let refblock_idx = cluster_in_overlay / overlay_entries_per_refblock;
+            let entry_in_refblock = cluster_in_overlay % overlay_entries_per_refblock;
+            let rt_idx = (refblock_idx as usize) * 8;
+            if rt_idx + 8 > overlay_rt_size {
+                return err(config, CommitResult::ERROR_OVERLAY_CORRUPT);
+            }
+            let refblock_host = read_u64_be(overlay_rt, rt_idx) & L1_OFFSET_MASK;
+            if refblock_host == 0 {
+                return err(config, CommitResult::ERROR_OVERLAY_CORRUPT);
+            }
+            let rc_byte = refblock_host + entry_in_refblock * 2;
+            if !write_input_byte_range(call_table, 0, sector_size, rc_byte, &zeros_2) {
+                return err(config, CommitResult::ERROR_HEADER_MISMATCH);
+            }
         }
 
         overlay_clusters_cleared += 1;
