@@ -27,7 +27,7 @@
 4515 src/crates/vmdk/src/lib.rs
 1629 src/operations/bench/src/main.rs
 2009 src/operations/bitmap/src/main.rs
-4552 src/operations/check/src/main.rs
+4629 src/operations/check/src/main.rs
 2058 src/operations/commit/src/main.rs
 5459 src/operations/convert/src/main.rs
 2655 src/operations/info/src/main.rs
@@ -40,7 +40,7 @@
 1520 tests/test_adversarial.py
 2253 tests/test_bench.py
 1553 tests/test_bitmap.py
-2583 tests/test_check_formats.py
+2636 tests/test_check_formats.py
 2023 tests/test_commit.py
 1831 tests/test_compare.py
 8319 tests/test_convert.py
