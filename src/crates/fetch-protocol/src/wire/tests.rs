@@ -153,6 +153,7 @@ fn every_status_round_trips() {
         Status::SourceChanged,
         Status::Network,
         Status::Timeout,
+        Status::NotPinnable,
     ] {
         assert_eq!(Status::from_u32(status.as_u32()), Ok(status));
     }
@@ -172,6 +173,16 @@ fn the_remote_statuses_are_at_the_values_that_were_reserved() {
     assert_eq!(Status::SourceChanged.as_u32(), 9);
     assert_eq!(Status::Network.as_u32(), 10);
     assert_eq!(Status::Timeout.as_u32(), 11);
+}
+
+/// The status for a source that cannot be pinned follows the six that were
+/// reserved, and is its own number rather than a second meaning for one of
+/// theirs.
+#[test]
+fn the_unpinnable_status_follows_the_reserved_six() {
+    assert_eq!(Status::NotPinnable.as_u32(), 12);
+    assert_eq!(Status::NotPinnable.as_u32(), RESERVED_STATUS_LAST);
+    assert_ne!(Status::NotPinnable, Status::Unsupported);
 }
 
 #[test]

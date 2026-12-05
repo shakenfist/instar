@@ -484,10 +484,12 @@ impl Confinement {
 
     /// Apply every layer that was asked for.
     ///
-    /// `Err` is the whole point of the return type: the caller turns it into
+    /// `Err` is half the point of the return type: the caller turns it into
     /// a non-zero exit before the init exchange, so a layer that was asked
     /// for and could not be applied ends the run instead of weakening it.
-    pub fn apply(&self) -> io::Result<()> {
+    /// The other half is [`Confined`], which is what the code that goes on to
+    /// read from a peer has to be given.
+    pub fn apply(&self) -> io::Result<Confined> {
         if self.landlock {
             restrict_filesystem(landlock_abi())?;
         }
@@ -498,7 +500,32 @@ impl Confinement {
         if self.seccomp {
             restrict_syscalls(&FILE_SOURCE_POLICY, kill_process_available())?;
         }
-        Ok(())
+        Ok(Confined(()))
+    }
+}
+
+/// Proof that this process has applied the confinement it was asked for.
+///
+/// The only way to make one is [`Confinement::apply`] returning successfully,
+/// and the functions that take the first datagram from the peer, and the one
+/// that sends the first byte to a server, each require one. So "confined
+/// before anything hostile is read" is not an ordering somebody has to keep
+/// right while editing the serving code: a version of that code which read
+/// first would have no value of this type to pass, and would not compile.
+///
+/// It attests to what was asked for, not to how much that was. A run asked
+/// for no layers gets one too, because applying nothing is what it was told
+/// to do; which layers a run was given is the privileged side's to decide and
+/// to report.
+#[derive(Debug)]
+pub struct Confined(());
+
+#[cfg(test)]
+impl Confined {
+    /// A token for tests of the code that requires one, which run in the test
+    /// harness's own process and so cannot confine it.
+    pub fn for_tests() -> Self {
+        Self(())
     }
 }
 

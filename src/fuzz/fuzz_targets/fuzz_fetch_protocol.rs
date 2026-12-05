@@ -58,7 +58,12 @@ fuzz_target!(|data: &[u8]| {
         let datagram = &data[12..];
 
         let _ = negotiate_block_size(ours, theirs);
-        let _ = Status::from_u32(ours);
+        // A number that decodes as a status is that status's number: the
+        // decoder and the enum's own discriminants are two lists, and a
+        // status added to one and not the other shows up here.
+        if let Ok(status) = Status::from_u32(ours) {
+            assert_eq!(status.as_u32(), ours, "status did not round trip");
+        }
         let _ = Scheme::from_u32(theirs);
         // The descriptor count is the sender's, so the check that refuses a
         // wrong one is fed arbitrary pairs rather than the pairs a correct

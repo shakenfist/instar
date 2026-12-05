@@ -38,24 +38,36 @@
 //! Note what the [`Dial`] trait cannot express: it takes a [`SocketAddr`].
 //! There is no implementation of it, in a test or anywhere else, that could be
 //! handed a name.
+//!
+//! # What is bounded is a lack of progress
+//!
+//! An input is not given a fixed number of connections for its life. A server
+//! closes connections for ordinary reasons -- it has served as many requests
+//! over one as it allows, or the connection sat idle between two of the
+//! guest's reads -- and an image read a block at a time is tens of thousands
+//! of requests, so a healthy source can need any number of connections and a
+//! lifetime allowance would be a limit on the size of image that can be read.
+//!
+//! What is bounded is a source that takes connections and answers nothing:
+//! the number made since the source last answered a request, and the time
+//! spent making them. Both start again when the protocol client sees a
+//! request answered, which is [`PinnedEndpoint::progressed`]. A connection
+//! being established does not start them again, because a server that accepts
+//! and hangs up establishes connections all day.
 
+use std::fmt;
 use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
-use fetch_protocol::{OpenRequest, ReconnectReply, ReconnectRequest, SeqPacketSocket, Status};
+use fetch_protocol::{
+    OpenRequest, ReconnectReply, ReconnectRequest, Reconnector, SeqPacketSocket, Status,
+    MAX_UNANSWERED_CONNECTIONS,
+};
 
 use super::address;
 use super::url::RemoteTarget;
-
-/// How many connections one remote input may be given, the first included.
-///
-/// Three replacements. A source that cannot keep a connection up for three
-/// tries is not one this read will finish against, and each replacement costs
-/// a round trip through the fetcher, so a larger number buys a longer wait
-/// rather than a better chance.
-const MAX_CONNECTIONS: u32 = 4;
 
 /// How long one connection attempt may take.
 ///
@@ -65,7 +77,13 @@ const MAX_CONNECTIONS: u32 = 4;
 /// the budget below for the replacements.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long all of one input's connections may take together.
+/// How long the connections made since the source last answered may take
+/// together.
+///
+/// Measured from the first connection attempted after an answer, and
+/// forgotten at the next answer, so it is a bound on one stretch of
+/// reconnecting and never on the input. Such a stretch lies inside one read,
+/// because a read that fails ends the protocol client.
 ///
 /// Half the protocol client's own reply timeout, which is a minute, because
 /// the fetcher waits on this and the client waits on the fetcher: a connection
@@ -74,10 +92,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// the request the connections are being made to serve.
 ///
 /// Smaller than the per-attempt timeout times the attempt count, so it binds:
-/// an input whose every connection takes the whole ten seconds runs out of
+/// a source whose every connection takes the whole ten seconds runs out of
 /// budget before it runs out of attempts, and the test below fails if that
 /// stops being true.
-const CONNECT_BUDGET: Duration = Duration::from_secs(30);
+const UNANSWERED_BUDGET: Duration = Duration::from_secs(30);
 
 /// Resolving a host name to the addresses it has.
 ///
@@ -115,6 +133,7 @@ pub trait Dial {
 }
 
 /// The real connector.
+#[derive(Debug)]
 pub struct SystemDialer;
 
 impl Dial for SystemDialer {
@@ -134,11 +153,14 @@ impl Dial for SystemDialer {
 pub struct PinnedEndpoint {
     /// The address resolution settled on, which every connection goes to.
     addr: SocketAddr,
-    /// How many connections have been made so far, the first included.
-    made: u32,
-    /// When the first connection was attempted, for the elapsed-time bound.
-    /// `None` until then, so an endpoint that sits unused spends nothing.
-    started: Option<Instant>,
+    /// How many connections have been made since the source last answered a
+    /// request, or since the input was opened if it has answered none.
+    unanswered: u32,
+    /// When the first of those connections was attempted, for the
+    /// elapsed-time bound. `None` when there are none, so neither an endpoint
+    /// that sits unused nor an input that sits idle between reads spends
+    /// anything.
+    since: Option<Instant>,
 }
 
 impl PinnedEndpoint {
@@ -152,8 +174,8 @@ impl PinnedEndpoint {
     pub fn new(addr: SocketAddr) -> Self {
         Self {
             addr,
-            made: 0,
-            started: None,
+            unanswered: 0,
+            since: None,
         }
     }
 
@@ -162,35 +184,64 @@ impl PinnedEndpoint {
         self.addr
     }
 
-    /// Connect to the pinned address.
+    /// Connect to the pinned address, taking no longer than `patience`.
     ///
     /// This serves both the first connection and every replacement, which is
     /// deliberate: a replacement that went through its own function could come
     /// to differ from the first, and the difference that matters -- resolving
     /// again -- is exactly the one that would look like an improvement.
     ///
-    /// Bounded twice. The count stops an input whose connection keeps dropping
-    /// from retrying for ever; the elapsed time stops one whose connections
-    /// each take most of the connect timeout from outlasting the protocol
-    /// client's patience. Each attempt is given whichever is smaller of the
-    /// per-attempt timeout and what is left of the budget.
-    pub fn connect(&mut self, dialer: &dyn Dial) -> io::Result<TcpStream> {
-        if self.made >= MAX_CONNECTIONS {
+    /// Bounded twice, and both bounds are on connections the source has
+    /// answered nothing over. The count stops a source whose connection keeps
+    /// dropping from being reconnected to for ever; the elapsed time stops one
+    /// whose connections each take most of the connect timeout from outlasting
+    /// the protocol client's patience. Each attempt is given the smallest of
+    /// the per-attempt timeout, what is left of the budget, and `patience`,
+    /// which is what the caller itself has left to wait.
+    pub fn connect(&mut self, dialer: &dyn Dial, patience: Duration) -> io::Result<TcpStream> {
+        self.connect_within(dialer, patience, UNANSWERED_BUDGET)
+    }
+
+    /// [`PinnedEndpoint::connect`] with the elapsed-time budget as a
+    /// parameter, so that a test can watch it run out without waiting half a
+    /// minute.
+    fn connect_within(
+        &mut self,
+        dialer: &dyn Dial,
+        patience: Duration,
+        budget: Duration,
+    ) -> io::Result<TcpStream> {
+        if self.unanswered >= MAX_UNANSWERED_CONNECTIONS {
             return Err(io::Error::other(format!(
-                "the input has already been given {MAX_CONNECTIONS} connections, which is all \
-                 instar will open for one remote input"
+                "the input has been given {MAX_UNANSWERED_CONNECTIONS} connections in a row \
+                 and answered a request over none of them, which is as many as instar opens \
+                 before giving up on a source"
             )));
         }
-        let started = *self.started.get_or_insert_with(Instant::now);
-        let spent = started.elapsed();
-        let Some(left) = CONNECT_BUDGET.checked_sub(spent) else {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        let spent = since.elapsed();
+        let left = budget.saturating_sub(spent);
+        if left.is_zero() {
             return Err(io::Error::other(format!(
-                "connecting to the input has taken {spent:?}, past the {CONNECT_BUDGET:?} instar \
-                 spends on one remote input's connections"
+                "instar has spent {spent:?} reconnecting to the input without it answering a \
+                 request, past the {budget:?} it spends that way"
             )));
-        };
-        self.made += 1;
-        dialer.dial(self.addr, CONNECT_TIMEOUT.min(left))
+        }
+        self.unanswered += 1;
+        dialer.dial(self.addr, CONNECT_TIMEOUT.min(left).min(patience))
+    }
+
+    /// The source answered a request, so the connections made so far were
+    /// not made for nothing: start counting them, and timing them, again.
+    ///
+    /// Called when the protocol client has a reply in hand that it checked --
+    /// an `Ok` status and the bytes it asked for -- and at no other time. In
+    /// particular not when a connection is established: a source that accepts
+    /// a connection and answers nothing over it has made no progress, and
+    /// counting its connections is the whole of what stops it.
+    pub fn progressed(&mut self) {
+        self.unanswered = 0;
+        self.since = None;
     }
 }
 
@@ -268,7 +319,7 @@ pub fn open_remote_source(
     )
     .map_err(|err| format!("instar cannot ask for {}: {err}", target.origin()))?;
     let stream = endpoint
-        .connect(dialer)
+        .connect(dialer, CONNECT_TIMEOUT)
         .map_err(|err| format!("instar cannot connect to {}: {err}", target.origin()))?;
     socket
         .send_with_fds(&request.encode(), &[stream.as_fd()])
@@ -291,13 +342,18 @@ pub fn open_remote_source(
 /// A failure to connect is not an error of this function: it is an answer.
 /// What is returned as an error is a failure to *say* anything -- a socket
 /// that could not be written -- because that is the fetcher left waiting.
+///
+/// `patience` is how long the connection may take, on top of the endpoint's
+/// own bounds: what is left of the deadline of the read this request arrived
+/// during.
 pub fn answer_reconnect(
     socket: &SeqPacketSocket,
     request: &ReconnectRequest,
     endpoint: &mut PinnedEndpoint,
     dialer: &dyn Dial,
+    patience: Duration,
 ) -> io::Result<()> {
-    match endpoint.connect(dialer) {
+    match endpoint.connect(dialer, patience) {
         Ok(stream) => socket.send_with_fds(
             &ReconnectReply::new(request.id, Status::Ok).encode(),
             &[stream.as_fd()],
@@ -315,16 +371,57 @@ pub fn answer_reconnect(
     }
 }
 
+/// A remote input's pinned endpoint and the means to dial it, in the form the
+/// protocol client holds them.
+///
+/// The client is where the fetcher's requests for a replacement arrive, and
+/// where a request being answered is seen, so it is the client that drives
+/// both halves of the bound: [`answer_reconnect`] for the first and
+/// [`PinnedEndpoint::progressed`] for the second. Neither is left for the
+/// code that reads the input to remember.
+///
+/// Like the endpoint it wraps, this holds an address and no name.
+#[derive(Debug)]
+pub struct Replacements<D> {
+    endpoint: PinnedEndpoint,
+    dialer: D,
+}
+
+impl<D: Dial> Replacements<D> {
+    /// Take over `endpoint`, which has already made the input's first
+    /// connection, for the rest of the input's life.
+    pub fn new(endpoint: PinnedEndpoint, dialer: D) -> Self {
+        Self { endpoint, dialer }
+    }
+}
+
+impl<D: Dial + fmt::Debug + Send> Reconnector for Replacements<D> {
+    fn reconnect(
+        &mut self,
+        socket: &SeqPacketSocket,
+        request: &ReconnectRequest,
+        patience: Duration,
+    ) -> io::Result<()> {
+        answer_reconnect(socket, request, &mut self.endpoint, &self.dialer, patience)
+    }
+
+    fn progressed(&mut self) {
+        self.endpoint.progressed();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fetch::url::parse_http_url;
     use fetch_protocol::{
-        Scheme, MAX_OPEN_REQUEST_LEN, OPEN_REQUEST_FD_COUNT, RECONNECT_REPLY_FD_COUNT,
+        FetchClient, InitReply, InitRequest, ReadReply, ReadRequest, Scheme, MAX_OPEN_REQUEST_LEN,
+        OPEN_REQUEST_FD_COUNT, RECONNECT_REPLY_FD_COUNT, RECONNECT_REPLY_LEN,
     };
     use std::net::TcpListener;
     use std::os::fd::OwnedFd;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
 
     /// A resolver that answers from a list the test wrote, and can be made to
     /// answer differently the second time it is asked.
@@ -414,8 +511,11 @@ mod tests {
     /// can connect to from a test, and the one address that can be connected
     /// to is refused by the policy. So the test asks for one and reaches
     /// another, and asserts on what was asked for.
+    #[derive(Debug)]
     struct RecordingDialer {
         asked: Mutex<Vec<SocketAddr>>,
+        /// The timeout each connection was given.
+        allowed: Mutex<Vec<Duration>>,
         reach: Option<SocketAddr>,
     }
 
@@ -424,6 +524,7 @@ mod tests {
         fn reaching(reach: SocketAddr) -> Self {
             Self {
                 asked: Mutex::new(Vec::new()),
+                allowed: Mutex::new(Vec::new()),
                 reach: Some(reach),
             }
         }
@@ -432,6 +533,7 @@ mod tests {
         fn failing() -> Self {
             Self {
                 asked: Mutex::new(Vec::new()),
+                allowed: Mutex::new(Vec::new()),
                 reach: None,
             }
         }
@@ -439,6 +541,22 @@ mod tests {
         /// The addresses it was asked for, in order.
         fn asked(&self) -> Vec<SocketAddr> {
             self.asked.lock().expect("the lock is not poisoned").clone()
+        }
+
+        /// The timeout each of those connections was given.
+        fn allowed(&self) -> Vec<Duration> {
+            self.allowed
+                .lock()
+                .expect("the lock is not poisoned")
+                .clone()
+        }
+    }
+
+    /// So that a test can hand the dialer to something that owns it and still
+    /// ask afterwards what it was asked for.
+    impl Dial for Arc<RecordingDialer> {
+        fn dial(&self, addr: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+            self.as_ref().dial(addr, timeout)
         }
     }
 
@@ -448,6 +566,10 @@ mod tests {
                 .lock()
                 .expect("the lock is not poisoned")
                 .push(addr);
+            self.allowed
+                .lock()
+                .expect("the lock is not poisoned")
+                .push(timeout);
             match self.reach {
                 Some(reach) => TcpStream::connect_timeout(&reach, timeout),
                 None => Err(io::Error::new(
@@ -627,7 +749,7 @@ mod tests {
 
         for connection in 1..=3 {
             endpoint
-                .connect(&dialer)
+                .connect(&dialer, CONNECT_TIMEOUT)
                 .unwrap_or_else(|err| panic!("connection {connection} failed: {err}"));
         }
         assert_eq!(
@@ -643,27 +765,145 @@ mod tests {
         );
     }
 
+    /// A listener that accepts every connection and hangs up on it at once:
+    /// a server that is there, and answers nothing.
+    fn accepting_listener() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+        let addr = listener.local_addr().expect("the listener's address");
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+            }
+        });
+        addr
+    }
+
+    /// The bound that is left: connections the source answered nothing over.
+    ///
+    /// The dialer here *connects*, every time. That is the case the bound has
+    /// to hold in, because a connection being established is not the source
+    /// doing anything useful -- a server that accepts and hangs up would
+    /// otherwise be reconnected to for ever.
     #[test]
-    fn the_number_of_connections_is_bounded() {
+    fn connections_the_source_answers_nothing_over_are_bounded() {
+        let dialer = RecordingDialer::reaching(accepting_listener());
         let mut endpoint = PinnedEndpoint::new(socket_addr("93.184.216.34"));
-        let dialer = RecordingDialer::failing();
-        for _ in 0..MAX_CONNECTIONS {
+        for connection in 1..=MAX_UNANSWERED_CONNECTIONS {
             endpoint
-                .connect(&dialer)
-                .expect_err("this dialer connects to nothing");
+                .connect(&dialer, CONNECT_TIMEOUT)
+                .unwrap_or_else(|err| panic!("connection {connection} failed: {err}"));
         }
         let err = endpoint
-            .connect(&dialer)
-            .expect_err("the connection budget is spent");
+            .connect(&dialer, CONNECT_TIMEOUT)
+            .expect_err("four connections went unanswered");
         assert!(
-            err.to_string().contains(&MAX_CONNECTIONS.to_string()),
-            "the exhaustion does not name the bound: {err}"
+            err.to_string()
+                .contains(&MAX_UNANSWERED_CONNECTIONS.to_string())
+                && err.to_string().contains("in a row"),
+            "the refusal does not name the bound: {err}"
         );
         assert_eq!(
             dialer.asked().len(),
-            MAX_CONNECTIONS as usize,
+            MAX_UNANSWERED_CONNECTIONS as usize,
             "a connection past the bound still reached the dialer"
         );
+        // And it stays refused: asking again is not what lifts it.
+        endpoint
+            .connect(&dialer, CONNECT_TIMEOUT)
+            .expect_err("nothing has been answered since");
+    }
+
+    /// A connection that fails to be made counts the same as one that was
+    /// made and wasted: either way the source answered nothing.
+    #[test]
+    fn a_connection_that_cannot_be_made_counts_against_the_bound() {
+        let mut endpoint = PinnedEndpoint::new(socket_addr("93.184.216.34"));
+        let dialer = RecordingDialer::failing();
+        for _ in 0..MAX_UNANSWERED_CONNECTIONS {
+            let err = endpoint
+                .connect(&dialer, CONNECT_TIMEOUT)
+                .expect_err("this dialer connects to nothing");
+            assert!(err.to_string().contains("connects to nothing"), "{err}");
+        }
+        let err = endpoint
+            .connect(&dialer, CONNECT_TIMEOUT)
+            .expect_err("the bound is reached");
+        assert!(err.to_string().contains("in a row"), "{err}");
+        assert_eq!(dialer.asked().len(), MAX_UNANSWERED_CONNECTIONS as usize);
+    }
+
+    /// The bound is not on the input. An input that has been given far more
+    /// connections than the bound, each of which the source answered a
+    /// request over, is refused nothing -- and is back to a full allowance
+    /// the moment it answers, however close to the bound it had come.
+    #[test]
+    fn an_answer_starts_the_count_again() {
+        let dialer = RecordingDialer::reaching(accepting_listener());
+        let mut endpoint = PinnedEndpoint::new(socket_addr("93.184.216.34"));
+        for round in 0..50 {
+            // Right up to the bound, every time.
+            for _ in 0..MAX_UNANSWERED_CONNECTIONS {
+                endpoint
+                    .connect(&dialer, CONNECT_TIMEOUT)
+                    .unwrap_or_else(|err| panic!("round {round}: {err}"));
+            }
+            endpoint.progressed();
+        }
+        assert_eq!(
+            dialer.asked().len(),
+            50 * MAX_UNANSWERED_CONNECTIONS as usize
+        );
+    }
+
+    /// The time bound is on the same thing as the count: a stretch of
+    /// reconnecting that the source answered nothing during. It runs out, an
+    /// answer forgets it, and time that passes while no connection is being
+    /// asked for is not counted at all.
+    #[test]
+    fn the_time_spent_reconnecting_without_an_answer_is_bounded() {
+        let dialer = RecordingDialer::reaching(accepting_listener());
+        let budget = Duration::from_millis(40);
+        let mut endpoint = PinnedEndpoint::new(socket_addr("93.184.216.34"));
+
+        // An input that sits idle before its first connection spends nothing.
+        thread::sleep(budget * 2);
+        endpoint
+            .connect_within(&dialer, CONNECT_TIMEOUT, budget)
+            .expect("the first connection of a stretch starts its clock");
+        thread::sleep(budget * 2);
+        let err = endpoint
+            .connect_within(&dialer, CONNECT_TIMEOUT, budget)
+            .expect_err("the stretch has outlasted its budget");
+        assert!(
+            err.to_string().contains("without it answering"),
+            "the refusal does not say what ran out: {err}"
+        );
+        assert_eq!(dialer.asked().len(), 1, "a refused connection was dialled");
+
+        // An answer, then a long idle gap, then a connection: allowed, because
+        // the gap was the guest not reading and not the source not answering.
+        endpoint.progressed();
+        thread::sleep(budget * 2);
+        endpoint
+            .connect_within(&dialer, CONNECT_TIMEOUT, budget)
+            .expect("an answer forgot the earlier stretch");
+    }
+
+    /// A connection is given no longer than its caller has left to wait, so a
+    /// fetcher asking for connections cannot hold a read past its deadline.
+    #[test]
+    fn a_connection_is_given_no_longer_than_the_caller_has_left() {
+        let dialer = RecordingDialer::reaching(accepting_listener());
+        let mut endpoint = PinnedEndpoint::new(socket_addr("93.184.216.34"));
+        endpoint
+            .connect(&dialer, Duration::from_millis(250))
+            .expect("connects");
+        endpoint
+            .connect(&dialer, Duration::from_secs(3600))
+            .expect("connects");
+        let allowed = dialer.allowed();
+        assert_eq!(allowed[0], Duration::from_millis(250));
+        assert!(allowed[1] <= CONNECT_TIMEOUT, "{:?}", allowed[1]);
     }
 
     #[test]
@@ -673,16 +913,170 @@ mod tests {
         // reply timeout the client is already waiting under.
         assert!(
             CONNECT_TIMEOUT
-                .checked_mul(MAX_CONNECTIONS)
-                .is_some_and(|worst| worst > CONNECT_BUDGET),
+                .checked_mul(MAX_UNANSWERED_CONNECTIONS)
+                .is_some_and(|worst| worst > UNANSWERED_BUDGET),
             "the per-attempt timeouts no longer need the budget to bound them, so this test \
              proves nothing"
         );
         assert!(
-            CONNECT_BUDGET < Duration::from_secs(60),
+            UNANSWERED_BUDGET < Duration::from_secs(60),
             "the connection budget is longer than the protocol client's reply timeout, so a \
              fetcher waiting for a connection outlives the client waiting for the fetcher"
         );
+    }
+
+    const BLOCK: u32 = 4096;
+
+    /// Play the fetcher of a remote input: take the open request and its
+    /// connection, answer the init, and then, for every read, ask for
+    /// `per_read` replacement connections before answering it -- which is
+    /// what a fetcher does when its server closes the connection after each
+    /// reply. A refused replacement ends that read as a network failure.
+    ///
+    /// Returns the status of every replacement it asked for.
+    fn fetcher_reconnecting(theirs: SeqPacketSocket, per_read: u32) -> JoinHandle<Vec<Status>> {
+        thread::spawn(move || {
+            let mut statuses = Vec::new();
+            let mut buf = vec![0u8; MAX_OPEN_REQUEST_LEN];
+            let (len, fds) = theirs
+                .recv_with_fds(&mut buf, OPEN_REQUEST_FD_COUNT)
+                .expect("fetcher: the open request");
+            OpenRequest::decode(&buf[..len]).expect("fetcher: a well-formed open request");
+            assert_eq!(fds.len(), OPEN_REQUEST_FD_COUNT);
+            let len = theirs.recv(&mut buf).expect("fetcher: the init request");
+            InitRequest::decode(&buf[..len]).expect("fetcher: a well-formed init request");
+            theirs
+                .send(&InitReply::new(Status::Ok, BLOCK, 1 << 30).encode())
+                .expect("fetcher: the init reply");
+
+            let mut asked = 0u32;
+            'reads: loop {
+                let len = match theirs.recv(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(len) => len,
+                };
+                let read = ReadRequest::decode(&buf[..len], BLOCK).expect("fetcher: a read");
+                for _ in 0..per_read {
+                    asked += 1;
+                    theirs
+                        .send(&ReconnectRequest::new(u64::from(asked), asked).encode())
+                        .expect("fetcher: ask for a connection");
+                    let mut answer = [0u8; RECONNECT_REPLY_LEN];
+                    let (len, fds) = theirs
+                        .recv_with_fds(&mut answer, RECONNECT_REPLY_FD_COUNT)
+                        .expect("fetcher: the answer");
+                    let reply = ReconnectReply::decode(&answer[..len]).expect("fetcher: a reply");
+                    assert_eq!(reply.id, u64::from(asked));
+                    assert_eq!(fds.len(), reply.expected_fds());
+                    statuses.push(reply.status);
+                    if reply.status != Status::Ok {
+                        let refusal = ReadReply::new(read.id, Status::Network, 0);
+                        theirs
+                            .send(&refusal.encode_datagram(&[]).expect("fetcher: encode"))
+                            .expect("fetcher: the refusal");
+                        continue 'reads;
+                    }
+                }
+                let payload = vec![0xa5u8; read.length as usize];
+                let reply = ReadReply::new(read.id, Status::Ok, read.length);
+                theirs
+                    .send(&reply.encode_datagram(&payload).expect("fetcher: encode"))
+                    .expect("fetcher: the reply");
+            }
+            statuses
+        })
+    }
+
+    /// Open a remote input against `fetcher_reconnecting` and hand back the
+    /// protocol client the privileged side would read it through, with the
+    /// real endpoint and the real reconnection service behind it.
+    fn open_input(per_read: u32) -> (FetchClient, Arc<RecordingDialer>, JoinHandle<Vec<Status>>) {
+        let dialer = Arc::new(RecordingDialer::reaching(accepting_listener()));
+        let (ours, theirs) = SeqPacketSocket::pair().expect("a control socket");
+        let fetcher = fetcher_reconnecting(theirs, per_read);
+        let mut endpoint = PinnedEndpoint::new(socket_addr("93.184.216.34"));
+        open_remote_source(&ours, &target("example.com"), &[], &mut endpoint, &dialer)
+            .expect("the open request is sent");
+        let replacements = Replacements::new(endpoint, Arc::clone(&dialer));
+        let client = FetchClient::with_reconnector(ours, Box::new(replacements))
+            .expect("the init exchange completes");
+        (client, dialer, fetcher)
+    }
+
+    /// The input that could not be read before: a source that answers every
+    /// request and closes the connection after each one. Every read costs a
+    /// replacement connection, there are hundreds of times more of them than
+    /// the bound, and nothing runs out -- because every one of those
+    /// connections had a request answered over it.
+    #[test]
+    fn an_input_whose_server_closes_after_every_read_is_read_to_the_end() {
+        const READS: usize = 600;
+        let (mut client, dialer, fetcher) = open_input(1);
+        let mut buf = [0u8; 512];
+        for read in 0..READS {
+            client
+                .read_at(read as u64 * 512, &mut buf)
+                .unwrap_or_else(|err| panic!("read {read} of {READS} failed: {err}"));
+            assert_eq!(buf, [0xa5u8; 512], "read {read}");
+        }
+        drop(client);
+        let statuses = fetcher.join().expect("the fetcher thread");
+        assert_eq!(statuses.len(), READS);
+        assert!(
+            statuses.iter().all(|status| *status == Status::Ok),
+            "a replacement was refused to a source that was answering"
+        );
+        // The first connection and one for each read, all to the one address.
+        let asked = dialer.asked();
+        assert_eq!(asked.len(), READS + 1);
+        assert!(asked
+            .iter()
+            .all(|addr| *addr == socket_addr("93.184.216.34")));
+        assert!(READS > 100 * MAX_UNANSWERED_CONNECTIONS as usize);
+    }
+
+    /// The same machinery with a source that answers nothing: the fetcher
+    /// asks for connection after connection inside one read. It gets as many
+    /// as the bound allows and then a refusal, and the read fails as a
+    /// network failure.
+    #[test]
+    fn a_fetcher_reconnecting_without_an_answer_is_refused_at_the_bound() {
+        let (mut client, dialer, fetcher) = open_input(MAX_UNANSWERED_CONNECTIONS + 3);
+        let mut buf = [0u8; 512];
+        let err = client
+            .read_at(0, &mut buf)
+            .expect_err("nothing was answered");
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted, "{err}");
+        drop(client);
+
+        let statuses = fetcher.join().expect("the fetcher thread");
+        let mut expected = vec![Status::Ok; MAX_UNANSWERED_CONNECTIONS as usize];
+        expected.push(Status::Network);
+        assert_eq!(statuses, expected);
+        // The connection the input opened with, which the init answered over,
+        // and then exactly the bound.
+        assert_eq!(
+            dialer.asked().len(),
+            1 + MAX_UNANSWERED_CONNECTIONS as usize
+        );
+    }
+
+    /// A read that needed several replacements and then succeeded leaves the
+    /// next read a full allowance, not what was left of the last one's.
+    #[test]
+    fn a_read_that_succeeds_after_replacements_leaves_a_full_allowance() {
+        let (mut client, dialer, fetcher) = open_input(MAX_UNANSWERED_CONNECTIONS);
+        let mut buf = [0u8; 512];
+        for read in 0..20u64 {
+            client
+                .read_at(read * 512, &mut buf)
+                .unwrap_or_else(|err| panic!("read {read} failed: {err}"));
+        }
+        drop(client);
+        let statuses = fetcher.join().expect("the fetcher thread");
+        assert_eq!(statuses.len(), 20 * MAX_UNANSWERED_CONNECTIONS as usize);
+        assert!(statuses.iter().all(|status| *status == Status::Ok));
+        assert_eq!(dialer.asked().len(), statuses.len() + 1);
     }
 
     #[test]
@@ -747,7 +1141,14 @@ mod tests {
         let mut endpoint = PinnedEndpoint::new(reachable);
 
         let request = ReconnectRequest::new(0x5eed, 1);
-        answer_reconnect(&ours, &request, &mut endpoint, &SystemDialer).expect("the reply is sent");
+        answer_reconnect(
+            &ours,
+            &request,
+            &mut endpoint,
+            &SystemDialer,
+            CONNECT_TIMEOUT,
+        )
+        .expect("the reply is sent");
 
         let mut buf = vec![0u8; MAX_OPEN_REQUEST_LEN];
         let (len, mut fds) = theirs
@@ -766,8 +1167,14 @@ mod tests {
         let mut endpoint = PinnedEndpoint::new(socket_addr("93.184.216.34"));
         let dialer = RecordingDialer::failing();
 
-        answer_reconnect(&ours, &ReconnectRequest::new(7, 2), &mut endpoint, &dialer)
-            .expect("a refusal is still an answer");
+        answer_reconnect(
+            &ours,
+            &ReconnectRequest::new(7, 2),
+            &mut endpoint,
+            &dialer,
+            CONNECT_TIMEOUT,
+        )
+        .expect("a refusal is still an answer");
 
         let mut buf = vec![0u8; MAX_OPEN_REQUEST_LEN];
         let len = theirs

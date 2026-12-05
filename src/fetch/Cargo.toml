@@ -34,10 +34,18 @@ publish = false
 # references `socket`, `connect`, `getaddrinfo`, `open` and `read` --
 # unreachable from the TLS path, but gadgets in the address space of the
 # half an attacker is trying to reach.
+#
+# The version is pinned exactly, patch level included. The fetcher hands
+# ureq a socket it did not open, and the only way to do that is through
+# `ureq::unversioned`, which ureq documents as outside its semver
+# promise: a compatible-looking release may change the connector,
+# transport and resolver traits this crate implements. So a new ureq is
+# a deliberate change here, made with the fetcher's tests run against
+# it, and not something a lockfile refresh may do.
 [dependencies]
 fetch-protocol = { path = "../crates/fetch-protocol" }
 libc = "0.2"
-ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 
 # Test-only, and not linked into the shipped binary: a temporary file with a
 # random name created `O_EXCL`, which the rest of the suite already uses.

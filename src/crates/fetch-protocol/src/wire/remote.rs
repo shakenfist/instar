@@ -376,11 +376,11 @@ impl OpenRequest {
 /// request carries no address of its own, which is the point: there is no
 /// field in which a compromised fetcher could name somewhere else to go.
 ///
-/// `attempt` is the fetcher's own count, for the privileged side's bound on
-/// how many replacements one source may have. It is advisory in the direction
-/// that matters -- the bound is enforced by the side doing the connecting,
-/// which keeps its own count -- and is carried so that a diagnostic can say
-/// which attempt failed.
+/// `attempt` is the fetcher's own count of the replacements it has asked
+/// for. It is advisory in the direction that matters -- how many connections
+/// a source may be given without answering anything is enforced by the side
+/// doing the connecting, which keeps its own count -- and is carried so that
+/// a diagnostic can say which replacement failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct ReconnectRequest {

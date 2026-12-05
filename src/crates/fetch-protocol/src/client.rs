@@ -45,6 +45,12 @@
 //!   would hide that.
 //! * Every error message is written here, from a status value or a number.
 //!   The peer sends no text and its bytes are never interpolated into one.
+//! * One message from the peer is not a reply: a request for a replacement
+//!   connection, which a fetcher reading over a network sends when its
+//!   connection fails. It is answered only by a client that was given a
+//!   [`Reconnector`] to answer it with, and is a protocol error to any other.
+//!   Answering one never extends the deadline of the read it arrived during,
+//!   and how many are answered is the reconnector's bound, not the peer's.
 //!
 //! # Status to error kind
 //!
@@ -61,11 +67,12 @@
 //! | `SourceChanged`    | `Other`             | the source changed while it was being read   |
 //! | `Network`          | `ConnectionAborted` | reaching the source failed, and retrying did not help |
 //! | `Timeout`          | `TimedOut`          | the source did not answer in time            |
+//! | `NotPinnable`      | `Unsupported`       | the source offers nothing to detect a change by |
 //!
 //! A reply that cannot be decoded, names an unknown status or id, or carries
 //! the wrong amount of payload is `InvalidData`.
 //!
-//! The six remote statuses render the same way as the five local ones, and
+//! The seven remote statuses render the same way as the five local ones, and
 //! that is the property worth stating: each sentence is a literal from this
 //! file, chosen by a number. A remote source answers with a status line, a
 //! reason phrase, headers and a body, and none of them appears in any
@@ -76,9 +83,11 @@
 use std::io;
 use std::time::{Duration, Instant};
 
+use crate::reconnect::Reconnector;
 use crate::socket::SeqPacketSocket;
 use crate::wire::{
-    InitReply, InitRequest, ReadReply, ReadRequest, Status, INIT_REPLY_LEN, READ_REPLY_LEN,
+    InitReply, InitRequest, ReadReply, ReadRequest, ReconnectRequest, Status, INIT_REPLY_LEN,
+    READ_REPLY_LEN,
 };
 
 /// How long a whole read may take before the client gives up on the peer.
@@ -146,6 +155,14 @@ fn status_error(status: Status, what: &str) -> Option<io::Error> {
             io::ErrorKind::TimedOut,
             "the source did not answer within the time the fetcher allows it",
         ),
+        // Names the two headers, because the person reading this is the one
+        // who can go and look at what their server sends.
+        Status::NotPinnable => (
+            io::ErrorKind::Unsupported,
+            "the source offers nothing to pin it to -- no strong ETag and no Last-Modified -- \
+             so a change to it part-way through a read could not be detected, and instar \
+             will not read it",
+        ),
     };
     Some(io::Error::new(kind, format!("fetch {what}: {sentence}")))
 }
@@ -175,6 +192,10 @@ pub struct FetchClient {
     /// outstanding, which is exactly what has been lost. So the first
     /// failure ends the client, and the caller opens another one.
     failed: bool,
+    /// What answers the fetcher's requests for a replacement connection, and
+    /// is told when a request has been answered. `None` for a source that
+    /// has no connection to replace, to which such a request is an error.
+    reconnector: Option<Box<dyn Reconnector>>,
 }
 
 impl FetchClient {
@@ -182,7 +203,34 @@ impl FetchClient {
     ///
     /// Fails if the fetcher refuses, speaks a different version, or proposes
     /// a block size this side cannot carry.
+    ///
+    /// This is the client for a source with no connection to replace. A
+    /// fetcher that asks it for one has sent something that is not a reply,
+    /// and the exchange fails.
     pub fn new(socket: SeqPacketSocket) -> io::Result<Self> {
+        Self::open(socket, None)
+    }
+
+    /// As [`FetchClient::new`], for a source the fetcher reaches over a
+    /// connection the privileged side made.
+    ///
+    /// `reconnector` answers the fetcher when it asks for that connection to
+    /// be replaced, during the init exchange -- which for such a source
+    /// includes the fetcher's first request to it -- and during any read
+    /// after it. It is told each time the fetcher answers with what was
+    /// asked for, which is what lets it bound replacements by how many were
+    /// made for nothing rather than by how many were made.
+    pub fn with_reconnector(
+        socket: SeqPacketSocket,
+        reconnector: Box<dyn Reconnector>,
+    ) -> io::Result<Self> {
+        Self::open(socket, Some(reconnector))
+    }
+
+    fn open(
+        socket: SeqPacketSocket,
+        mut reconnector: Option<Box<dyn Reconnector>>,
+    ) -> io::Result<Self> {
         socket.set_recv_timeout(DEFAULT_REPLY_TIMEOUT)?;
         // Both directions, because a peer that stops reading blocks a send
         // in the kernel just as a peer that stops answering blocks a recv.
@@ -195,12 +243,25 @@ impl FetchClient {
         socket.send(&InitRequest::new(max_datagram).encode())?;
 
         let mut init = [0u8; INIT_REPLY_LEN];
-        let len = recv_nonempty(&socket, &mut init, "init reply")?;
+        let deadline = Instant::now() + DEFAULT_REPLY_TIMEOUT;
+        let len = recv_reply(
+            &socket,
+            &mut init,
+            "init reply",
+            deadline,
+            reconnector.as_deref_mut(),
+        )?;
         let reply = InitReply::decode(&init[..len])?;
         if let Some(err) = status_error(reply.status, "initialisation") {
             return Err(err);
         }
         let block_size = reply.accepted_block_size(max_datagram)?;
+        // A remote source's init reply is `Ok` only once the source has
+        // answered the request that sized it, so this is a request answered
+        // in the sense the reconnector counts.
+        if let Some(reconnector) = reconnector.as_deref_mut() {
+            reconnector.progressed();
+        }
 
         let buf_len = READ_REPLY_LEN
             .checked_add(block_size as usize)
@@ -213,6 +274,7 @@ impl FetchClient {
             reply_timeout: DEFAULT_REPLY_TIMEOUT,
             failed: false,
             recv_buf: vec![0u8; buf_len],
+            reconnector,
         })
     }
 
@@ -358,7 +420,13 @@ impl FetchClient {
             return Err(err);
         }
 
-        let got = match recv_nonempty(&self.socket, &mut self.recv_buf, "read reply") {
+        let got = match recv_reply(
+            &self.socket,
+            &mut self.recv_buf,
+            "read reply",
+            deadline,
+            self.reconnector.as_deref_mut(),
+        ) {
             Ok(got) => got,
             // The kernel reports an expired `SO_RCVTIMEO` as `EAGAIN`, which
             // renders as "resource temporarily unavailable" and names
@@ -398,7 +466,60 @@ impl FetchClient {
         }
         chunk.copy_from_slice(payload);
         self.failed = false;
+        // Here and nowhere earlier: the status has been checked and the
+        // payload is the length that was asked for. A fetcher cannot claim
+        // progress with anything less than an answer.
+        if let Some(reconnector) = self.reconnector.as_deref_mut() {
+            reconnector.progressed();
+        }
         Ok(())
+    }
+}
+
+/// Receive the reply to the request in flight, answering any request for a
+/// replacement connection that arrives ahead of it.
+///
+/// `deadline` is the read's, and it does not move. Each wait is given what
+/// is left of it, and so is the reconnector, so a peer that asks for one
+/// connection after another is spending the read's own time and runs out of
+/// it like any other peer that does not answer.
+///
+/// A datagram is a reconnection request only if it decodes as one, which
+/// takes its exact length and its opcode. A reply to a read has a different
+/// opcode and an init reply a different length, so nothing that is a reply
+/// can be taken for a request, and anything that is neither is returned for
+/// the caller's decoder to refuse.
+fn recv_reply(
+    socket: &SeqPacketSocket,
+    buf: &mut [u8],
+    what: &str,
+    deadline: Instant,
+    mut reconnector: Option<&mut (dyn Reconnector + 'static)>,
+) -> io::Result<usize> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining < MIN_REPLY_WINDOW {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("the fetcher did not send its {what} in time"),
+            ));
+        }
+        socket.set_recv_timeout(remaining)?;
+        socket.set_send_timeout(remaining)?;
+        let len = recv_nonempty(socket, buf, what)?;
+        let Ok(request) = ReconnectRequest::decode(&buf[..len]) else {
+            return Ok(len);
+        };
+        let Some(reconnector) = reconnector.as_deref_mut() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the fetcher asked for a replacement connection instead of sending its \
+                     {what}, and this source has no connection to replace"
+                ),
+            ));
+        };
+        reconnector.reconnect(socket, &request, remaining)?;
     }
 }
 
@@ -794,6 +915,21 @@ mod tests {
         error_status_case(Status::Timeout, io::ErrorKind::TimedOut, "did not answer")
     }
 
+    /// A source that cannot be pinned is refused by name: the sentence says
+    /// what the source lacks, and is not the sentence a redirect gets.
+    #[test]
+    fn not_pinnable_status_names_what_the_source_lacks() -> io::Result<()> {
+        error_status_case(
+            Status::NotPinnable,
+            io::ErrorKind::Unsupported,
+            "no strong ETag and no Last-Modified",
+        )?;
+        let unpinnable = status_error(Status::NotPinnable, "read").expect("an error");
+        let redirected = status_error(Status::Unsupported, "read").expect("an error");
+        assert_ne!(unpinnable.to_string(), redirected.to_string());
+        Ok(())
+    }
+
     /// Every status renders a sentence, and the sentence is this crate's.
     ///
     /// The status vocabulary exists so that a user reading about a failure is
@@ -818,6 +954,7 @@ mod tests {
             Status::SourceChanged,
             Status::Network,
             Status::Timeout,
+            Status::NotPinnable,
         ];
         let mut sentences = Vec::new();
         for status in every {
@@ -938,6 +1075,7 @@ mod tests {
             (Status::SourceChanged, io::ErrorKind::Other),
             (Status::Network, io::ErrorKind::ConnectionAborted),
             (Status::Timeout, io::ErrorKind::TimedOut),
+            (Status::NotPinnable, io::ErrorKind::Unsupported),
         ];
         for (status, kind) in cases {
             let (client, handle) = spawn_peer(InitReply::new(status, 0, 0), |_| {})?;

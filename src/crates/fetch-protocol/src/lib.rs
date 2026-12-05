@@ -35,6 +35,8 @@
 //!   vocabulary, and the block-size negotiation.
 //! * [`client`] -- the privileged side's reader: init exchange, then
 //!   `read_at` over request and reply datagrams.
+//! * [`reconnect`] -- how a remote source's connection is replaced, and the
+//!   one bound both ends put on replacing it.
 //! * [`socket`] -- the `SOCK_SEQPACKET` socketpair, descriptor passing, and
 //!   the handful of `libc` calls it takes to own one safely.
 //!
@@ -50,10 +52,12 @@
 //! count is chosen by the sender.
 
 pub mod client;
+pub mod reconnect;
 pub mod socket;
 pub mod wire;
 
 pub use client::FetchClient;
+pub use reconnect::{Reconnector, MAX_UNANSWERED_CONNECTIONS};
 pub use socket::{Datagram, SeqPacketSocket, DATAGRAM_OVERHEAD, MAX_PASSED_FDS};
 pub use wire::{
     expect_fd_count, negotiate_block_size, InitReply, InitRequest, OpenRequest, ProtocolError,

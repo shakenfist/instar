@@ -137,18 +137,20 @@ pub const BLOCK_SIZE_GRANULARITY: u32 = 512;
 ///
 /// **The reserved range is empty.** Values 6 to 11 were reserved for a
 /// fetcher that speaks to something further away than a file, and all six are
-/// now defined on [`Status`], so there is nothing between the last defined
-/// status and the first value a peer may not send. The two constants are kept
-/// rather than deleted because the range is the mechanism -- reserving the
-/// next batch is a change to these numbers and to the enum, and the test that
-/// walks the range keeps working whether it is empty or not.
-pub const RESERVED_STATUS_FIRST: u32 = 12;
+/// now defined on [`Status`]; 12 was defined after them, without having been
+/// reserved first, because a seventh thing a remote source can be turned out
+/// to need a sentence of its own. So there is nothing between the last
+/// defined status and the first value a peer may not send. The two constants
+/// are kept rather than deleted because the range is the mechanism --
+/// reserving the next batch is a change to these numbers and to the enum, and
+/// the test that walks the range keeps working whether it is empty or not.
+pub const RESERVED_STATUS_FIRST: u32 = 13;
 
 /// Last status value reserved for later use and refused today.
 ///
 /// Below [`RESERVED_STATUS_FIRST`], which is what an empty range looks like.
 /// See that constant.
-pub const RESERVED_STATUS_LAST: u32 = 11;
+pub const RESERVED_STATUS_LAST: u32 = 12;
 
 /// Size of an encoded [`InitRequest`].
 pub const INIT_REQUEST_LEN: usize = 16;
@@ -172,12 +174,13 @@ pub const READ_REPLY_LEN: usize = 24;
 /// Values 6 to 11 were reserved for a fetcher that speaks to something
 /// further away than a file, in the order `NOT_FOUND`, `FORBIDDEN`,
 /// `RANGE_UNSUPPORTED`, `SOURCE_CHANGED`, `NETWORK`, `TIMEOUT`. All six are
-/// now defined, in that order, so the reserved range is empty; see
-/// [`RESERVED_STATUS_FIRST`]. Adding the next one is the same deliberate
-/// change it always was: this enum, [`Status::from_u32`], and the sentence
-/// the privileged side renders from the number.
+/// now defined, in that order, and `NOT_PINNABLE` follows them at 12, so the
+/// reserved range is empty; see [`RESERVED_STATUS_FIRST`]. Adding the next
+/// one is the same deliberate change it always was: this enum,
+/// [`Status::from_u32`], and the sentence the privileged side renders from
+/// the number.
 ///
-/// Six of these describe a remote source, and none of them carries anything
+/// Seven of these describe a remote source, and none of them carries anything
 /// the source said. A server's status line, its reason phrase, its headers
 /// and its body all stop at the fetcher; what crosses the socket is one of
 /// these numbers.
@@ -224,6 +227,19 @@ pub enum Status {
     /// can name, rather than the privileged side giving up on the fetcher,
     /// which is a silence it can only time.
     Timeout = 11,
+    /// The source offers nothing to pin it to, so it is refused when it is
+    /// opened.
+    ///
+    /// Every read after the first is made conditional on a validator the
+    /// source issued, which is how a source changing part-way through is
+    /// noticed. A source that issues none cannot be watched that way, and
+    /// reading it would mean trusting that thousands of round trips all saw
+    /// one image.
+    ///
+    /// Distinct from [`Self::Unsupported`], which a redirect is answered
+    /// with: the two have nothing in common but being refused at open, and
+    /// one status would give them one sentence.
+    NotPinnable = 12,
 }
 
 impl Status {
@@ -247,6 +263,7 @@ impl Status {
             9 => Ok(Self::SourceChanged),
             10 => Ok(Self::Network),
             11 => Ok(Self::Timeout),
+            12 => Ok(Self::NotPinnable),
             _ => Err(ProtocolError::UnknownStatus { status: raw }),
         }
     }
