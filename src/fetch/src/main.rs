@@ -88,7 +88,7 @@ mod remote;
 mod report;
 mod source;
 
-use confine::{Confined, Confinement, CONFINE_FLAG};
+use confine::{Backend, Confined, Confinement, CONFINE_FLAG};
 use report::{say, Class, Reporter};
 use source::{Failure, FileSource, Source};
 
@@ -192,7 +192,10 @@ fn main() -> ExitCode {
 /// confinement the privileged side asks for; or a request for the usage.
 fn parse_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, String> {
     let mut positional = Vec::new();
-    let mut confinement: Option<Confinement> = None;
+    // Kept as the text it arrived as, because the policy it names cannot be
+    // built until the rest of the command line has said what is being
+    // served: which syscalls a fetcher keeps is a fact about its source.
+    let mut layers: Option<String> = None;
     let mut remote = false;
     for arg in args.into_iter().skip(1) {
         let text = arg
@@ -210,10 +213,10 @@ fn parse_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, S
         // is the kind of guess that ends with a process confined by less
         // than its caller believes.
         if let Some(list) = text.strip_prefix(CONFINE_FLAG) {
-            if confinement.is_some() {
+            if layers.is_some() {
                 return Err(format!("{CONFINE_FLAG} was given more than once"));
             }
-            confinement = Some(Confinement::parse(list)?);
+            layers = Some(list.to_string());
             continue;
         }
         if text == REMOTE_FLAG {
@@ -254,13 +257,24 @@ fn parse_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, S
             ))
         }
     };
+    // The same question the descriptors above answered, without the
+    // descriptors: the confinement needs to know which source is being served
+    // to choose its syscall list, and has no business knowing the number the
+    // source arrived on.
+    let backend = match backing {
+        Backing::File(_) => Backend::File,
+        Backing::Remote => Backend::Remote,
+    };
     Ok(Invocation::Serve(Args {
         socket_fd,
         backing,
         // No flag asks for nothing. instar always sends one, and sends an
         // explicit "none" where the kernel has nothing to offer, so this is
         // the shape of a fetcher someone ran by hand.
-        confinement: confinement.unwrap_or(Confinement::NOTHING),
+        confinement: match layers {
+            Some(list) => Confinement::parse(&list, backend)?,
+            None => Confinement::nothing(backend),
+        },
     }))
 }
 
@@ -724,7 +738,7 @@ mod tests {
             Invocation::Serve(Args {
                 socket_fd: 3,
                 backing: Backing::File(4),
-                confinement: Confinement::NOTHING,
+                confinement: Confinement::nothing(Backend::File),
             })
         );
     }
@@ -738,7 +752,8 @@ mod tests {
             Invocation::Serve(Args {
                 socket_fd: 3,
                 backing: Backing::Remote,
-                confinement: Confinement::parse("landlock").expect("the layer parses"),
+                confinement: Confinement::parse("landlock", Backend::Remote)
+                    .expect("the layer parses"),
             })
         );
         // The flag may follow the number: it is a flag, not a position.
@@ -747,7 +762,7 @@ mod tests {
             Invocation::Serve(Args {
                 socket_fd: 3,
                 backing: Backing::Remote,
-                confinement: Confinement::NOTHING,
+                confinement: Confinement::nothing(Backend::Remote),
             })
         );
     }
@@ -787,7 +802,8 @@ mod tests {
             Invocation::Serve(Args {
                 socket_fd: 3,
                 backing: Backing::File(4),
-                confinement: Confinement::parse("landlock,seccomp").expect("the layers parse"),
+                confinement: Confinement::parse("landlock,seccomp", Backend::File)
+                    .expect("the layers parse"),
             })
         );
     }

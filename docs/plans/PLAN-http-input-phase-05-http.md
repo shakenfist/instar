@@ -852,6 +852,70 @@ the fetcher can enter `instar`'s tree because `instar` does not depend
 on the fetcher. Definition of done item 2 should be run with the real
 command where one is available, which is CI.
 
+### (vii) The shipped client's syscalls, measured at step 5e
+
+The entries above record what step 5a's *probe* made, in two transport
+shapes. They stay as that record. This entry is the authoritative list
+for the client that actually shipped, measured at step 5e by running
+the real `instar-fetch` against a loopback ranged-GET server under
+`strace -f`, split at the datagram that hands over the connection: 21
+traces across five server behaviours and four build generations, in
+`/srv/nobackups/claude-tmp/claude-1000/s/101817134425/scratchpad/step-5e/`.
+
+Fifteen calls after the hand-over: `recvfrom`, `sendto`, `recvmsg`,
+`setsockopt`, `write`, `close`, `exit_group`, `brk`, `mmap`, `munmap`,
+`getrandom`, `rt_sigprocmask`, `clock_nanosleep`, `gettid`, `futex`.
+
+Three things that list contains and the earlier two did not:
+
+* `brk` and `write` were in step 5d's own trace but not in its
+  summary.
+* `gettid` and `futex` are the **panic** path, and nobody had them.
+  Step 5e measured them deliberately, by handing the fetcher a stderr
+  that is a pipe with no reader. Without them a bug in the fetcher
+  reaches the privileged side as a policy violation rather than as a
+  panic, which is the failure mode phase 4's Future work flags as the
+  worst available here.
+* `rt_sigprocmask` sits in the measured list rather than the margin,
+  against step 5a's advice, on the principle the file itself states:
+  measured means seen. It is glibc's vDSO `getrandom` setup, and an
+  older library makes neither it nor the droppable mapping.
+
+`ioctl` did not appear in any of the 21 traces, so the decision in the
+execution notes holds and the HTTP policy does not carry it.
+
+**Step 5e, 2026-12-05.** The step measured its own inputs rather than
+trusting the two earlier reports, and falsified two premises its row
+had been given. Both were the management session's, and both are
+corrected here rather than in the row:
+
+* **`RLIMIT_NOFILE` does not need to rise, and has not.** The row said
+  it "must rise to a measured number", counting a replacement
+  connection held while the old one is still open. That does not
+  happen: the fetcher closes a failed connection *before* asking for a
+  replacement, so two network descriptors never coexist. The measured
+  high-water mark is five descriptors in every mode, a bisect puts the
+  minimum working limit at five, and the limit is already eight. It
+  stays eight; raising it would have loosened the sandbox for nothing.
+* **`FILTER_CAPACITY` does not need raising either.** The file filter
+  is 27 instructions and the HTTP filter 31, against a capacity of 48.
+  What changed instead is the compile-time assertion, which used to
+  count the one policy by hand and now takes the longest of an array
+  of every policy in a `const fn` -- so a third backend is covered
+  without anyone remembering to extend the check. That generalisation
+  was not in the row and is kept.
+
+The authoritative syscall list is `## Measurements` (vii), which
+supersedes the eight-call figure quoted in step 5a's note above: that
+figure was the probe's, and the shipped client makes fifteen.
+
+The step also ran the suite with `INSTAR_REQUIRE_SECCOMP=1` and
+`INSTAR_REQUIRE_LANDLOCK=1` and confirmed no test reported itself
+skipped, so the confinement tests ran in their strong form rather than
+the kernel-cannot-do-this fallback. That is worth repeating in later
+steps: this repository has had a green run that silently skipped the
+check it existed for.
+
 ## Back brief
 
 **Gate after step 5a, before 5b.** Step 5a's answer decides whether

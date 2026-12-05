@@ -57,12 +57,21 @@ const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
 
 /// How many descriptors the fetcher may hold.
 ///
-/// It is given five -- the three standard ones, its socket and the image --
-/// and opens nothing afterwards, so the ceiling bounds what a fetcher that
-/// had been taken over could accumulate rather than anything a correct one
-/// does. The three spare numbers are for the dynamic loader, which opens one
-/// file at a time as it starts the process and is bound by this limit too,
-/// because the limit is set before the `exec`.
+/// Both kinds of fetcher need the same five, and neither opens a path
+/// afterwards, so the ceiling bounds what a fetcher that had been taken over
+/// could accumulate rather than anything a correct one does. A fetcher
+/// serving a file is handed all five before it starts: the three standard
+/// ones, its socket and the image. A fetcher serving a remote source is
+/// handed four and receives the fifth, its connection, over the socket; a
+/// connection that fails is closed before its replacement is asked for, so
+/// the two never overlap and the count does not grow with the number of
+/// replacements. Measured by running the real binary against a server that
+/// closes the connection after every reply: it serves every read with this
+/// limit lowered to five and fails with it at four.
+///
+/// The three spare numbers are for the dynamic loader, which opens one file
+/// at a time as it starts the process and is bound by this limit too, because
+/// the limit is set before the `exec`.
 pub(super) const CHILD_MAX_FILES: libc::rlim_t = 8;
 
 /// Which confinement layers the running kernel can provide.

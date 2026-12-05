@@ -668,3 +668,127 @@ fn a_server_that_answers_nothing_ends_the_read_at_the_fetchers_own_bound() -> io
     assert_eq!(progressed.load(Ordering::SeqCst), 1, "only the init");
     Ok(())
 }
+
+/// What mode a process's syscall filter is in, as the kernel reports it, or
+/// `None` if the process or the field cannot be read. Filter mode is 2.
+fn seccomp_mode(pid: u32) -> Option<u32> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let value = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Seccomp:"))?;
+    value.trim().parse().ok()
+}
+
+/// What `/proc/<pid>/status` reports for a process whose filter is installed.
+const SECCOMP_FILTER_MODE: u32 = 2;
+
+/// Whether the running kernel can end a process for breaking a syscall
+/// policy, asked the way the fetcher asks.
+fn kernel_can_kill_on_a_violation() -> bool {
+    let action = libc::SECCOMP_RET_KILL_PROCESS;
+    // SAFETY: the action-availability operation reads the one u32 its third
+    // argument points at -- a local that outlives the call -- installs
+    // nothing, and changes nothing about this process.
+    let answer = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_GET_ACTION_AVAIL,
+            0_usize,
+            std::ptr::addr_of!(action),
+        )
+    };
+    answer == 0
+}
+
+/// The syscall policy for a source reached over a connection, applied to the
+/// real binary and then asked to do the work.
+///
+/// The unit tests beside the policy run its filter over every syscall number
+/// and fork a probe that makes each listed call by hand. What they cannot
+/// show is that the list is the list *this binary* needs. That takes the
+/// binary, a server, and reads that come all the way back through the
+/// protocol client the privileged side uses. The filter is observed from
+/// outside first, because the kernel reports it in `/proc/<pid>/status`
+/// before anybody has spoken to the fetcher; then the whole image is read
+/// through a server that closes the connection after every reply, so that
+/// taking a replacement connection over the control socket happens under the
+/// policy too, and not only the reading. A call missing from the list ends
+/// this test with a fetcher killed by a signal rather than with a wrong
+/// answer, which is the failure the list exists to prevent.
+///
+/// It does not cover the handshake's calls: the server here speaks cleartext,
+/// because nothing in this crate can be a TLS server. Those were measured
+/// against a TLS server outside the suite.
+#[test]
+fn a_remote_fetcher_reads_under_the_syscall_policy() -> io::Result<()> {
+    const STEP: usize = 20_000;
+    if !kernel_can_kill_on_a_violation() {
+        assert!(
+            std::env::var_os("INSTAR_REQUIRE_SECCOMP").is_none(),
+            "INSTAR_REQUIRE_SECCOMP is set and this kernel cannot kill a process for \
+             breaking a syscall policy, so the policy cannot be exercised here at all"
+        );
+        eprintln!("skipped: this kernel cannot kill a process for a syscall violation");
+        return Ok(());
+    }
+    // Both layers where the kernel has both, which is how instar runs it.
+    let layers = if kernel_has_landlock() {
+        "landlock,seccomp"
+    } else {
+        "seccomp"
+    };
+    let server = Server::start(|_| Act::ServeAndClose, || None)?;
+    let (parent, theirs) = SeqPacketSocket::pair()?;
+    let mut fetcher = spawn_remote_fetcher(theirs, Some(layers))?;
+
+    // The filter, while the fetcher has been told nothing: no source, and no
+    // connection to ask one of.
+    let started = Instant::now();
+    while seccomp_mode(fetcher.pid()) != Some(SECCOMP_FILTER_MODE) {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the fetcher did not install its syscall filter while nobody had spoken to it"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(server.connections(), 0);
+
+    send_open(&parent, &server)?;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let progressed = Arc::new(AtomicUsize::new(0));
+    let reconnector = ConnectsToServer {
+        addr: server.addr,
+        asked: Arc::clone(&asked),
+        progressed: Arc::clone(&progressed),
+    };
+    let mut client = FetchClient::with_reconnector(parent, Box::new(reconnector))?;
+    assert_eq!(client.capacity(), IMAGE_LEN as u64);
+
+    let image = image();
+    let mut whole = vec![0u8; IMAGE_LEN];
+    for offset in (0..IMAGE_LEN).step_by(STEP) {
+        let len = STEP.min(IMAGE_LEN - offset);
+        client
+            .read_at(offset as u64, &mut whole[offset..offset + len])
+            .unwrap_or_else(|err| panic!("the read at {offset} failed under {layers}: {err}"));
+    }
+    assert!(
+        whole == image,
+        "the image read back under {layers} differs from the image served"
+    );
+    assert!(
+        asked.load(Ordering::SeqCst) > 0,
+        "no replacement connection was ever handed over, so the one call that installs a \
+         descriptor was never made under the policy"
+    );
+    assert_eq!(seccomp_mode(fetcher.pid()), Some(SECCOMP_FILTER_MODE));
+
+    drop(client);
+    let status = fetcher.wait()?;
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "the fetcher did not exit of its own accord under {layers}: {status}"
+    );
+    Ok(())
+}

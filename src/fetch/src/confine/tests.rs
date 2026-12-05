@@ -8,7 +8,9 @@ use super::*;
 
 use std::ffi::CString;
 use std::fs::File;
-use std::os::unix::net::UnixDatagram;
+use std::io::Write;
+use std::os::fd::AsFd;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::time::{Duration, Instant};
 
 use fetch_protocol::SeqPacketSocket;
@@ -117,6 +119,10 @@ enum Reach {
     /// library here makes and which would be the same hole.
     Open,
 }
+
+/// Every backend, so that a test cannot quietly cover one of them and leave
+/// the other with a policy nothing below was ever run against.
+const EVERY_BACKEND: [Backend; 2] = [Backend::File, Backend::Remote];
 
 /// Every [`Reach`], so that a test cannot quietly cover some of them.
 const EVERY_REACH: [Reach; 6] = [
@@ -430,6 +436,152 @@ fn serve_under(confinement: Confinement) -> Ended {
     wait_for_child(pid)
 }
 
+/// Apply `confinement` in a forked child and have it make each call a fetcher
+/// serving a remote source makes, in the order it makes them, and report how
+/// that ended.
+///
+/// The hand-over is the part worth building a probe for: a remote fetcher is
+/// given no connection on its command line, so the only way it comes to hold
+/// one is a control message, and a policy without that call leaves a fetcher
+/// that cannot be given a source at all. Everything the probe speaks over is
+/// a socket pair this process made, so nothing here reaches a network.
+fn serve_remote_under(confinement: Confinement) -> Ended {
+    let (ours, theirs) = SeqPacketSocket::pair().expect("a socket pair");
+    let socket_fd = theirs.as_raw_fd();
+
+    // Stands in for the connection the privileged side makes: a pair, with
+    // one end handed over and the other kept here so that the probe's send
+    // and receive have somebody at the far end.
+    let (near, far) = UnixStream::pair().expect("a connection for the probe to be handed");
+    // Already waiting, so a probe that could not receive fails rather than
+    // blocks.
+    (&near)
+        .write_all(&[PROBE_BYTE; 4])
+        .expect("bytes for the probe to read from its connection");
+    let request = [PROBE_BYTE; 4];
+    ours.send_with_fds(&request, &[far.as_fd()])
+        .expect("the hand-over datagram");
+    // The probe holds the only copy from here, as a real fetcher does.
+    drop(far);
+
+    // SAFETY: as for the fork in `reach`.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork: {}", io::Error::last_os_error());
+    if pid == 0 {
+        // SAFETY: the child, as described there. Every pointer passed is to
+        // a local passed with its own length, and all of them outlive the
+        // call that reads them.
+        unsafe {
+            leave_no_core();
+            if confinement.apply().is_err() {
+                libc::_exit(PROBE_POLICY_FAILED);
+            }
+            let mut datagram = [0u8; 16];
+            // A u64 array for the control data, because a control message
+            // header has to be aligned as one and a byte array need not be.
+            let mut control = [0u64; 8];
+            let mut iov = libc::iovec {
+                iov_base: datagram.as_mut_ptr().cast(),
+                iov_len: datagram.len(),
+            };
+            let mut message: libc::msghdr = std::mem::zeroed();
+            message.msg_iov = std::ptr::addr_of_mut!(iov);
+            message.msg_iovlen = 1;
+            message.msg_control = control.as_mut_ptr().cast();
+            message.msg_controllen = std::mem::size_of_val(&control) as _;
+            let wanted = request.len() as isize;
+            if libc::recvmsg(socket_fd, std::ptr::addr_of_mut!(message), 0) != wanted {
+                libc::_exit(PROBE_SERVING_STEP_FAILED);
+            }
+            let header = libc::CMSG_FIRSTHDR(std::ptr::addr_of!(message));
+            if header.is_null()
+                || (*header).cmsg_level != libc::SOL_SOCKET
+                || (*header).cmsg_type != libc::SCM_RIGHTS
+                || (*header).cmsg_len
+                    != libc::CMSG_LEN(std::mem::size_of::<libc::c_int>() as u32) as _
+            {
+                libc::_exit(PROBE_SERVING_STEP_FAILED + 1);
+            }
+            let given: libc::c_int = std::ptr::read_unaligned(libc::CMSG_DATA(header).cast());
+            if given < 0 {
+                libc::_exit(PROBE_SERVING_STEP_FAILED + 2);
+            }
+            // A deadline on the connection, which is how a server that has
+            // stopped talking becomes an answer rather than a silence.
+            let deadline = libc::timeval {
+                tv_sec: 30,
+                tv_usec: 0,
+            };
+            let set = libc::setsockopt(
+                given,
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                std::ptr::addr_of!(deadline).cast(),
+                std::mem::size_of_val(&deadline) as libc::socklen_t,
+            );
+            let pause = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 1_000,
+            };
+            let mut seed = [0u8; 8];
+            let steps = [
+                set == 0,
+                // The request to the source, and its answer.
+                libc::send(
+                    given,
+                    datagram.as_ptr().cast(),
+                    request.len(),
+                    libc::MSG_NOSIGNAL,
+                ) == wanted,
+                libc::recv(given, datagram.as_mut_ptr().cast(), datagram.len(), 0) == wanted,
+                // The handshake's randomness, and the pause before a retry.
+                libc::syscall(
+                    libc::SYS_getrandom,
+                    seed.as_mut_ptr(),
+                    seed.len(),
+                    0 as libc::c_uint,
+                ) == seed.len() as libc::c_long,
+                libc::clock_nanosleep(
+                    libc::CLOCK_MONOTONIC,
+                    0,
+                    std::ptr::addr_of!(pause),
+                    std::ptr::null_mut(),
+                ) == 0,
+                // A diagnostic of no bytes: the call is made and the test's
+                // own output is left alone.
+                libc::write(libc::STDERR_FILENO, datagram.as_ptr().cast(), 0) == 0,
+                // The reply to the privileged side.
+                libc::send(
+                    socket_fd,
+                    datagram.as_ptr().cast(),
+                    request.len(),
+                    libc::MSG_NOSIGNAL,
+                ) == wanted,
+                libc::close(given) == 0,
+                libc::close(socket_fd) == 0,
+            ];
+            for (step, worked) in steps.iter().enumerate() {
+                if !worked {
+                    libc::_exit(PROBE_SERVING_STEP_FAILED + 3 + step as i32);
+                }
+            }
+            libc::_exit(PROBE_SERVED);
+        }
+    }
+    wait_for_child(pid)
+}
+
+/// The layer lists a serving probe is worth running under: the syscall layer
+/// alone, and both layers together, which is how instar runs it wherever the
+/// kernel can provide both.
+fn every_list() -> Vec<String> {
+    let mut lists = vec![LAYER_SECCOMP.to_string()];
+    if landlock_abi().is_some() {
+        lists.push(format!("{LAYER_LANDLOCK},{LAYER_SECCOMP}"));
+    }
+    lists
+}
+
 /// Whether this kernel can run the syscall policy at all.
 ///
 /// Where it cannot, the tests assert the refusal such a kernel is owed
@@ -483,43 +635,66 @@ fn verdict(filter: &Filter, arch: u32, nr: u32) -> u32 {
     }
 }
 
-/// Every call the file policy lists, measured or not.
-fn listed() -> Vec<u32> {
-    FILE_SOURCE_POLICY
+/// Every call `policy` lists, measured or not.
+fn listed(policy: &SyscallPolicy) -> Vec<u32> {
+    policy
         .measured
         .iter()
-        .chain(FILE_SOURCE_POLICY.margin)
+        .chain(policy.margin)
         .copied()
         .collect()
 }
 
+/// What a backend is called in a failure message.
+fn named(backend: Backend) -> &'static str {
+    match backend {
+        Backend::File => "the file policy",
+        Backend::Remote => "the remote policy",
+    }
+}
+
 #[test]
 fn every_layer_the_privileged_side_can_name_is_accepted() {
-    assert_eq!(
-        Confinement::parse("landlock,seccomp").expect("both layers parse"),
-        Confinement {
-            landlock: true,
-            seccomp: true
-        }
-    );
-    assert_eq!(
-        Confinement::parse("landlock").expect("one layer parses"),
-        Confinement {
-            landlock: true,
-            seccomp: false
-        }
-    );
-    assert_eq!(
-        Confinement::parse("seccomp").expect("the syscall layer alone parses"),
-        Confinement {
-            landlock: false,
-            seccomp: true
-        }
-    );
-    assert_eq!(
-        Confinement::parse("none").expect("an explicit nothing parses"),
-        Confinement::NOTHING
-    );
+    for backend in EVERY_BACKEND {
+        assert_eq!(
+            Confinement::parse("landlock,seccomp", backend).expect("both layers parse"),
+            Confinement {
+                landlock: true,
+                seccomp: true,
+                backend
+            }
+        );
+        assert_eq!(
+            Confinement::parse("landlock", backend).expect("one layer parses"),
+            Confinement {
+                landlock: true,
+                seccomp: false,
+                backend
+            }
+        );
+        assert_eq!(
+            Confinement::parse("seccomp", backend).expect("the syscall layer alone parses"),
+            Confinement {
+                landlock: false,
+                seccomp: true,
+                backend
+            }
+        );
+        assert_eq!(
+            Confinement::parse("none", backend).expect("an explicit nothing parses"),
+            Confinement::nothing(backend)
+        );
+    }
+}
+
+/// The layer list says nothing about what is served, so the same list for two
+/// backends is two different policies. A build that lost the distinction
+/// would pass every other test here.
+#[test]
+fn the_same_layer_list_for_two_backends_is_not_the_same_confinement() {
+    let file = Confinement::parse("landlock,seccomp", Backend::File).expect("the layers parse");
+    let remote = Confinement::parse("landlock,seccomp", Backend::Remote).expect("the layers parse");
+    assert_ne!(file, remote);
 }
 
 /// The refusal has to name the token, because the operator reading it is
@@ -527,25 +702,25 @@ fn every_layer_the_privileged_side_can_name_is_accepted() {
 /// about.
 #[test]
 fn an_unknown_layer_is_refused_by_name() {
-    let err = Confinement::parse("landlock,nonsense").expect_err("refused");
+    let err = Confinement::parse("landlock,nonsense", Backend::File).expect_err("refused");
     assert!(err.contains("nonsense"), "{err}");
-    let err = Confinement::parse("Landlock").expect_err("refused");
+    let err = Confinement::parse("Landlock", Backend::Remote).expect_err("refused");
     assert!(err.contains("Landlock"), "{err}");
 }
 
 #[test]
 fn an_empty_layer_name_is_refused() {
-    assert!(Confinement::parse("").is_err());
-    assert!(Confinement::parse("landlock,").is_err());
+    assert!(Confinement::parse("", Backend::File).is_err());
+    assert!(Confinement::parse("landlock,", Backend::Remote).is_err());
 }
 
 /// `none` beside a layer is a list that cannot be obeyed, and obeying
 /// either half of it would be a guess about which half was meant.
 #[test]
 fn nothing_and_something_cannot_both_be_asked_for() {
-    let err = Confinement::parse("none,landlock").expect_err("refused");
+    let err = Confinement::parse("none,landlock", Backend::File).expect_err("refused");
     assert!(err.contains("none"), "{err}");
-    let err = Confinement::parse("none,seccomp").expect_err("refused");
+    let err = Confinement::parse("none,seccomp", Backend::Remote).expect_err("refused");
     assert!(
         err.contains("none"),
         "`none` beside the syscall layer is as much a list nobody could have meant as \
@@ -594,28 +769,36 @@ fn asking_for_the_filesystem_policy_without_landlock_fails() {
 /// passed go on working, and the path they came from does not open.
 #[test]
 fn the_policy_keeps_an_inherited_descriptor_and_denies_its_path() {
-    let asked = Confinement::parse(LAYER_LANDLOCK).expect("the layer parses");
-    if landlock_abi().is_none() {
-        assert!(
-            std::env::var_os(REQUIRE_LANDLOCK).is_none(),
-            "{REQUIRE_LANDLOCK} is set and this kernel has no {LAYER_LANDLOCK}, so the \
-             filesystem policy cannot be exercised here at all"
-        );
-        // Not a skip: this kernel is owed the other behaviour, and that
-        // behaviour is asserted instead.
+    // Both backends, because the filesystem policy is deliberately the same
+    // for both: it handles every access and permits none, and a backend that
+    // had been given a rule of its own would show up here as a path it could
+    // open.
+    for backend in EVERY_BACKEND {
+        let asked = Confinement::parse(LAYER_LANDLOCK, backend).expect("the layer parses");
+        if landlock_abi().is_none() {
+            assert!(
+                std::env::var_os(REQUIRE_LANDLOCK).is_none(),
+                "{REQUIRE_LANDLOCK} is set and this kernel has no {LAYER_LANDLOCK}, so the \
+                 filesystem policy cannot be exercised here at all"
+            );
+            // Not a skip: this kernel is owed the other behaviour, and that
+            // behaviour is asserted instead.
+            assert_eq!(
+                probe(asked),
+                PROBE_POLICY_FAILED,
+                "this kernel has no {LAYER_LANDLOCK}, so a fetcher asked for it has to fail"
+            );
+            continue;
+        }
         assert_eq!(
             probe(asked),
-            PROBE_POLICY_FAILED,
-            "this kernel has no {LAYER_LANDLOCK}, so a fetcher asked for it has to fail"
+            PROBE_DENIED_THE_PATH,
+            "with the filesystem policy applied under {}, a probe holding an inherited \
+             descriptor must still read it and must not be able to open the path it came \
+             from",
+            named(backend)
         );
-        return;
     }
-    assert_eq!(
-        probe(asked),
-        PROBE_DENIED_THE_PATH,
-        "with the filesystem policy applied, a probe holding an inherited descriptor must \
-         still read it and must not be able to open the path it came from"
-    );
 }
 
 /// The control for the test above. Without it, a probe that could not
@@ -623,26 +806,30 @@ fn the_policy_keeps_an_inherited_descriptor_and_denies_its_path() {
 /// directory -- would look exactly like a policy that worked.
 #[test]
 fn without_the_policy_the_same_probe_opens_the_path() {
-    assert_eq!(
-        probe(Confinement::NOTHING),
-        PROBE_OPENED_THE_PATH,
-        "an unconfined probe cannot open the file it just read, so the denial the policy \
-         test asserts would not be the policy's doing"
-    );
-    assert_eq!(
-        probe(Confinement::parse(LAYER_NONE).expect("an explicit nothing parses")),
-        PROBE_OPENED_THE_PATH,
-        "an explicit {LAYER_NONE:?} confined the process anyway"
-    );
+    for backend in EVERY_BACKEND {
+        assert_eq!(
+            probe(Confinement::nothing(backend)),
+            PROBE_OPENED_THE_PATH,
+            "an unconfined probe cannot open the file it just read, so the denial the policy \
+             test asserts would not be the policy's doing"
+        );
+        assert_eq!(
+            probe(Confinement::parse(LAYER_NONE, backend).expect("an explicit nothing parses")),
+            PROBE_OPENED_THE_PATH,
+            "an explicit {LAYER_NONE:?} confined the process anyway"
+        );
+    }
 }
 
 /// As for the filesystem policy: a layer the privileged side named and
 /// this kernel cannot provide ends the run, and must not be a shrug.
 #[test]
 fn asking_for_the_syscall_policy_without_the_kill_action_fails() {
-    let err = restrict_syscalls(&FILE_SOURCE_POLICY, false).expect_err("refused");
-    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-    assert!(err.to_string().contains(LAYER_SECCOMP), "{err}");
+    for backend in EVERY_BACKEND {
+        let err = restrict_syscalls(backend.policy(), false).expect_err("refused");
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert!(err.to_string().contains(LAYER_SECCOMP), "{err}");
+    }
 }
 
 /// The reason the policy exists, asserted by making each call rather
@@ -650,26 +837,33 @@ fn asking_for_the_syscall_policy_without_the_kill_action_fails() {
 /// a filter built from it still wrong about where a miss lands.
 #[test]
 fn the_syscall_policy_kills_every_call_that_reaches_past_what_it_was_handed() {
-    let asked = Confinement::parse(LAYER_SECCOMP).expect("the layer parses");
     let exercised = the_syscall_policy_can_be_exercised();
-    for call in EVERY_REACH {
-        if !exercised {
-            // Not a skip: this kernel is owed the other behaviour, and
-            // that behaviour is asserted instead.
+    // Every backend. A backend whose policy let one of these through would be
+    // a fetcher able to make a descriptor nobody handed it, and the whole
+    // arrangement rests on there being no such descriptor; which backend it
+    // is serving makes no difference to that.
+    for backend in EVERY_BACKEND {
+        let asked = Confinement::parse(LAYER_SECCOMP, backend).expect("the layer parses");
+        for call in EVERY_REACH {
+            if !exercised {
+                // Not a skip: this kernel is owed the other behaviour, and
+                // that behaviour is asserted instead.
+                assert_eq!(
+                    reach(asked, call),
+                    Ended::Exited(PROBE_POLICY_FAILED),
+                    "this kernel cannot kill on a violation, so a fetcher asked for the \
+                     {LAYER_SECCOMP} policy has to fail before it gets as far as {call:?}"
+                );
+                continue;
+            }
             assert_eq!(
                 reach(asked, call),
-                Ended::Exited(PROBE_POLICY_FAILED),
-                "this kernel cannot kill on a violation, so a fetcher asked for the \
-                 {LAYER_SECCOMP} policy has to fail before it gets as far as {call:?}"
+                Ended::Killed(libc::SIGSYS),
+                "with {} applied, {call:?} has to end the process: it is one of the calls \
+                 that would give a fetcher a descriptor its parent never handed it",
+                named(backend)
             );
-            continue;
         }
-        assert_eq!(
-            reach(asked, call),
-            Ended::Killed(libc::SIGSYS),
-            "with the syscall policy applied, {call:?} has to end the process: it is one of \
-             the calls that would give a fetcher a descriptor its parent never handed it"
-        );
     }
 }
 
@@ -678,13 +872,15 @@ fn the_syscall_policy_kills_every_call_that_reaches_past_what_it_was_handed() {
 /// an address that does not exist -- would look like a policy at work.
 #[test]
 fn without_the_syscall_policy_every_one_of_those_calls_succeeds() {
-    for call in EVERY_REACH {
-        assert_eq!(
-            reach(Confinement::NOTHING, call),
-            Ended::Exited(PROBE_CALL_SUCCEEDED),
-            "an unconfined probe cannot make {call:?} succeed, so its death under the \
-             policy would not be the policy's doing"
-        );
+    for backend in EVERY_BACKEND {
+        for call in EVERY_REACH {
+            assert_eq!(
+                reach(Confinement::nothing(backend), call),
+                Ended::Exited(PROBE_CALL_SUCCEEDED),
+                "an unconfined probe cannot make {call:?} succeed, so its death under the \
+                 policy would not be the policy's doing"
+            );
+        }
     }
 }
 
@@ -695,27 +891,111 @@ fn without_the_syscall_policy_every_one_of_those_calls_succeeds() {
 #[test]
 fn the_syscall_policy_leaves_the_serving_loop_every_call_it_makes() {
     assert_eq!(
-        serve_under(Confinement::NOTHING),
+        serve_under(Confinement::nothing(Backend::File)),
         Ended::Exited(PROBE_SERVED),
         "an unconfined probe cannot do what the serving loop does, so nothing below can be \
          laid at the policy's door"
     );
     if !the_syscall_policy_can_be_exercised() {
-        let asked = Confinement::parse(LAYER_SECCOMP).expect("the layer parses");
+        let asked = Confinement::parse(LAYER_SECCOMP, Backend::File).expect("the layer parses");
         assert_eq!(serve_under(asked), Ended::Exited(PROBE_POLICY_FAILED));
         return;
     }
-    let mut lists = vec![LAYER_SECCOMP.to_string()];
-    if landlock_abi().is_some() {
-        lists.push(format!("{LAYER_LANDLOCK},{LAYER_SECCOMP}"));
-    }
-    for list in lists {
-        let asked = Confinement::parse(&list).expect("the layers parse");
+    for list in every_list() {
+        let asked = Confinement::parse(&list, Backend::File).expect("the layers parse");
         assert_eq!(
             serve_under(asked),
             Ended::Exited(PROBE_SERVED),
             "under {list:?} the probe could not receive, read, reply, write a diagnostic, \
              close its descriptors and exit, which is everything a fetcher does"
+        );
+    }
+}
+
+/// The same direction for the backend that has no file: every call the remote
+/// serving loop makes has to go on working, under the syscall layer alone and
+/// under both layers together, which is how instar runs it.
+#[test]
+fn the_http_policy_leaves_the_remote_serving_loop_every_call_it_makes() {
+    assert_eq!(
+        serve_remote_under(Confinement::nothing(Backend::Remote)),
+        Ended::Exited(PROBE_SERVED),
+        "an unconfined probe cannot do what the remote serving loop does, so nothing below \
+         can be laid at the policy's door"
+    );
+    if !the_syscall_policy_can_be_exercised() {
+        let asked = Confinement::parse(LAYER_SECCOMP, Backend::Remote).expect("the layer parses");
+        assert_eq!(
+            serve_remote_under(asked),
+            Ended::Exited(PROBE_POLICY_FAILED)
+        );
+        return;
+    }
+    for list in every_list() {
+        let asked = Confinement::parse(&list, Backend::Remote).expect("the layers parse");
+        assert_eq!(
+            serve_remote_under(asked),
+            Ended::Exited(PROBE_SERVED),
+            "under {list:?} the probe could not take a connection over its control socket, \
+             set a deadline on it, speak over it, pause, write a diagnostic, close its \
+             descriptors and exit, which is everything a remote fetcher does"
+        );
+    }
+}
+
+/// Neither policy carries the other's calls.
+///
+/// This is what a second policy is for: the backend that has no file does not
+/// get the call that reads one, and the backend that has no connection does
+/// not get the calls that take one and speak over it. A build that had merged
+/// the two lists, or widened one of them to make a test pass, would be caught
+/// here and nowhere else.
+#[test]
+fn neither_policy_carries_the_other_backends_calls() {
+    let file = listed(&FILE_SOURCE_POLICY);
+    let remote = listed(&HTTP_SOURCE_POLICY);
+    let only_file: Vec<u32> = file
+        .iter()
+        .copied()
+        .filter(|nr| !remote.contains(nr))
+        .collect();
+    let only_remote: Vec<u32> = remote
+        .iter()
+        .copied()
+        .filter(|nr| !file.contains(nr))
+        .collect();
+    assert!(
+        only_file.contains(&syscall(libc::SYS_pread64)),
+        "the backend with no file is still allowed the call that reads one"
+    );
+    for (nr, expected) in [
+        (syscall(libc::SYS_recvmsg), true),
+        (syscall(libc::SYS_setsockopt), true),
+        (syscall(libc::SYS_clock_nanosleep), true),
+    ] {
+        assert_eq!(
+            only_remote.contains(&nr),
+            expected,
+            "syscall {nr} is on the wrong side of the two policies"
+        );
+    }
+
+    let file_filter = Filter::allowing(&FILE_SOURCE_POLICY).expect("the policy fits a filter");
+    for nr in &only_remote {
+        assert_eq!(
+            verdict(&file_filter, AUDIT_ARCH_X86_64, *nr),
+            libc::SECCOMP_RET_KILL_PROCESS,
+            "the file policy allows syscall {nr}, which only the remote backend was measured \
+             making"
+        );
+    }
+    let remote_filter = Filter::allowing(&HTTP_SOURCE_POLICY).expect("the policy fits a filter");
+    for nr in &only_file {
+        assert_eq!(
+            verdict(&remote_filter, AUDIT_ARCH_X86_64, *nr),
+            libc::SECCOMP_RET_KILL_PROCESS,
+            "the remote policy allows syscall {nr}, which only the file backend was measured \
+             making"
         );
     }
 }
@@ -726,26 +1006,28 @@ fn the_syscall_policy_leaves_the_serving_loop_every_call_it_makes() {
 /// that allows or kills a call nobody was looking at.
 #[test]
 fn the_filter_allows_exactly_the_calls_its_policy_lists() {
-    let filter = Filter::allowing(&FILE_SOURCE_POLICY).expect("the policy fits a filter");
-    let listed = listed();
-    for (index, nr) in listed.iter().enumerate() {
-        assert!(
-            !listed[..index].contains(nr),
-            "syscall {nr} is listed twice, so one of its entries says something untrue \
-             about whether it was measured"
-        );
-    }
-    for nr in 0..1024 {
-        let expected = if listed.contains(&nr) {
-            libc::SECCOMP_RET_ALLOW
-        } else {
-            libc::SECCOMP_RET_KILL_PROCESS
-        };
-        assert_eq!(
-            verdict(&filter, AUDIT_ARCH_X86_64, nr),
-            expected,
-            "the filter and the policy disagree about syscall {nr}"
-        );
+    for policy in &EVERY_POLICY {
+        let filter = Filter::allowing(policy).expect("the policy fits a filter");
+        let listed = listed(policy);
+        for (index, nr) in listed.iter().enumerate() {
+            assert!(
+                !listed[..index].contains(nr),
+                "syscall {nr} is listed twice, so one of its entries says something untrue \
+                 about whether it was measured"
+            );
+        }
+        for nr in 0..1024 {
+            let expected = if listed.contains(&nr) {
+                libc::SECCOMP_RET_ALLOW
+            } else {
+                libc::SECCOMP_RET_KILL_PROCESS
+            };
+            assert_eq!(
+                verdict(&filter, AUDIT_ARCH_X86_64, nr),
+                expected,
+                "the filter and the policy disagree about syscall {nr}"
+            );
+        }
     }
 }
 
@@ -755,25 +1037,27 @@ fn the_filter_allows_exactly_the_calls_its_policy_lists() {
 /// without the check would be fooled.
 #[test]
 fn a_call_made_through_another_abi_is_killed_whatever_its_number() {
-    let filter = Filter::allowing(&FILE_SOURCE_POLICY).expect("the policy fits a filter");
     let x32_bit = u32::try_from(X32_SYSCALL_BIT).expect("the bit fits a syscall number");
-    for nr in listed() {
-        assert_eq!(
-            verdict(&filter, AUDIT_ARCH_X86_64, nr),
-            libc::SECCOMP_RET_ALLOW,
-            "syscall {nr} is listed and is not allowed natively"
-        );
-        assert_eq!(
-            verdict(&filter, AUDIT_ARCH_I386, nr),
-            libc::SECCOMP_RET_KILL_PROCESS,
-            "number {nr} is allowed through the 32-bit entry point, where it is a \
-             different call"
-        );
-        assert_eq!(
-            verdict(&filter, AUDIT_ARCH_X86_64, nr | x32_bit),
-            libc::SECCOMP_RET_KILL_PROCESS,
-            "syscall {nr} is allowed through the x32 ABI, which nothing here was measured \
-             using"
-        );
+    for policy in &EVERY_POLICY {
+        let filter = Filter::allowing(policy).expect("the policy fits a filter");
+        for nr in listed(policy) {
+            assert_eq!(
+                verdict(&filter, AUDIT_ARCH_X86_64, nr),
+                libc::SECCOMP_RET_ALLOW,
+                "syscall {nr} is listed and is not allowed natively"
+            );
+            assert_eq!(
+                verdict(&filter, AUDIT_ARCH_I386, nr),
+                libc::SECCOMP_RET_KILL_PROCESS,
+                "number {nr} is allowed through the 32-bit entry point, where it is a \
+                 different call"
+            );
+            assert_eq!(
+                verdict(&filter, AUDIT_ARCH_X86_64, nr | x32_bit),
+                libc::SECCOMP_RET_KILL_PROCESS,
+                "syscall {nr} is allowed through the x32 ABI, which nothing here was measured \
+                 using"
+            );
+        }
     }
 }
