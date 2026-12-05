@@ -6326,10 +6326,7 @@ pub struct OutputLocation<'a> {
     ///
     /// In span terms: bytes of the virtual disk, counted from where
     /// this extent's span begins. Not an offset into the extent's
-    /// file, which for a sparse extent carries a header, a grain
-    /// directory and grain tables before any of the data, and not an
-    /// offset into the reserved run, although for an extent whose
-    /// span fits inside its run the two happen to be the same number.
+    /// file; see `docs/vmdk/vmdk-format.md` for span versus run.
     pub within: u64,
 
     /// Where the byte lives in the output device's address space:
@@ -6478,23 +6475,14 @@ impl OutputConfig {
     ///
     /// # A byte outside the extent's reserved run is refused
     ///
-    /// The run reserved for an extent can be shorter than the span the
-    /// extent covers, and no rule in [`Self::extents_are_sound`]
-    /// refuses that. For a sparse extent the honest relationship
-    /// between the two is the geometry's -- how much room a header, a
-    /// grain directory and grain tables need, and how many grains are
-    /// ever allocated -- and a run shorter or longer than the span is
-    /// ordinary. For a flat extent a short run is the host having laid
-    /// out an extent with nowhere to put its own data. So the offset
-    /// is resolved against the span and then held to the run, and a
-    /// byte past the end of the run is refused here instead of
-    /// resolving to an address in the next extent's file.
-    ///
-    /// That refusal is instar disagreeing with itself, not a judgement
-    /// about the image the user asked for: the host computed this
-    /// layout and published it, so a span that does not fit its run is
-    /// a host error the guest is declining to act on. A caller reports
-    /// it as such rather than as a bad input.
+    /// A byte inside the extent's span but past the end of its reserved
+    /// run is `None` too, rather than an address in the next extent's
+    /// file. No rule in [`Self::extents_are_sound`] relates the two
+    /// lengths, so an accepted table can describe such an extent; a
+    /// caller reports the refusal as the host's layout disagreeing with
+    /// itself, not as a bad input. Why the lengths are different
+    /// quantities, and why no rule relates them, is set out in
+    /// `docs/vmdk/vmdk-format.md`, which is the one place that says so.
     pub fn locate_virtual(&self, virtual_offset: u64) -> Option<OutputLocation<'_>> {
         let mut within = virtual_offset;
         for (extent_index, extent) in self.extents().iter().enumerate() {

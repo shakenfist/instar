@@ -1075,6 +1075,23 @@ Filled in as the plan runs. Already known:
   the two writers' quoting apart can go. Neither is a defect; the
   closure should not outlive the deferral that created it.
 
+* [#1035](https://github.com/shakenfist/instar/issues/1035), the output
+  config gate `verify_output_config` signals an unsound table by
+  returning `None` plus a `debug_print` message, mirroring
+  `init_chain_states`. There is no per-operation `ERROR_*` code and no
+  host-side rendering, because no operation consumes the table yet. The
+  first one that does, the sparse create, needs to add one. Deferred by
+  phase 7.
+
+* [#1036](https://github.com/shakenfist/instar/issues/1036),
+  `extents_are_sound` relating an output extent's `virtual_span` to its
+  `reserved_length` by no rule, deliberately, so a table can satisfy
+  every rule while describing a flat extent whose reserved run is too
+  short for its data. `locate_virtual` refuses such a byte at the point
+  of use, so this is an open edge rather than a live defect. Only a
+  newtype over the two `u64`s would catch a mix-up mechanically.
+  Deferred by phase 7.
+
 * Extending phase 4's pin-literal guard,
   `tools/ci/check-vmdk-split-pins.py`, to the VHDX literals in
   `src/crates/create/tests/round_trip.rs`. Those are copied from the
