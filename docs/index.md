@@ -228,7 +228,7 @@ Reusable Rust crates for the `instar` project.
 | Document | Description |
 |----------|-------------|
 | [guest-protocol](crates/guest-protocol.md) | Protocol Buffers messaging for guest-VMM communication |
-| [fetch-protocol](crates/fetch-protocol.md) | Fixed-header SOCK_SEQPACKET protocol between the host and an untrusted fetcher |
+| [fetch-protocol](crates/fetch-protocol.md) | SOCK_SEQPACKET protocol between the host and an untrusted fetcher: fixed headers, a closed status vocabulary, and descriptor passing for a source reached over HTTP |
 
 ### Format Parsing Crates (`src/crates/`)
 

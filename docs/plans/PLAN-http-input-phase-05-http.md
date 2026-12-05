@@ -1321,6 +1321,28 @@ and its own sentence -- because decision 6 states in terms that the
 sentence names redirects, and a plan saying one thing while the code
 does another is worse than either.
 
+**A third sentence is ugly rather than wrong, measured 2026-12-06.** An
+unreadable trust anchor renders as
+`Error: Custom { kind: NotFound, error: "instar cannot read the trust
+anchor named by ..." }` -- the correct sentence inside an `io::Error`'s
+Debug scaffolding, because the anchor is read on a path that returns
+`io::Result` while every sibling refusal returns a `String`, and the
+runtime prints a fatal error with `{:?}`.
+
+The management session measured the thing that would have made this
+urgent and found it is not: the property that convention exists to
+protect still holds. `main.rs` explains that a `String`'s Debug form
+escapes control characters so a name quoted in an error cannot drive
+the terminal, and an `io::Error` wrapping a `String` escapes it too --
+a hostile anchor path containing an ANSI sequence and a bell came out
+as `\u{1b}[31m\u{7}`, not as raw bytes. So this is cosmetic, and the
+fix is to report a configuration refusal as the string type its
+siblings use rather than as an I/O failure, which means touching how
+the open path reports configuration errors generally. That is phase
+8's subject and it is recorded there. It is deliberately recorded as
+cosmetic: a later reader who sees only the shape of the message could
+easily over-rate it.
+
 ## Back brief
 
 **Gate after step 5a, before 5b.** Step 5a's answer decides whether

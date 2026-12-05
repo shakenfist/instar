@@ -96,6 +96,19 @@ Per-format feature detail is in
   chain reader a new input format" in
   [docs/guest-architecture.md](docs/guest-architecture.md).
 
+- **The fetcher resolves nothing and connects to nothing, and each backend
+  brings its own syscall policy.** `instar-fetch` is handed an
+  already-connected socket by the privileged process, which does the
+  resolving, the address screening, the pinning and the connecting; the
+  fetcher holds no `socket` and no `connect`, which is what makes the address
+  policy a boundary rather than advice. So a new backend adds a named policy
+  in `src/fetch/src/confine.rs` built from a measured `strace`, never a
+  syscall on an existing one, and never a Landlock rule — the ruleset is
+  deny-all with no rules, and needing one means the fetcher is making its own
+  connection. Anything the sandbox cannot open, such as a TLS trust anchor,
+  is read by the privileged side and passed over the protocol. See
+  [docs/crates/fetch-protocol.md](docs/crates/fetch-protocol.md).
+
 - **Never call `.unwrap()` in production code.** The workspace enables
   clippy's `unwrap_used` lint and CI runs `-D warnings`, so a new unwrap
   fails lint. Use `?` and proper error propagation, or
