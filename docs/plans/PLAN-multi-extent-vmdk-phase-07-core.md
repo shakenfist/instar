@@ -1,6 +1,6 @@
 # Multi-extent VMDK phase 7: the guest side of a multi-extent output
 
-## Status: Not started
+## Status: In progress
 
 ## Planning effort
 
@@ -576,3 +576,25 @@ these. Step 7a's own contribution is the arithmetic difference, six
 tests, and the branch changes no other test file --
 `git diff --stat develop...HEAD` lists only plan documents besides
 `src/shared/src/lib.rs` and `tools/source-size-baseline`.
+
+### Definition of done
+
+| # | Item | Result |
+|---|---|---|
+| 1 | `OutputLocation`, five documented fields | Pass; one struct, five `pub` fields |
+| 2 | `locate_virtual` after `extent_of`, no indexing, checked base | Pass; `:6475` after `:6423`, zero `extents[` subscripts, one `checked_add` |
+| 3 | Agreement property over every boundary | Pass; `output_location_agrees_with_extent_of` walks all 14,336 bytes |
+| 4 | Three refusals, each its own test | Pass; past-last-span, overflow, outside-reserved-run |
+| 5 | Five gate refusals, distinct messages, null not collapsed | Pass; five unique message strings, each asserted by its test |
+| 6 | Exact fit accepted, smallest excess refused | Pass; one sector, not one byte -- see the amendment above |
+| 7 | One mutation case per refusal, all killed or registered | Pass; 13 cases, 12 killed, 1 survivor registered in both places |
+| 8 | `CallTable::VERSION` 21, no core or operation file touched | Pass; `grep -cE '^src/(operations\|core)/'` over the branch diff is 0 |
+| 9 | Core `.bin` byte-identical to phase 6's `70728B` | Pass; `70KB / 128KB (55%, .bin=70728B)` from real output |
+| 10 | `make test-rust` zero-fail, `pre-commit` passes | Pass; 3307 passed, 0 failed, 3 ignored, 83 suites; 18 hooks |
+| 11 | Span-versus-run stated once; ARCHITECTURE.md keeps its caveat | Pass; stated in `docs/vmdk/vmdk-format.md` only, other two point at it |
+| 12 | Both deferrals filed and recorded | Pass; #1035 and #1036, in the master plan's Future work |
+| 13 | User-facing docs, `AGENTS.md`, CHANGELOG untouched | Pass; branch diff matches none of them |
+
+Every item was re-checked in the management session rather than taken
+from a step's report. Two of the step reports' own claims did not
+survive that: see departures 4 and 12.
