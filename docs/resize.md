@@ -213,6 +213,29 @@ the operation unconditionally with `shrink not yet supported for this
 format`. Lifting any of these is queued under Future work; qemu-img
 has no upstream shrink for vhdx either.
 
+### What a qcow2 shrink frees
+
+A shrink clears the L2 entries at or above the new size and
+decrements the refcount of each host cluster they named. Whether an
+entry names a host cluster at all is decided by the shared
+classifier, which is a transcription of qemu's own cluster-type
+rules, not by masking the offset out of the L2 word:
+
+* an entry carrying the all-zeroes flag with **no** host offset
+  (`ZERO_PLAIN`, what `qemu-io -c 'write -z -u ...'` writes) names no
+  cluster, so nothing is freed for it. Its L2 word is non-zero while
+  its masked offset is 0, so reading the offset without classifying
+  the entry freed *cluster 0* -- the image header -- and left the
+  image reporting `cluster 0 refcount=0 reference=1` after a resize
+  that said it succeeded ([issue
+  #794](https://github.com/shakenfist/instar/issues/794));
+* an entry carrying the flag **and** a host offset (`ZERO_ALLOC`)
+  does name one, and it is freed, as qemu frees it;
+* an entry at host offset 0 in an image with an external data file is
+  a real cluster, which is why the classifier takes the data-file
+  flag. resize refuses such images outright, so the question does
+  not arise here, but the rule lives in one place for every caller.
+
 ## Preallocation modes
 
 The mode controls how the newly-added file region is treated after a

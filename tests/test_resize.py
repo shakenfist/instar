@@ -2045,3 +2045,80 @@ class TestResizeQcow2Version(TestResizeSmoke):
     def test_grow_keeps_compat_v3(self):
         """The v3 path is unchanged by the version carriage."""
         self._version_case('1.1', '16M', '32M')
+
+
+class TestResizeShrinkZeroClusters(TestResizeSmoke):
+    """`--shrink` past a zero-flag cluster does not corrupt the image.
+
+    A qcow2 v3 zero-plain entry -- the all-zeroes flag with no host
+    offset, which is what ``qemu-io -c 'write -z -u ...'`` leaves -- is
+    a *non-zero* L2 word whose masked host offset is 0. The shrink
+    planner read that offset and freed "its" cluster without
+    classifying the entry, so it decremented cluster 0: the image
+    header. instar reported a successful resize and left an image
+    whose header had refcount 0, where the next allocation that reuses
+    free clusters could place data (#794).
+
+    A zero-*alloc* entry -- the flag plus a real host offset -- does
+    name a cluster, and qemu frees it, so both halves are pinned here.
+    """
+
+    def _qemu(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _qemu_io(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-io', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        self.assertEqual(0, r.returncode,
+                         'qemu-io failed: {}'.format(r.stderr))
+        return r.stdout
+
+    def _shrink_case(self, seed_commands):
+        """Seed an image, shrink it with instar and with qemu-img, and
+        require instar's result to be check-clean and byte-equivalent
+        to the twin."""
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'z.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', img, '4M')
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            for cmd in seed_commands:
+                self._qemu_io('-c', cmd, str(img))
+            shutil.copy(img, twin)
+
+            _, err, rc = self.run_instar_resize('--shrink', img, '2M')
+            self.assertEqual(rc, 0, 'instar resize failed: {}'.format(err))
+            _, err, rc = self._qemu('resize', '--shrink', '-f', 'qcow2',
+                                    twin, '2M')
+            self.assertEqual(rc, 0, 'qemu-img resize failed: {}'.format(err))
+
+            # The defect surfaced as a check error, not a wrong byte.
+            out, err, rc = self._qemu('check', img)
+            self.assertEqual(
+                rc, 0, 'instar result not check-clean: {}{}'.format(out, err))
+            self.assertNotIn('refcount=0', out)
+            out, err, rc = self._qemu('compare', img, twin)
+            self.assertEqual(rc, 0,
+                             'content differs from qemu: {}'.format(out))
+
+    def test_shrink_past_zero_plain_cluster(self):
+        """The issue's own case: one zeroed cluster above the target."""
+        self._shrink_case(['write -z -u 3M 64k'])
+
+    def test_shrink_past_zero_alloc_cluster(self):
+        """The flag over a cluster that was written first, so the entry
+        keeps its host offset and the cluster is still freed."""
+        self._shrink_case(['write -P 0x55 3M 64k', 'write -z 3M 64k'])
+
+    def test_shrink_past_mixed_zero_and_data_clusters(self):
+        """Zero-flag and ordinary entries in the same discarded range,
+        so the classification has to be per entry rather than per
+        range."""
+        self._shrink_case([
+            'write -z -u 2112k 64k',
+            'write -P 0x66 3M 64k',
+            'write -P 0x77 3200k 64k',
+            'write -z 3200k 64k',
+        ])

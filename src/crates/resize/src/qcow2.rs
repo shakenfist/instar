@@ -1536,15 +1536,25 @@ fn plan_shrink<'a>(
                     straddle_emit = true;
                     continue;
                 }
-                // Allocated cluster above the boundary — discard.
-                let data_host = l2e & qcow2::L2_OFFSET_MASK;
-                decrement_cluster(
-                    scratch,
-                    &mut next_staging,
-                    &mut refblock_slots,
-                    &mut refblock_count,
-                    data_host,
-                )?;
+                // Above the boundary and naming a host cluster —
+                // discard it. An entry that names none must not be
+                // decremented: a zero-plain entry (the all-zeroes
+                // flag with no host offset) is a non-zero L2 word
+                // whose masked offset is 0, so freeing "its" cluster
+                // freed cluster 0 — the header — and left the image
+                // with `cluster 0 refcount=0 reference=1` (#794).
+                // qemu's own cluster-type rules decide this, through
+                // the shared classifier.
+                if qcow2::l2_entry_names_host_cluster(l2e, opts.extended_l2, false) {
+                    let data_host = l2e & qcow2::L2_OFFSET_MASK;
+                    decrement_cluster(
+                        scratch,
+                        &mut next_staging,
+                        &mut refblock_slots,
+                        &mut refblock_count,
+                        data_host,
+                    )?;
+                }
                 // Zero the L2 entry in staging.
                 let staged = &mut scratch[straddle_l2_off..straddle_l2_end];
                 write_be_u64(staged, entry_off, 0);
@@ -1691,6 +1701,11 @@ fn walk_l2_for_discard(
         }
         if !opts.allow_shrink {
             return Err(ResizeError::ShrinkBelowAllocated);
+        }
+        // Only an entry that names a host cluster has one to free;
+        // see the matching note in the straddling-L2 walk (#794).
+        if !qcow2::l2_entry_names_host_cluster(l2e, opts.extended_l2, false) {
+            continue;
         }
         let data_host = l2e & qcow2::L2_OFFSET_MASK;
         decrement(
