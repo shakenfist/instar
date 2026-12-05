@@ -154,6 +154,7 @@ fn every_status_round_trips() {
         Status::Network,
         Status::Timeout,
         Status::NotPinnable,
+        Status::Redirected,
     ] {
         assert_eq!(Status::from_u32(status.as_u32()), Ok(status));
     }
@@ -175,14 +176,22 @@ fn the_remote_statuses_are_at_the_values_that_were_reserved() {
     assert_eq!(Status::Timeout.as_u32(), 11);
 }
 
-/// The status for a source that cannot be pinned follows the six that were
-/// reserved, and is its own number rather than a second meaning for one of
-/// theirs.
+/// The two statuses added after the reserved six follow them in the order
+/// they were added, and each is its own number rather than a second meaning
+/// for one of theirs.
+///
+/// A number is all the privileged side has to choose a sentence by, so two
+/// different refusals sharing one would be two different things a user is
+/// told the same thing about. Both were `Unsupported` once, which is exactly
+/// that defect, and this is what stops either going back.
 #[test]
-fn the_unpinnable_status_follows_the_reserved_six() {
+fn the_statuses_added_after_the_reserved_six_follow_them() {
     assert_eq!(Status::NotPinnable.as_u32(), 12);
-    assert_eq!(Status::NotPinnable.as_u32(), RESERVED_STATUS_LAST);
+    assert_eq!(Status::Redirected.as_u32(), 13);
+    assert_eq!(Status::Redirected.as_u32(), RESERVED_STATUS_LAST);
     assert_ne!(Status::NotPinnable, Status::Unsupported);
+    assert_ne!(Status::Redirected, Status::Unsupported);
+    assert_ne!(Status::Redirected, Status::NotPinnable);
 }
 
 #[test]

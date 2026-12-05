@@ -1193,8 +1193,9 @@ object on a comma.
 
 **Step 5g, 2026-12-06.** The suite now proves the feature end to end and
 the mutations prove the suite. `## Mutation results` records all five. Five
-things the step settled or found that the row had not, two of which are the
-operator's to read rather than only to know.
+things the step settled or found that the row had not. Two of those were
+defects rather than decisions; the operator read both and chose to fix one
+of them here, which the bullet on decision 6 records.
 
 * **A new test module, `tests/test_info_http.py`, rather than growing
   `test_info_safe.py`.** Decision 12 asked for a module the suite already
@@ -1238,20 +1239,37 @@ operator's to read rather than only to know.
   its sentence correctly, because the status travels on the init reply. The
   fix belongs with whoever owns how a guest read failure's cause reaches
   `run_info`, and it is not a test's to invent.
-* **Decision 6's sentence is not what ships, and the row's requirement is
-  met anyway.** The decision says the privileged side's sentence for a
-  refused redirect "names redirects and says to pass the final URL". A
-  redirect maps to `Status::Unsupported`, whose sentence is the generic
-  "the fetcher does not support the request"; `Unsupported` is also the
-  status for a version mismatch and an unknown opcode, so naming redirects
-  in it would be wrong for those. The row asked that a `404`, a `403` and a
-  `302` each produce their own sentence, and they do -- three distinct
-  sentences, asserted as distinct. What names the redirect is the fetcher's
-  own diagnostic, `the source answered with a redirect, which is not
-  followed (HTTP status 302)`, under `--verbose`, and the `Location` the
-  server sent appears nowhere, which is also asserted. Either the decision's
-  wording should be relaxed to that, or `Unsupported` should split; both are
-  a sentence's worth of work and neither is this step's to choose.
+* **Decision 6's sentence was not what shipped, and the operator chose to
+  fix it rather than relax the decision.** As first committed, a refused
+  redirect rendered `Status::Unsupported`, whose sentence is the generic
+  "the fetcher does not support the request" -- a sentence it shares with a
+  protocol version mismatch and an unknown opcode, so nothing told the user
+  a redirect was what happened and nothing said what to do about one. The
+  row's own requirement was met (a `404`, a `403` and a `302` produce three
+  distinct sentences) and the decision's was not. Fixed the way step 5d
+  fixed the unpinnable case: `Status::Redirected` is its own value at 13,
+  `RESERVED_STATUS_FIRST` moves to 14 and `RESERVED_STATUS_LAST` to 13, and
+  the sentence is
+
+  > the source answered with a redirect, and instar does not follow one --
+  > the address a redirect names was never resolved or screened -- so pass
+  > the URL the redirect leads to instead
+
+  which names a redirect and names the remedy, and is still a literal
+  chosen by a number: the `Location` header reaches neither it nor the
+  privileged process, which the Python test asserts. `Unsupported` keeps
+  its meaning and its other uses; the redirect case left it rather than
+  replacing it. Touched `wire.rs` (the variant, `from_u32`, the two reserved
+  constants and three doc comments), `client.rs` (the status table, the
+  arm, the sentence and three tests), `wire/tests.rs` (the round-trip list
+  and the follows-the-reserved-six test, now covering both added statuses),
+  `remote.rs`'s `refusal_at_open`, and the two fetcher test tables that
+  pinned a `3xx` to `Unsupported`. The fuzz target needed no change: its
+  status round-trip reads `Status::from_u32` and asserts the discriminant
+  agrees, so it covers a new status the day one is added -- which is the
+  property it was written for. `docs/crates/fetch-protocol.md` and
+  `docs/info.md` are untouched and now have one more status to describe at
+  step 5h.
 * **The only differences between a remote report and a local one, measured
   rather than assumed.** Over five fixtures, one per format, in both output
   forms: the name (the URL, as `qemu-img` prints it) and the disk-size

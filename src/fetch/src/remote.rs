@@ -216,8 +216,10 @@ fn refusal_at_open(status: u16) -> Failure {
         404 | 410 => (Status::NotFound, Class::NotFound),
         401 | 403 => (Status::Forbidden, Class::Forbidden),
         // Never followed. Following one would mean a request to a host the
-        // privileged side did not resolve, police or connect to.
-        300..=399 => (Status::Unsupported, Class::Redirected),
+        // privileged side did not resolve, police or connect to. Its own
+        // status, so that the sentence the privileged side renders can name a
+        // redirect and say to pass the URL it leads to.
+        300..=399 => (Status::Redirected, Class::Redirected),
         // The server, or a gateway in front of it, saying it gave up waiting.
         408 | 504 => (Status::Timeout, Class::Stalled),
         _ => (Status::IoError, Class::UnexpectedStatus),

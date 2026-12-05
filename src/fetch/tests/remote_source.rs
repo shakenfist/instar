@@ -454,7 +454,7 @@ fn a_source_the_server_refuses_fails_the_init_with_its_status() -> io::Result<()
             Status::Forbidden,
             io::ErrorKind::PermissionDenied,
         ),
-        ("302 Found", Status::Unsupported, io::ErrorKind::Unsupported),
+        ("302 Found", Status::Redirected, io::ErrorKind::Unsupported),
     ] {
         let server = Server::start(move |_| Act::Refuse(line), || None)?;
         let (parent, theirs) = SeqPacketSocket::pair()?;

@@ -68,11 +68,12 @@
 //! | `Network`          | `ConnectionAborted` | reaching the source failed, and retrying did not help |
 //! | `Timeout`          | `TimedOut`          | the source did not answer in time            |
 //! | `NotPinnable`      | `Unsupported`       | the source offers nothing to detect a change by |
+//! | `Redirected`       | `Unsupported`       | the source answered with a redirect, which is never followed |
 //!
 //! A reply that cannot be decoded, names an unknown status or id, or carries
 //! the wrong amount of payload is `InvalidData`.
 //!
-//! The seven remote statuses render the same way as the five local ones, and
+//! The eight remote statuses render the same way as the five local ones, and
 //! that is the property worth stating: each sentence is a literal from this
 //! file, chosen by a number. A remote source answers with a status line, a
 //! reason phrase, headers and a body, and none of them appears in any
@@ -154,6 +155,16 @@ fn status_error(status: Status, what: &str) -> Option<io::Error> {
         Status::Timeout => (
             io::ErrorKind::TimedOut,
             "the source did not answer within the time the fetcher allows it",
+        ),
+        // Names what happened and the one thing to do about it. The address
+        // the redirect pointed at is not in the sentence and is not in this
+        // process: it reached the fetcher, which did not follow it and did
+        // not pass it on.
+        Status::Redirected => (
+            io::ErrorKind::Unsupported,
+            "the source answered with a redirect, and instar does not follow one -- the \
+             address a redirect names was never resolved or screened -- so pass the URL the \
+             redirect leads to instead",
         ),
         // Names the two headers, because the person reading this is the one
         // who can go and look at what their server sends.
@@ -925,8 +936,36 @@ mod tests {
             "no strong ETag and no Last-Modified",
         )?;
         let unpinnable = status_error(Status::NotPinnable, "read").expect("an error");
-        let redirected = status_error(Status::Unsupported, "read").expect("an error");
+        let redirected = status_error(Status::Redirected, "read").expect("an error");
         assert_ne!(unpinnable.to_string(), redirected.to_string());
+        Ok(())
+    }
+
+    /// A redirect's sentence names a redirect and says what to do about it.
+    ///
+    /// Three statuses render `ErrorKind::Unsupported`, so the kind is not
+    /// what tells them apart: the sentence is. This asserts the two things
+    /// the sentence is for -- that the word a user would search for is in it,
+    /// and that it names the remedy -- and that it is not the sentence a
+    /// fetcher declining an opcode gets, which is what it used to be.
+    #[test]
+    fn redirected_status_names_a_redirect_and_the_remedy() -> io::Result<()> {
+        error_status_case(Status::Redirected, io::ErrorKind::Unsupported, "redirect")?;
+        let redirected = status_error(Status::Redirected, "read")
+            .expect("an error")
+            .to_string();
+        assert!(
+            redirected.contains("pass the URL"),
+            "the sentence does not say what to do about a redirect: {redirected}"
+        );
+        let unsupported = status_error(Status::Unsupported, "read")
+            .expect("an error")
+            .to_string();
+        assert_ne!(redirected, unsupported);
+        assert!(
+            !unsupported.contains("redirect"),
+            "the generic sentence still claims to be about a redirect: {unsupported}"
+        );
         Ok(())
     }
 
@@ -955,6 +994,7 @@ mod tests {
             Status::Network,
             Status::Timeout,
             Status::NotPinnable,
+            Status::Redirected,
         ];
         let mut sentences = Vec::new();
         for status in every {
@@ -1076,6 +1116,7 @@ mod tests {
             (Status::Network, io::ErrorKind::ConnectionAborted),
             (Status::Timeout, io::ErrorKind::TimedOut),
             (Status::NotPinnable, io::ErrorKind::Unsupported),
+            (Status::Redirected, io::ErrorKind::Unsupported),
         ];
         for (status, kind) in cases {
             let (client, handle) = spawn_peer(InitReply::new(status, 0, 0), |_| {})?;

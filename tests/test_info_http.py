@@ -472,13 +472,15 @@ class TestInfoOverHttp(InstarTestBase):
 
         A redirect is never followed -- following one would mean a request to
         a host the privileged side never resolved, screened or connected to --
-        and the fetcher's own diagnostic is what names it as a redirect.
+        and its sentence names a redirect as what happened and says to pass
+        the URL the redirect leads to, which is the only thing a user can do
+        about one.
         """
         path = self._fixture('cirros-qcow2')
         cases = (
             (range_server.BEHAVIOUR_NOT_FOUND, 'does not exist at the address'),
             (range_server.BEHAVIOUR_FORBIDDEN, 'refused access'),
-            (range_server.BEHAVIOUR_REDIRECT, 'does not support the request'),
+            (range_server.BEHAVIOUR_REDIRECT, 'answered with a redirect'),
         )
         sentences = []
         for behaviour, expected in cases:
@@ -501,8 +503,21 @@ class TestInfoOverHttp(InstarTestBase):
             f'two of the three answers render the same sentence: {sentences!r}'
         )
 
+        # The redirect's sentence is the one with a remedy in it, and the
+        # remedy is the whole reason it is not the generic unsupported
+        # sentence it used to share with a version mismatch.
+        redirect = '\n'.join(sentences[2])
+        self.assertIn(
+            'pass the URL', redirect,
+            f'the redirect\'s sentence does not say what to do about one: {redirect!r}'
+        )
+
     def test_a_redirect_is_named_as_one_rather_than_quoted(self):
-        """The fetcher says 'redirect' and does not repeat the server's words.
+        """Both halves say 'redirect' and neither repeats the server's words.
+
+        The privileged side renders the sentence from a status number and the
+        fetcher writes its own bounded diagnostic, so a verbose run has both;
+        each names a redirect and neither needs the server's help to.
 
         The `Location` the server sends names a host the privileged side never
         screened, so it must appear nowhere: not in a sentence, not in a
@@ -514,7 +529,11 @@ class TestInfoOverHttp(InstarTestBase):
         self.assertNotEqual(0, rc, f'{target} must not succeed')
         self.assertIn(
             'answered with a redirect, which is not followed', stderr,
-            f'the diagnostic does not name the redirect: {stderr!r}'
+            f'the fetcher\'s diagnostic does not name the redirect: {stderr!r}'
+        )
+        self.assertIn(
+            'instar does not follow one', stderr,
+            f'the privileged side\'s sentence does not name the redirect: {stderr!r}'
         )
         self.assertNotIn(
             'elsewhere', stderr,

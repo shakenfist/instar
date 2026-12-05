@@ -447,9 +447,10 @@ fn a_source_with_nothing_to_pin_it_to_is_refused_when_it_is_opened() {
     for headers in [vec![], vec![("ETag", "W/\"weak\"")]] {
         let rig = Rig::new(0, move |request, _| Act::Reply(partial(request, &headers)));
         let failure = rig.open().err().expect("refused");
-        // A status of its own. A redirect is the other thing refused at open
-        // for being unsupported, and the two must not share a number, because
-        // a number is all the privileged side has to choose a sentence by.
+        // A status of its own. A redirect is the other thing a source can do
+        // that is refused at the open, and the two must not share a number,
+        // because a number is all the privileged side has to choose a
+        // sentence by.
         assert_eq!(failure.status, Status::NotPinnable);
         assert_ne!(failure.status, refusal_at_open(302).status);
         assert_eq!(failure.class, Class::NoValidator);
@@ -481,11 +482,11 @@ fn a_refusal_at_open_is_a_status_and_carries_nothing_the_server_said() {
         (410, Status::NotFound),
         (401, Status::Forbidden),
         (403, Status::Forbidden),
-        (301, Status::Unsupported),
-        (302, Status::Unsupported),
-        (303, Status::Unsupported),
-        (307, Status::Unsupported),
-        (308, Status::Unsupported),
+        (301, Status::Redirected),
+        (302, Status::Redirected),
+        (303, Status::Redirected),
+        (307, Status::Redirected),
+        (308, Status::Redirected),
         (408, Status::Timeout),
         (504, Status::Timeout),
         (400, Status::IoError),
