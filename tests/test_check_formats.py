@@ -55,6 +55,59 @@ class TestCheckFormatDetection(InstarTestBase):
             'VMDK should be detected as vmdk, not raw'
         )
 
+    def test_check_flat_vmdk_descriptor_is_clean(self):
+        """A monolithicFlat VMDK checks clean, and is named vmdk.
+
+        A flat extent is its sectors byte for byte: no grain directory,
+        no grain table, nothing to walk. `qemu-img check` reports "No
+        errors were found" and exits 0 for one. instar used to exit 63
+        with "This image format (raw) does not support checks" -- raw,
+        because the descriptor's device is its extent files laid end to
+        end and the header read lands in the first extent's payload
+        (#822).
+        """
+        image = self.get_image('vmdk-flat-1m')
+        stdout, stderr, rc = self.run_instar_check(image.path)
+        self.assertEqual(
+            rc, 0,
+            f'expected a clean check: rc={rc} stdout={stdout!r} '
+            f'stderr={stderr!r}')
+        self.assertIn('No errors were found', stdout)
+
+        stdout, stderr, rc = self.run_instar_check(
+            image.path, output_format='json')
+        self.assertEqual(rc, 0, f'json check failed: stderr={stderr!r}')
+        result = json.loads(stdout)
+        self.assertEqual(result.get('format', '').lower(), 'vmdk')
+        self.assertEqual(result.get('check-errors', -1), 0)
+        self.assertEqual(result.get('corruptions', -1), 0)
+
+    def test_check_flat_vmdk_descriptor_matches_qemu_img(self):
+        """instar and qemu-img agree on a flat descriptor's verdict."""
+        image = self.get_image('vmdk-flat-10m')
+        _, _, instar_rc = self.run_instar_check(image.path)
+        qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_check(
+            image.path)
+        self.assertEqual(
+            instar_rc, qemu_rc,
+            f'instar rc={instar_rc} qemu rc={qemu_rc} '
+            f'qemu stdout={qemu_stdout!r} stderr={qemu_stderr!r}')
+        self.assertEqual(instar_rc, 0)
+
+    def test_check_multi_extent_flat_vmdk_is_clean(self):
+        """A twoGbMaxExtentFlat descriptor checks clean too.
+
+        Several flat extents are still only flat extents, which is what
+        `docs/check.md` has always claimed for this subformat.
+        """
+        image = self.get_image('vmdk-multi-flat')
+        stdout, stderr, rc = self.run_instar_check(image.path)
+        self.assertEqual(
+            rc, 0,
+            f'expected a clean check: rc={rc} stdout={stdout!r} '
+            f'stderr={stderr!r}')
+        self.assertIn('No errors were found', stdout)
+
     def test_check_vmdk_unsafe_quirks_raw(self):
         """With --unsafe-quirks, VMDK should be reported as raw."""
         testdata_root = self._testdata_root
