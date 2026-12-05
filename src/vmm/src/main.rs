@@ -10383,6 +10383,9 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // Relative paths resolve against the overlay's parent
     // directory to match qemu-img's semantics.
     let is_detach = args.backing.is_empty();
+    if !is_detach {
+        refuse_windows_backing_argument("rebase", &args.backing)?;
+    }
     // `new_backing_is_absent` is the `-u` case the existence check
     // above it agreed to allow: a reference to a file that is not there
     // yet. Nothing below may open it, which is why the absence is
@@ -23768,6 +23771,40 @@ fn validate_vhdx_fixed_create_args(args: &CreateArgs) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// Refuse a backing reference, given as an argument, that is written in
+/// Windows convention.
+///
+/// `create -b` and `rebase -b` are the two ways to put a backing
+/// reference into an image, and the reference they record is the string
+/// the operator typed. Chain discovery refuses such a string when it
+/// reads one back: a drive-letter or UNC reference names no file on a
+/// POSIX host, `qemu-img` reads everything before the first colon as a
+/// protocol name and refuses it, and instar will not open a POSIX file
+/// of that literal name instead. So an image carrying one cannot be
+/// opened by either tool, and authoring one here would be writing an
+/// image whose chain nothing can walk (issue #980).
+///
+/// This is stricter than `qemu-img`, which writes the reference and
+/// leaves the failure for whoever opens the image next. The refusal is
+/// at the argument rather than at what gets recorded, because a VHD or
+/// VHDX parent locator *is* a Windows path -- the guest renders the
+/// POSIX reference into one -- so the recorded bytes are not the test.
+fn refuse_windows_backing_argument(
+    op: &str,
+    reference: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if is_windows_absolute_reference(reference) {
+        return Err(format!(
+            "{op}: backing reference '{}' is written in Windows convention, which names \
+             no file on this host; it would record a reference that instar and qemu-img \
+             both refuse to follow when reading the image, so it is refused here instead",
+            terminal_safe(reference)
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Host-side defensive validation of `CreateArgs`. The guest
 /// re-checks every critical field, but failing early at the host
 /// gives a clearer user-facing error before any I/O or KVM setup.
@@ -23788,6 +23825,9 @@ fn validate_create_args(args: &CreateArgs) -> Result<(), Box<dyn std::error::Err
     }
     if args.size.is_none() && args.backing.is_none() {
         return Err("create: either SIZE or -b BACKING must be provided".into());
+    }
+    if let Some(ref backing) = args.backing {
+        refuse_windows_backing_argument("create", backing)?;
     }
 
     // Sector size: only 512 is supported. Larger sector sizes
