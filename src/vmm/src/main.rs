@@ -14453,11 +14453,9 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // argument naming a scheme instar does not serve has to say so, rather
     // than being opened as a path and reported as a missing file.
     let input_source = fetch::classify_input(&args.input)?;
-    // A URL naming a local file still resolves to a path, and that path is
-    // what every host-side read of the input below uses.
-    let input_path: &Path = match &input_source {
-        fetch::InputSource::Path(path) | fetch::InputSource::FileUrl(path) => path,
-    };
+    // A URL naming a local file still resolves to a path, which is what every
+    // host-side read below uses; an input with no path at all is refused here.
+    let input_path: &Path = input_source.local_path()?;
     // The name the result is reported under. It is the path in both cases,
     // never the URL, because the printer canonicalises it: a URL and the
     // path it names have to produce the same output, down to the byte.
@@ -14608,6 +14606,8 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
             let capacity = fetcher.capacity();
             (BackingStore::open_remote(fetcher), capacity)
         }
+        // Refused above, where the input's local path is bound.
+        fetch::InputSource::Url(target) => return Err(target.unsupported_here().into()),
     };
 
     // Parse --max-guest-memory for LUKS v2 Argon2id support

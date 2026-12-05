@@ -14,10 +14,13 @@
 //! still opens, because without the `//` there is no URL here.
 //!
 //! The parse is by hand rather than through a URL or regex crate: instar's
-//! dependency tree is part of its attack surface, and the only URL form
-//! accepted today is a narrow `file://`, for which percent-decoding and the
-//! rest of RFC 3986 would be machinery nothing uses. A real parser belongs
-//! with the first protocol that needs one.
+//! dependency tree is part of its attack surface, and what is accepted is a
+//! narrow `file://` and an `http`/`https` URL reduced to the host, port,
+//! `Host` value and request target a request needs, for which the rest of RFC
+//! 3986 would be machinery nothing uses. The `http` parser is in [`url`],
+//! beside the address policy in [`address`] and the resolving, pinning and
+//! connecting in [`connect`], because a URL parser, a deny list and a
+//! connector are three separate things.
 //!
 //! # The fetcher that serves an input
 //!
@@ -61,11 +64,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use fetch_protocol::{FetchClient, SeqPacketSocket};
+use fetch_protocol::{FetchClient, Scheme, SeqPacketSocket};
 
+// The address policy and the connector are reached by neither of the two live
+// callers below: a remote input is parsed and policed before any operation
+// learns to read one, so for now nothing in a built binary walks into either.
+// The attributes go with the operation that does.
+#[allow(dead_code)]
+mod address;
 mod confine;
+#[allow(dead_code)]
+mod connect;
+mod url;
 
 use confine::{set_hard_limit, KernelConfinement, CHILD_MAX_FILES};
+use url::parse_http_url;
+
+// A field of `InputSource`, so it is reachable wherever that enum is.
+pub use url::RemoteTarget;
 
 /// What an input argument turned out to be.
 #[derive(Debug, PartialEq, Eq)]
@@ -76,21 +92,44 @@ pub enum InputSource {
     /// not percent-decoded: a `%` anywhere in the URL is refused instead, so
     /// the text the user typed and the path that is opened cannot differ.
     FileUrl(PathBuf),
+    /// An `http` or `https` URL, parsed into the parts a request needs. The
+    /// first input with no path at all, which is why it is a variant and not
+    /// another way of arriving at one: every host-side read that stats the
+    /// input, resolves a sibling of it or walks a chain from it has to be
+    /// answered or refused for this variant rather than quietly given a path
+    /// that does not exist.
+    Url(RemoteTarget),
+}
+
+impl InputSource {
+    /// The local path this input reduces to, or the refusal for one that has
+    /// none.
+    ///
+    /// Every operation reads its input through a path today, so this is the
+    /// one place that says what happens to an input that has not got one.
+    /// Until an operation can read a remote input, what it says is the
+    /// sentence the scheme table gave before this module could parse a URL at
+    /// all, so a user who passes a well-formed URL sees exactly what they saw
+    /// before.
+    pub fn local_path(&self) -> Result<&Path, String> {
+        match self {
+            Self::Path(path) | Self::FileUrl(path) => Ok(path),
+            Self::Url(target) => Err(target.unsupported_here()),
+        }
+    }
 }
 
 /// The sentence shown for each scheme that is recognised but not served,
 /// keyed by lowercase scheme. This is the one place that says which schemes
 /// exist, so enabling one, or wording it differently per operation, is an edit
 /// to this table and nowhere else.
+///
+/// `http` and `https` were here and are not: they are parsed now, and the
+/// sentence for an input instar understands but cannot yet read is
+/// [`RemoteTarget::unsupported_here`], which is the same sentence. What
+/// changed for those two schemes is where the refusal comes from, not what it
+/// says.
 const REFUSED_SCHEMES: &[(&str, &str)] = &[
-    (
-        "https",
-        "instar does not accept https:// inputs yet; pass a local path",
-    ),
-    (
-        "http",
-        "instar does not accept http:// inputs yet; pass a local path",
-    ),
     (
         "s3",
         "instar does not accept s3:// inputs yet; pass a local path",
@@ -169,15 +208,24 @@ fn parse_file_url(rest: &str) -> Result<PathBuf, String> {
 /// it with a sentence fit to show the user.
 ///
 /// The scheme is compared case-insensitively, as RFC 3986 says to. Every URL
-/// scheme other than `file` is refused by name, using the sentence in
-/// [`REFUSED_SCHEMES`] or a generic one for a scheme not in it.
+/// scheme other than `file`, `http` and `https` is refused by name, using the
+/// sentence in [`REFUSED_SCHEMES`] or a generic one for a scheme not in it.
+///
+/// Classifying an `http` or `https` URL does not resolve anything and does not
+/// connect to anything. It parses, which is what makes a refusal for a URL
+/// that cannot be used say which part of it was wrong; the address policy runs
+/// later, after resolution, in [`connect`].
 pub fn classify_input(arg: &str) -> Result<InputSource, String> {
     let Some(len) = url_scheme_len(arg) else {
         return Ok(InputSource::Path(PathBuf::from(arg)));
     };
     let scheme = arg[..len].to_ascii_lowercase();
-    if scheme == "file" {
-        return parse_file_url(&arg[len + 3..]).map(InputSource::FileUrl);
+    let rest = &arg[len + 3..];
+    match scheme.as_str() {
+        "file" => return parse_file_url(rest).map(InputSource::FileUrl),
+        "http" => return parse_http_url(Scheme::Http, rest).map(InputSource::Url),
+        "https" => return parse_http_url(Scheme::Https, rest).map(InputSource::Url),
+        _ => {}
     }
     match REFUSED_SCHEMES.iter().find(|(name, _)| *name == scheme) {
         Some((_, sentence)) => Err((*sentence).to_string()),
@@ -877,17 +925,81 @@ mod tests {
         assert!(refusal("file:///tm\0p/x").contains("NUL"));
     }
 
+    /// Classify an input as a remote one, or fail the test.
+    fn remote(arg: &str) -> RemoteTarget {
+        match classify_input(arg) {
+            Ok(InputSource::Url(target)) => target,
+            other => panic!("{} did not classify as a remote input: {:?}", arg, other),
+        }
+    }
+
     #[test]
-    fn https_refused_by_name() {
+    fn an_http_url_is_parsed_rather_than_refused_by_scheme() {
+        let target = remote("https://example.com/images/disk.qcow2");
+        assert_eq!(target.origin(), "https://example.com");
+        assert_eq!(target.target(), "/images/disk.qcow2");
         assert_eq!(
-            refusal("https://example.com/x"),
-            "instar does not accept https:// inputs yet; pass a local path"
+            remote("http://example.com/x").origin(),
+            "http://example.com"
         );
     }
 
     #[test]
-    fn scheme_case_is_folded_for_refusal() {
-        assert!(refusal("HTTPS://example.com/x").contains("https://"));
+    fn a_remote_input_has_no_local_path_and_says_so_in_the_old_words() {
+        // An operation that reads its input through a path gets the sentence
+        // the scheme table used to give, unchanged, so understanding a URL has
+        // not yet changed what a user is told about one.
+        for (arg, sentence) in [
+            (
+                "https://example.com/x",
+                "instar does not accept https:// inputs yet; pass a local path",
+            ),
+            (
+                "http://example.com/x",
+                "instar does not accept http:// inputs yet; pass a local path",
+            ),
+        ] {
+            let source = classify_input(arg).expect("a well-formed URL classifies");
+            assert_eq!(source.local_path().expect_err("no local path"), sentence);
+        }
+    }
+
+    #[test]
+    fn a_local_input_has_a_local_path() {
+        assert_eq!(
+            classify_input("/plain/path")
+                .expect("a path classifies")
+                .local_path()
+                .expect("a path has a path"),
+            Path::new("/plain/path")
+        );
+        assert_eq!(
+            classify_input("file:///tmp/x")
+                .expect("a file URL classifies")
+                .local_path()
+                .expect("a file URL has a path"),
+            Path::new("/tmp/x")
+        );
+    }
+
+    #[test]
+    fn a_malformed_remote_url_is_refused_by_the_parser() {
+        // The parse happens in classification, so a URL that cannot be used
+        // is refused for the part of it that is wrong rather than for its
+        // scheme.
+        assert!(refusal("https://user:pw@example.com/x").contains("user name or password"));
+        assert!(refusal("http://example.com/x#y").contains("fragment"));
+    }
+
+    #[test]
+    fn scheme_case_is_folded() {
+        // The scheme is lowercased before it is matched, so an upper-case one
+        // reaches the same parser rather than the unknown-scheme refusal.
+        assert_eq!(
+            remote("HTTPS://Example.COM/x").origin(),
+            "https://example.com"
+        );
+        assert!(refusal("S3://bucket/x").contains("s3://"));
     }
 
     #[test]
