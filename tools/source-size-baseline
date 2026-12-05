@@ -12,25 +12,25 @@
 
 2006 scripts/create-vhd-testdata.sh
 6271 scripts/differential-fuzz.py
-3042 src/crates/create/src/lib.rs
+3056 src/crates/create/src/lib.rs
 3308 src/crates/create/tests/round_trip.rs
 1503 src/crates/dmg/src/tests.rs
 3619 src/crates/measure/src/lib.rs
 1938 src/crates/qcow2-write-exec/src/lib.rs
 4426 src/crates/qcow2-write/src/lib.rs
 1711 src/crates/qcow2-write/tests/ordering.rs
-21332 src/crates/qcow2/src/lib.rs
-2297 src/crates/resize/src/qcow2.rs
+21465 src/crates/qcow2/src/lib.rs
+2357 src/crates/resize/src/qcow2.rs
 3280 src/crates/snapshot/src/qcow2.rs
 5545 src/crates/vhd/src/lib.rs
 9411 src/crates/vhdx/src/lib.rs
 4515 src/crates/vmdk/src/lib.rs
 1629 src/operations/bench/src/main.rs
-2012 src/operations/bitmap/src/main.rs
+2013 src/operations/bitmap/src/main.rs
 4552 src/operations/check/src/main.rs
-1988 src/operations/commit/src/main.rs
+2037 src/operations/commit/src/main.rs
 5459 src/operations/convert/src/main.rs
-2651 src/operations/info/src/main.rs
+2655 src/operations/info/src/main.rs
 2137 src/operations/rebase/src/main.rs
 2213 src/operations/snapshot/src/main.rs
 9746 src/shared/src/lib.rs
@@ -41,7 +41,7 @@
 2253 tests/test_bench.py
 1553 tests/test_bitmap.py
 2583 tests/test_check_formats.py
-1822 tests/test_commit.py
+2014 tests/test_commit.py
 1831 tests/test_compare.py
 8310 tests/test_convert.py
 3776 tests/test_create.py
@@ -49,5 +49,5 @@
 5182 tests/test_differencing.py
 1662 tests/test_measure.py
 1573 tests/test_rebase.py
-1842 tests/test_resize.py
+2124 tests/test_resize.py
 3232 tools/mutate-differencing.sh
