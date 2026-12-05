@@ -1343,6 +1343,24 @@ the open path reports configuration errors generally. That is phase
 cosmetic: a later reader who sees only the shape of the message could
 easily over-rate it.
 
+**The exact `ureq` pin does not pin what `ureq` depends on, found
+while running the definition of done on 2026-12-06.** This repository
+gitignores `**/Cargo.lock` and tracks no lock file, so every build
+resolves the dependency graph fresh. The `=3.5.2` pin therefore fixes
+`ureq` itself -- which is what decision 3 needed, because the
+connector seam lives in `ureq::unversioned`, outside its semver
+promise -- but `rustls`, `ring` and the rest of the TLS stack float
+within their own ranges from one build to the next.
+
+That is a pre-existing project decision and not this phase's to
+reverse. It is recorded because part of this phase's safety argument
+is about which TLS stack runs inside the sandbox, and a reader could
+reasonably assume the exact pin covers more than it does. Items 2 and
+3 of the definition of done were written expecting a lock "taken from
+the same lock state on both sides"; with no tracked lock, those two
+items can only be settled in CI, where the container runs `cargo
+tree`.
+
 ## Back brief
 
 **Gate after step 5a, before 5b.** Step 5a's answer decides whether
