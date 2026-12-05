@@ -98,6 +98,22 @@ pub enum ResizeError {
     /// Refused for every request, grow, no-op and shrink alike, as
     /// `qemu-img resize` refuses every VHDX.
     FixedVhdx,
+    /// The image's backing reference does not fit the header cluster
+    /// the resize rebuilds: its path, plus the header extensions and
+    /// their terminator, is longer than one cluster.
+    ///
+    /// Distinguished from [`Self::ScratchTooSmall`], which is about
+    /// the guest's staging budget: nothing larger would help here,
+    /// because the limit is the image's own cluster size.
+    ///
+    /// Not reachable through an image `qemu-img` wrote. qemu puts the
+    /// path in the header cluster and refuses to record one that does
+    /// not fit ("No space left on device" from `qemu-img create -b`),
+    /// and a rebuild of such an image needs exactly the bytes the
+    /// original held. What reaches this is an image whose path lives
+    /// outside the header cluster, which the format allows and no
+    /// writer here produces.
+    BackingMetadataTooLarge,
 }
 
 /// What the resize will do to the file. Carried in [`ResizePlan`]

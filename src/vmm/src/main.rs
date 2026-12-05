@@ -325,6 +325,8 @@ const RESIZE_RESULT_ERROR_WRITE_FAILED: u32 = 11;
 const RESIZE_RESULT_ERROR_PARSE_FAILED: u32 = 12;
 const RESIZE_RESULT_ERROR_HEADER_MISMATCH: u32 = 13;
 const RESIZE_RESULT_ERROR_BITMAPS_UNSUPPORTED: u32 = 14;
+const RESIZE_RESULT_ERROR_BACKING_METADATA_TOO_LARGE: u32 =
+    shared::ResizeResult::ERROR_BACKING_METADATA_TOO_LARGE;
 const RESIZE_RESULT_ERROR_FIXED_VHDX: u32 = 15;
 
 // CheckResult flag constants (must match shared crate)
@@ -2173,6 +2175,54 @@ mod guest_exception_tests {
         assert!(!decoder.l2_entry_refused());
         assert_eq!(decoder.last_differencing_refusal, None);
         assert_eq!(decoder.last_cpu_exception, None);
+    }
+}
+
+#[cfg(test)]
+mod input_length_tests {
+    //! Tests for `input_byte_length`, which states an input's length
+    //! for `info`, `map` and `measure`.
+    //!
+    //! The regular-file cases are the ones that can be asserted here.
+    //! A character device is covered too -- it must measure zero
+    //! rather than fail -- but zero is also what its stat says, so
+    //! these cannot tell the seek from the stat for one. Only a block
+    //! device can, and no block device is reachable from the test
+    //! environment; `docs/quirks.md` records that the block-device
+    //! length is unverified rather than measured.
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn a_regular_file_measures_its_own_length() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("some.raw");
+        std::fs::write(&path, vec![0u8; 1536]).unwrap();
+        assert_eq!(input_byte_length(&path).unwrap(), 1536);
+    }
+
+    #[test]
+    fn an_empty_regular_file_measures_zero() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("empty.raw");
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(input_byte_length(&path).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_character_device_measures_zero_rather_than_failing() {
+        let path = Path::new("/dev/null");
+        if !path.exists() {
+            return;
+        }
+        assert_eq!(input_byte_length(path).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_missing_path_is_an_error_rather_than_a_zero() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("nothing-here.raw");
+        assert!(input_byte_length(&path).is_err());
     }
 }
 
@@ -10383,8 +10433,17 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // Relative paths resolve against the overlay's parent
     // directory to match qemu-img's semantics.
     let is_detach = args.backing.is_empty();
-    let resolved_new_backing = if is_detach {
-        None
+    if !is_detach {
+        refuse_windows_backing_argument("rebase", &args.backing)?;
+    }
+    // `new_backing_is_absent` is the `-u` case the existence check
+    // above it agreed to allow: a reference to a file that is not there
+    // yet. Nothing below may open it, which is why the absence is
+    // carried rather than tested again -- the chain discovery a few
+    // lines down used to open it unconditionally, so `-u` failed on
+    // exactly the input it exists for (issue #979).
+    let (resolved_new_backing, new_backing_is_absent) = if is_detach {
+        (None, false)
     } else {
         let p = Path::new(&args.backing);
         let resolved = if p.is_absolute() {
@@ -10395,14 +10454,15 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
                 .unwrap_or_else(|| Path::new("."))
                 .join(p)
         };
-        if !args.unsafe_mode && !resolved.exists() {
+        let absent = !resolved.exists();
+        if absent && !args.unsafe_mode {
             return Err(format!(
                 "rebase: new backing file '{}' does not exist; pass -u to skip this check",
                 resolved.display()
             )
             .into());
         }
-        Some(resolved)
+        (Some(resolved), absent)
     };
 
     // Validate the path length against the embedded buffer
@@ -10422,14 +10482,28 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     let security_config = config::SecurityConfig::default();
     let sector_size = 512u32;
 
-    let old_chain_full = discover_backing_chain(
-        overlay_path,
-        sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| -> Box<dyn std::error::Error> { format!("rebase: {e}").into() })?;
+    // `-u` never reads those parents: it rewrites the overlay's own
+    // backing reference and copies nothing, so discovering them only
+    // adds a way for the run to fail -- and it did fail, on an overlay
+    // whose current backing has been moved away, which is one of the
+    // two reasons to reach for `-u` at all. `qemu-img rebase -u` does
+    // not open the old chain either: measured on qemu-img 10.0.13, it
+    // rewrites the reference and exits 0 where instar reported
+    // "Backing file not found". This is the same defect as the absent
+    // *new* backing below, at the other end of the chain; issue #979
+    // filed only that half.
+    let old_chain_full = if args.unsafe_mode {
+        BackingChain::new()
+    } else {
+        discover_backing_chain(
+            overlay_path,
+            sector_size,
+            &security_config,
+            ChainUse::Compose,
+            DifferencingComposition::Supported,
+        )
+        .map_err(|e| -> Box<dyn std::error::Error> { format!("rebase: {e}").into() })?
+    };
     let old_chain_images = old_chain_full.images();
     let old_chain_parent_count = if old_chain_images.is_empty() {
         0
@@ -10437,8 +10511,16 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
         old_chain_images.len() - 1
     };
 
-    // Discover the new chain (only if not detaching).
-    let new_chain_full = if let Some(ref p) = resolved_new_backing {
+    // Discover the new chain (only if not detaching, and only if the
+    // new backing is there to discover). `-u` naming a file that does
+    // not exist yet has no chain to open, and opening it is what the
+    // flag says not to do.
+    let discoverable_new_backing = if new_backing_is_absent {
+        None
+    } else {
+        resolved_new_backing.as_deref()
+    };
+    let new_chain_full = if let Some(p) = discoverable_new_backing {
         Some(
             discover_backing_chain(
                 p,
@@ -10495,10 +10577,11 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
 
     // Resolve the new-backing-format hint. Honour `-F`; without it,
     // state the format chain discovery found for the new backing,
-    // and fall back to 0 ("no format stated") only when there is no
-    // new chain to have discovered one, which is a detach. `-u` is
-    // not that case: it still opens the new backing to discover its
-    // chain, so it states the discovered format like a safe rebase.
+    // and fall back to 0 ("no format stated") when there is no new
+    // chain to have discovered one: a detach, or a `-u` whose new
+    // backing does not exist yet. A `-u` onto a file that is there
+    // opens it to discover its chain, so it states the discovered
+    // format like a safe rebase.
     //
     // The guest records this in the overlay's backing-format header
     // extension, so "no format stated" is not free: an overlay
@@ -11098,22 +11181,16 @@ fn probe_resize_target(
         shared::ImageFormat::Raw => (IMAGE_FORMAT_RAW, current_file_size, false, 1),
         shared::ImageFormat::Qcow2 => {
             let header = qcow2::QcowHeader::parse(&buf).ok_or("resize: invalid qcow2 header")?;
-            // Defensive guard against silent backing-chain
-            // orphaning. The qcow2 grow / shrink planners do not
-            // thread the existing backing reference through to
-            // `build_header`, so a resize would rewrite the
-            // header with `backing_file_offset = 0` and the
-            // overlay would lose its parent. Reject up-front
-            // pending a follow-up phase that plumbs the backing
-            // bytes + format through `ResizeConfig`. Mirrors
-            // VHDX's `has_parent` rejection.
-            if header.backing_file_offset != 0 || header.backing_file_size != 0 {
-                return Err("resize: qcow2 images with a backing file are not yet \
-                     supported (resize would orphan the backing reference); \
-                     resize the base image directly or flatten via \
-                     `instar convert` first"
-                    .into());
-            }
+            // A backed overlay is resized like any other qcow2. The
+            // guard that used to stand here refused one outright,
+            // because the guest passed `backing_file: None` to a
+            // planner that rebuilds the whole header cluster, so a
+            // resize would have rewritten the header with
+            // `backing_file_offset = 0` and orphaned the parent --
+            // every unallocated cluster then reading as zeros rather
+            // than through the backing. The guest now carries the
+            // reference it found in the image, so there is nothing
+            // left to refuse (issue #1009).
             (
                 IMAGE_FORMAT_QCOW2,
                 header.virtual_size,
@@ -11361,6 +11438,13 @@ fn map_resize_error(code: u32) -> String {
              read (concurrent modification, a pathological image, \
              or a planner accounting bug); retry the operation, or \
              run `instar check` if the image may be corrupt"
+                .into()
+        }
+        RESIZE_RESULT_ERROR_BACKING_METADATA_TOO_LARGE => {
+            "the image's backing reference does not fit the header cluster \
+             a resize rebuilds (its path plus the header extensions exceed \
+             one cluster); convert it to a larger cluster size, or shorten \
+             the backing path with `instar rebase -u -b`"
                 .into()
         }
         RESIZE_RESULT_ERROR_BITMAPS_UNSUPPORTED => {
@@ -14566,7 +14650,9 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // advertised capacity, but the allocation cannot, so each of these reads
     // then has to be derived from the protocol or refused.
     let input_metadata = std::fs::metadata(input_path)?;
-    let input_size = input_metadata.len();
+    // Not `input_metadata.len()`: a device node carries no length in
+    // its stat, and answering zero for one is issue #1030.
+    let input_size = input_byte_length(input_path)?;
     // Get disk blocks allocated (for sparse file disk size calculation)
     #[cfg(unix)]
     let input_disk_blocks = {
@@ -20013,7 +20099,9 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // sectors. Zero in `--size` mode, which has no input file and
     // never reads the device.
     let input_byte_length: u64 = match args.input {
-        Some(ref input_str) => std::fs::metadata(input_str)?.len(),
+        // A device node carries no length in its stat; see
+        // `input_byte_length`.
+        Some(ref input_str) => self::input_byte_length(Path::new(input_str))?,
         None => 0,
     };
 
@@ -20456,8 +20544,10 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // behaviour (verified against qemu-img 10.0.8: past-EOF
     // start-offset returns rc=0 with just the header / empty
     // JSON array).
-    let input_meta = std::fs::metadata(input_path)?;
-    let input_size = input_meta.len();
+    //
+    // Not the stat's own length: a device node carries none, which is
+    // what `input_byte_length` is for.
+    let input_size = input_byte_length(input_path)?;
 
     // --- Load guest binaries --------------------------------------------
     let core_path = get_binary_path("core.bin");
@@ -20802,6 +20892,11 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
         eprintln!("{}", msg);
         return Err(format!("map: guest reported error code {}", result.error).into());
     }
+    // A source with no bytes has no extent to describe, and qemu-img
+    // still prints one zero-length entry for it in JSON mode.
+    if input_size == 0 {
+        renderer.emit_empty_source_extent()?;
+    }
     renderer.finish()?;
     // Drop the BufWriter so its destructor flushes to stdout.
     drop(renderer);
@@ -21053,6 +21148,50 @@ impl<'a, W: std::io::Write> MapRenderer<'a, W> {
                 Ok(())
             }
         }
+    }
+
+    /// Emit the one extent qemu-img reports for a source with no
+    /// bytes, in JSON mode.
+    ///
+    /// `qemu-img map --output=json` on a zero-length source prints a
+    /// single zero-length extent that is present in nothing:
+    ///
+    /// ```text
+    /// [{ "start": 0, "length": 0, "depth": 0, "present": false, "zero": false,
+    ///    "data": false, "compressed": false}]
+    /// ```
+    ///
+    /// measured on qemu-img 10.0.13. The guest emits no extent for
+    /// such a source -- there is no byte to describe -- and an empty
+    /// array is what a past-EOF `--start-offset` window prints, so the
+    /// two cases cannot share one answer and this is written from the
+    /// source's own length instead of from the extent count. Human
+    /// mode prints only the header, which qemu-img does too, so there
+    /// is nothing to add there.
+    fn emit_empty_source_extent(&mut self) -> std::io::Result<()> {
+        if !matches!(self.output_format, MapOutputFormat::Json) {
+            return Ok(());
+        }
+        debug_assert!(self.first_extent_json);
+        self.first_extent_json = false;
+        let present_field = if self.profile.include_map_present {
+            " \"present\": false,"
+        } else {
+            ""
+        };
+        let compressed_field = if self.profile.include_map_compressed {
+            ", \"compressed\": false"
+        } else {
+            ""
+        };
+        write!(
+            self.writer,
+            "{{ \"start\": 0, \"length\": 0, \"depth\": 0,\
+             {} \"zero\": false, \"data\": false{}}}",
+            present_field, compressed_field
+        )?;
+        self.extents_written += 1;
+        Ok(())
     }
 
     /// Write the format-specific closing bracket. Called once
@@ -23738,6 +23877,75 @@ fn validate_vhdx_fixed_create_args(args: &CreateArgs) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// The length of an input image in bytes, for a path that may name a
+/// device node.
+///
+/// `metadata().len()` is zero for every device node, so a block device
+/// named as an input reached the guest with no capacity and nothing to
+/// read at all: `info`, `map` and `measure` each failed on one, where
+/// qemu-img answers for it (issue #1030). qemu-img takes a block
+/// device's length from `BLKGETSIZE64` and a character device's from
+/// `lseek`; a seek to the end answers both, which is how
+/// `BackingStore::device_capacity` already measures a conversion
+/// target.
+///
+/// A node with no length of its own measures zero -- a character
+/// device such as `/dev/null`, or anything that cannot seek -- and
+/// zero is what qemu-img reports for those too (measured on
+/// `/dev/null` and `/dev/zero` against qemu-img 10.0.13: `virtual
+/// size: 0 B`). An empty regular file measures zero by the same
+/// answer, which is why the operations answer for a zero-length
+/// source now rather than refusing one.
+///
+/// The measurement is of the path, like the stat it replaces, so it
+/// carries the same window as every other pre-open stat of an input.
+fn input_byte_length(path: &Path) -> std::io::Result<u64> {
+    use std::io::Seek;
+    use std::os::unix::fs::FileTypeExt;
+
+    let metadata = std::fs::metadata(path)?;
+    let file_type = metadata.file_type();
+    if !(file_type.is_block_device() || file_type.is_char_device()) {
+        return Ok(metadata.len());
+    }
+    let mut file = std::fs::File::open(path)?;
+    Ok(file.seek(std::io::SeekFrom::End(0)).unwrap_or(0))
+}
+
+/// Refuse a backing reference, given as an argument, that is written in
+/// Windows convention.
+///
+/// `create -b` and `rebase -b` are the two ways to put a backing
+/// reference into an image, and the reference they record is the string
+/// the operator typed. Chain discovery refuses such a string when it
+/// reads one back: a drive-letter or UNC reference names no file on a
+/// POSIX host, `qemu-img` reads everything before the first colon as a
+/// protocol name and refuses it, and instar will not open a POSIX file
+/// of that literal name instead. So an image carrying one cannot be
+/// opened by either tool, and authoring one here would be writing an
+/// image whose chain nothing can walk (issue #980).
+///
+/// This is stricter than `qemu-img`, which writes the reference and
+/// leaves the failure for whoever opens the image next. The refusal is
+/// at the argument rather than at what gets recorded, because a VHD or
+/// VHDX parent locator *is* a Windows path -- the guest renders the
+/// POSIX reference into one -- so the recorded bytes are not the test.
+fn refuse_windows_backing_argument(
+    op: &str,
+    reference: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if is_windows_absolute_reference(reference) {
+        return Err(format!(
+            "{op}: backing reference '{}' is written in Windows convention, which names \
+             no file on this host; it would record a reference that instar and qemu-img \
+             both refuse to follow when reading the image, so it is refused here instead",
+            terminal_safe(reference)
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Host-side defensive validation of `CreateArgs`. The guest
 /// re-checks every critical field, but failing early at the host
 /// gives a clearer user-facing error before any I/O or KVM setup.
@@ -23758,6 +23966,9 @@ fn validate_create_args(args: &CreateArgs) -> Result<(), Box<dyn std::error::Err
     }
     if args.size.is_none() && args.backing.is_none() {
         return Err("create: either SIZE or -b BACKING must be provided".into());
+    }
+    if let Some(ref backing) = args.backing {
+        refuse_windows_backing_argument("create", backing)?;
     }
 
     // Sector size: only 512 is supported. Larger sector sizes

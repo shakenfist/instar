@@ -1778,7 +1778,7 @@ fn map_qcow2_create_err(e: Qcow2CreateError) -> ResizeError {
         }
         Qcow2CreateError::Overflow => ResizeError::Overflow,
         Qcow2CreateError::BufferTooSmall => ResizeError::ScratchTooSmall,
-        Qcow2CreateError::BackingMetadataTooLarge => ResizeError::ScratchTooSmall,
+        Qcow2CreateError::BackingMetadataTooLarge => ResizeError::BackingMetadataTooLarge,
         Qcow2CreateError::PreallocationUnsupported => ResizeError::PreallocationUnsupported,
     }
 }

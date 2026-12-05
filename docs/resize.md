@@ -118,6 +118,17 @@ by `tests/test_resize.py:TestResizeBaselineMatrix`). For vmdk / vpc
 post-resize state is verified by `tests/test_resize.py:TestResize
 Consistency` (instar resize → instar info → instar check).
 
+**A backed qcow2 overlay resizes like any other.** Growing an
+overlay without touching its shared base is one of the commonest
+resize shapes, and `qemu-img resize` has always allowed it. The
+resize rebuilds the whole header cluster, so the guest reads the
+overlay's backing reference out of the image -- the path bytes and
+the backing-format record -- and the rebuild writes both back. A
+reference that cannot fit the rebuilt header cluster is refused by
+name rather than silently dropped; see the resize section of
+[quirks.md](quirks.md) for that case and for what happens to an
+overlay that records no backing format.
+
 **A qcow2 shrink keeps the size it was given.** The header records
 the requested size, not a cluster-aligned version of it, as qemu does:
 shrinking a 10 MiB image to 5 MiB + 4096 reports a virtual size of
@@ -331,6 +342,15 @@ commit point the file ended up on.
   The refusal prevents silent bitmap-data loss; remove the bitmaps
   first with `instar bitmap --remove` (see
   [docs/bitmap.md](bitmap.md)).
+- **A resized v2 qcow2 comes out as v3**. The header rebuild writes
+ a v3 header, so an image created with `compat=0.10` is `compat=1.1`
+ after a resize, where `qemu-img resize` leaves the version alone.
+ This is not specific to a backed overlay, and it is the same
+ rebuild that the bitmaps refusal above exists for. Only a v2 image
+ from another writer reaches it: `instar create` ignores
+ `-o compat=0.10` and writes v3 too, which
+ `tests/test_resize.py:KNOWN_RESIZE_DIVERGENCES` records as a
+ create-time carry-forward.
 
 The canonical resize-side divergence whitelist is
 `KNOWN_RESIZE_DIVERGENCES` at the top of `tests/test_resize.py`.
@@ -339,6 +359,8 @@ The create-side carry-forwards are listed in
 
 ## Future work
 
+- Preserve the qcow2 version a resize was handed, rather than
+ rebuilding every image as v3 (see the divergence above).
 - qcow2 `Preallocation::Metadata`: emit the populated
  L1/L2/refcount layout for the new range, mirroring create's
  metadata mode.
