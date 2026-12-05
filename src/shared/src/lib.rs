@@ -10489,6 +10489,37 @@ mod tests {
     }
 
     #[test]
+    fn verify_output_config_refuses_a_null_page_of_any_length() {
+        // A null pointer is absence whatever length accompanies it, and
+        // reading through it would be a fault in a guest where a fault
+        // is a halt. The length alone cannot be what decides. The
+        // length here is short of the structure on purpose: a check
+        // that let the null through would then be told apart by its
+        // message rather than by the test binary dying on the
+        // dereference, which no harness can score.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn null_with_a_length() -> ConfigResult {
+            ConfigResult {
+                ptr: core::ptr::null(),
+                len: 1,
+            }
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        let call_table = stub_call_table(null_with_a_length, roomy, s_out_secsz_512, record);
+        assert!(unsafe { verify_output_config(&call_table) }.is_none());
+        assert!(
+            SEEN.says(b"verify_output_config: no output config page\n\0"),
+            "a null page is the absent page whatever its length"
+        );
+    }
+
+    #[test]
     fn verify_output_config_refuses_a_page_shorter_than_the_structure() {
         // The result's length describes the page, not the structure, so
         // a length short of the structure is a publisher that does not

@@ -488,6 +488,43 @@ both were confirmed as the plan proposes:
    register it as a documented survivor rather than contriving a test
    for it.**
 
+7. **Two named tests in steps 7a and 7b did not kill what they
+   looked like they killed.** Step 7c's first mutation run found that
+   `locate_virtual_refuses_an_offset_past_the_last_span` does not
+   catch the span walk's `>=` weakened to `>`, and that
+   `locate_virtual_never_leaves_the_table` does not examine
+   `remaining_in_span` at all. Both mutants are killed by
+   `output_location_resolves_every_boundary_of_every_extent`, and the
+   cases now name that test. This is worth recording as a result in
+   its own right: it is a weakness in the tests' reach, found only
+   because the mutants were run, and it is the reason the step exists.
+8. **Dropping the null half of the absent-page check was a surviving
+   mutant until a test was added.** The existing refusal test used a
+   null pointer with length zero, so the length half alone still
+   refused it.
+   `verify_output_config_refuses_a_null_page_of_any_length` closes it,
+   deliberately with a length of 1 rather than a realistic page
+   length: with a full length the mutant dereferences null, which in a
+   guest is a halt and which a mutation harness scores as broken
+   rather than killed, so the mutant is told apart by *which message*
+   the gate printed. That is what makes asserting the message, rather
+   than only the `None`, load-bearing here -- a later simplification
+   of that test to check only the refusal would silently stop killing
+   this mutant.
+9. **One documented survivor, as predicted.**
+   `output-verify-reserved-total-overflow` survives and is registered
+   in both places, taking the tree from 2 survivor cases to 3 and from
+   195 cases to 208. The `checked_add` in `locate_virtual` died, as
+   departure 1 said it should. An equivalent `saturating_sub` mutant on
+   `remaining_in_span` would survive by construction and was
+   deliberately not added: a case that cannot be killed teaches
+   nothing and would need registering as a second survivor.
+10. **Only the thirteen new cases were run, not the full 208.** The
+    suite's full run is long and nothing in this phase touches the
+    other cases; `--check-patterns` confirms all 208 patterns still
+    land with none drifted, which is what detects a case whose search
+    text has gone stale.
+
 ### Measurements
 
 | Figure | Value |
@@ -497,7 +534,14 @@ both were confirmed as the plan proposes:
 | `make test-rust`, after step 7b | 3306 passed, 0 failed, 3 ignored, 83 suites |
 | New `#[test]` functions in 7a | 6 |
 | New `#[test]` functions in 7b | 9 |
-| `src/shared/src/lib.rs` | 10,934 lines (baseline raised from 9,745) |
+| `make test-rust`, after step 7c | 3307 passed, 0 failed, 3 ignored, 83 suites |
+| New `#[test]` functions in 7c | 1 |
+| Mutation cases in the repository | 208, of which 13 are this phase's |
+| Documented survivors | 3, of which 1 is this phase's |
+| core, phase 6 and this branch | `70KB / 128KB (55%, .bin=70728B)`, identical |
+| Largest operation, `convert` | `373KB / 768KB (48%, .bin=382272B)` |
+| `src/shared/src/lib.rs` | 10,965 lines (baseline raised from 9,745) |
+| `tools/mutate-differencing.sh` | 3,311 lines (baseline raised) |
 
 The develop baseline is **3291**, not the 3276 phase 6's execution
 notes record. Phase 6 measured its figure before its final rebase onto
