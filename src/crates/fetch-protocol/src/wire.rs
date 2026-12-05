@@ -1,5 +1,5 @@
-//! The wire format: four fixed-size headers, a typed status, and the
-//! block-size negotiation.
+//! The wire format: the message headers, a typed status, and the block-size
+//! negotiation.
 //!
 //! # Endianness
 //!
@@ -26,18 +26,45 @@
 //! tests can hold the encoder to them, not so that anything can be cast.
 //!
 //! ```text
-//! InitRequest   16 bytes   magic 0   version 4   max_datagram 8   flags 12
-//! InitReply     32 bytes   magic 0   version 4   status 8   block_size 12
-//!                          capacity 16   flags 24
-//! ReadRequest   32 bytes   opcode 0   length 4   id 8   offset 16   flags 24
-//! ReadReply     24 bytes   opcode 0   status 4   id 8   length 16   flags 20
+//! InitRequest      16 bytes   magic 0   version 4   max_datagram 8   flags 12
+//! InitReply        32 bytes   magic 0   version 4   status 8   block_size 12
+//!                             capacity 16   flags 24
+//! ReadRequest      32 bytes   opcode 0   length 4   id 8   offset 16   flags 24
+//! ReadReply        24 bytes   opcode 0   status 4   id 8   length 16   flags 20
+//! OpenRequest      24 + body  magic 0   version 4   scheme 8   host_len 12
+//!                             target_len 14   anchor_len 16   flags 20
+//! ReconnectRequest 24 bytes   opcode 0   attempt 4   id 8   flags 16
+//! ReconnectReply   24 bytes   opcode 0   status 4   id 8   flags 16
 //! ```
 //!
 //! A read reply's payload follows its header in the same datagram, so the
-//! datagram is exactly `READ_REPLY_LEN + length` bytes long. The other three
-//! messages are exactly their header length; trailing bytes are a protocol
-//! error rather than something to ignore, because nothing this crate sends
-//! produces them.
+//! datagram is exactly `READ_REPLY_LEN + length` bytes long. An open
+//! request's three variable-length fields follow its header in the same
+//! datagram, in the order the header declares their lengths. Every other
+//! message is exactly its header length; trailing bytes are a protocol error
+//! rather than something to ignore, because nothing this crate sends produces
+//! them.
+//!
+//! # Descriptors
+//!
+//! Two messages carry a descriptor as `SCM_RIGHTS` ancillary data rather than
+//! in their payload: an [`OpenRequest`] carries the connected socket the
+//! fetcher is to speak over, and a successful [`ReconnectReply`] carries its
+//! replacement. The descriptor count is part of each message's definition and
+//! is checked against it -- see [`expect_fd_count`] -- because the count is
+//! chosen by the sender and a privileged receiver must not adopt whatever
+//! arrived. [`crate::socket`] owns the `sendmsg`/`recvmsg` half of it.
+//!
+//! # Where the messages live
+//!
+//! The four messages that read an already-open source are here, with the
+//! status vocabulary, the error type and the negotiation. The three that open
+//! a source further away than a file -- [`OpenRequest`],
+//! [`ReconnectRequest`], [`ReconnectReply`] -- are in the `remote` submodule
+//! and re-exported, because they are the only variable-length message and the
+//! only descriptors in the protocol and so carry invariants the fixed headers
+//! do not. The layout table above covers all of them, since a reader wanting
+//! the format wants one table.
 //!
 //! Every `flags` field is reserved and must be zero. It exists so that a
 //! later flag bit does not need a new message or a version bump; a peer that
@@ -45,6 +72,15 @@
 
 use std::fmt;
 use std::io;
+
+mod remote;
+
+pub use remote::{
+    expect_fd_count, OpenRequest, ReconnectReply, ReconnectRequest, Scheme, MAX_HOST_LEN,
+    MAX_OPEN_REQUEST_LEN, MAX_REQUEST_TARGET_LEN, MAX_TRUST_ANCHOR_LEN, OPCODE_RECONNECT,
+    OPEN_REQUEST_FD_COUNT, OPEN_REQUEST_HEADER_LEN, RECONNECT_REPLY_FD_COUNT, RECONNECT_REPLY_LEN,
+    RECONNECT_REQUEST_LEN,
+};
 
 /// Magic at the head of both init messages.
 ///
@@ -60,15 +96,14 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"INFT");
 /// directory, so a development build talking to a packaged fetcher (or the
 /// reverse) is a mistake that will happen, and it is far cheaper to detect
 /// here than to debug as a stream of nonsense headers.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Opcode of a read request.
 ///
-/// It is the only opcode this version defines. Values 2 and 3 are reserved
-/// for the flush and capacity-requery messages the model this protocol
-/// borrows from has; a request carrying either is refused today, which is
-/// what lets a fetcher answer with [`Status::Unsupported`] rather than
-/// guessing.
+/// Values 2 and 3 are reserved for the flush and capacity-requery messages
+/// the model this protocol borrows from has; a request carrying either is
+/// refused today, which is what lets a fetcher answer with
+/// [`Status::Unsupported`] rather than guessing.
 pub const OPCODE_READ: u32 = 1;
 
 /// Block size both ends can carry without asking the kernel for a larger
@@ -99,9 +134,20 @@ pub const MIN_BLOCK_SIZE: u32 = 512;
 pub const BLOCK_SIZE_GRANULARITY: u32 = 512;
 
 /// First status value reserved for later use and refused today.
-pub const RESERVED_STATUS_FIRST: u32 = 6;
+///
+/// **The reserved range is empty.** Values 6 to 11 were reserved for a
+/// fetcher that speaks to something further away than a file, and all six are
+/// now defined on [`Status`], so there is nothing between the last defined
+/// status and the first value a peer may not send. The two constants are kept
+/// rather than deleted because the range is the mechanism -- reserving the
+/// next batch is a change to these numbers and to the enum, and the test that
+/// walks the range keeps working whether it is empty or not.
+pub const RESERVED_STATUS_FIRST: u32 = 12;
 
 /// Last status value reserved for later use and refused today.
+///
+/// Below [`RESERVED_STATUS_FIRST`], which is what an empty range looks like.
+/// See that constant.
 pub const RESERVED_STATUS_LAST: u32 = 11;
 
 /// Size of an encoded [`InitRequest`].
@@ -123,12 +169,18 @@ pub const READ_REPLY_LEN: usize = 24;
 /// is the source's -- and it cannot carry a payload, which is the point: the
 /// sentence a user reads is written here, from a number, never by the peer.
 ///
-/// Values [`RESERVED_STATUS_FIRST`] to [`RESERVED_STATUS_LAST`] are reserved
-/// for a fetcher that speaks to something further away than a file, in the
-/// order `NOT_FOUND`, `FORBIDDEN`, `RANGE_UNSUPPORTED`, `SOURCE_CHANGED`,
-/// `NETWORK`, `TIMEOUT`. They are documented rather than defined: adding one
-/// is a deliberate change to this enum and to the sentence that renders it,
-/// and until then a peer sending one is refused like any other unknown value.
+/// Values 6 to 11 were reserved for a fetcher that speaks to something
+/// further away than a file, in the order `NOT_FOUND`, `FORBIDDEN`,
+/// `RANGE_UNSUPPORTED`, `SOURCE_CHANGED`, `NETWORK`, `TIMEOUT`. All six are
+/// now defined, in that order, so the reserved range is empty; see
+/// [`RESERVED_STATUS_FIRST`]. Adding the next one is the same deliberate
+/// change it always was: this enum, [`Status::from_u32`], and the sentence
+/// the privileged side renders from the number.
+///
+/// Six of these describe a remote source, and none of them carries anything
+/// the source said. A server's status line, its reason phrase, its headers
+/// and its body all stop at the fetcher; what crosses the socket is one of
+/// these numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Status {
@@ -148,6 +200,30 @@ pub enum Status {
     ShortRead = 4,
     /// Reading the source failed.
     IoError = 5,
+    /// The source does not exist: the remote end answered that there is
+    /// nothing at the target that was asked for.
+    NotFound = 6,
+    /// The source exists but access to it was refused.
+    Forbidden = 7,
+    /// The source cannot serve a byte range, and answered a ranged request
+    /// with its whole body instead.
+    ///
+    /// Distinct from [`Self::Unsupported`], which is this fetcher declining
+    /// something: here the fetcher works and the *source* cannot do what
+    /// reading an image a block at a time requires.
+    RangeUnsupported = 8,
+    /// The source changed while it was being read, so the bytes already read
+    /// and the bytes still to come are not from one image.
+    SourceChanged = 9,
+    /// Reaching the source failed, and retrying did not fix it.
+    Network = 10,
+    /// The source did not answer inside the time it was given.
+    ///
+    /// Distinct from the privileged side's own read deadline: this is the
+    /// fetcher reporting that it gave up on the source, which is a failure it
+    /// can name, rather than the privileged side giving up on the fetcher,
+    /// which is a silence it can only time.
+    Timeout = 11,
 }
 
 impl Status {
@@ -165,6 +241,12 @@ impl Status {
             3 => Ok(Self::OutOfRange),
             4 => Ok(Self::ShortRead),
             5 => Ok(Self::IoError),
+            6 => Ok(Self::NotFound),
+            7 => Ok(Self::Forbidden),
+            8 => Ok(Self::RangeUnsupported),
+            9 => Ok(Self::SourceChanged),
+            10 => Ok(Self::Network),
+            11 => Ok(Self::Timeout),
             _ => Err(ProtocolError::UnknownStatus { status: raw }),
         }
     }
@@ -262,6 +344,64 @@ pub enum ProtocolError {
         /// The block size the peer proposed.
         block_size: u32,
     },
+    /// An open request named a scheme this version does not define.
+    UnknownScheme {
+        /// The scheme that was claimed.
+        scheme: u32,
+    },
+    /// A variable-length field is longer than this protocol allows.
+    ///
+    /// Separate from [`Self::LengthTooLarge`], which is a transfer measured
+    /// against a negotiated block: these bounds are constants, because the
+    /// open exchange happens before anything is negotiated.
+    FieldTooLong {
+        /// Which field, as a literal from this crate.
+        field: &'static str,
+        /// The length the header claimed.
+        len: usize,
+        /// The bound in force.
+        max: usize,
+    },
+    /// A field that cannot be meaningfully empty was empty.
+    FieldEmpty {
+        /// Which field, as a literal from this crate.
+        field: &'static str,
+    },
+    /// A text field carried a byte outside printable ASCII.
+    ///
+    /// The fetcher puts the host and the request target into a `Host` header
+    /// and a request line, so a control byte in either is a request-smuggling
+    /// attempt rather than an unusual name. Refusing the whole range is
+    /// cheaper to reason about than enumerating what each field permits, and
+    /// nothing instar can legitimately address needs more.
+    FieldNotPrintableAscii {
+        /// Which field, as a literal from this crate.
+        field: &'static str,
+        /// Where in the field the byte was, so the complaint is locatable
+        /// without quoting the byte itself.
+        offset: usize,
+    },
+    /// A request target did not begin with `/`.
+    ///
+    /// The privileged side builds the target, so an origin-form path is the
+    /// only shape it can produce; anything else would be an absolute URI or
+    /// an authority, which is a different request than the one that was
+    /// policed.
+    TargetNotAbsolute,
+    /// A message arrived with a number of descriptors that is not the number
+    /// its definition carries.
+    ///
+    /// Including none, and including more than one. The count comes from the
+    /// sender, so a receiver that adopted whatever arrived would be letting
+    /// the sender choose how many descriptors it installs.
+    DescriptorCount {
+        /// Which message, as a literal from this crate.
+        message: &'static str,
+        /// Descriptors the message is defined to carry.
+        expected: usize,
+        /// Descriptors that arrived.
+        got: usize,
+    },
     /// The peer proposed a block that is not a whole number of sectors.
     ///
     /// The negotiation rounds its own answer down to
@@ -330,6 +470,31 @@ impl fmt::Display for ProtocolError {
                 "the peer proposed a {block_size}-byte block, below the \
                  {MIN_BLOCK_SIZE}-byte minimum"
             ),
+            Self::UnknownScheme { scheme } => {
+                write!(f, "fetch open request names unknown scheme {scheme}")
+            }
+            Self::FieldTooLong { field, len, max } => write!(
+                f,
+                "fetch {field} is {len} bytes, past the {max}-byte maximum this protocol carries"
+            ),
+            Self::FieldEmpty { field } => {
+                write!(f, "fetch {field} is empty")
+            }
+            Self::FieldNotPrintableAscii { field, offset } => write!(
+                f,
+                "fetch {field} has a byte at offset {offset} that is not printable ASCII"
+            ),
+            Self::TargetNotAbsolute => {
+                write!(f, "fetch open request target does not begin with a slash")
+            }
+            Self::DescriptorCount {
+                message,
+                expected,
+                got,
+            } => write!(
+                f,
+                "fetch {message} carries {got} descriptors, not the {expected} it is defined to"
+            ),
             Self::BlockSizeMisaligned { block_size } => write!(
                 f,
                 "the peer proposed a {block_size}-byte block, which is not a multiple of \
@@ -392,6 +557,13 @@ fn get_u32(buf: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(raw)
 }
 
+/// Read a little-endian `u16` at a constant offset. See [`get_u32`].
+fn get_u16(buf: &[u8], off: usize) -> u16 {
+    let mut raw = [0u8; 2];
+    raw.copy_from_slice(&buf[off..off + 2]);
+    u16::from_le_bytes(raw)
+}
+
 /// Read a little-endian `u64` at a constant offset. See [`get_u32`].
 fn get_u64(buf: &[u8], off: usize) -> u64 {
     let mut raw = [0u8; 8];
@@ -402,6 +574,11 @@ fn get_u64(buf: &[u8], off: usize) -> u64 {
 /// Write a little-endian `u32` at a constant offset into a fixed-size buffer.
 fn put_u32(buf: &mut [u8], off: usize, value: u32) {
     buf[off..off + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Write a little-endian `u16` at a constant offset into a fixed-size buffer.
+fn put_u16(buf: &mut [u8], off: usize, value: u16) {
+    buf[off..off + 2].copy_from_slice(&value.to_le_bytes());
 }
 
 /// Write a little-endian `u64` at a constant offset into a fixed-size buffer.
@@ -845,578 +1022,4 @@ impl ReadReply {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::mem::{align_of, offset_of, size_of};
-
-    // The magic has to be legible in a hexdump of the datagram, which is the
-    // whole reason for choosing it over an arbitrary number.
-    #[test]
-    fn magic_reads_as_text_on_the_wire() {
-        assert_eq!(MAGIC.to_le_bytes(), *b"INFT");
-    }
-
-    #[test]
-    fn init_request_layout() {
-        assert_eq!(size_of::<InitRequest>(), INIT_REQUEST_LEN);
-        assert_eq!(align_of::<InitRequest>(), 4);
-        assert_eq!(offset_of!(InitRequest, magic), InitRequest::MAGIC_OFF);
-        assert_eq!(offset_of!(InitRequest, version), InitRequest::VERSION_OFF);
-        assert_eq!(
-            offset_of!(InitRequest, max_datagram),
-            InitRequest::MAX_DATAGRAM_OFF
-        );
-        assert_eq!(offset_of!(InitRequest, flags), InitRequest::FLAGS_OFF);
-        assert_eq!(InitRequest::MAGIC_OFF, 0);
-        assert_eq!(InitRequest::VERSION_OFF, 4);
-        assert_eq!(InitRequest::MAX_DATAGRAM_OFF, 8);
-        assert_eq!(InitRequest::FLAGS_OFF, 12);
-    }
-
-    #[test]
-    fn init_reply_layout() {
-        assert_eq!(size_of::<InitReply>(), INIT_REPLY_LEN);
-        assert_eq!(align_of::<InitReply>(), 8);
-        assert_eq!(offset_of!(InitReply, magic), InitReply::MAGIC_OFF);
-        assert_eq!(offset_of!(InitReply, version), InitReply::VERSION_OFF);
-        assert_eq!(offset_of!(InitReply, status), InitReply::STATUS_OFF);
-        assert_eq!(offset_of!(InitReply, block_size), InitReply::BLOCK_SIZE_OFF);
-        assert_eq!(offset_of!(InitReply, capacity), InitReply::CAPACITY_OFF);
-        assert_eq!(offset_of!(InitReply, flags), InitReply::FLAGS_OFF);
-        assert_eq!(InitReply::MAGIC_OFF, 0);
-        assert_eq!(InitReply::VERSION_OFF, 4);
-        assert_eq!(InitReply::STATUS_OFF, 8);
-        assert_eq!(InitReply::BLOCK_SIZE_OFF, 12);
-        assert_eq!(InitReply::CAPACITY_OFF, 16);
-        assert_eq!(InitReply::FLAGS_OFF, 24);
-    }
-
-    #[test]
-    fn read_request_layout() {
-        assert_eq!(size_of::<ReadRequest>(), READ_REQUEST_LEN);
-        assert_eq!(align_of::<ReadRequest>(), 8);
-        assert_eq!(offset_of!(ReadRequest, opcode), ReadRequest::OPCODE_OFF);
-        assert_eq!(offset_of!(ReadRequest, length), ReadRequest::LENGTH_OFF);
-        assert_eq!(offset_of!(ReadRequest, id), ReadRequest::ID_OFF);
-        assert_eq!(offset_of!(ReadRequest, offset), ReadRequest::OFFSET_OFF);
-        assert_eq!(offset_of!(ReadRequest, flags), ReadRequest::FLAGS_OFF);
-        assert_eq!(ReadRequest::OPCODE_OFF, 0);
-        assert_eq!(ReadRequest::LENGTH_OFF, 4);
-        assert_eq!(ReadRequest::ID_OFF, 8);
-        assert_eq!(ReadRequest::OFFSET_OFF, 16);
-        assert_eq!(ReadRequest::FLAGS_OFF, 24);
-    }
-
-    #[test]
-    fn read_reply_layout() {
-        assert_eq!(size_of::<ReadReply>(), READ_REPLY_LEN);
-        assert_eq!(align_of::<ReadReply>(), 8);
-        assert_eq!(offset_of!(ReadReply, opcode), ReadReply::OPCODE_OFF);
-        assert_eq!(offset_of!(ReadReply, status), ReadReply::STATUS_OFF);
-        assert_eq!(offset_of!(ReadReply, id), ReadReply::ID_OFF);
-        assert_eq!(offset_of!(ReadReply, length), ReadReply::LENGTH_OFF);
-        assert_eq!(offset_of!(ReadReply, flags), ReadReply::FLAGS_OFF);
-        assert_eq!(ReadReply::OPCODE_OFF, 0);
-        assert_eq!(ReadReply::STATUS_OFF, 4);
-        assert_eq!(ReadReply::ID_OFF, 8);
-        assert_eq!(ReadReply::LENGTH_OFF, 16);
-        assert_eq!(ReadReply::FLAGS_OFF, 20);
-    }
-
-    #[test]
-    fn init_request_round_trip() {
-        let msg = InitRequest::new(212_960);
-        let bytes = msg.encode();
-        assert_eq!(bytes.len(), INIT_REQUEST_LEN);
-        assert_eq!(InitRequest::decode(&bytes), Ok(msg));
-    }
-
-    #[test]
-    fn init_reply_round_trip() {
-        let msg = InitReply::new(Status::Ok, 65536, 8 * 1024 * 1024);
-        let bytes = msg.encode();
-        assert_eq!(bytes.len(), INIT_REPLY_LEN);
-        assert_eq!(InitReply::decode(&bytes), Ok(msg));
-    }
-
-    #[test]
-    fn read_request_round_trip() {
-        let msg = ReadRequest::new(7, 65536, 4096);
-        let bytes = msg.encode();
-        assert_eq!(bytes.len(), READ_REQUEST_LEN);
-        assert_eq!(ReadRequest::decode(&bytes, 65536), Ok(msg));
-    }
-
-    #[test]
-    fn read_reply_round_trip() {
-        let payload = [0xABu8; 512];
-        let msg = ReadReply::new(9, Status::Ok, payload.len() as u32);
-        let datagram = msg
-            .encode_datagram(&payload)
-            .expect("payload matches header");
-        assert_eq!(datagram.len(), READ_REPLY_LEN + payload.len());
-        let (header, body) = ReadReply::decode(&datagram, 65536).expect("decodes");
-        assert_eq!(header, msg);
-        assert_eq!(body, &payload[..]);
-    }
-
-    #[test]
-    fn fields_are_little_endian_on_the_wire() {
-        let request = ReadRequest::new(0x0102_0304_0506_0708, 0x1122_3344_5566_7788, 0x9ABC_DEF0);
-        let bytes = request.encode();
-        assert_eq!(
-            &bytes[ReadRequest::ID_OFF..ReadRequest::ID_OFF + 8],
-            &[8, 7, 6, 5, 4, 3, 2, 1]
-        );
-        assert_eq!(
-            &bytes[ReadRequest::OFFSET_OFF..ReadRequest::OFFSET_OFF + 8],
-            &[0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]
-        );
-        assert_eq!(
-            &bytes[ReadRequest::LENGTH_OFF..ReadRequest::LENGTH_OFF + 4],
-            &[0xF0, 0xDE, 0xBC, 0x9A]
-        );
-    }
-
-    #[test]
-    fn every_status_round_trips() {
-        for status in [
-            Status::Ok,
-            Status::BadRequest,
-            Status::Unsupported,
-            Status::OutOfRange,
-            Status::ShortRead,
-            Status::IoError,
-        ] {
-            assert_eq!(Status::from_u32(status.as_u32()), Ok(status));
-        }
-    }
-
-    #[test]
-    fn datagram_shorter_than_the_header_is_refused() {
-        for n in 0..INIT_REQUEST_LEN {
-            let short = vec![0u8; n];
-            assert_eq!(
-                InitRequest::decode(&short),
-                Err(ProtocolError::ShortDatagram {
-                    message: "init request",
-                    need: INIT_REQUEST_LEN,
-                    got: n
-                })
-            );
-        }
-        assert!(matches!(
-            InitReply::decode(&[0u8; INIT_REPLY_LEN - 1]),
-            Err(ProtocolError::ShortDatagram { .. })
-        ));
-        assert!(matches!(
-            ReadRequest::decode(&[0u8; READ_REQUEST_LEN - 1], 65536),
-            Err(ProtocolError::ShortDatagram { .. })
-        ));
-        assert!(matches!(
-            ReadReply::decode(&[0u8; READ_REPLY_LEN - 1], 65536),
-            Err(ProtocolError::ShortDatagram { .. })
-        ));
-    }
-
-    #[test]
-    fn datagram_longer_than_the_message_is_refused() {
-        let mut bytes = InitRequest::new(65536).encode().to_vec();
-        bytes.push(0);
-        assert_eq!(
-            InitRequest::decode(&bytes),
-            Err(ProtocolError::TrailingBytes {
-                message: "init request",
-                extra: 1
-            })
-        );
-
-        let payload = [0u8; 16];
-        let mut datagram = ReadReply::new(1, Status::Ok, payload.len() as u32)
-            .encode_datagram(&payload)
-            .expect("payload matches header");
-        datagram.push(0);
-        assert_eq!(
-            ReadReply::decode(&datagram, 65536),
-            Err(ProtocolError::TrailingBytes {
-                message: "read reply",
-                extra: 1
-            })
-        );
-    }
-
-    #[test]
-    fn bad_magic_is_refused() {
-        let found: u32 = 0xDEAD_BEEF;
-        let mut bytes = InitRequest::new(65536).encode();
-        put_u32(&mut bytes, InitRequest::MAGIC_OFF, found);
-        assert_eq!(
-            InitRequest::decode(&bytes),
-            Err(ProtocolError::BadMagic { found })
-        );
-
-        let mut bytes = InitReply::new(Status::Ok, 65536, 1).encode();
-        put_u32(&mut bytes, InitReply::MAGIC_OFF, 0);
-        assert_eq!(
-            InitReply::decode(&bytes),
-            Err(ProtocolError::BadMagic { found: 0 })
-        );
-    }
-
-    #[test]
-    fn version_mismatch_names_both_versions() {
-        let mut bytes = InitReply::new(Status::Ok, 65536, 1).encode();
-        put_u32(&mut bytes, InitReply::VERSION_OFF, VERSION + 1);
-        let err = InitReply::decode(&bytes).expect_err("a version mismatch is fatal");
-        assert_eq!(
-            err,
-            ProtocolError::VersionMismatch {
-                ours: VERSION,
-                theirs: VERSION + 1
-            }
-        );
-        let rendered = err.to_string();
-        assert!(
-            rendered.contains(&format!("version {VERSION}")),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains(&format!("version {}", VERSION + 1)),
-            "{rendered}"
-        );
-
-        let mut bytes = InitRequest::new(65536).encode();
-        put_u32(&mut bytes, InitRequest::VERSION_OFF, 99);
-        assert_eq!(
-            InitRequest::decode(&bytes),
-            Err(ProtocolError::VersionMismatch {
-                ours: VERSION,
-                theirs: 99
-            })
-        );
-    }
-
-    #[test]
-    fn unknown_opcode_is_refused_with_its_id() {
-        let mut bytes = ReadRequest::new(42, 0, 512).encode();
-        put_u32(&mut bytes, ReadRequest::OPCODE_OFF, 2);
-        assert_eq!(
-            ReadRequest::decode(&bytes, 65536),
-            Err(ProtocolError::UnknownOpcode { opcode: 2, id: 42 })
-        );
-        assert_eq!(ReadRequest::peek_id(&bytes), Some(42));
-        assert_eq!(ReadRequest::peek_id(&bytes[..READ_REQUEST_LEN - 1]), None);
-    }
-
-    #[test]
-    fn unknown_status_is_refused() {
-        let mut bytes = InitReply::new(Status::Ok, 65536, 1).encode();
-        put_u32(&mut bytes, InitReply::STATUS_OFF, 4096);
-        assert_eq!(
-            InitReply::decode(&bytes),
-            Err(ProtocolError::UnknownStatus { status: 4096 })
-        );
-
-        let mut datagram = ReadReply::new(1, Status::Ok, 0)
-            .encode_datagram(&[])
-            .expect("payload matches header");
-        put_u32(&mut datagram, ReadReply::STATUS_OFF, u32::MAX);
-        assert_eq!(
-            ReadReply::decode(&datagram, 65536),
-            Err(ProtocolError::UnknownStatus { status: u32::MAX })
-        );
-    }
-
-    #[test]
-    fn reserved_status_values_are_not_yet_accepted() {
-        for raw in RESERVED_STATUS_FIRST..=RESERVED_STATUS_LAST {
-            assert_eq!(
-                Status::from_u32(raw),
-                Err(ProtocolError::UnknownStatus { status: raw })
-            );
-        }
-    }
-
-    #[test]
-    fn reserved_flags_must_be_zero() {
-        let mut bytes = InitRequest::new(65536).encode();
-        put_u32(&mut bytes, InitRequest::FLAGS_OFF, 1);
-        assert_eq!(
-            InitRequest::decode(&bytes),
-            Err(ProtocolError::ReservedNotZero {
-                field: "init request flags"
-            })
-        );
-
-        let mut bytes = InitReply::new(Status::Ok, 65536, 1).encode();
-        put_u64(&mut bytes, InitReply::FLAGS_OFF, 1 << 40);
-        assert_eq!(
-            InitReply::decode(&bytes),
-            Err(ProtocolError::ReservedNotZero {
-                field: "init reply flags"
-            })
-        );
-
-        let mut bytes = ReadRequest::new(1, 0, 512).encode();
-        put_u64(&mut bytes, ReadRequest::FLAGS_OFF, 1);
-        assert_eq!(
-            ReadRequest::decode(&bytes, 65536),
-            Err(ProtocolError::ReservedNotZero {
-                field: "read request flags"
-            })
-        );
-
-        let mut datagram = ReadReply::new(1, Status::Ok, 0)
-            .encode_datagram(&[])
-            .expect("payload matches header");
-        put_u32(&mut datagram, ReadReply::FLAGS_OFF, 1);
-        assert_eq!(
-            ReadReply::decode(&datagram, 65536),
-            Err(ProtocolError::ReservedNotZero {
-                field: "read reply flags"
-            })
-        );
-    }
-
-    #[test]
-    fn length_past_the_negotiated_maximum_is_refused() {
-        let bytes = ReadRequest::new(1, 0, 65537).encode();
-        assert_eq!(
-            ReadRequest::decode(&bytes, 65536),
-            Err(ProtocolError::LengthTooLarge {
-                length: 65537,
-                max: 65536
-            })
-        );
-
-        // A reply is refused on its claimed length alone, before anything
-        // tries to borrow a payload that size.
-        let payload = [0u8; 64];
-        let mut datagram = ReadReply::new(1, Status::Ok, payload.len() as u32)
-            .encode_datagram(&payload)
-            .expect("payload matches header");
-        put_u32(&mut datagram, ReadReply::LENGTH_OFF, u32::MAX);
-        assert_eq!(
-            ReadReply::decode(&datagram, 512),
-            Err(ProtocolError::LengthTooLarge {
-                length: u32::MAX,
-                max: 512
-            })
-        );
-    }
-
-    #[test]
-    fn offset_plus_length_overflow_is_refused() {
-        let bytes = ReadRequest::new(1, u64::MAX - 7, 512).encode();
-        assert_eq!(
-            ReadRequest::decode(&bytes, 65536),
-            Err(ProtocolError::OffsetOverflow {
-                offset: u64::MAX - 7,
-                length: 512
-            })
-        );
-    }
-
-    #[test]
-    fn reply_claiming_more_payload_than_it_carries_is_refused() {
-        let payload = [0u8; 64];
-        let mut datagram = ReadReply::new(1, Status::Ok, payload.len() as u32)
-            .encode_datagram(&payload)
-            .expect("payload matches header");
-        put_u32(&mut datagram, ReadReply::LENGTH_OFF, 4096);
-        assert_eq!(
-            ReadReply::decode(&datagram, 65536),
-            Err(ProtocolError::PayloadTruncated {
-                claimed: 4096,
-                available: 64
-            })
-        );
-    }
-
-    #[test]
-    fn encode_datagram_refuses_a_payload_that_does_not_match_its_header() {
-        let header = ReadReply::new(1, Status::Ok, 512);
-        assert_eq!(
-            header.encode_datagram(&[0u8; 511]),
-            Err(ProtocolError::PayloadTruncated {
-                claimed: 512,
-                available: 511
-            })
-        );
-    }
-
-    #[test]
-    fn negotiation_takes_the_smaller_side() {
-        // The larger side's buffer is irrelevant: a datagram has to leave one
-        // socket and arrive at the other.
-        let small = 4064;
-        let large = 425_952;
-        assert_eq!(
-            negotiate_block_size(small, large),
-            negotiate_block_size(large, small)
-        );
-        assert_eq!(negotiate_block_size(small, large), Ok(3584));
-    }
-
-    #[test]
-    fn negotiation_caps_at_the_default_block_size() {
-        assert_eq!(
-            negotiate_block_size(u32::MAX, u32::MAX),
-            Ok(DEFAULT_BLOCK_SIZE)
-        );
-        // The measured ceiling on a host with the default wmem_max, both
-        // before and after asking the kernel for more, is well above the
-        // default block, so both settle there rather than on the grant.
-        assert_eq!(
-            negotiate_block_size(212_960, 212_960),
-            Ok(DEFAULT_BLOCK_SIZE)
-        );
-        assert_eq!(
-            negotiate_block_size(425_952, 425_952),
-            Ok(DEFAULT_BLOCK_SIZE)
-        );
-    }
-
-    #[test]
-    fn negotiation_rounds_down_to_the_granularity() {
-        let block = negotiate_block_size(70_000, 70_000).expect("usable");
-        assert_eq!(block % BLOCK_SIZE_GRANULARITY, 0);
-        assert!(block <= 70_000 - READ_REPLY_LEN as u32);
-    }
-
-    #[test]
-    fn negotiation_refuses_a_buffer_too_small_to_be_useful() {
-        assert_eq!(
-            negotiate_block_size(512, 512),
-            Err(ProtocolError::BlockSizeUnusable { max_datagram: 512 })
-        );
-        assert_eq!(
-            negotiate_block_size(0, 65536),
-            Err(ProtocolError::BlockSizeUnusable { max_datagram: 0 })
-        );
-    }
-
-    #[test]
-    fn a_greedy_peer_block_size_is_clamped_to_what_this_side_can_carry() {
-        // The fetcher proposes more than this side's socket can receive.
-        let reply = InitReply::new(Status::Ok, 65536, 1 << 30);
-        assert_eq!(
-            reply.accepted_block_size(4064),
-            Err(ProtocolError::LengthTooLarge {
-                length: 65536,
-                max: 3584
-            })
-        );
-        // And a proposal past the protocol's own ceiling is refused whatever
-        // the socket would allow. The figure reported is the one applied:
-        // this side's settled block size, not the protocol maximum, which
-        // no proposal is ever measured against.
-        let reply = InitReply::new(Status::Ok, MAX_BLOCK_SIZE + 512, 1 << 30);
-        assert_eq!(
-            reply.accepted_block_size(u32::MAX),
-            Err(ProtocolError::LengthTooLarge {
-                length: MAX_BLOCK_SIZE + 512,
-                max: DEFAULT_BLOCK_SIZE
-            })
-        );
-    }
-
-    #[test]
-    fn a_refusal_names_the_ceiling_that_was_applied() {
-        // The sentence a maintainer debugs a version-skewed fetcher from
-        // has to carry the limit the proposal was measured against, so
-        // nothing here may name a bound that was not in force.
-        let reply = InitReply::new(Status::Ok, MAX_BLOCK_SIZE + 512, 1 << 30);
-        let err = reply.accepted_block_size(u32::MAX).expect_err("refused");
-        assert!(
-            err.to_string().contains(&DEFAULT_BLOCK_SIZE.to_string()),
-            "{err}"
-        );
-        assert!(
-            !err.to_string().contains(&MAX_BLOCK_SIZE.to_string()),
-            "{err}"
-        );
-        // A small proposal is the peer naming a figure below the floor, so
-        // the sentence must not invent a socket buffer to blame.
-        let reply = InitReply::new(Status::Ok, MIN_BLOCK_SIZE - 1, 1 << 30);
-        let err = reply.accepted_block_size(212_960).expect_err("refused");
-        assert!(err.to_string().contains("511"), "{err}");
-        assert!(!err.to_string().contains("socket buffer"), "{err}");
-    }
-
-    #[test]
-    fn an_acceptable_peer_block_size_is_taken_as_offered() {
-        let reply = InitReply::new(Status::Ok, DEFAULT_BLOCK_SIZE, 1 << 30);
-        assert_eq!(reply.accepted_block_size(212_960), Ok(DEFAULT_BLOCK_SIZE));
-    }
-
-    #[test]
-    fn a_peer_block_size_below_the_minimum_is_refused() {
-        let reply = InitReply::new(Status::Ok, MIN_BLOCK_SIZE - 1, 1 << 30);
-        assert_eq!(
-            reply.accepted_block_size(212_960),
-            Err(ProtocolError::BlockSizeTooSmall {
-                block_size: MIN_BLOCK_SIZE - 1
-            })
-        );
-    }
-
-    /// The negotiation's own answer is always inside the wire format's
-    /// maximum, which is why the ceiling a refusal names is simply that
-    /// answer. If this ever stopped holding, a peer could propose a block
-    /// larger than a reply header can describe and be told it was fine.
-    #[test]
-    fn the_negotiated_block_never_exceeds_the_protocol_maximum() {
-        for datagram in (0..=MAX_BLOCK_SIZE * 2).step_by(997) {
-            if let Ok(block) = negotiate_block_size(datagram, datagram) {
-                assert!(
-                    block <= MAX_BLOCK_SIZE,
-                    "a {datagram}-byte datagram negotiated {block}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_misaligned_peer_block_size_is_refused() {
-        // Within the floor and the ceiling, and still refused: a block that
-        // is not a whole number of sectors would put every split read off
-        // its boundary, and the alignment is not the peer's to drop.
-        let reply = InitReply::new(Status::Ok, MIN_BLOCK_SIZE + 1, 1 << 30);
-        assert_eq!(
-            reply.accepted_block_size(212_960),
-            Err(ProtocolError::BlockSizeMisaligned {
-                block_size: MIN_BLOCK_SIZE + 1
-            })
-        );
-        // Including one close enough to the settled size to look right.
-        let reply = InitReply::new(Status::Ok, DEFAULT_BLOCK_SIZE - 1, 1 << 30);
-        assert_eq!(
-            reply.accepted_block_size(212_960),
-            Err(ProtocolError::BlockSizeMisaligned {
-                block_size: DEFAULT_BLOCK_SIZE - 1
-            })
-        );
-    }
-
-    #[test]
-    fn every_accepted_peer_block_size_is_sector_aligned() {
-        // The property the refusals exist to protect, over every proposal
-        // from the floor to past the ceiling.
-        for block_size in (0..=MAX_BLOCK_SIZE + 1024).step_by(509) {
-            let reply = InitReply::new(Status::Ok, block_size, 1 << 30);
-            if let Ok(accepted) = reply.accepted_block_size(212_960) {
-                assert_eq!(accepted % BLOCK_SIZE_GRANULARITY, 0, "{block_size}");
-                assert!(accepted >= MIN_BLOCK_SIZE, "{block_size}");
-                assert!(accepted <= DEFAULT_BLOCK_SIZE, "{block_size}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_decode_error_becomes_invalid_data_and_keeps_its_sentence() {
-        let err: io::Error = ProtocolError::BadMagic { found: 0 }.into();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("magic"), "{err}");
-    }
-}
+mod tests;

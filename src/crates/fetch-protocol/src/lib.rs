@@ -7,7 +7,9 @@
 //! shared memory, no filesystem path, no serialisation library. Everything
 //! the privileged side parses is a fixed-size `#[repr(C)]` header followed by
 //! opaque bytes, and every decode bounds-checks the datagram against the
-//! header's own size before it reads a single field.
+//! header's own size before it reads a single field. The one variable-length
+//! message, [`OpenRequest`], travels the other way: the privileged side
+//! builds it and the fetcher parses it.
 //!
 //! The model is borrowed from virtio-blk and NBD -- capacity discovered at
 //! init, offset-addressed reads, a typed status rather than a bare errno,
@@ -29,21 +31,36 @@
 //!
 //! # Layout
 //!
-//! * [`wire`] -- the four headers, their encode and decode, the status
+//! * [`wire`] -- the message headers, their encode and decode, the status
 //!   vocabulary, and the block-size negotiation.
 //! * [`client`] -- the privileged side's reader: init exchange, then
 //!   `read_at` over request and reply datagrams.
-//! * [`socket`] -- the `SOCK_SEQPACKET` socketpair and the handful of
-//!   `libc` calls it takes to own one safely.
+//! * [`socket`] -- the `SOCK_SEQPACKET` socketpair, descriptor passing, and
+//!   the handful of `libc` calls it takes to own one safely.
+//!
+//! # Descriptors, not paths or addresses
+//!
+//! A source further away than a file is opened with [`OpenRequest`], which
+//! carries the scheme, the `Host` value and the request target the privileged
+//! side built, and an already-connected socket as `SCM_RIGHTS`. A fetcher
+//! therefore never learns an address and never makes a socket: when a
+//! connection fails it sends a [`ReconnectRequest`] and the privileged side
+//! connects again, to the address it pinned. The descriptor count of each such
+//! message is part of its definition and is checked against it, because the
+//! count is chosen by the sender.
 
 pub mod client;
 pub mod socket;
 pub mod wire;
 
 pub use client::FetchClient;
-pub use socket::{Datagram, SeqPacketSocket, DATAGRAM_OVERHEAD};
+pub use socket::{Datagram, SeqPacketSocket, DATAGRAM_OVERHEAD, MAX_PASSED_FDS};
 pub use wire::{
-    negotiate_block_size, InitReply, InitRequest, ProtocolError, ReadReply, ReadRequest, Status,
+    expect_fd_count, negotiate_block_size, InitReply, InitRequest, OpenRequest, ProtocolError,
+    ReadReply, ReadRequest, ReconnectReply, ReconnectRequest, Scheme, Status,
     BLOCK_SIZE_GRANULARITY, DEFAULT_BLOCK_SIZE, INIT_REPLY_LEN, INIT_REQUEST_LEN, MAGIC,
-    MAX_BLOCK_SIZE, MIN_BLOCK_SIZE, OPCODE_READ, READ_REPLY_LEN, READ_REQUEST_LEN, VERSION,
+    MAX_BLOCK_SIZE, MAX_HOST_LEN, MAX_OPEN_REQUEST_LEN, MAX_REQUEST_TARGET_LEN,
+    MAX_TRUST_ANCHOR_LEN, MIN_BLOCK_SIZE, OPCODE_READ, OPCODE_RECONNECT, OPEN_REQUEST_FD_COUNT,
+    OPEN_REQUEST_HEADER_LEN, READ_REPLY_LEN, READ_REQUEST_LEN, RECONNECT_REPLY_FD_COUNT,
+    RECONNECT_REPLY_LEN, RECONNECT_REQUEST_LEN, VERSION,
 };

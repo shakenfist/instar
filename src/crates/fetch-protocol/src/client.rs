@@ -48,16 +48,30 @@
 //!
 //! # Status to error kind
 //!
-//! | Status        | `io::ErrorKind`  | Meaning to this side                      |
-//! |---------------|------------------|-------------------------------------------|
-//! | `BadRequest`  | `InvalidInput`   | the peer rejected a request this side built |
-//! | `Unsupported` | `Unsupported`    | the peer does not implement what was asked |
-//! | `OutOfRange`  | `InvalidInput`   | the range lies outside the capacity        |
-//! | `ShortRead`   | `UnexpectedEof`  | the source ended inside the advertised range |
-//! | `IoError`     | `Other`          | reading the source failed                  |
+//! | Status             | `io::ErrorKind`     | Meaning to this side                         |
+//! |--------------------|---------------------|----------------------------------------------|
+//! | `BadRequest`       | `InvalidInput`      | the peer rejected a request this side built  |
+//! | `Unsupported`      | `Unsupported`       | the peer does not implement what was asked   |
+//! | `OutOfRange`       | `InvalidInput`      | the range lies outside the capacity          |
+//! | `ShortRead`        | `UnexpectedEof`     | the source ended inside the advertised range |
+//! | `IoError`          | `Other`             | reading the source failed                    |
+//! | `NotFound`         | `NotFound`          | there is nothing at the target               |
+//! | `Forbidden`        | `PermissionDenied`  | the source refused access                    |
+//! | `RangeUnsupported` | `Unsupported`       | the source cannot serve a byte range         |
+//! | `SourceChanged`    | `Other`             | the source changed while it was being read   |
+//! | `Network`          | `ConnectionAborted` | reaching the source failed, and retrying did not help |
+//! | `Timeout`          | `TimedOut`          | the source did not answer in time            |
 //!
 //! A reply that cannot be decoded, names an unknown status or id, or carries
 //! the wrong amount of payload is `InvalidData`.
+//!
+//! The six remote statuses render the same way as the five local ones, and
+//! that is the property worth stating: each sentence is a literal from this
+//! file, chosen by a number. A remote source answers with a status line, a
+//! reason phrase, headers and a body, and none of them appears in any
+//! sentence below -- not quoted, not summarised, not interpolated. What a
+//! user reads about a `403` is this crate's sentence about access being
+//! refused, written before any server was ever contacted.
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -103,6 +117,34 @@ fn status_error(status: Status, what: &str) -> Option<io::Error> {
         Status::IoError => (
             io::ErrorKind::Other,
             "the fetcher failed to read its source",
+        ),
+        Status::NotFound => (
+            io::ErrorKind::NotFound,
+            "the source does not exist at the address it was asked for",
+        ),
+        Status::Forbidden => (
+            io::ErrorKind::PermissionDenied,
+            "the source refused access, and instar sends no credentials",
+        ),
+        // The sentence names the flag rather than describing the condition
+        // twice, because a user who met this has one thing to do about it.
+        Status::RangeUnsupported => (
+            io::ErrorKind::Unsupported,
+            "the source cannot serve a byte range and offered its whole body instead; \
+             reading a source whole needs --spool, which instar does not have yet",
+        ),
+        Status::SourceChanged => (
+            io::ErrorKind::Other,
+            "the source changed while it was being read, so the bytes read so far and \
+             the bytes still to come are not one image",
+        ),
+        Status::Network => (
+            io::ErrorKind::ConnectionAborted,
+            "the connection to the source failed and could not be re-established",
+        ),
+        Status::Timeout => (
+            io::ErrorKind::TimedOut,
+            "the source did not answer within the time the fetcher allows it",
         ),
     };
     Some(io::Error::new(kind, format!("fetch {what}: {sentence}")))
@@ -709,6 +751,98 @@ mod tests {
     }
 
     #[test]
+    fn not_found_status() -> io::Result<()> {
+        error_status_case(Status::NotFound, io::ErrorKind::NotFound, "does not exist")
+    }
+
+    #[test]
+    fn forbidden_status() -> io::Result<()> {
+        error_status_case(
+            Status::Forbidden,
+            io::ErrorKind::PermissionDenied,
+            "refused access",
+        )
+    }
+
+    /// The refusal names `--spool`, because that is the one thing a user who
+    /// met a server that cannot range can do about it.
+    #[test]
+    fn range_unsupported_status_names_the_opt_in() -> io::Result<()> {
+        error_status_case(
+            Status::RangeUnsupported,
+            io::ErrorKind::Unsupported,
+            "--spool",
+        )
+    }
+
+    #[test]
+    fn source_changed_status() -> io::Result<()> {
+        error_status_case(Status::SourceChanged, io::ErrorKind::Other, "changed while")
+    }
+
+    #[test]
+    fn network_status() -> io::Result<()> {
+        error_status_case(
+            Status::Network,
+            io::ErrorKind::ConnectionAborted,
+            "could not be re-established",
+        )
+    }
+
+    #[test]
+    fn timeout_status() -> io::Result<()> {
+        error_status_case(Status::Timeout, io::ErrorKind::TimedOut, "did not answer")
+    }
+
+    /// Every status renders a sentence, and the sentence is this crate's.
+    ///
+    /// The status vocabulary exists so that a user reading about a failure is
+    /// reading text written here from a number. A fetcher speaking to a
+    /// remote source has a status line, a reason phrase, headers and a body
+    /// in hand, and none of them can reach this sentence -- there is no field
+    /// in which to send one. This walks the whole vocabulary rather than the
+    /// six statuses that were added, because the property is the vocabulary's
+    /// and not any one status's.
+    #[test]
+    fn every_status_renders_a_sentence_this_crate_wrote() {
+        let every = [
+            Status::Ok,
+            Status::BadRequest,
+            Status::Unsupported,
+            Status::OutOfRange,
+            Status::ShortRead,
+            Status::IoError,
+            Status::NotFound,
+            Status::Forbidden,
+            Status::RangeUnsupported,
+            Status::SourceChanged,
+            Status::Network,
+            Status::Timeout,
+        ];
+        let mut sentences = Vec::new();
+        for status in every {
+            let Some(err) = status_error(status, "read") else {
+                assert_eq!(status, Status::Ok, "only Ok is not an error");
+                continue;
+            };
+            let sentence = err.to_string();
+            assert!(
+                sentence.starts_with("fetch read: "),
+                "{status:?}: {sentence}"
+            );
+            assert!(sentence.is_ascii(), "{status:?}: {sentence}");
+            sentences.push(sentence);
+        }
+        assert_eq!(sentences.len(), every.len() - 1, "one sentence per status");
+        // Distinct, because a status that rendered as another's sentence
+        // would be a status nobody can act on.
+        let mut unique = sentences.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), sentences.len(), "{sentences:?}");
+    }
+
+    #[test]
     fn ok_reply_with_the_wrong_length_is_an_error() -> io::Result<()> {
         let (mut client, handle) = client_for(|sock| {
             let req = next_request(sock);
@@ -798,6 +932,12 @@ mod tests {
             (Status::OutOfRange, io::ErrorKind::InvalidInput),
             (Status::ShortRead, io::ErrorKind::UnexpectedEof),
             (Status::IoError, io::ErrorKind::Other),
+            (Status::NotFound, io::ErrorKind::NotFound),
+            (Status::Forbidden, io::ErrorKind::PermissionDenied),
+            (Status::RangeUnsupported, io::ErrorKind::Unsupported),
+            (Status::SourceChanged, io::ErrorKind::Other),
+            (Status::Network, io::ErrorKind::ConnectionAborted),
+            (Status::Timeout, io::ErrorKind::TimedOut),
         ];
         for (status, kind) in cases {
             let (client, handle) = spawn_peer(InitReply::new(status, 0, 0), |_| {})?;
