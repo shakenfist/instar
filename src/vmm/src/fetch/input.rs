@@ -163,7 +163,9 @@ pub fn open_info_input(
     match source {
         InputSource::Path(path) => {
             let metadata = std::fs::metadata(path)?;
-            let apparent_size = metadata.len();
+            // Not `metadata.len()`: a device node carries no length in its
+            // stat, and answering zero for one is issue #1030.
+            let apparent_size = crate::input_byte_length(path)?;
             Ok(OpenedInput {
                 backing: BackingStore::open(path, true, None, false)?,
                 device_size: apparent_size,

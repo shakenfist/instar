@@ -149,13 +149,26 @@ pub unsafe extern "C" fn _start() -> u64 {
     // Buffer for reading data
     let mut buffer = [0u8; MAX_SECTOR_SIZE];
 
-    // Read first sector (device 0, sector 0)
-    if !(call_table.read_input_sector)(0, 0, buffer.as_mut_ptr(), input_sector_size) {
-        (call_table.send_error)(b"info\0".as_ptr(), b"input\0".as_ptr(), 0, 1);
-        return 0;
-    }
-
-    let bytes_read = input_sector_size as u64;
+    // Read first sector (device 0, sector 0).
+    //
+    // A zero-capacity device has no sector to read: an empty regular
+    // file, or a node whose length the host could not measure (a
+    // character device such as `/dev/null` seeks to zero). There is
+    // nothing to fail at, and qemu-img answers for both -- `virtual
+    // size: 0 B` -- so failing the operation here was a refusal of an
+    // input the reference implementation handles (issue #1030). The
+    // zeroed buffer detects as raw, which is the only thing a source
+    // with no bytes can be, and every probe below this is already
+    // conditioned on a non-zero capacity.
+    let bytes_read = if input_capacity == 0 {
+        0
+    } else {
+        if !(call_table.read_input_sector)(0, 0, buffer.as_mut_ptr(), input_sector_size) {
+            (call_table.send_error)(b"info\0".as_ptr(), b"input\0".as_ptr(), 0, 1);
+            return 0;
+        }
+        input_sector_size as u64
+    };
 
     // Initialize result structure
     // Note: actual_size is left as 0 for non-QCOW2 formats. The VMM uses

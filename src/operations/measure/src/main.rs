@@ -402,11 +402,23 @@ unsafe fn detect_and_scan(
     let input_capacity = (call_table.get_input_capacity)(0);
 
     // Read first sector for format detection.
+    //
+    // A source with no bytes -- an empty regular file, or a node whose
+    // length the host could not measure -- has no sector to read and
+    // nothing to fail at. qemu-img measures such a source as 0 and
+    // exits 0, so reporting "source image is unsupported format" here
+    // was a refusal of an input the reference implementation handles
+    // (issue #1030). The zeroed header detects as raw, which is the
+    // only thing a source with no bytes can be.
     let header_ptr = HEADER_BUF as *mut u8;
-    if !(call_table.read_input_sector)(0, 0, header_ptr, sector_size) {
-        return None;
+    if input_capacity > 0 {
+        if !(call_table.read_input_sector)(0, 0, header_ptr, sector_size) {
+            return None;
+        }
+        *bytes_read += sector_size as u64;
+    } else {
+        core::ptr::write_bytes(header_ptr, 0, sector_size);
     }
-    *bytes_read += sector_size as u64;
 
     let header = core::slice::from_raw_parts(header_ptr, sector_size);
     // `extra_detail = false`: only formats supported by measure

@@ -914,6 +914,39 @@ class TestMeasureRawVirtualSize(InstarTestBase):
             self.assertEqual(self._qemu_measure('-O', 'qcow2', src), stdout)
 
 
+class TestMeasureZeroLengthSource(TestMeasureRawVirtualSize):
+    """measure answers for a source with no bytes, as qemu-img does.
+
+    A zero-length file and a character device both reach the guest as a
+    device with no capacity, and the sector-zero read failed on them:
+    `measure` reported "source image is unsupported format" where
+    `qemu-img measure` answers 0 and exits 0 (#1030).
+    """
+
+    def test_an_empty_raw_source_measures_zero(self):
+        """An empty file requires nothing, by both tools' arithmetic."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'empty.raw'
+            src.write_bytes(b'')
+            self.assertEqual(0, src.stat().st_size)
+            stdout, stderr, rc = self.run_instar_measure('-O', 'raw', src)
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
+            self.assertEqual(
+                'required size: 0\nfully allocated size: 0\n', stdout)
+            self.assertEqual(self._qemu_measure('-O', 'raw', src), stdout)
+
+    def test_a_character_device_measures_like_an_empty_source(self):
+        """`/dev/null` measures zero, which is qemu-img's answer too."""
+        self._require_qemu_img()
+        if not Path('/dev/null').exists():
+            self.skipTest('/dev/null is not present')
+        stdout, stderr, rc = self.run_instar_measure('-O', 'raw', '/dev/null')
+        self.assertEqual(rc, 0, f'stderr: {stderr}')
+        self.assertEqual(
+            self._qemu_measure('-O', 'raw', '/dev/null'), stdout)
+
+
 class TestMeasureDivergenceRegression(TestMeasureSmoke):
     """Assert each KNOWN_SOURCE_SCANNER_DIVERGENCES entry still diverges.
 
