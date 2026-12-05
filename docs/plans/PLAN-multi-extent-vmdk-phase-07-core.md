@@ -525,6 +525,30 @@ both were confirmed as the plan proposes:
     land with none drifted, which is what detects a case whose search
     text has gone stale.
 
+11. **The span-versus-run explanation now lives in one place**, the
+    new "Multi-extent output: resolving a position in the guest"
+    section of `docs/vmdk/vmdk-format.md`. `ARCHITECTURE.md` and the
+    doc comments on `OutputLocation::within` and `locate_virtual` were
+    trimmed to point at it rather than restate it, which is what
+    definition of done item 11 asks for and which cost two paragraphs
+    step 7a had written. `OutputExtent::reserved_length`'s own doc was
+    left alone deliberately: it contrasts a reserved budget with the
+    read side's *measured* `file_length`, which is a different fact and
+    agrees with the new section.
+12. **A claim was tightened in review.** The new section said the
+    table's rules make the spans tile the virtual disk. They do not,
+    and nothing checks it: an entry states no virtual offset, so the
+    spans lie end to end by construction rather than by a rule, and
+    there is nothing they could disagree with. Left as written it
+    invites a reader to look for a check that is not there, or to add
+    one.
+13. **Deferred work filed**:
+    [#1035](https://github.com/shakenfist/instar/issues/1035) for the
+    missing per-operation error code and host rendering, and
+    [#1036](https://github.com/shakenfist/instar/issues/1036) for the
+    unrelated `virtual_span` and `reserved_length`. Both are recorded
+    in the master plan's Future work.
+
 ### Measurements
 
 | Figure | Value |
