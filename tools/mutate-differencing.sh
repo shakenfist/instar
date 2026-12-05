@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=195
+EXPECTED_CASES=208
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -3201,6 +3201,85 @@ rust_case 'output-config-version-gate' "${SHARED_LIB}" \
     '        self.magic == Self::MAGIC && self.version == Self::VERSION && self.extent_count > 0' \
     '        self.magic == Self::MAGIC && self.extent_count > 0 // MUTATED' \
     shared 'output_config_rejects_a_version_it_does_not_know'
+
+# The virtual-offset resolver and the gate that decides whether a
+# published table is read at all. The resolver's guards are each the
+# only thing between a bad offset and a write to the wrong place on the
+# device, and a guest panic is a halt rather than an error, so the
+# arithmetic ones matter most. The reserved-run test is written in span
+# terms so that the device-address `checked_add` is independently
+# killable; its case names the test that holds it to account.
+rust_case 'output-locate-span-walk' "${SHARED_LIB}" \
+    '            if within >= extent.virtual_span {' \
+    '            if within > extent.virtual_span { // MUTATED' \
+    shared 'output_location_resolves_every_boundary_of_every_extent'
+
+rust_case 'output-locate-device-offset-overflow' "${SHARED_LIB}" \
+    '            let device_offset = extent.device_offset.checked_add(within)?;' \
+    '            let device_offset = extent.device_offset.wrapping_add(within); // MUTATED' \
+    shared 'locate_virtual_refuses_a_device_offset_that_overflows'
+
+rust_case 'output-locate-reserved-run' "${SHARED_LIB}" \
+    '            if within >= extent.reserved_length {' \
+    '            if within > extent.reserved_length { // MUTATED' \
+    shared 'locate_virtual_refuses_a_byte_outside_the_reserved_run'
+
+rust_case 'output-locate-remaining-in-span' "${SHARED_LIB}" \
+    '            let remaining_in_span = extent.virtual_span - within;' \
+    '            let remaining_in_span = extent.virtual_span; // MUTATED' \
+    shared 'output_location_resolves_every_boundary_of_every_extent'
+
+rust_case 'output-verify-absent-page-length' "${SHARED_LIB}" \
+    '    if result.ptr.is_null() || result.len == 0 {' \
+    '    if result.ptr.is_null() { // MUTATED' \
+    shared 'verify_output_config_refuses_a_page_that_is_not_there'
+
+rust_case 'output-verify-absent-page-null' "${SHARED_LIB}" \
+    '    if result.ptr.is_null() || result.len == 0 {' \
+    '    if result.len == 0 { // MUTATED' \
+    shared 'verify_output_config_refuses_a_null_page_of_any_length'
+
+rust_case 'output-verify-short-page' "${SHARED_LIB}" \
+    '    if result.len < core::mem::size_of::<OutputConfig>() {' \
+    '    if result.len < core::mem::size_of::<OutputConfig>() - 1 { // MUTATED' \
+    shared 'verify_output_config_refuses_a_page_shorter_than_the_structure'
+
+rust_case 'output-verify-valid' "${SHARED_LIB}" \
+    '    if !config.is_valid() {' \
+    '    if !config.is_valid() && false { // MUTATED' \
+    shared 'verify_output_config_refuses_a_page_this_build_does_not_read'
+
+rust_case 'output-verify-sound' "${SHARED_LIB}" \
+    '    if !config.extents_are_sound() {' \
+    '    if !config.extents_are_sound() && false { // MUTATED' \
+    shared 'verify_output_config_refuses_a_table_that_is_not_what_the_host_lays_out'
+
+rust_case 'output-verify-capacity-bound' "${SHARED_LIB}" \
+    '        Some(reserved_total) => reserved_total <= device_bytes,' \
+    '        Some(reserved_total) => reserved_total < device_bytes, // MUTATED' \
+    shared 'verify_output_config_accepts_a_table_that_exactly_fills_the_device'
+
+rust_case 'output-verify-capacity-refusal' "${SHARED_LIB}" \
+    '        Some(reserved_total) => reserved_total <= device_bytes,' \
+    '        Some(_reserved_total) => true, // MUTATED' \
+    shared 'verify_output_config_refuses_a_table_the_device_has_no_room_for'
+
+rust_case 'output-verify-capacity-in-bytes' "${SHARED_LIB}" \
+    '        .saturating_mul((call_table.get_output_sector_size)() as u64);' \
+    '        .saturating_mul(1 + 0 * (call_table.get_output_sector_size)() as u64); // MUTATED' \
+    shared 'verify_output_config_measures_the_device_in_bytes_not_sectors'
+
+# The reserved-total sum's overflow arm is unreachable once the table
+# has passed `extents_are_sound`: the runs tile exactly from zero with
+# no run end overflowing, so the total is the last run's end and cannot
+# wrap. The arm is kept because a wrapped total compares small and would
+# admit the one table nothing before it refuses, and no test can reach
+# it without breaking the rule that precedes it. Established by watching
+# this case fail while it named the capacity test.
+rust_survivor_case 'output-verify-reserved-total-overflow' "${SHARED_LIB}" \
+    '        None => false,' \
+    '        None => true, // MUTATED' \
+    shared 'verify_output_config_refuses_a_table_the_device_has_no_room_for'
 
 # ---------------------------------------------------------------------
 # Totals
