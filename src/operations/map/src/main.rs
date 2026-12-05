@@ -175,23 +175,35 @@ pub unsafe extern "C" fn _start() -> u64 {
     let mut bytes_read: u64 = 0;
 
     // Read first sector for format detection.
+    //
+    // A source with no bytes -- an empty regular file, or a node whose
+    // length the host could not measure -- has no sector to read and
+    // nothing to fail at. qemu-img maps such a source as a single
+    // zero-length extent and exits 0, so refusing it here was a
+    // refusal of an input the reference implementation handles (issue
+    // #1030). The zeroed header detects as raw, which is the only
+    // thing a source with no bytes can be.
     let header_ptr = HEADER_BUF as *mut u8;
-    if !(call_table.read_input_sector)(0, 0, header_ptr, sector_size) {
-        return finish(
-            call_table,
-            ImageFormat::Unknown as u32,
-            0,
-            0,
-            MapResult::ERROR_IO,
-            bytes_read,
-        );
+    let input_capacity = (call_table.get_input_capacity)(0);
+    if input_capacity > 0 {
+        if !(call_table.read_input_sector)(0, 0, header_ptr, sector_size) {
+            return finish(
+                call_table,
+                ImageFormat::Unknown as u32,
+                0,
+                0,
+                MapResult::ERROR_IO,
+                bytes_read,
+            );
+        }
+        bytes_read += sector_size as u64;
+    } else {
+        core::ptr::write_bytes(header_ptr, 0, sector_size);
     }
-    bytes_read += sector_size as u64;
 
     let header = core::slice::from_raw_parts(header_ptr, sector_size);
     let format = detect_format_from_header(header, sector_size, false);
     let source_format_u32 = format as u32;
-    let input_capacity = (call_table.get_input_capacity)(0);
     let cache_a = CACHE_BUF_A as *mut u8;
     let cache_b = CACHE_BUF_B as *mut u8;
 

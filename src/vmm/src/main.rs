@@ -2177,6 +2177,54 @@ mod guest_exception_tests {
 }
 
 #[cfg(test)]
+mod input_length_tests {
+    //! Tests for `input_byte_length`, which states an input's length
+    //! for `info`, `map` and `measure`.
+    //!
+    //! The regular-file cases are the ones that can be asserted here.
+    //! A character device is covered too -- it must measure zero
+    //! rather than fail -- but zero is also what its stat says, so
+    //! these cannot tell the seek from the stat for one. Only a block
+    //! device can, and no block device is reachable from the test
+    //! environment; `docs/quirks.md` records that the block-device
+    //! length is unverified rather than measured.
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn a_regular_file_measures_its_own_length() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("some.raw");
+        std::fs::write(&path, vec![0u8; 1536]).unwrap();
+        assert_eq!(input_byte_length(&path).unwrap(), 1536);
+    }
+
+    #[test]
+    fn an_empty_regular_file_measures_zero() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("empty.raw");
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(input_byte_length(&path).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_character_device_measures_zero_rather_than_failing() {
+        let path = Path::new("/dev/null");
+        if !path.exists() {
+            return;
+        }
+        assert_eq!(input_byte_length(path).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_missing_path_is_an_error_rather_than_a_zero() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("nothing-here.raw");
+        assert!(input_byte_length(&path).is_err());
+    }
+}
+
+#[cfg(test)]
 mod differencing_parent_classification_tests {
     //! Tests for the classification helpers that decide how one hop of
     //! a walk treats a differencing VHD/VHDX parent, all of them
@@ -14599,7 +14647,9 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // advertised capacity, but the allocation cannot, so each of these reads
     // then has to be derived from the protocol or refused.
     let input_metadata = std::fs::metadata(input_path)?;
-    let input_size = input_metadata.len();
+    // Not `input_metadata.len()`: a device node carries no length in
+    // its stat, and answering zero for one is issue #1030.
+    let input_size = input_byte_length(input_path)?;
     // Get disk blocks allocated (for sparse file disk size calculation)
     #[cfg(unix)]
     let input_disk_blocks = {
@@ -20046,7 +20096,9 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // sectors. Zero in `--size` mode, which has no input file and
     // never reads the device.
     let input_byte_length: u64 = match args.input {
-        Some(ref input_str) => std::fs::metadata(input_str)?.len(),
+        // A device node carries no length in its stat; see
+        // `input_byte_length`.
+        Some(ref input_str) => self::input_byte_length(Path::new(input_str))?,
         None => 0,
     };
 
@@ -20489,8 +20541,10 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // behaviour (verified against qemu-img 10.0.8: past-EOF
     // start-offset returns rc=0 with just the header / empty
     // JSON array).
-    let input_meta = std::fs::metadata(input_path)?;
-    let input_size = input_meta.len();
+    //
+    // Not the stat's own length: a device node carries none, which is
+    // what `input_byte_length` is for.
+    let input_size = input_byte_length(input_path)?;
 
     // --- Load guest binaries --------------------------------------------
     let core_path = get_binary_path("core.bin");
@@ -20835,6 +20889,11 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
         eprintln!("{}", msg);
         return Err(format!("map: guest reported error code {}", result.error).into());
     }
+    // A source with no bytes has no extent to describe, and qemu-img
+    // still prints one zero-length entry for it in JSON mode.
+    if input_size == 0 {
+        renderer.emit_empty_source_extent()?;
+    }
     renderer.finish()?;
     // Drop the BufWriter so its destructor flushes to stdout.
     drop(renderer);
@@ -21086,6 +21145,50 @@ impl<'a, W: std::io::Write> MapRenderer<'a, W> {
                 Ok(())
             }
         }
+    }
+
+    /// Emit the one extent qemu-img reports for a source with no
+    /// bytes, in JSON mode.
+    ///
+    /// `qemu-img map --output=json` on a zero-length source prints a
+    /// single zero-length extent that is present in nothing:
+    ///
+    /// ```text
+    /// [{ "start": 0, "length": 0, "depth": 0, "present": false, "zero": false,
+    ///    "data": false, "compressed": false}]
+    /// ```
+    ///
+    /// measured on qemu-img 10.0.13. The guest emits no extent for
+    /// such a source -- there is no byte to describe -- and an empty
+    /// array is what a past-EOF `--start-offset` window prints, so the
+    /// two cases cannot share one answer and this is written from the
+    /// source's own length instead of from the extent count. Human
+    /// mode prints only the header, which qemu-img does too, so there
+    /// is nothing to add there.
+    fn emit_empty_source_extent(&mut self) -> std::io::Result<()> {
+        if !matches!(self.output_format, MapOutputFormat::Json) {
+            return Ok(());
+        }
+        debug_assert!(self.first_extent_json);
+        self.first_extent_json = false;
+        let present_field = if self.profile.include_map_present {
+            " \"present\": false,"
+        } else {
+            ""
+        };
+        let compressed_field = if self.profile.include_map_compressed {
+            ", \"compressed\": false"
+        } else {
+            ""
+        };
+        write!(
+            self.writer,
+            "{{ \"start\": 0, \"length\": 0, \"depth\": 0,\
+             {} \"zero\": false, \"data\": false{}}}",
+            present_field, compressed_field
+        )?;
+        self.extents_written += 1;
+        Ok(())
     }
 
     /// Write the format-specific closing bracket. Called once
@@ -23769,6 +23872,41 @@ fn validate_vhdx_fixed_create_args(args: &CreateArgs) -> Result<(), Box<dyn std:
         return Err("create: vhdx subformat=fixed cannot have a backing file".into());
     }
     Ok(())
+}
+
+/// The length of an input image in bytes, for a path that may name a
+/// device node.
+///
+/// `metadata().len()` is zero for every device node, so a block device
+/// named as an input reached the guest with no capacity and nothing to
+/// read at all: `info`, `map` and `measure` each failed on one, where
+/// qemu-img answers for it (issue #1030). qemu-img takes a block
+/// device's length from `BLKGETSIZE64` and a character device's from
+/// `lseek`; a seek to the end answers both, which is how
+/// `BackingStore::device_capacity` already measures a conversion
+/// target.
+///
+/// A node with no length of its own measures zero -- a character
+/// device such as `/dev/null`, or anything that cannot seek -- and
+/// zero is what qemu-img reports for those too (measured on
+/// `/dev/null` and `/dev/zero` against qemu-img 10.0.13: `virtual
+/// size: 0 B`). An empty regular file measures zero by the same
+/// answer, which is why the operations answer for a zero-length
+/// source now rather than refusing one.
+///
+/// The measurement is of the path, like the stat it replaces, so it
+/// carries the same window as every other pre-open stat of an input.
+fn input_byte_length(path: &Path) -> std::io::Result<u64> {
+    use std::io::Seek;
+    use std::os::unix::fs::FileTypeExt;
+
+    let metadata = std::fs::metadata(path)?;
+    let file_type = metadata.file_type();
+    if !(file_type.is_block_device() || file_type.is_char_device()) {
+        return Ok(metadata.len());
+    }
+    let mut file = std::fs::File::open(path)?;
+    Ok(file.seek(std::io::SeekFrom::End(0)).unwrap_or(0))
 }
 
 /// Refuse a backing reference, given as an argument, that is written in

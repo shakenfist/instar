@@ -863,6 +863,67 @@ class TestMapRawVirtualSize(InstarTestBase):
             self.assertEqual(self._qemu_map(src), extents)
 
 
+class TestMapZeroLengthSource(TestMapRawVirtualSize):
+    """map answers for a source with no bytes, as qemu-img does.
+
+    A zero-length file and a character device both reach the guest as a
+    device with no capacity, and the sector-zero read every operation
+    starts with failed on them: `map` reported "I/O failure walking the
+    source" where `qemu-img map` prints one zero-length extent and
+    exits 0 (#1030). There is no sector to read and nothing to fail at,
+    so the walk now runs over a source of no bytes and emits nothing,
+    and the renderer writes the one entry qemu-img writes for it.
+    """
+
+    def test_an_empty_raw_source_maps_as_one_zero_length_extent(self):
+        """An empty file: `[{..., "length": 0, "present": false, ...}]`."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            src = self._write_raw(td, 'empty.raw', 0)
+            stdout, stderr, rc = self.run_instar_map(src, '--output', 'json')
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
+            extents = json.loads(stdout)
+            self.assertEqual(1, len(extents), stdout)
+            self.assertEqual(0, extents[0]['start'], stdout)
+            self.assertEqual(0, extents[0]['length'], stdout)
+            self.assertFalse(extents[0]['present'], stdout)
+            self.assertFalse(extents[0]['data'], stdout)
+            self.assertFalse(extents[0]['zero'], stdout)
+            self.assertEqual(self._qemu_map(src), extents)
+
+    def test_an_empty_raw_source_prints_only_the_header_in_human_mode(self):
+        """Human mode has no row to print, which qemu-img agrees with."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            src = self._write_raw(td, 'empty.raw', 0)
+            stdout, stderr, rc = self.run_instar_map(src)
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
+            qemu = subprocess.run(
+                ['qemu-img', 'map', str(src)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, qemu.returncode, qemu.stderr)
+            self.assertEqual(qemu.stdout, stdout)
+
+    def test_a_character_device_maps_like_an_empty_source(self):
+        """`/dev/null` has no length of its own, and both tools say so.
+
+        A character device seeks to zero, which is the answer qemu-img
+        gets from `lseek` for one. A block device's real length comes
+        from the same seek, but no block device is reachable from the
+        test environment to assert that end of it.
+        """
+        self._require_qemu_img()
+        if not Path('/dev/null').exists():
+            self.skipTest('/dev/null is not present')
+        stdout, stderr, rc = self.run_instar_map(
+            '/dev/null', '--output', 'json')
+        self.assertEqual(rc, 0, f'stderr: {stderr}')
+        extents = json.loads(stdout)
+        self.assertEqual(1, len(extents), stdout)
+        self.assertEqual(0, extents[0]['length'], stdout)
+        self.assertEqual(self._qemu_map('/dev/null'), extents)
+
+
 class TestMapDivergenceRegression(TestMapSmoke):
     """Assert each KNOWN_MAP_DIVERGENCES entry still diverges.
 

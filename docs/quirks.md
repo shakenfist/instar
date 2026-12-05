@@ -1404,14 +1404,29 @@ now states the length in the operation's config
 (`MapConfig::input_byte_length`, `MeasureConfig::input_byte_length`)
 and the guest rounds that rather than the geometry.
 
-One input shape still answers differently, and it is a refusal rather
-than a wrong size: a raw input whose `stat` length is zero -- an empty
-file, or a block or character device, for which Linux reports no length
--- is attached with no capacity and errors out of `info`, `map` and
-`measure`, where qemu-img answers `0` for the empty file and the real
-disk size for a block device. That predates #907, because the stated
-length and the capacity it falls back to come from the same `stat`, so
-there is no shape in which the padded answer survives -- see #1030.
+An input whose `stat` length is zero used to be refused outright
+rather than answered with a wrong size: an empty file, or a block or
+character device, for which Linux reports no length, was attached with
+no capacity and errored out of `info`, `map` and `measure`, where
+qemu-img answers for it. Both halves are closed (#1030). The host
+measures a device node by seeking to the end of it, which is what
+qemu-img gets from `BLKGETSIZE64` for a block device and from `lseek`
+for a character one, and the three operations answer for a source of
+no bytes rather than failing the sector-zero read: `info` reports a
+virtual size of `0 B`, `measure` answers `0`, and `map` emits the one
+zero-length extent qemu-img emits for such a source.
+
+Two things to know about the answers:
+
+* `info` names a zero-length source `unknown` in secure mode and `raw`
+  under `--unsafe-quirks`, which is the same rule it applies to every
+  source whose format it does not recognise, a megabyte of plain bytes
+  included. qemu-img says `raw`.
+* the block-device length is reasoned rather than measured. No block
+  device is reachable from the test environment, so the seek is
+  asserted on a character device (`/dev/null`, which measures zero, as
+  qemu-img reports for it) and on regular files. If a block device
+  ever reports the wrong size, this is the paragraph that was wrong.
 
 `map` also splits the final partial sector, as qemu-img does, because
 the file's own bytes end before the virtual size does:
