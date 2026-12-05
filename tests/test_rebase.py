@@ -127,6 +127,36 @@ class TestRebaseErrorPaths(TestRebaseSmoke):
                 '-u', stderr,
                 'error message should point at the -u escape')
 
+    def test_windows_convention_backing_reference_refused(self):
+        """`-b` in Windows convention is refused rather than recorded.
+
+        Chain discovery refuses such a reference when it reads one back,
+        so recording one writes an image whose chain neither instar nor
+        qemu-img can walk (#980). Both spellings are refused: everything
+        before the first colon reads as a protocol name either way.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            overlay = Path(td) / 'foo.qcow2'
+            _, _, c_rc = self.run_instar_create(
+                '-f', 'qcow2', str(overlay), '1M')
+            self.assertEqual(c_rc, 0)
+            for reference in (r'C:\images\base.qcow2',
+                              'C:/images/base.qcow2',
+                              r'\\server\share\base.qcow2'):
+                _, stderr, rc = self.run_instar_rebase(
+                    overlay, '-u', '-F', 'qcow2', '-b', reference)
+                self.assertNotEqual(
+                    rc, 0,
+                    f'expected {reference!r} to be refused')
+                self.assertIn(
+                    'Windows convention', stderr,
+                    f'unexpected stderr for {reference!r}: {stderr}')
+            # The overlay is untouched: the refusal is before any write.
+            stdout, stderr, rc = self.run_instar_info(
+                overlay, output_format='json')
+            self.assertEqual(rc, 0, f'info failed: stderr={stderr!r}')
+            self.assertNotIn('backing-filename', json.loads(stdout))
+
     def test_oversized_backing_path_rejected(self):
         """`-b PATH` longer than 1024 bytes is rejected."""
         with tempfile.TemporaryDirectory() as td:
