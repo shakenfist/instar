@@ -136,6 +136,20 @@ Avoid `-u` when:
   silently broken; reads through the rebased overlay would
   return stale or incorrect content.
 
+Neither chain has to be openable. `-u` reads no backing content,
+so it discovers neither the overlay's current parents nor a new
+backing that is not there yet, and both of the shapes that
+follow from that work, as they do under `qemu-img rebase -u`:
+
+- the new backing does not exist yet (`instar rebase -u -F raw
+  -b not-yet-there.raw overlay.qcow2`), which is what `-u` is
+  for when an image is being staged;
+- the overlay's *current* backing has been moved away, which is
+  the other reason to reach for it.
+
+Without `-u` the new backing must exist, and the error says to
+pass `-u` to skip that check.
+
 ## `-b` (new backing) semantics
 
 `-b BACKING` is required (no implicit "current parent" — that's
@@ -151,11 +165,14 @@ A qcow2 overlay also records its backing's *format*, in a header
 extension, and a reader trusts that field over probing the file. So
 a rebase that changes format rewrites it: without `-F`, to the
 format chain discovery found for the new backing; with `-F`, to
-what `-F` says. `-u` is no exception -- the new backing is still
-opened to discover its format, so `rebase -u -b new.raw` records
-`raw` with no `-F` given. A v2 (`compat=0.10`) overlay is no
-exception either: qemu writes the record into v2 headers too, at
-offset 72, and rebase finds and rewrites it there. The record is
+what `-F` says. `-u` is no exception while the new backing is
+there -- it is still opened to discover its format, so `rebase -u
+-b new.raw` records `raw` with no `-F` given. A `-u` naming a
+backing file that does not exist yet has nothing to discover, so
+it records what `-F` says, or no format at all. A v2
+(`compat=0.10`) overlay is no exception either: qemu writes the
+record into v2 headers too, at offset 72, and rebase finds and
+rewrites it there. The record is
 looked for in the overlay's first sector, where qemu and instar
 always put it; one a third-party writer placed further out is left
 as it was.
@@ -223,15 +240,6 @@ not be composed
  master-plan TODO; for now the picker in the differential
  fuzzer matches the backing-name length to the overlay's
  existing slot.
-- **`-u` still requires the new backing to exist.** `qemu-img
- rebase -u -F raw -b not-yet-there.raw overlay.qcow2` succeeds,
- writing the reference for a file that is not there yet; instar
- refuses it with `Path resolution error: ... No such file or
- directory`, because chain discovery runs on the new backing
- whatever mode it is in -- which is also how `-u` comes to record
- the discovered format. The error message says to pass `-u` to
- skip the existence check, which only applies to the check at
- argument-parsing time. Tracked as issue #979.
 - **Safe-mode rebase for vmdk is not yet supported.** instar
  rejects with `ERROR_UNSUPPORTED_FORMAT`. qemu-img also
  rejects vmdk rebase entirely (there is no upstream vmdk
