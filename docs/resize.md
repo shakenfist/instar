@@ -298,12 +298,17 @@ either carried or refused, never left to chance:
 
 | Header state | What resize does |
 |---|---|
+| The qcow2 version (4) | **Carried.** `qemu-img resize` leaves the version where it found it; instar rebuilt every image as v3, so a `compat=0.10` image came out `compat=1.1` ([issue #1034](https://github.com/shakenfist/instar/issues/1034)). A v2 header is not a v3 one with the version word changed: it has no feature words, no `refcount_order` and no `header_length`, and its extension chain starts at offset 72 where v3 keeps its feature words. Asking for a v2 header alongside extended L2, lazy refcounts or a refcount width other than 16 bits is refused, since each lives in a word v2 does not have |
 | `nb_snapshots` (60), `snapshots_offset` (64) | **Carried.** `qemu-img resize` keeps a snapshot-bearing image's snapshots on grow and on shrink alike, so instar does too. These are fixed header fields rather than an extension, so nothing in the extension machinery covered them: the rebuild used to write zeros, orphaning the snapshot table -- clusters still allocated and refcounted, pointed at by nothing, every snapshot gone and `qemu-img check` reporting them leaked ([issue #1011](https://github.com/shakenfist/instar/issues/1011)) |
 | Backing file path and format | Carried, from the parsed source header |
 | `refcount_order` (96) | Carried; writing the default 16 over a sub-byte image corrupted it ([issue #365](https://github.com/shakenfist/instar/issues/365)) |
 | `compatible_features` lazy-refcounts bit | Carried |
 | Bitmaps extension and autoclear word (88) | **Refused**: see the divergence list below |
 | Unknown header extensions | Dropped, which is why a bitmap-bearing image is refused rather than rebuilt |
+
+`instar create` still writes v3 whatever `-o compat=0.10` asks for,
+which is a create-side divergence of its own; `instar amend -o
+compat=0.10` is the way to get a v2 image out of instar today.
 
 ## Known divergences from `qemu-img resize`
 

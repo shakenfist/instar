@@ -569,6 +569,9 @@ unsafe fn run_qcow2(
         // them orphans the snapshot table (#1011).
         current_nb_snapshots: parsed.nb_snapshots,
         current_snapshots_offset: parsed.snapshots_offset,
+        // The rebuild writes this version back rather than v3
+        // unconditionally (#1034).
+        current_version: parsed.version,
         backing_file: None,
         backing_format: None,
         lazy_refcounts: parsed.lazy_refcounts,

@@ -149,6 +149,8 @@ pub const L2_OFFSET_MASK: u64 = 0x00fffffffffffe00;
 
 /// QCOW2 magic number (big-endian on disk: 0x51 0x46 0x49 0xfb)
 pub const QCOW2_MAGIC: u32 = 0x514649fb;
+/// QCOW2 version 2 (`compat=0.10`)
+pub const QCOW2_VERSION_2: u32 = 2;
 /// QCOW2 version 3
 pub const QCOW2_VERSION_3: u32 = 3;
 /// V3 header length in bytes

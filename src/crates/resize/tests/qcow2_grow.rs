@@ -149,6 +149,7 @@ fn opts_from_image<'a>(
         current_autoclear_features: 0,
         current_nb_snapshots: header.nb_snapshots,
         current_snapshots_offset: header.snapshots_offset,
+        current_version: header.version,
         backing_file: None,
         backing_format: None,
         lazy_refcounts: header.lazy_refcounts,
@@ -513,6 +514,33 @@ fn grow_l1_carries_the_snapshot_table() {
     assert!(parsed.l1_size >= 32, "the L1-grow path really ran");
     assert_eq!(parsed.nb_snapshots, 1);
     assert_eq!(parsed.snapshots_offset, 0x7_0000);
+}
+
+#[test]
+fn grow_carries_the_source_qcow2_version() {
+    // #1034: the rebuild wrote v3 unconditionally. The planner reads
+    // the version from its opts rather than from the image bytes, so
+    // the carriage is provable here: ask for a v2 rebuild and the
+    // rebuilt header must parse as v2, with its extension chain and
+    // its backing reference where a v2 header keeps them.
+    let (bytes, header) = build_starting_image(1 << 20, 65536);
+    let mut opts = opts_from_image(&bytes, &header, 64 << 20, Preallocation::Off, false);
+    opts.current_version = 2;
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("resize plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    let parsed = QcowHeader::parse(&file).expect("re-parse after resize");
+    assert_eq!(parsed.version, 2);
+    assert_eq!(parsed.virtual_size, 64 << 20);
+    // A v3 rebuild of the same image stays v3.
+    let opts3 = opts_from_image(&bytes, &header, 64 << 20, Preallocation::Off, false);
+    let mut scratch3 = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan3 = plan_resize_qcow2(&opts3, &mut scratch3).expect("resize plan");
+    let mut file3 = bytes.clone();
+    apply_resize(&mut file3, &plan3);
+    assert_eq!(QcowHeader::parse(&file3).expect("re-parse").version, 3);
 }
 
 #[test]

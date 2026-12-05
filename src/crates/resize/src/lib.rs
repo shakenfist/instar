@@ -407,6 +407,17 @@ pub struct Qcow2ResizeOpts<'a> {
     /// `snapshots_offset` from the existing header (offset 64). See
     /// [`Qcow2ResizeOpts::current_nb_snapshots`].
     pub current_snapshots_offset: u64,
+    /// The existing image's qcow2 version (2 or 3).
+    ///
+    /// The header rebuild writes this version back. Writing v3
+    /// unconditionally turned every `compat=0.10` image into a
+    /// `compat=1.1` one, which `qemu-img resize` does not do: it
+    /// leaves the version alone (#1034). The two layouts differ in
+    /// more than the version word -- a v2 header has no feature
+    /// words, no `refcount_order` and no `header_length`, and its
+    /// extensions start at offset 72 -- so the rebuild needs the
+    /// version, not a flag applied afterwards.
+    pub current_version: u32,
     /// Optional backing-file path bytes (from the existing
     /// header). Copied verbatim into the new header so the
     /// backing-file reference survives the rewrite.

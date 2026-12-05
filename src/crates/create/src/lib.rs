@@ -505,6 +505,10 @@ pub fn plan_qcow2<'a>(
         layout: &layout,
         // A fresh image has no snapshot table.
         snapshots: None,
+        // create writes v3 whatever `-o compat=` asked for, which
+        // `tests/test_create.py:KNOWN_WRITER_DIVERGENCES` records as
+        // a create-side divergence of its own.
+        version: qcow2::create::Qcow2Version::V3,
         backing_file: backing_path,
         backing_format: backing_format_bytes,
         lazy_refcounts: opts.lazy_refcounts,
@@ -585,6 +589,14 @@ fn map_qcow2_error(e: qcow2::create::Qcow2CreateError) -> CreateError {
         qcow2::create::Qcow2CreateError::BufferTooSmall => CreateError::ScratchTooSmall,
         qcow2::create::Qcow2CreateError::BackingMetadataTooLarge => CreateError::BackingFileTooLong,
         qcow2::create::Qcow2CreateError::PreallocationUnsupported => {
+            CreateError::PreallocationUnsupported
+        }
+        // Unreachable from create, which always asks for v3. Mapped
+        // rather than unwrapped so the combination stays a refusal if
+        // create ever honours `-o compat=0.10`; the nearest existing
+        // variant is the generic unsupported-option one, since there
+        // is no v2 path here to give it a message of its own.
+        qcow2::create::Qcow2CreateError::V2CannotExpressFeature => {
             CreateError::PreallocationUnsupported
         }
     }

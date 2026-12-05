@@ -9,7 +9,7 @@
 
 use qcow2::create::{
     build_header, compute_layout, BuildHeaderOptions, Preallocation as Qcow2CreatePreallocation,
-    Qcow2CreateError, Qcow2Layout, SnapshotTableRef,
+    Qcow2CreateError, Qcow2Layout, Qcow2Version, SnapshotTableRef,
 };
 use shared::{be_u64, write_be_u64};
 
@@ -529,6 +529,7 @@ fn plan_header_only<'a>(
         &BuildHeaderOptions {
             layout: &layout,
             snapshots: snapshot_table(opts),
+            version: header_version(opts),
             backing_file: opts.backing_file,
             backing_format: opts.backing_format,
             lazy_refcounts: opts.lazy_refcounts,
@@ -669,6 +670,7 @@ fn plan_l1_grow<'a>(
             &BuildHeaderOptions {
                 layout: &header_layout,
                 snapshots: snapshot_table(opts),
+                version: header_version(opts),
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
@@ -1126,6 +1128,7 @@ fn plan_l1_and_refcount_grow<'a>(
             &BuildHeaderOptions {
                 layout: &header_layout,
                 snapshots: snapshot_table(opts),
+                version: header_version(opts),
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
@@ -1583,6 +1586,7 @@ fn plan_shrink<'a>(
             &BuildHeaderOptions {
                 layout: &header_layout,
                 snapshots: snapshot_table(opts),
+                version: header_version(opts),
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
@@ -1784,6 +1788,12 @@ fn map_qcow2_create_err(e: Qcow2CreateError) -> ResizeError {
         Qcow2CreateError::BufferTooSmall => ResizeError::ScratchTooSmall,
         Qcow2CreateError::BackingMetadataTooLarge => ResizeError::ScratchTooSmall,
         Qcow2CreateError::PreallocationUnsupported => ResizeError::PreallocationUnsupported,
+        // Unreachable from resize: every one of the three features
+        // is carried from the parsed source header, so a v2 source
+        // cannot declare one. Mapped rather than unwrapped so the
+        // combination stays a refusal if a caller ever builds opts
+        // by hand.
+        Qcow2CreateError::V2CannotExpressFeature => ResizeError::UnsupportedFormat,
     }
 }
 
@@ -1801,6 +1811,21 @@ fn count_existing_refcount_blocks(refcount_table_bytes: &[u8]) -> u64 {
         i += 8;
     }
     count
+}
+
+/// The version to write the rebuilt header as: the one the image
+/// already has.
+///
+/// `QcowHeader::parse` admits only 2 and 3, and the guest plans from
+/// a parsed header, so anything else cannot reach here; it is mapped
+/// to v3 rather than given a refusal of its own, which keeps the
+/// pre-existing behaviour for a caller that does not set the field.
+fn header_version(opts: &Qcow2ResizeOpts<'_>) -> Qcow2Version {
+    if opts.current_version == 2 {
+        Qcow2Version::V2
+    } else {
+        Qcow2Version::V3
+    }
 }
 
 /// The existing image's snapshot table, for the header rebuild that

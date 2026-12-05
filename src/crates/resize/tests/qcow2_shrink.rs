@@ -220,6 +220,7 @@ fn opts_from_image<'a>(
         current_autoclear_features: 0,
         current_nb_snapshots: header.nb_snapshots,
         current_snapshots_offset: header.snapshots_offset,
+        current_version: header.version,
         backing_file: None,
         backing_format: None,
         lazy_refcounts: header.lazy_refcounts,

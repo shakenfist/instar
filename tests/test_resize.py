@@ -64,9 +64,12 @@ KNOWN_RESIZE_DIVERGENCES = {
     # forwards: instar's build_header hardcoded refcount_order=4 so the
     # post-resize info reported refcount_bits=16. Fixed — build_header now
     # derives the order and sub-byte packing is LSB-first — instar #365.)
-    # instar's qcow2 build_header hardcodes compat=1.1; the
-    # -o compat=0.10 flag is silently ignored.
-    ('qcow2', '1M-to-64M-compat-v2'): 'instar hardcodes compat=1.1',
+    # instar's *create* writer hardcodes compat=1.1, so the
+    # -o compat=0.10 this case passes is silently ignored and the
+    # image is already v3 before the resize runs. The resize itself
+    # no longer forces v3 (#1034, TestResizeQcow2Version below); this
+    # entry is the create-side carry-forward only.
+    ('qcow2', '1M-to-64M-compat-v2'): 'instar create hardcodes compat=1.1',
 
     # Resize-time planner gap (future work in docs/resize.md)
     # ----------------------------------------
@@ -1951,3 +1954,94 @@ class TestResizeSnapshotBearing(TestResizeSmoke):
     def test_shrink_keeps_internal_snapshots(self):
         """The shrink path builds its header at its own call site."""
         self._resize_case('64M', '32M', ['s1'], shrink=True)
+
+
+class TestResizeQcow2Version(TestResizeSmoke):
+    """A resize leaves the qcow2 version alone (#1034).
+
+    Every qcow2 resize path rebuilds the whole header cluster, and the
+    create writer it uses wrote ``QCOW2_VERSION_3`` unconditionally, so
+    a ``compat=0.10`` image came out ``compat=1.1``. ``qemu-img
+    resize`` leaves the version where it found it.
+
+    Nothing is lost by the upgrade -- qemu reads the result, and
+    ``instar amend -o compat=1.1`` is the supported way to ask for
+    exactly it -- but an operator keeping an image at v2 deliberately,
+    for a reader that predates v3, lost that by resizing it.
+
+    The fixtures come from qemu-img because ``instar create`` still
+    writes v3 whatever ``-o compat=`` says, which is a create-side
+    divergence of its own (recorded in ``KNOWN_RESIZE_DIVERGENCES``
+    and ``test_create.py``), and an instar-created fixture would
+    therefore never be v2 to begin with.
+
+    One case cannot be written here yet. A v2 header's extension
+    chain starts at offset 72, where v3 keeps its feature words, so a
+    v2 *overlay* is what proves the rebuild lays the backing-format
+    record out at the right place end to end -- and resize still
+    refuses any qcow2 with a backing file (#1009). That layout is
+    pinned at the crate level instead, by
+    ``qcow2::create::tests::v2_header_round_trips_through_parser``,
+    which asserts the record lands at 72 and walks back out of the
+    rebuilt header.
+    """
+
+    def _qemu(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _compat(self, path):
+        out, err, rc = self._qemu('info', '--output=json', path)
+        self.assertEqual(rc, 0, 'info failed: {}'.format(err))
+        return json.loads(out)['format-specific']['data']['compat']
+
+    def _version_case(self, compat, start, target, shrink=False):
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'v.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', '-o',
+                                    'compat={}'.format(compat), img, start)
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            r = subprocess.run(
+                ['qemu-io', '-c', 'write -P 0x11 0 64k', str(img)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, r.returncode,
+                             'seed write failed: {}'.format(r.stderr))
+            shutil.copy(img, twin)
+            self.assertEqual(compat, self._compat(img),
+                             'fixture is not the version under test')
+
+            instar_args = ['--shrink', img, target] if shrink \
+                else [img, target]
+            _, err, rc = self.run_instar_resize(*instar_args)
+            self.assertEqual(rc, 0, 'instar resize failed: {}'.format(err))
+            qemu_cmd = ['resize'] + (['--shrink'] if shrink else [])
+            _, err, rc = self._qemu(*qemu_cmd, '-f', 'qcow2', twin, target)
+            self.assertEqual(rc, 0, 'qemu-img resize failed: {}'.format(err))
+
+            # The version qemu-img leaves, which is the one it found.
+            self.assertEqual(compat, self._compat(twin),
+                             'qemu-img changed the version')
+            self.assertEqual(compat, self._compat(img),
+                             'instar changed the version')
+
+            # A v2 header is not a v3 one with the version word
+            # changed, so prove the result is actually readable and
+            # holds the same bytes qemu-img's twin does.
+            out, err, rc = self._qemu('check', img)
+            self.assertEqual(rc, 0,
+                             'not check-clean: {}{}'.format(out, err))
+            out, err, rc = self._qemu('compare', img, twin)
+            self.assertEqual(rc, 0,
+                             'content differs from qemu: {}'.format(out))
+
+    def test_grow_keeps_compat_v2(self):
+        self._version_case('0.10', '16M', '32M')
+
+    def test_shrink_keeps_compat_v2(self):
+        self._version_case('0.10', '64M', '32M', shrink=True)
+
+    def test_grow_keeps_compat_v3(self):
+        """The v3 path is unchanged by the version carriage."""
+        self._version_case('1.1', '16M', '32M')
