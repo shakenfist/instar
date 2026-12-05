@@ -9,7 +9,7 @@
 
 use qcow2::create::{
     build_header, compute_layout, BuildHeaderOptions, Preallocation as Qcow2CreatePreallocation,
-    Qcow2CreateError, Qcow2Layout,
+    Qcow2CreateError, Qcow2Layout, SnapshotTableRef,
 };
 use shared::{be_u64, write_be_u64};
 
@@ -528,6 +528,7 @@ fn plan_header_only<'a>(
         header_buf,
         &BuildHeaderOptions {
             layout: &layout,
+            snapshots: snapshot_table(opts),
             backing_file: opts.backing_file,
             backing_format: opts.backing_format,
             lazy_refcounts: opts.lazy_refcounts,
@@ -667,6 +668,7 @@ fn plan_l1_grow<'a>(
             header_buf,
             &BuildHeaderOptions {
                 layout: &header_layout,
+                snapshots: snapshot_table(opts),
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
@@ -1123,6 +1125,7 @@ fn plan_l1_and_refcount_grow<'a>(
             header_buf,
             &BuildHeaderOptions {
                 layout: &header_layout,
+                snapshots: snapshot_table(opts),
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
@@ -1579,6 +1582,7 @@ fn plan_shrink<'a>(
             header_buf,
             &BuildHeaderOptions {
                 layout: &header_layout,
+                snapshots: snapshot_table(opts),
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
@@ -1797,6 +1801,22 @@ fn count_existing_refcount_blocks(refcount_table_bytes: &[u8]) -> u64 {
         i += 8;
     }
     count
+}
+
+/// The existing image's snapshot table, for the header rebuild that
+/// every resize path ends with.
+///
+/// `None` when the image has no snapshots, so the rebuild writes the
+/// zeros a snapshot-free image already had, and the fields stay out
+/// of the planner's other arithmetic.
+fn snapshot_table(opts: &Qcow2ResizeOpts<'_>) -> Option<SnapshotTableRef> {
+    if opts.current_nb_snapshots == 0 {
+        return None;
+    }
+    Some(SnapshotTableRef {
+        count: opts.current_nb_snapshots,
+        offset: opts.current_snapshots_offset,
+    })
 }
 
 /// Synthesise a `Qcow2Layout` reflecting the current image's

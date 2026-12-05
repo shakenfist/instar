@@ -503,6 +503,8 @@ pub fn plan_qcow2<'a>(
     // Header.
     let header_opts = qcow2::create::BuildHeaderOptions {
         layout: &layout,
+        // A fresh image has no snapshot table.
+        snapshots: None,
         backing_file: backing_path,
         backing_format: backing_format_bytes,
         lazy_refcounts: opts.lazy_refcounts,

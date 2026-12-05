@@ -1840,3 +1840,114 @@ class TestResizeQemuCreatedImages(TestResizeSmoke):
                 with self.subTest(cluster_size=cs, start=start,
                                   target=target):
                     self._grow_case(cs, start, target, target_bytes)
+
+
+class TestResizeSnapshotBearing(TestResizeSmoke):
+    """Resizing a snapshot-bearing qcow2 keeps its snapshots (#1011).
+
+    All three qcow2 resize paths rebuild the whole header cluster
+    through ``qcow2::create::build_header``, which zero-fills the
+    buffer before writing the fields it knows. ``nb_snapshots``
+    (offset 60) and ``snapshots_offset`` (offset 64) are fixed header
+    fields rather than a header extension, so nothing in the extension
+    machinery carried them: the rebuilt header said the image had no
+    snapshots, and the snapshot table was orphaned -- its clusters
+    still allocated and still refcounted, pointed at by nothing. Every
+    snapshot disappeared and ``qemu-img check`` reported the clusters
+    as leaked.
+
+    ``qemu-img resize`` keeps a snapshot-bearing image's snapshots on
+    both grow and shrink (measured against 10.0.13), which is why this
+    is carried rather than refused as a bitmap-bearing image is. The
+    twin comparison is against qemu-img's own result, so the claim is
+    parity rather than a reading of the spec.
+    """
+
+    def _qemu(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _qemu_io(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-io', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _snapshot_tags(self, path):
+        out, err, rc = self._qemu('snapshot', '-l', path)
+        self.assertEqual(rc, 0, 'qemu-img snapshot -l failed: {}'.format(err))
+        tags = []
+        for line in out.splitlines()[2:]:
+            parts = line.split()
+            if len(parts) >= 2:
+                tags.append(parts[1])
+        return tags
+
+    def _make_snapshot_image(self, path, virtual_size, tags):
+        _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', path,
+                                virtual_size)
+        self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+        _, err, rc = self._qemu_io('-c', 'write -P 0x11 0 64k', str(path))
+        self.assertEqual(rc, 0, 'seed write failed: {}'.format(err))
+        for tag in tags:
+            _, err, rc = self._qemu('snapshot', '-c', tag, path)
+            self.assertEqual(rc, 0, 'snapshot -c failed: {}'.format(err))
+
+    def _resize_case(self, start, target, tags, shrink=False):
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'snap.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            self._make_snapshot_image(img, start, tags)
+            shutil.copy(img, twin)
+            self.assertEqual(tags, self._snapshot_tags(img),
+                             'fixture does not carry its snapshots')
+
+            instar_args = ['--shrink', img, target] if shrink \
+                else [img, target]
+            _, err, rc = self.run_instar_resize(*instar_args)
+            self.assertEqual(rc, 0, 'instar resize failed: {}'.format(err))
+            qemu_cmd = ['resize']
+            if shrink:
+                qemu_cmd.append('--shrink')
+            _, err, rc = self._qemu(*qemu_cmd, '-f', 'qcow2', twin, target)
+            self.assertEqual(rc, 0, 'qemu-img resize failed: {}'.format(err))
+
+            # Same snapshots as qemu-img leaves, and the same ones the
+            # image started with.
+            self.assertEqual(tags, self._snapshot_tags(img),
+                             'instar lost the snapshot table')
+            self.assertEqual(self._snapshot_tags(twin),
+                             self._snapshot_tags(img),
+                             'instar and qemu-img disagree')
+
+            # No orphaned clusters: the pre-fix failure showed up here
+            # as "Leaked cluster N refcount=2 reference=1".
+            out, err, rc = self._qemu('check', img)
+            self.assertEqual(
+                rc, 0,
+                'instar result not check-clean: {}{}'.format(out, err))
+            self.assertNotIn('Leaked', out)
+
+            # The snapshot still resolves, and resolves to the same
+            # thing qemu-img's twin resolves to: applying it restores
+            # the virtual size the snapshot was taken at, which is the
+            # pre-resize size for both tools.
+            sizes = {}
+            for path, tool in ((img, 'instar'), (twin, 'qemu-img')):
+                _, err, rc = self._qemu('snapshot', '-a', tags[0], path)
+                self.assertEqual(
+                    rc, 0, '{}: snapshot -a failed: {}'.format(tool, err))
+                out, err, rc = self._qemu('info', '--output=json', path)
+                self.assertEqual(rc, 0,
+                                 '{}: info failed: {}'.format(tool, err))
+                sizes[tool] = json.loads(out)['virtual-size']
+            self.assertEqual(sizes['qemu-img'], sizes['instar'],
+                             'applied snapshot restores a different size')
+
+    def test_grow_keeps_internal_snapshots(self):
+        """The grow path's header rebuild carries the table."""
+        self._resize_case('16M', '32M', ['s1', 's2'])
+
+    def test_shrink_keeps_internal_snapshots(self):
+        """The shrink path builds its header at its own call site."""
+        self._resize_case('64M', '32M', ['s1'], shrink=True)

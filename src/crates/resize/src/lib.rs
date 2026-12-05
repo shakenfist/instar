@@ -391,6 +391,22 @@ pub struct Qcow2ResizeOpts<'a> {
     /// Raw `autoclear_features` word (header offset 88); used to
     /// refuse images carrying persistent dirty bitmaps.
     pub current_autoclear_features: u64,
+    /// `nb_snapshots` from the existing header (offset 60).
+    ///
+    /// Every qcow2 resize path rebuilds the whole header cluster, and
+    /// an image's snapshot table is addressed by two fixed header
+    /// fields rather than by an extension, so the rebuild has to be
+    /// handed them or it writes zeros and orphans the table: the
+    /// clusters stay allocated and refcounted with nothing pointing
+    /// at them, and every snapshot disappears (#1011). `qemu-img
+    /// resize` keeps a snapshot-bearing image's snapshots, on grow
+    /// and on shrink alike (measured against 10.0.13), so instar
+    /// carries them rather than refusing the image the way it does
+    /// for dirty bitmaps.
+    pub current_nb_snapshots: u32,
+    /// `snapshots_offset` from the existing header (offset 64). See
+    /// [`Qcow2ResizeOpts::current_nb_snapshots`].
+    pub current_snapshots_offset: u64,
     /// Optional backing-file path bytes (from the existing
     /// header). Copied verbatim into the new header so the
     /// backing-file reference survives the rewrite.

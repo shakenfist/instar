@@ -218,6 +218,8 @@ fn opts_from_image<'a>(
         current_refcount_table_clusters: header.refcount_table_clusters,
         current_incompatible_features: header.incompatible_features,
         current_autoclear_features: 0,
+        current_nb_snapshots: header.nb_snapshots,
+        current_snapshots_offset: header.snapshots_offset,
         backing_file: None,
         backing_format: None,
         lazy_refcounts: header.lazy_refcounts,
@@ -245,6 +247,32 @@ fn shrink_within_single_l2_entry() {
     apply_resize(&mut file, &plan);
     let parsed = QcowHeader::parse(&file).expect("re-parse");
     assert_eq!(parsed.virtual_size, 32 << 20);
+}
+
+#[test]
+fn shrink_carries_the_snapshot_table() {
+    // #1011, shrink side: the shrink planner builds its header from
+    // its own call site, and qemu-img resize --shrink keeps a
+    // snapshot-bearing image's snapshots too (measured against
+    // 10.0.13), so the rebuild must carry the two fields that address
+    // the table rather than zero them.
+    let (mut bytes, _) = build_starting_image(64 << 20, 65536);
+    bytes[60..64].copy_from_slice(&2u32.to_be_bytes());
+    bytes[64..72].copy_from_slice(&0x9_0000u64.to_be_bytes());
+    let header = QcowHeader::parse(&bytes).expect("parse starting");
+    assert_eq!(header.nb_snapshots, 2);
+
+    let opts = opts_from_image(&bytes, &header, 32 << 20, true, &[]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    assert_eq!(plan.action, ResizeAction::Shrink);
+
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+    let parsed = QcowHeader::parse(&file).expect("re-parse");
+    assert_eq!(parsed.virtual_size, 32 << 20);
+    assert_eq!(parsed.nb_snapshots, 2);
+    assert_eq!(parsed.snapshots_offset, 0x9_0000);
 }
 
 #[test]

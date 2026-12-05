@@ -309,11 +309,33 @@ pub fn compute_layout(
     })
 }
 
+/// Where an existing image's internal snapshot table lives, for a
+/// caller that rebuilds the header cluster of an image it did not
+/// create.
+///
+/// `nb_snapshots` (offset 60) and `snapshots_offset` (offset 64) are
+/// fixed header fields rather than a header extension, so nothing in
+/// the extension machinery preserves them: a rebuild that does not
+/// carry them writes zeros, and the snapshot table is orphaned —
+/// still allocated, still refcounted, pointed at by nothing (#1011).
+/// `create` has no snapshots to carry and passes `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotTableRef {
+    /// Number of snapshots in the table (header offset 60).
+    pub count: u32,
+    /// Byte offset of the snapshot table (header offset 64).
+    pub offset: u64,
+}
+
 /// Options for [`build_header`].
 #[derive(Debug, Clone, Copy)]
 pub struct BuildHeaderOptions<'a> {
     /// Layout produced by [`compute_layout`].
     pub layout: &'a Qcow2Layout,
+    /// The existing image's snapshot table, for a header rebuild;
+    /// `None` when the image has no snapshots (and for `create`,
+    /// which writes a fresh image).
+    pub snapshots: Option<SnapshotTableRef>,
     /// Optional backing-file path bytes (written verbatim into the
     /// header cluster after the extensions block).
     pub backing_file: Option<&'a [u8]>,
@@ -339,6 +361,13 @@ pub struct BuildHeaderOptions<'a> {
 /// pointer, if any), writes the backing-file path after the
 /// extensions, and fills in the header's `backing_file_offset` /
 /// `backing_file_size` fields.
+///
+/// Everything the buffer held is gone: the function zero-fills first
+/// and then writes only the fields it is given. A caller rebuilding
+/// an existing image's header must therefore hand over anything that
+/// image carried and this function does not model — see
+/// [`BuildHeaderOptions::snapshots`], and `ResizeError::BitmapsPresent`
+/// for a field that is refused instead.
 pub fn build_header<'a>(
     buf: &'a mut [u8],
     opts: &BuildHeaderOptions<'_>,
@@ -362,7 +391,12 @@ pub fn build_header<'a>(
     write_be_u64(hdr, 40, opts.layout.l1_offset);
     write_be_u64(hdr, 48, opts.layout.refcount_table_offset);
     write_be_u32(hdr, 56, opts.layout.refcount_table_clusters as u32);
-    // nb_snapshots (60) = 0, snapshots_offset (64) = 0.
+    // nb_snapshots (60) and snapshots_offset (64): zero for a fresh
+    // image, carried verbatim for a rebuild (see `SnapshotTableRef`).
+    if let Some(snapshots) = opts.snapshots {
+        write_be_u32(hdr, 60, snapshots.count);
+        write_be_u64(hdr, 64, snapshots.offset);
+    }
     let incompat: u64 = if opts.layout.extended_l2 {
         INCOMPAT_EXTENDED_L2
     } else {
@@ -790,6 +824,7 @@ mod tests {
             let cs = layout.cluster_size as usize;
             let mut buf = vec![0u8; cs];
             let opts = BuildHeaderOptions {
+                snapshots: None,
                 layout: &layout,
                 backing_file: None,
                 backing_format: None,
@@ -814,6 +849,7 @@ mod tests {
         let cluster_size = layout.cluster_size as usize;
         let mut buf = [0u8; 1 << 16]; // 64 KiB
         let opts = BuildHeaderOptions {
+            snapshots: None,
             layout: &layout,
             backing_file: None,
             backing_format: None,
@@ -847,6 +883,7 @@ mod tests {
         let cluster_size = layout.cluster_size as usize;
         let mut buf = [0u8; 1 << 16];
         let opts = BuildHeaderOptions {
+            snapshots: None,
             layout: &layout,
             backing_file: None,
             backing_format: None,
@@ -868,6 +905,7 @@ mod tests {
         let cluster_size = layout.cluster_size as usize;
         let mut buf = [0u8; 1 << 16];
         let opts = BuildHeaderOptions {
+            snapshots: None,
             layout: &layout,
             backing_file: None,
             backing_format: None,
@@ -887,6 +925,7 @@ mod tests {
         let path = b"backing.qcow2";
         let fmt = b"qcow2";
         let opts = BuildHeaderOptions {
+            snapshots: None,
             layout: &layout,
             backing_file: Some(path),
             backing_format: Some(fmt),
@@ -1011,6 +1050,7 @@ mod tests {
         let layout = compute_layout(1 << 20, 16, 16, false, Preallocation::Off).unwrap();
         let mut buf = [0u8; 32];
         let opts = BuildHeaderOptions {
+            snapshots: None,
             layout: &layout,
             backing_file: None,
             backing_format: None,

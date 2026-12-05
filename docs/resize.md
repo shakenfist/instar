@@ -288,6 +288,23 @@ After an interrupted resize, `instar check` (or `qemu-img check -r`
 for a qcow2 needing repair) is the way to find out which side of the
 commit point the file ended up on.
 
+## What the header rebuild carries
+
+Every qcow2 resize path rebuilds the whole header cluster through the
+create writer's `build_header`, which zero-fills the buffer and then
+writes the fields it is given. Anything the image carried that the
+rebuild is not handed is therefore destroyed, so each such field is
+either carried or refused, never left to chance:
+
+| Header state | What resize does |
+|---|---|
+| `nb_snapshots` (60), `snapshots_offset` (64) | **Carried.** `qemu-img resize` keeps a snapshot-bearing image's snapshots on grow and on shrink alike, so instar does too. These are fixed header fields rather than an extension, so nothing in the extension machinery covered them: the rebuild used to write zeros, orphaning the snapshot table -- clusters still allocated and refcounted, pointed at by nothing, every snapshot gone and `qemu-img check` reporting them leaked ([issue #1011](https://github.com/shakenfist/instar/issues/1011)) |
+| Backing file path and format | Carried, from the parsed source header |
+| `refcount_order` (96) | Carried; writing the default 16 over a sub-byte image corrupted it ([issue #365](https://github.com/shakenfist/instar/issues/365)) |
+| `compatible_features` lazy-refcounts bit | Carried |
+| Bitmaps extension and autoclear word (88) | **Refused**: see the divergence list below |
+| Unknown header extensions | Dropped, which is why a bitmap-bearing image is refused rather than rebuilt |
+
 ## Known divergences from `qemu-img resize`
 
 - **vmdk / vpc / vhdx supported by instar only**. `qemu-img resize`
