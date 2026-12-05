@@ -7,6 +7,7 @@
 
 pub mod bitmap;
 pub mod format_detection;
+pub mod l2_staging;
 pub mod virtio;
 
 /// Define a bump allocator backed by a fixed address in guest memory.

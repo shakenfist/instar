@@ -313,10 +313,15 @@ pub fn plan_rebase_vmdk<'a>(
     // from `ImageFormat::Vmdk4`. Until now nothing here bounded
     // them; the only thing standing between a header pointing
     // past EOF and a write there was that reading the descriptor
-    // from that offset happens to fail first. The fuzzer cannot
-    // reach this either — `fuzz_rebase_planners` synthesises the
-    // descriptor offset as `overlay_file_size - 64 KiB` rather
-    // than taking it from the input.
+    // from that offset happens to fail first.
+    //
+    // `fuzz_rebase_planners` draws both coordinates from its
+    // input, so this refusal and the overflow arm above it are
+    // reached by the fuzzer. Removing this check alone leaves
+    // `RebasePlan::push`'s range check refusing the same patch
+    // with `Overflow`; what pins *this* check as the thing doing
+    // the rejecting is the error code, which
+    // `rejects_descriptor_slot_outside_overlay` asserts.
     let descriptor_end = opts
         .overlay_descriptor_offset
         .checked_add(u64::from(opts.overlay_descriptor_size))

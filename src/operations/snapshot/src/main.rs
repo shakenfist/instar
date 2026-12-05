@@ -542,8 +542,10 @@ unsafe fn stage_l2_set(
         }; MAX_STAGED_L2],
     };
     let l1_buf = core::slice::from_raw_parts(l1_ptr, l1_size_bytes);
-    let mut cursor = staging_base;
-    let cap_end = staging_base + staging_limit;
+    // Both bounds on the arena -- the staged count and the bytes it
+    // holds -- live in `shared::l2_staging`, which check's all-tier
+    // repair shares. Its module comment has the history.
+    let arena = shared::l2_staging::L2StagingArena::new(staging_base, staging_limit, MAX_STAGED_L2);
     let l1_entries = l1_size_bytes / 8;
     for i in 0..l1_entries {
         let entry = read_u64_be(l1_buf, i * 8);
@@ -551,9 +553,9 @@ unsafe fn stage_l2_set(
         if l2_host == 0 {
             continue;
         }
-        if set.count >= MAX_STAGED_L2 || cursor + cluster_size_usize > cap_end {
+        let Some(cursor) = arena.next_slot(set.count, cluster_size_usize) else {
             return Err(SnapshotResult::ERROR_UNSUPPORTED_FEATURE);
-        }
+        };
         if !read_input_byte_range(
             call_table,
             0,
@@ -581,7 +583,6 @@ unsafe fn stage_l2_set(
             host_offset: l2_host,
         };
         set.count += 1;
-        cursor += cluster_size_usize;
     }
     Ok(set)
 }

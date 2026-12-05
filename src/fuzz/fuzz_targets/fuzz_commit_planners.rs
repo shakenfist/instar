@@ -25,6 +25,20 @@
 //!   5. `backing_gd_dirty.len() == 1`.
 //!   6. `overlay_grain_size_sectors > 0` and
 //!      `backing_grain_size_sectors > 0`.
+//!   7. A planned commit's grain-table host-offset slices match
+//!      the counts beside them, on both halves:
+//!      `backing_gt_host_sectors.len() ==
+//!      backing_allocated_gt_count` on the context, and the
+//!      overlay equivalent on the opts the planner accepted.
+//!
+//! Invariant 7 is the oracle for the planner's own
+//! length-mismatch refusals, and the reason each count and its
+//! slice are drawn independently. Invariants 3 and 4 cannot stand
+//! in for it: the planner derives both those lengths from the
+//! count, so they agree with it whether or not the slice does. A
+//! planner that stopped refusing a count larger than the slice it
+//! was handed would plan against offsets its consumers index by
+//! the count, which is a read past their end.
 //!
 //! Errors (`CommitError::*`) are silently ignored — libFuzzer's
 //! only oracle is panic.
@@ -39,7 +53,28 @@ use commit::{
     VmdkCommitContext, VmdkCommitOpts,
 };
 
+/// Structured header width (LE throughout):
+///
+/// ```text
+///   0:      format selector (bit 0)
+///   1:      backing_allocated_gt_count
+///   2:      backing_refblock_count
+///   3:      overlay_allocated_gt_count
+///   4:      cluster-size selector (3 bits)
+///   5:      num_gtes_per_gt selector (2 bits)
+///   6:      overlay_allocated_gt_host_sectors length
+///   7:      backing_allocated_gt_host_sectors length
+///   8..16:  overlay_file_size
+///  16..24:  backing_file_size
+///  24..32:  virtual_size_word
+/// ```
 const HEADER_BYTES: usize = 32;
+
+/// Length of the synthesised ascending host-offset array. The
+/// counts the planner is told range over a whole byte, so a count
+/// above this is the shape where the planner is handed fewer
+/// offsets than it was told to expect.
+const SYNTHETIC_HOST_OFFSETS: usize = 16;
 
 /// Scratch buffer size for the vmdk planner (backing GD + GT
 /// copies plus dirty maps; the qcow2 planner is pure geometry
@@ -62,9 +97,26 @@ fuzz_target!(|data: &[u8]| {
     // ------------------------------------------------------------------
     let format_sel = data[0] & 0b1;
 
-    let backing_refblock_count = (data[2] as u32) & 0b1111;
-    let overlay_allocated_gt_count = (data[3] as u32) & 0b1111;
-    let backing_allocated_gt_count = ((data[3] >> 4) as u32) & 0b1111;
+    // A count and the slice that is supposed to match it are
+    // drawn independently, so they can disagree. The vmdk planner
+    // refuses either mismatch —
+    // `overlay_allocated_gt_host_sectors.len() !=
+    // overlay_allocated_gt_count` and the backing equivalent —
+    // and nothing could reach either refusal while each slice was
+    // cut to its own count's length.
+    //
+    // The counts range over a whole byte rather than a nibble, so
+    // a count above `SYNTHETIC_HOST_OFFSETS` is reachable: the
+    // planner is told it has more grain tables than the harness
+    // hands it. `backing_allocated_gt_count` takes byte 1, which
+    // was unused; it shared byte 3's two nibbles with
+    // `overlay_allocated_gt_count` and cannot while both are a
+    // whole byte wide.
+    let backing_refblock_count = data[2] as u32;
+    let overlay_allocated_gt_count = data[3] as u32;
+    let backing_allocated_gt_count = data[1] as u32;
+    let overlay_gt_sectors_len = (data[6] as usize) % (SYNTHETIC_HOST_OFFSETS + 1);
+    let backing_gt_sectors_len = (data[7] as usize) % (SYNTHETIC_HOST_OFFSETS + 1);
 
     let cluster_size = match data[4] & 0b111 {
         0 => 512u32,
@@ -103,23 +155,38 @@ fuzz_target!(|data: &[u8]| {
     // ------------------------------------------------------------------
     let pool = &data[HEADER_BYTES..];
 
+    // The carve wraps rather than running off the end. The
+    // offsets below reach 96 KiB, so with a start past the pool
+    // yielding an empty slice, every slice but the first was
+    // empty for any input shorter than that — and libFuzzer
+    // schedules by size and speed, so the long inputs that would
+    // populate them are the ones it runs least. Between them
+    // those two facts kept the planner's staged-length refusals
+    // unreached even once the counts could express them (issue
+    // #1008): an empty backing header fails to parse before any
+    // count is looked at.
+    //
+    // Wrapping costs correlation between slices on a short input,
+    // where two of them read the same bytes. That is a far smaller
+    // loss than a slice no ordinary input ever fills, and it is
+    // the same trade `fuzz_check_repair` makes by filling its
+    // staged buffers cyclically from its pool.
     let slice = |start: usize, max_len: usize| -> &[u8] {
-        if start >= pool.len() {
+        if pool.is_empty() {
             &[]
         } else {
+            let start = start % pool.len();
             let end = (start + max_len).min(pool.len());
             &pool[start..end]
         }
     };
 
-    let small_gt_host_sectors: [u64; 16] = [
+    let small_gt_host_sectors: [u64; SYNTHETIC_HOST_OFFSETS] = [
         0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700, 0x800,
         0x900, 0xa00, 0xb00, 0xc00, 0xd00, 0xe00, 0xf00, 0x1000,
     ];
-    let overlay_gt_host_sectors = &small_gt_host_sectors
-        [..(overlay_allocated_gt_count as usize).min(16)];
-    let backing_gt_host_sectors = &small_gt_host_sectors
-        [..(backing_allocated_gt_count as usize).min(16)];
+    let overlay_gt_host_sectors = &small_gt_host_sectors[..overlay_gt_sectors_len];
+    let backing_gt_host_sectors = &small_gt_host_sectors[..backing_gt_sectors_len];
 
     // ------------------------------------------------------------------
     // Dispatch on format_sel.
@@ -171,6 +238,19 @@ fuzz_target!(|data: &[u8]| {
                     backing_file_size,
                 };
                 if let Ok(ctx) = plan_commit_vmdk(&opts, &mut scratch) {
+                    // Invariant 7's overlay half. The context
+                    // carries no overlay count or offset slice, so
+                    // the only place the overlay refusal is
+                    // observable is the opts the planner accepted.
+                    assert_eq!(
+                        opts.overlay_allocated_gt_host_sectors.len(),
+                        opts.overlay_allocated_gt_count as usize,
+                        "vmdk commit: planned a commit whose \
+                         overlay_allocated_gt_host_sectors.len() {} does not \
+                         match overlay_allocated_gt_count {}",
+                        opts.overlay_allocated_gt_host_sectors.len(),
+                        opts.overlay_allocated_gt_count,
+                    );
                     assert_vmdk_context(&ctx);
                 }
             }
@@ -211,6 +291,16 @@ fn assert_qcow2_context(ctx: &Qcow2CommitContext) {
 
 /// vmdk commit context invariants.
 fn assert_vmdk_context(ctx: &VmdkCommitContext<'_>) {
+    assert_eq!(
+        ctx.backing_gt_host_sectors.len(),
+        ctx.backing_allocated_gt_count as usize,
+        "vmdk commit: backing_gt_host_sectors.len() {} != \
+         backing_allocated_gt_count {}; a consumer indexing the offsets \
+         by the count reads past their end",
+        ctx.backing_gt_host_sectors.len(),
+        ctx.backing_allocated_gt_count,
+    );
+
     let expected_dirty_len =
         ((ctx.backing_allocated_gt_count as usize) + 7) / 8;
     assert_eq!(

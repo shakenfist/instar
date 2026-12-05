@@ -16,6 +16,7 @@ The fixtures are synthesised rather than read from instar-testdata: this
 file has to run in the `ci-tooling` job, which has no testdata checkout.
 """
 
+import io
 import os
 import re
 import shutil
@@ -279,6 +280,120 @@ class TestMinimalSeeds(unittest.TestCase):
         for fmt in ('vpc', 'vhd'):
             self.assertNotIn('fuzz_vhd_parent', efc.FORMAT_TO_TARGETS[fmt])
         self.assertNotIn('fuzz_vhdx_parent', efc.FORMAT_TO_TARGETS['vhdx'])
+
+
+class TestOversizeReporting(SeedBuilderTestCase):
+    """A fixture thrown away for its size says so (issue #593).
+
+    `copy_seed` returned a bare False for a file that was absent and
+    for one that was present and too large, and the caller counted
+    only the absent ones -- so a fixture curated to be hostile input
+    could be in the manifest, in the checkout, and in no target, with
+    the run reporting nothing. The six adversarial VHD parent-locator
+    fixtures were exactly that, missing the cap by about 4.5 KB.
+    """
+
+    def test_an_oversize_fixture_is_recorded_with_its_size(self):
+        big = self.write_image('big.qcow2', b'Q' * (efc.MAX_SEED_SIZE + 17))
+        oversize = {}
+        self.assertFalse(
+            efc.copy_seed(big, os.path.join(self.work, 'corpus'), None, oversize)
+        )
+        self.assertEqual(oversize, {big: efc.MAX_SEED_SIZE + 17})
+
+    def test_a_missing_file_is_not_recorded_as_oversize(self):
+        # The two have to stay distinguishable. Conflating them is the
+        # defect, in either direction.
+        oversize = {}
+        self.assertFalse(
+            efc.copy_seed(
+                os.path.join(self.work, 'absent.qcow2'),
+                os.path.join(self.work, 'corpus'), None, oversize,
+            )
+        )
+        self.assertEqual(oversize, {})
+
+    def test_a_fixture_within_the_cap_is_copied_and_not_recorded(self):
+        small = self.write_image('small.qcow2', b'Q' * 4096)
+        oversize = {}
+        dest = os.path.join(self.work, 'corpus')
+        self.assertTrue(efc.copy_seed(small, dest, None, oversize))
+        self.assertEqual(oversize, {})
+        self.assertEqual(len(os.listdir(dest)), 1)
+
+    def test_a_truncating_target_takes_an_oversize_fixture(self):
+        # A header-only target reads a prefix, so the cap does not
+        # apply to it and the fixture is not a drop.
+        big = self.write_image('big.qcow2', b'Q' * (efc.MAX_SEED_SIZE + 17))
+        oversize = {}
+        dest = os.path.join(self.work, 'corpus')
+        self.assertTrue(efc.copy_seed(big, dest, 8192, oversize))
+        self.assertEqual(oversize, {})
+        with open(os.path.join(dest, os.listdir(dest)[0]), 'rb') as f:
+            self.assertEqual(len(f.read()), 8192)
+
+    def test_the_report_names_the_nearest_misses_first(self):
+        stream = io.StringIO()
+        efc.report_oversize(
+            {
+                '/t/huge.qcow2': efc.MAX_SEED_SIZE + 500_000_000,
+                '/t/near.vhd': efc.MAX_SEED_SIZE + 4608,
+                '/t/middle.vmdk': efc.MAX_SEED_SIZE + 1_000_000,
+            },
+            {},
+            stream=stream,
+        )
+        lines = [line for line in stream.getvalue().splitlines() if ': /t/' in line]
+        self.assertEqual(
+            [line.split(': ')[-1] for line in lines],
+            ['/t/near.vhd', '/t/middle.vmdk', '/t/huge.qcow2'],
+        )
+        self.assertIn('+4608 over', lines[0])
+
+    def test_a_reshaped_fixture_is_reported_apart_from_a_lost_one(self):
+        # The distinction is the whole point: a reshaped fixture is in
+        # a target in the shape that target consumes, so its
+        # whole-image refusal cost nothing. Reporting it beside a
+        # fixture that reached nothing would make the list unreadable
+        # and the real gap invisible.
+        stream = io.StringIO()
+        efc.report_oversize(
+            {'/t/lost.vmdk': efc.MAX_SEED_SIZE + 10,
+             '/t/reshaped.vhd': efc.MAX_SEED_SIZE + 4608},
+            {},
+            reshaped={'/t/reshaped.vhd'},
+            stream=stream,
+        )
+        out = stream.getvalue()
+        lost_at = out.index('/t/lost.vmdk')
+        reshaped_at = out.index('/t/reshaped.vhd')
+        self.assertLess(lost_at, reshaped_at, out)
+        self.assertIn('in NO target', out[:lost_at])
+        self.assertIn('reshaped into a compact seed',
+                      out[lost_at:reshaped_at])
+
+    def test_a_run_whose_every_drop_was_reshaped_names_no_gap(self):
+        stream = io.StringIO()
+        efc.report_oversize(
+            {'/t/reshaped.vhd': efc.MAX_SEED_SIZE + 4608},
+            {},
+            reshaped={'/t/reshaped.vhd'},
+            stream=stream,
+        )
+        self.assertNotIn('in NO target', stream.getvalue())
+
+    def test_the_report_is_silent_when_nothing_was_dropped(self):
+        stream = io.StringIO()
+        efc.report_oversize({}, {}, stream=stream)
+        self.assertEqual(stream.getvalue(), '')
+
+    def test_the_unmanifested_scan_is_counted_but_not_named(self):
+        # The scan walks the whole checkout, vendored source trees and
+        # downloaded disks included, so its refusals are ordinary.
+        # Naming them would bury the manifest's own.
+        stream = io.StringIO()
+        efc.report_oversize({}, {'/t/vendored.iso': 1 << 30}, stream=stream)
+        self.assertEqual(stream.getvalue(), '')
 
 
 if __name__ == '__main__':

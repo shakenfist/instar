@@ -2125,9 +2125,9 @@ def _create_option_picker(rng):
                 # at 1 MiB so the worst-case combination
                 # (cluster_size=512 + 1 MiB) is at most ~16 KiB of
                 # L2, which fits comfortably in the budget.
-                return target, '1M', options
+                return target, '1M', options, None
         size = rng.choice(['1M', '16M', '64M'])
-        return target, size, options
+        return target, size, options, None
 
     if target == 'vmdk':
         # monolithicFlat writes a descriptor plus a sparse flat extent
@@ -2139,24 +2139,23 @@ def _create_option_picker(rng):
         size = rng.choice(['1M', '16M', '64M', '256M'])
         options = [f'subformat={subformat}']
         options.extend(_create_noop_preallocation(rng))
-        return target, size, options
+        return target, size, options, None
 
     if target == 'vhdx':
-        # None leaves block_size unset, so both tools choose their default
-        # for the size.
-        bs = rng.choice([None, '16M', '32M'])
-        options = [f'block_size={bs}'] if bs else []
         # None leaves subformat unset, which is dynamic in both tools;
         # 'dynamic' covers the explicit spelling of the same layout.
         subformat = rng.choice([None, 'dynamic', 'fixed'])
-        if subformat is not None:
-            options.append(f'subformat={subformat}')
+        options = []
+        bsz = None
         if subformat == 'fixed':
             # The BAT state only a fixed image carries: PAYLOAD_BLOCK_ZERO
             # for block_state_zero=on (both tools' default),
             # PAYLOAD_BLOCK_FULLY_PRESENT for off.
             bsz = rng.choice(['on', 'off'])
-            options.append(f'block_state_zero={bsz}')
+        pinned = _create_vhdx_pinned_geometry(rng, subformat)
+        if pinned is not None:
+            size, bs = pinned
+        elif subformat == 'fixed':
             # A fixed VHDX's file length covers its whole payload region,
             # so the size list is the dynamic arm's without its largest
             # entry, rather than declaring a gigabyte per iteration.
@@ -2169,15 +2168,80 @@ def _create_option_picker(rng):
             # measured on qemu-img 10.0.13 at 4608.5M with 1 MiB blocks),
             # which would make both sides fail the info read-back instead
             # of being compared.
-            size = rng.choice(['64M', '256M'])
+            size, bs = rng.choice(['64M', '256M']), rng.choice([None, '16M', '32M'])
         else:
-            size = rng.choice(['64M', '256M', '1G'])
+            # None leaves block_size unset, so both tools choose their
+            # default for the size.
+            size, bs = rng.choice(['64M', '256M', '1G']), rng.choice([None, '16M', '32M'])
+        if bs:
+            options.append(f'block_size={bs}')
+        if subformat is not None:
+            options.append(f'subformat={subformat}')
+        if bsz is not None:
+            options.append(f'block_state_zero={bsz}')
         options.extend(_create_noop_preallocation(rng))
-        return target, size, options
+        return target, size, options, _create_vhdx_structural_shape(subformat, bs, bsz, size)
 
     # raw
     size = rng.choice(['1M', '16M', '64M', '256M'])
-    return target, size, []
+    return target, size, [], None
+
+
+def _create_vhdx_pinned_geometry(rng, subformat):
+    """Draw a `(size_str, block_size_str)` the pin referees, or None.
+
+    Half the vhdx draws take their geometry from the pin so the
+    structural comparison has a case to judge them against, and half
+    keep the free draw, whose value is in the geometries the pin does
+    not cover -- a default block size at an unpinned virtual size is
+    exactly where a size-scaled default goes wrong. Without the pinned
+    half every structural outcome would be `no_pin_for_geometry`, which
+    is the state issue #892 was filed over and which
+    `structural_oracle_problems` now fails a CI run for.
+
+    A fixed geometry is drawn only where the virtual size is a whole
+    number of blocks, for the reason `_vhdx_pin_geometries` gives: a
+    partial last block is issue #879 rather than coverage.
+    """
+    if rng.random() >= 0.5:
+        return None
+    key = 'fixed' if subformat == 'fixed' else 'dynamic'
+    geometries = sorted(
+        (vsize, block)
+        for (vsize, block) in _vhdx_pin_geometries()[key]
+        if block and vsize % block == 0
+    )
+    if not geometries:
+        return None
+    vsize, block = rng.choice(geometries)
+    return f'{vsize}', f'{block}'
+
+
+def _create_vhdx_structural_shape(subformat, block_size, block_state_zero, size):
+    """What `op_create`'s structural comparison needs, or None to skip it.
+
+    None means no pinned case can referee this draw whatever its
+    geometry, so calling the comparator would only count a
+    `no_pin_for_geometry` outcome that was certain before the image was
+    written. There is one such draw: a fixed image with
+    `block_state_zero=on`. `_vhdx_pin_case_subformats` keeps the fixed
+    cases written with `block_state_zero=off`, because that is the BAT
+    layout instar's writer copies, so the `on` draw -- whose every
+    payload entry is PAYLOAD_BLOCK_ZERO rather than FULLY_PRESENT --
+    has no pin of its own and would be reported as a BAT divergence
+    against the wrong one.
+
+    An unset subformat is refereed as `dynamic`: it is the same layout
+    in both tools, which is why the picker draws it as a separate
+    shape of the option rather than a separate layout.
+    """
+    if subformat == 'fixed' and block_state_zero != 'off':
+        return None
+    return {
+        'subformat': 'fixed' if subformat == 'fixed' else 'dynamic',
+        'block_size': _resize_parse_qemu_size(block_size) if block_size else None,
+        'virtual_size': _resize_parse_qemu_size(size),
+    }
 
 
 def op_create(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
@@ -2190,7 +2254,7 @@ def op_create(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
     source image. The fuzz loop dispatches uniformly across ops, so the
     signature must match.
     """
-    target, size_str, options_list = _create_option_picker(rng)
+    target, size_str, options_list, structural_shape = _create_option_picker(rng)
 
     iter_dir = instar_copy.parent
     ext = {'qcow2': 'qcow2', 'vmdk': 'vmdk', 'vhdx': 'vhdx',
@@ -2266,6 +2330,33 @@ def op_create(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
             'instar_normalised': inst_norm,
             'qemu_normalised': qemu_norm,
         }
+
+    # The structure, where a pinned case referees it. `qemu-img info`
+    # agreeing says nothing about the layout a fixed VHDX exists to get
+    # right: a BAT entry for every payload block, FULLY_PRESENT against
+    # PAYLOAD_BLOCK_ZERO, strictly increasing aligned offsets. Both
+    # tools' `info` reports the same virtual size, disk size and block
+    # size whether or not any of that holds.
+    #
+    # Creating is the operation `PLAN-bat-population` was about, so this
+    # is the arm where a layout divergence matters most, and it was the
+    # one without a structural oracle (issue #893): the comparator was
+    # wired to `op_convert` only, leaving instar's *created* fixed VHDX
+    # resting on `fuzz_vhdx_fixed_bat`, whose oracle is a specification
+    # model rather than qemu, and on the Python pin tests.
+    if structural_shape is not None:
+        div = compare_vhdx_structure(
+            str(inst_path),
+            structural_shape['subformat'],
+            structural_shape['virtual_size'],
+            'create',
+            {'target_format': target,
+             'size': size_str,
+             'options': options_list},
+            block_size=structural_shape['block_size'],
+        )
+        if div:
+            return div
     return None
 
 

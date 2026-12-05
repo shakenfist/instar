@@ -165,6 +165,16 @@ const REPAIR_ALL_L1_BUF: usize = REPAIR_REFBLOCK_BUF - REPAIR_ALL_L1_LIMIT;
 /// bmp-extent guard checks the bitmap does not grow up into it.
 const REPAIR_ALL_L2_STAGING: usize = REPAIR_ALL_L1_BUF - REPAIR_ALL_L2_STAGING_LIMIT;
 
+/// The arena the all tier stages active L2 tables in, as the shared
+/// predicate describes it. `repair_all_qcow2` asks it where the next
+/// cluster goes and refuses the image when it answers nowhere.
+const REPAIR_ALL_L2_STAGING_ARENA: shared::l2_staging::L2StagingArena =
+    shared::l2_staging::L2StagingArena::new(
+        REPAIR_ALL_L2_STAGING,
+        REPAIR_ALL_L2_STAGING_LIMIT,
+        REPAIR_ALL_MAX_STAGED_L2,
+    );
+
 // Compile-time guards: the all-tier staging extends the leaks-tier
 // layout downward and must stay above SCRATCH_MEM_BASE and below the
 // leaks-tier refblock buffer (no overlap with the refblock staging, the
@@ -4304,26 +4314,22 @@ unsafe fn repair_all_qcow2(
                 continue;
             }
             // Over-capacity: more active L2 tables than the bounded
-            // staging arena holds — by entry count OR by byte extent (a
-            // large cluster fills the 2 MiB arena in fewer than
-            // MAX_STAGED_L2 entries, and a single cluster larger than the
-            // arena overflows on the first stage). Refuse (corrupt bit
-            // left set). Mirrors snapshot's `stage_l2_set` guard, whose
-            // byte-extent half (`cursor + cluster_size > cap_end`) this
-            // port had dropped — without it an image with cluster_bits
-            // >= 14 and enough active L2 tables would write past the arena
-            // into the adjacent staging buffers.
-            let stage_addr = REPAIR_ALL_L2_STAGING + staged_count * cluster_usize;
-            if staged_count >= REPAIR_ALL_MAX_STAGED_L2
-                || stage_addr + cluster_usize > REPAIR_ALL_L2_STAGING + REPAIR_ALL_L2_STAGING_LIMIT
-            {
+            // staging arena holds, by entry count or by byte extent.
+            // `shared::l2_staging` owns both bounds and the snapshot
+            // operation shares them; its module comment has the
+            // history, including the byte-extent half this port once
+            // dropped. Refuse (corrupt bit left set) rather than
+            // staging part of the set.
+            let Some(stage_addr) =
+                REPAIR_ALL_L2_STAGING_ARENA.next_slot(staged_count, cluster_usize)
+            else {
                 (call_table.debug_print)(
                     b"check: all-tier L2 staging exceeds bound; aborting (corrupt bit set)\n\0"
                         .as_ptr(),
                 );
                 tally.aborted = true;
                 return tally;
-            }
+            };
             if !read_input_byte_range(
                 call_table,
                 0,
