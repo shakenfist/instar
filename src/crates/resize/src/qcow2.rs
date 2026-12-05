@@ -9,7 +9,7 @@
 
 use qcow2::create::{
     build_header, compute_layout, BuildHeaderOptions, Preallocation as Qcow2CreatePreallocation,
-    Qcow2CreateError, Qcow2Layout,
+    Qcow2CreateError, Qcow2Layout, Qcow2Version, SnapshotTableRef,
 };
 use shared::{be_u64, write_be_u64};
 
@@ -528,6 +528,8 @@ fn plan_header_only<'a>(
         header_buf,
         &BuildHeaderOptions {
             layout: &layout,
+            snapshots: snapshot_table(opts),
+            version: header_version(opts),
             backing_file: opts.backing_file,
             backing_format: opts.backing_format,
             lazy_refcounts: opts.lazy_refcounts,
@@ -667,6 +669,8 @@ fn plan_l1_grow<'a>(
             header_buf,
             &BuildHeaderOptions {
                 layout: &header_layout,
+                snapshots: snapshot_table(opts),
+                version: header_version(opts),
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
@@ -1123,6 +1127,8 @@ fn plan_l1_and_refcount_grow<'a>(
             header_buf,
             &BuildHeaderOptions {
                 layout: &header_layout,
+                snapshots: snapshot_table(opts),
+                version: header_version(opts),
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
@@ -1530,15 +1536,25 @@ fn plan_shrink<'a>(
                     straddle_emit = true;
                     continue;
                 }
-                // Allocated cluster above the boundary — discard.
-                let data_host = l2e & qcow2::L2_OFFSET_MASK;
-                decrement_cluster(
-                    scratch,
-                    &mut next_staging,
-                    &mut refblock_slots,
-                    &mut refblock_count,
-                    data_host,
-                )?;
+                // Above the boundary and naming a host cluster —
+                // discard it. An entry that names none must not be
+                // decremented: a zero-plain entry (the all-zeroes
+                // flag with no host offset) is a non-zero L2 word
+                // whose masked offset is 0, so freeing "its" cluster
+                // freed cluster 0 — the header — and left the image
+                // with `cluster 0 refcount=0 reference=1` (#794).
+                // qemu's own cluster-type rules decide this, through
+                // the shared classifier.
+                if qcow2::l2_entry_names_host_cluster(l2e, opts.extended_l2, false) {
+                    let data_host = l2e & qcow2::L2_OFFSET_MASK;
+                    decrement_cluster(
+                        scratch,
+                        &mut next_staging,
+                        &mut refblock_slots,
+                        &mut refblock_count,
+                        data_host,
+                    )?;
+                }
                 // Zero the L2 entry in staging.
                 let staged = &mut scratch[straddle_l2_off..straddle_l2_end];
                 write_be_u64(staged, entry_off, 0);
@@ -1579,6 +1595,8 @@ fn plan_shrink<'a>(
             header_buf,
             &BuildHeaderOptions {
                 layout: &header_layout,
+                snapshots: snapshot_table(opts),
+                version: header_version(opts),
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
@@ -1684,6 +1702,11 @@ fn walk_l2_for_discard(
         if !opts.allow_shrink {
             return Err(ResizeError::ShrinkBelowAllocated);
         }
+        // Only an entry that names a host cluster has one to free;
+        // see the matching note in the straddling-L2 walk (#794).
+        if !qcow2::l2_entry_names_host_cluster(l2e, opts.extended_l2, false) {
+            continue;
+        }
         let data_host = l2e & qcow2::L2_OFFSET_MASK;
         decrement(
             scratch,
@@ -1780,6 +1803,12 @@ fn map_qcow2_create_err(e: Qcow2CreateError) -> ResizeError {
         Qcow2CreateError::BufferTooSmall => ResizeError::ScratchTooSmall,
         Qcow2CreateError::BackingMetadataTooLarge => ResizeError::ScratchTooSmall,
         Qcow2CreateError::PreallocationUnsupported => ResizeError::PreallocationUnsupported,
+        // Unreachable from resize: every one of the three features
+        // is carried from the parsed source header, so a v2 source
+        // cannot declare one. Mapped rather than unwrapped so the
+        // combination stays a refusal if a caller ever builds opts
+        // by hand.
+        Qcow2CreateError::V2CannotExpressFeature => ResizeError::UnsupportedFormat,
     }
 }
 
@@ -1797,6 +1826,37 @@ fn count_existing_refcount_blocks(refcount_table_bytes: &[u8]) -> u64 {
         i += 8;
     }
     count
+}
+
+/// The version to write the rebuilt header as: the one the image
+/// already has.
+///
+/// `QcowHeader::parse` admits only 2 and 3, and the guest plans from
+/// a parsed header, so anything else cannot reach here; it is mapped
+/// to v3 rather than given a refusal of its own, which keeps the
+/// pre-existing behaviour for a caller that does not set the field.
+fn header_version(opts: &Qcow2ResizeOpts<'_>) -> Qcow2Version {
+    if opts.current_version == 2 {
+        Qcow2Version::V2
+    } else {
+        Qcow2Version::V3
+    }
+}
+
+/// The existing image's snapshot table, for the header rebuild that
+/// every resize path ends with.
+///
+/// `None` when the image has no snapshots, so the rebuild writes the
+/// zeros a snapshot-free image already had, and the fields stay out
+/// of the planner's other arithmetic.
+fn snapshot_table(opts: &Qcow2ResizeOpts<'_>) -> Option<SnapshotTableRef> {
+    if opts.current_nb_snapshots == 0 {
+        return None;
+    }
+    Some(SnapshotTableRef {
+        count: opts.current_nb_snapshots,
+        offset: opts.current_snapshots_offset,
+    })
 }
 
 /// Synthesise a `Qcow2Layout` reflecting the current image's

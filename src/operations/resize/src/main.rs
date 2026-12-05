@@ -565,6 +565,13 @@ unsafe fn run_qcow2(
         current_refcount_table_clusters: parsed.refcount_table_clusters,
         current_incompatible_features: parsed.incompatible_features,
         current_autoclear_features,
+        // Carried so the header rebuild can write them back: zeroing
+        // them orphans the snapshot table (#1011).
+        current_nb_snapshots: parsed.nb_snapshots,
+        current_snapshots_offset: parsed.snapshots_offset,
+        // The rebuild writes this version back rather than v3
+        // unconditionally (#1034).
+        current_version: parsed.version,
         backing_file: None,
         backing_format: None,
         lazy_refcounts: parsed.lazy_refcounts,

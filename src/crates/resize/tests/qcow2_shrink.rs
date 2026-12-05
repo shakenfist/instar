@@ -129,6 +129,42 @@ fn forge_allocated_cluster(
     data_host
 }
 
+/// Forge a zero-plain L2 entry: the qcow2 v3 all-zeroes flag with no
+/// host offset, which is what `qemu-io -c 'write -z -u ...'` leaves.
+/// The entry is a non-zero L2 word whose masked host offset is 0, so
+/// a discard pass that reads the offset without classifying the
+/// entry sees cluster 0 — the header.
+fn forge_zero_plain_entry(bytes: &mut Vec<u8>, header: &QcowHeader, l1_index: u32, l2_index: u32) {
+    let cluster_size_us = header.cluster_size as usize;
+    let l1_off = header.l1_table_offset as usize + (l1_index as usize) * 8;
+    let l1_entry = be_u64(bytes, l1_off);
+    let l2_host = if l1_entry == 0 {
+        let off = bytes.len() as u64;
+        bytes.extend_from_slice(&vec![0u8; cluster_size_us]);
+        write_be_u64(bytes, l1_off, off | (1u64 << 63));
+        bump_refcount(bytes, header, off);
+        off
+    } else {
+        l1_entry & qcow2::L2_OFFSET_MASK
+    };
+    let entry_off = l2_host as usize + (l2_index as usize) * 8;
+    write_be_u64(bytes, entry_off, qcow2::QCOW_OFLAG_ZERO);
+}
+
+/// Read the 16-bit refcount entry covering `cluster_host_offset`.
+fn refcount_of(bytes: &[u8], header: &QcowHeader, cluster_host_offset: u64) -> u16 {
+    let cluster_size = header.cluster_size;
+    let entries_per_refblock = (cluster_size * 8) / header.refcount_bits as u64;
+    let cluster_idx = cluster_host_offset / cluster_size;
+    let block_idx = cluster_idx / entries_per_refblock;
+    let local_idx = (cluster_idx % entries_per_refblock) as usize;
+    let rt_entry_off = header.refcount_table_offset as usize + (block_idx as usize) * 8;
+    let block_offset = be_u64(bytes, rt_entry_off) as usize;
+    assert_ne!(block_offset, 0, "refcount block {block_idx} not allocated");
+    let entry_off = block_offset + local_idx * 2;
+    u16::from_be_bytes([bytes[entry_off], bytes[entry_off + 1]])
+}
+
 /// Set the refcount entry for `cluster_host_offset` to 1 in the
 /// refcount block that covers it.
 fn bump_refcount(bytes: &mut [u8], header: &QcowHeader, cluster_host_offset: u64) {
@@ -218,6 +254,9 @@ fn opts_from_image<'a>(
         current_refcount_table_clusters: header.refcount_table_clusters,
         current_incompatible_features: header.incompatible_features,
         current_autoclear_features: 0,
+        current_nb_snapshots: header.nb_snapshots,
+        current_snapshots_offset: header.snapshots_offset,
+        current_version: header.version,
         backing_file: None,
         backing_format: None,
         lazy_refcounts: header.lazy_refcounts,
@@ -245,6 +284,32 @@ fn shrink_within_single_l2_entry() {
     apply_resize(&mut file, &plan);
     let parsed = QcowHeader::parse(&file).expect("re-parse");
     assert_eq!(parsed.virtual_size, 32 << 20);
+}
+
+#[test]
+fn shrink_carries_the_snapshot_table() {
+    // #1011, shrink side: the shrink planner builds its header from
+    // its own call site, and qemu-img resize --shrink keeps a
+    // snapshot-bearing image's snapshots too (measured against
+    // 10.0.13), so the rebuild must carry the two fields that address
+    // the table rather than zero them.
+    let (mut bytes, _) = build_starting_image(64 << 20, 65536);
+    bytes[60..64].copy_from_slice(&2u32.to_be_bytes());
+    bytes[64..72].copy_from_slice(&0x9_0000u64.to_be_bytes());
+    let header = QcowHeader::parse(&bytes).expect("parse starting");
+    assert_eq!(header.nb_snapshots, 2);
+
+    let opts = opts_from_image(&bytes, &header, 32 << 20, true, &[]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    assert_eq!(plan.action, ResizeAction::Shrink);
+
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+    let parsed = QcowHeader::parse(&file).expect("re-parse");
+    assert_eq!(parsed.virtual_size, 32 << 20);
+    assert_eq!(parsed.nb_snapshots, 2);
+    assert_eq!(parsed.snapshots_offset, 0x9_0000);
 }
 
 #[test]
@@ -419,6 +484,158 @@ fn shrink_with_allocated_cluster_below_boundary() {
     let l2_host = l1_entry & qcow2::L2_OFFSET_MASK;
     let l2_entry = be_u64(&file, l2_host as usize + 5 * 8);
     assert_eq!(l2_entry & qcow2::L2_OFFSET_MASK, data_host);
+}
+
+#[test]
+fn shrink_does_not_free_a_zero_plain_entrys_cluster() {
+    // #794: a zero-plain entry above the new size is a non-zero L2
+    // word whose masked host offset is 0. The discard pass read that
+    // offset without classifying the entry, so it decremented
+    // cluster 0 — the image header — leaving `qemu-img check`
+    // reporting "cluster 0 refcount=0 reference=1" on an image that
+    // instar had just said it resized. The next allocation that
+    // reuses free clusters could then place data over the header.
+    //
+    // This is the straddling-L2 arm: L1[0]'s coverage spans the new
+    // size, so its L2 is walked entry by entry.
+    let (mut bytes, header) = build_starting_image(4 << 20, 65536);
+    forge_zero_plain_entry(&mut bytes, &header, 0, 48); // guest 3 MiB
+    let header_refcount_before = refcount_of(&bytes, &header, 0);
+    assert_eq!(header_refcount_before, 1, "header cluster starts at 1");
+
+    let opts = opts_from_image(&bytes, &header, 2 << 20, true, &[0]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    let parsed = QcowHeader::parse(&file).expect("re-parse");
+    assert_eq!(parsed.virtual_size, 2 << 20);
+    assert_eq!(
+        refcount_of(&file, &header, 0),
+        1,
+        "the header cluster's refcount must be untouched"
+    );
+    // The entry itself is still cleared: it is above the new size.
+    let l1_entry = be_u64(&file, parsed.l1_table_offset as usize);
+    let l2_host = l1_entry & qcow2::L2_OFFSET_MASK;
+    assert_eq!(be_u64(&file, l2_host as usize + 48 * 8), 0);
+}
+
+#[test]
+fn shrink_does_not_free_a_zero_plain_entry_in_a_discarded_l2() {
+    // The same defect in the other arm: an L2 table whose whole
+    // coverage is above the new size is walked by its own helper,
+    // which freed `l2e & L2_OFFSET_MASK` for every non-zero word.
+    let (mut bytes, header) = build_starting_image(1u64 << 30, 65536);
+    forge_zero_plain_entry(&mut bytes, &header, 1, 0); // guest 512 MiB
+    assert_eq!(refcount_of(&bytes, &header, 0), 1);
+
+    let opts = opts_from_image(&bytes, &header, 256 << 20, true, &[1]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    assert_eq!(
+        QcowHeader::parse(&file).expect("re-parse").virtual_size,
+        256 << 20
+    );
+    assert_eq!(
+        refcount_of(&file, &header, 0),
+        1,
+        "the header cluster's refcount must be untouched"
+    );
+}
+
+#[test]
+fn shrink_still_frees_a_normal_cluster_in_a_straddling_l2() {
+    // The guard added for #794 lives in the per-entry walk of a
+    // straddling L2 table, so that arm needs its own proof that an
+    // entry which *does* name a host cluster is still freed. Without
+    // this, a guard that refused every entry would pass: the other
+    // freeing tests all go through the wholly-discarded-L2 arm,
+    // because their allocation sits in an L1 entry whose entire
+    // coverage is above the new size.
+    let (mut bytes, header) = build_starting_image(4 << 20, 65536);
+    // L1[0] covers 0..512 MiB, so it straddles a 2 MiB boundary.
+    // L2[48] is guest offset 3 MiB, above it.
+    let data_host = forge_allocated_cluster(&mut bytes, &header, 0, 48);
+    assert_eq!(refcount_of(&bytes, &header, data_host), 1);
+
+    let opts = opts_from_image(&bytes, &header, 2 << 20, true, &[0]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    assert_eq!(
+        refcount_of(&file, &header, data_host),
+        0,
+        "the straddling arm must still free a cluster an entry names"
+    );
+    assert_eq!(refcount_of(&file, &header, 0), 1, "header untouched");
+}
+
+#[test]
+fn shrink_still_frees_a_zero_alloc_cluster_in_a_straddling_l2() {
+    // The pairing #794 is really about, in the arm it was found in:
+    // one entry carrying the zero flag with a host offset (freed) and
+    // one carrying it without (not freed), in the same L2 walk.
+    let (mut bytes, header) = build_starting_image(4 << 20, 65536);
+    let data_host = forge_allocated_cluster(&mut bytes, &header, 0, 48);
+    let l1_entry = be_u64(&bytes, header.l1_table_offset as usize);
+    let l2_host = (l1_entry & qcow2::L2_OFFSET_MASK) as usize;
+    let entry_off = l2_host + 48 * 8;
+    let entry = be_u64(&bytes, entry_off);
+    write_be_u64(&mut bytes, entry_off, entry | qcow2::QCOW_OFLAG_ZERO);
+    forge_zero_plain_entry(&mut bytes, &header, 0, 49); // guest 3 MiB + 64K
+
+    let opts = opts_from_image(&bytes, &header, 2 << 20, true, &[0]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    assert_eq!(
+        refcount_of(&file, &header, data_host),
+        0,
+        "the zero-alloc entry's cluster is freed"
+    );
+    assert_eq!(
+        refcount_of(&file, &header, 0),
+        1,
+        "the zero-plain entry freed nothing"
+    );
+}
+
+#[test]
+fn shrink_still_frees_a_zero_alloc_entrys_cluster() {
+    // The other half of the rule: an entry carrying the zero flag
+    // AND a real host offset (what `write -P` then `write -z` over
+    // the same cluster leaves) does name a cluster, and qemu frees
+    // it. The fix must not stop that.
+    let (mut bytes, header) = build_starting_image(1u64 << 30, 65536);
+    let data_host = forge_allocated_cluster(&mut bytes, &header, 1, 0);
+    // Add the zero flag to the entry just forged.
+    let l1_entry = be_u64(&bytes, header.l1_table_offset as usize + 8);
+    let l2_host = (l1_entry & qcow2::L2_OFFSET_MASK) as usize;
+    let entry = be_u64(&bytes, l2_host);
+    write_be_u64(&mut bytes, l2_host, entry | qcow2::QCOW_OFLAG_ZERO);
+    assert_eq!(refcount_of(&bytes, &header, data_host), 1);
+
+    let opts = opts_from_image(&bytes, &header, 256 << 20, true, &[1]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    assert_eq!(
+        refcount_of(&file, &header, data_host),
+        0,
+        "a zero-alloc entry's cluster is still freed"
+    );
+    assert_eq!(refcount_of(&file, &header, 0), 1, "header untouched");
 }
 
 #[test]

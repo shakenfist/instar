@@ -198,6 +198,43 @@ pass completes.
 This matches `qemu-img commit`'s all-or-nothing observable
 behaviour.
 
+## What a zero-flag overlay cluster commits
+
+`QCOW_OFLAG_ZERO` means "this range reads as zeros", whatever host
+offset the L2 entry carries, so committing such a cluster means
+making the base read as zeros there. commit asks the shared
+classifier what each overlay entry means rather than reading its
+host offset:
+
+| Overlay entry | Committed as |
+|---|---|
+| `Normal` | its host cluster's bytes |
+| `ZeroPlain` (flag, no host offset) | a cluster of zeros |
+| `ZeroAlloc` (flag plus a host offset) | a cluster of zeros; the entry's own host bytes are stale and are **not** copied |
+| `UnallocatedPlain` | nothing: the range already reads through to the base |
+| `Compressed` | refused (error 16) |
+
+It used to decode the entries itself and never test the flag, which
+got both zero shapes wrong: a zero-plain entry looked unallocated and
+was skipped, leaving the base's superseded bytes in place, and a
+zero-alloc entry's stale host cluster was copied in as if it were
+data. Both exited 0 and left a base that `qemu-img compare` reported
+as differing from qemu-img's result at offset 0 ([issue
+#795](https://github.com/shakenfist/instar/issues/795)).
+
+**One divergence survives this, deliberately.** qemu's commit
+discards the base cluster and records a zero-flag entry, so the base
+reads as zeros with nothing allocated for it. instar writes a cluster
+of zeros, through the same write planner data goes through, so the
+base reads as zeros with a cluster allocated. The content is
+identical -- `qemu-img compare` is clean, which is what the tests
+assert -- but `qemu-img map` reports `zero: true, data: false` for
+qemu's result where instar reports `data: true`. Emitting a zero-flag
+entry instead needs a write-zeroes (or discard) planner that
+`crates/qcow2-write` does not have; commit's output is in any case
+already documented as not matching qemu's allocation placement, since
+its copy-on-write writes do not either.
+
 ## Known divergences from `qemu-img commit`
 
 - **`-d` (drop overlay after commit) not yet supported.**

@@ -213,6 +213,29 @@ the operation unconditionally with `shrink not yet supported for this
 format`. Lifting any of these is queued under Future work; qemu-img
 has no upstream shrink for vhdx either.
 
+### What a qcow2 shrink frees
+
+A shrink clears the L2 entries at or above the new size and
+decrements the refcount of each host cluster they named. Whether an
+entry names a host cluster at all is decided by the shared
+classifier, which is a transcription of qemu's own cluster-type
+rules, not by masking the offset out of the L2 word:
+
+* an entry carrying the all-zeroes flag with **no** host offset
+  (`ZERO_PLAIN`, what `qemu-io -c 'write -z -u ...'` writes) names no
+  cluster, so nothing is freed for it. Its L2 word is non-zero while
+  its masked offset is 0, so reading the offset without classifying
+  the entry freed *cluster 0* -- the image header -- and left the
+  image reporting `cluster 0 refcount=0 reference=1` after a resize
+  that said it succeeded ([issue
+  #794](https://github.com/shakenfist/instar/issues/794));
+* an entry carrying the flag **and** a host offset (`ZERO_ALLOC`)
+  does name one, and it is freed, as qemu frees it;
+* an entry at host offset 0 in an image with an external data file is
+  a real cluster, which is why the classifier takes the data-file
+  flag. resize refuses such images outright, so the question does
+  not arise here, but the rule lives in one place for every caller.
+
 ## Preallocation modes
 
 The mode controls how the newly-added file region is treated after a
@@ -287,6 +310,28 @@ implementation detail.
 After an interrupted resize, `instar check` (or `qemu-img check -r`
 for a qcow2 needing repair) is the way to find out which side of the
 commit point the file ended up on.
+
+## What the header rebuild carries
+
+Every qcow2 resize path rebuilds the whole header cluster through the
+create writer's `build_header`, which zero-fills the buffer and then
+writes the fields it is given. Anything the image carried that the
+rebuild is not handed is therefore destroyed, so each such field is
+either carried or refused, never left to chance:
+
+| Header state | What resize does |
+|---|---|
+| The qcow2 version (4) | **Carried.** `qemu-img resize` leaves the version where it found it; instar rebuilt every image as v3, so a `compat=0.10` image came out `compat=1.1` ([issue #1034](https://github.com/shakenfist/instar/issues/1034)). A v2 header is not a v3 one with the version word changed: it has no feature words, no `refcount_order` and no `header_length`, and its extension chain starts at offset 72 where v3 keeps its feature words. Asking for a v2 header alongside extended L2, lazy refcounts or a refcount width other than 16 bits is refused, since each lives in a word v2 does not have |
+| `nb_snapshots` (60), `snapshots_offset` (64) | **Carried.** `qemu-img resize` keeps a snapshot-bearing image's snapshots on grow and on shrink alike, so instar does too. These are fixed header fields rather than an extension, so nothing in the extension machinery covered them: the rebuild used to write zeros, orphaning the snapshot table -- clusters still allocated and refcounted, pointed at by nothing, every snapshot gone and `qemu-img check` reporting them leaked ([issue #1011](https://github.com/shakenfist/instar/issues/1011)) |
+| Backing file path and format | Carried, from the parsed source header |
+| `refcount_order` (96) | Carried; writing the default 16 over a sub-byte image corrupted it ([issue #365](https://github.com/shakenfist/instar/issues/365)) |
+| `compatible_features` lazy-refcounts bit | Carried |
+| Bitmaps extension and autoclear word (88) | **Refused**: see the divergence list below |
+| Unknown header extensions | Dropped, which is why a bitmap-bearing image is refused rather than rebuilt |
+
+`instar create` still writes v3 whatever `-o compat=0.10` asks for,
+which is a create-side divergence of its own; `instar amend -o
+compat=0.10` is the way to get a v2 image out of instar today.
 
 ## Known divergences from `qemu-img resize`
 

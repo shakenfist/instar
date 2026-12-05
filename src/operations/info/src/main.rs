@@ -1187,22 +1187,26 @@ unsafe fn parse_qcow2_header(
         if hdr.lazy_refcounts {
             qcow2_info.lazy_refcounts = true;
         }
+    }
 
-        // Parse header extensions for backing format and data file name
-        let ext_results = qcow2::parse_header_extensions(buffer, &hdr);
-        if ext_results.backing_format != shared::BackingFormat::None {
-            qcow2_info.backing_format = ext_results.backing_format;
-            (call_table.verbose_print)(b"info: found backing format ext\n\0".as_ptr());
-        }
+    // Header extensions, for either version: qemu writes them into a
+    // v2 header too, from offset 72, and `qemu-img info` on a
+    // `compat=0.10` overlay created with `-F qcow2` prints that
+    // record's "backing file format" line (#987). The extension walk
+    // itself version-gates the records a v2 header cannot carry.
+    let ext_results = qcow2::parse_header_extensions(buffer, &hdr);
+    if ext_results.backing_format != shared::BackingFormat::None {
+        qcow2_info.backing_format = ext_results.backing_format;
+        (call_table.verbose_print)(b"info: found backing format ext\n\0".as_ptr());
+    }
 
-        // Extract external data file name from header extension
-        if ext_results.data_file_name_len > 0 {
-            let off = ext_results.data_file_name_offset;
-            let len = ext_results.data_file_name_len.min(MAX_BACKING_FILE_LEN);
-            external_data_file_buf[..len].copy_from_slice(&buffer[off..off + len]);
-            external_data_file_buf[len] = 0; // null-terminate
-            (call_table.verbose_print)(b"info: found data file ext\n\0".as_ptr());
-        }
+    // Extract external data file name from header extension
+    if ext_results.data_file_name_len > 0 {
+        let off = ext_results.data_file_name_offset;
+        let len = ext_results.data_file_name_len.min(MAX_BACKING_FILE_LEN);
+        external_data_file_buf[..len].copy_from_slice(&buffer[off..off + len]);
+        external_data_file_buf[len] = 0; // null-terminate
+        (call_table.verbose_print)(b"info: found data file ext\n\0".as_ptr());
     }
 }
 
