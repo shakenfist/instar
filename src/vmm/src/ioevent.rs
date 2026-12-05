@@ -47,7 +47,15 @@ pub struct IoEvent {
 impl IoEvent {
     /// Create a new IoEvent for a device at the given MMIO base address.
     pub fn new(mmio_base: u64) -> std::io::Result<Self> {
-        let eventfd = EventFd::new(libc::EFD_NONBLOCK)?;
+        // Close-on-exec as well as non-blocking. The VMM starts a fetcher
+        // for a remote input, and that child is meant to hold five
+        // descriptors and no more; an eventfd without this flag crosses the
+        // `exec` and is one more thing the sandbox would have to take back.
+        // The ordering in every operation puts the fetcher before the first
+        // `IoEvent`, so this is the second line of defence rather than the
+        // only one -- and it is the one that does not depend on anybody
+        // remembering the ordering.
+        let eventfd = EventFd::new(libc::EFD_NONBLOCK | libc::EFD_CLOEXEC)?;
         Ok(Self {
             eventfd,
             mmio_base,
@@ -179,7 +187,15 @@ pub struct IoEventWithMatch {
 impl IoEventWithMatch {
     /// Create a new IoEvent that only triggers for a specific queue index.
     pub fn new(mmio_base: u64, queue_index: u32) -> std::io::Result<Self> {
-        let eventfd = EventFd::new(libc::EFD_NONBLOCK)?;
+        // Close-on-exec as well as non-blocking. The VMM starts a fetcher
+        // for a remote input, and that child is meant to hold five
+        // descriptors and no more; an eventfd without this flag crosses the
+        // `exec` and is one more thing the sandbox would have to take back.
+        // The ordering in every operation puts the fetcher before the first
+        // `IoEvent`, so this is the second line of defence rather than the
+        // only one -- and it is the one that does not depend on anybody
+        // remembering the ordering.
+        let eventfd = EventFd::new(libc::EFD_NONBLOCK | libc::EFD_CLOEXEC)?;
         Ok(Self {
             eventfd,
             mmio_base,
