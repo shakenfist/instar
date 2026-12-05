@@ -12,12 +12,40 @@ categories = ["os::unix-apis"]
 publish = false
 
 # The wire format, and libc for the syscalls and kernel types std does
-# not expose -- the confinement calls among them. Nothing else: this process is the untrusted half of the
-# partition, and every dependency it takes is code running next to the
-# bytes an attacker controls.
+# not expose -- the confinement calls among them. Then HTTP, and nothing
+# else: this process is the untrusted half of the partition, and every
+# dependency it takes is code running next to the bytes an attacker
+# controls.
+#
+# `ureq` is here and not in the privileged binary, and that is the whole
+# point of it being here. It brings an HTTP/1.1 client, rustls, and the
+# `ring` crypto provider, so C and assembly now run in this package --
+# about thirty objects and 6.7 MB of static archive. That is acceptable
+# only because it is this half: a deny-all Landlock ruleset, a syscall
+# allowlist that holds no `socket`, `connect` or `open`, and no
+# authority of the user's. None of it enters `instar`, which keeps its
+# own dependency tree unchanged.
+#
+# `default-features = false` drops ureq's `gzip`, because a content
+# encoding applied to a ranged read of a disk image is not something
+# this fetcher should accept, and the `rustls` feature selects `ring`.
+# `ring` is chosen over the other provider deliberately: its native half
+# references one libc symbol, `memset`, where the alternative's
+# references `socket`, `connect`, `getaddrinfo`, `open` and `read` --
+# unreachable from the TLS path, but gadgets in the address space of the
+# half an attacker is trying to reach.
+#
+# The version is pinned exactly, patch level included. The fetcher hands
+# ureq a socket it did not open, and the only way to do that is through
+# `ureq::unversioned`, which ureq documents as outside its semver
+# promise: a compatible-looking release may change the connector,
+# transport and resolver traits this crate implements. So a new ureq is
+# a deliberate change here, made with the fetcher's tests run against
+# it, and not something a lockfile refresh may do.
 [dependencies]
 fetch-protocol = { path = "../crates/fetch-protocol" }
 libc = "0.2"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 
 # Test-only, and not linked into the shipped binary: a temporary file with a
 # random name created `O_EXCL`, which the rest of the suite already uses.

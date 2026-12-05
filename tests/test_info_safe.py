@@ -21,7 +21,7 @@ from typing import Optional
 import testscenarios
 
 from base import InstarTestBase
-from helpers import load_manifest_images
+from helpers import confinement, load_manifest_images
 from helpers.comparators import get_disk_size
 
 
@@ -709,28 +709,13 @@ FILE_URL_FIXTURES = (
 # served, an input naming it would otherwise be opened as a path and
 # reported as a missing file, which tells the user their file is gone
 # rather than that the feature is not built.
-REFUSED_SCHEMES = ('https', 'http', 's3', 'nbd', 'ftp')
-
-# What `--verbose` says of each confinement layer once its policy is in
-# force on the fetcher. Keyed by the layer's name, which is also what the
-# privileged side calls it on the fetcher's command line.
-CONFINEMENT_APPLIED = {
-    'landlock': 'has left itself no reachable path',
-    'seccomp': 'has left itself only the syscalls it serves with',
-}
-
-# What it says instead on a kernel that cannot provide the layer. Such a
-# run goes ahead with one layer fewer rather than failing, so a test here
-# has to accept either sentence -- but accepting the weaker one silently
-# would mean a machine whose kernel quietly provides nothing passes every
-# confinement test it has. Setting INSTAR_REQUIRE_LANDLOCK or
-# INSTAR_REQUIRE_SECCOMP turns that substitution into a failure, which is
-# the arrangement the fetcher's own unit tests and the strace oracle use.
-CONFINEMENT_UNAVAILABLE = {
-    'landlock': 'runs without a filesystem policy',
-    'seccomp': 'runs without a syscall policy',
-}
-
+#
+# `http` and `https` used to be here and are served now, so they are
+# `TestInfoOverHttp`'s rather than this list's. They have to leave it for
+# a second reason: a refusal test names a host, and a scheme that is
+# served resolves the host it was given, so leaving them here would have
+# the suite look up a public name.
+REFUSED_SCHEMES = ('s3', 'nbd', 'ftp')
 
 class TestInfoFileUrl(InstarTestBase):
     """`instar info` over a `file://` URL rather than a path.
@@ -759,32 +744,6 @@ class TestInfoFileUrl(InstarTestBase):
             chain=chain,
             verbose=verbose,
         )
-
-    def _assert_every_layer_is_accounted_for(self, stderr, context):
-        """Assert the verbose stream says what became of every layer.
-
-        Searched as substrings of the whole stream rather than compared as
-        lines. The fetcher's stderr is instar's own, and the fetcher writes
-        a diagnostic in several pieces, so a piece of one of its lines can
-        arrive between these sentences or in the middle of one. What
-        interleaving cannot do is remove a sentence the privileged side
-        wrote, so presence is what is asserted and order is not.
-        """
-        for layer, applied in CONFINEMENT_APPLIED.items():
-            if applied in stderr:
-                continue
-            required = f'INSTAR_REQUIRE_{layer.upper()}'
-            if os.environ.get(required):
-                self.fail(
-                    f'{context}: {required} is set, so the fetcher applying {layer} is '
-                    f'required rather than hoped for, and --verbose does not say it did: '
-                    f'{stderr!r}'
-                )
-            self.assertIn(
-                CONFINEMENT_UNAVAILABLE[layer], stderr,
-                f'{context}: --verbose accounts for {layer} neither as applied nor as '
-                f'missing from this kernel: {stderr!r}'
-            )
 
     @staticmethod
     def _targets(path):
@@ -924,7 +883,8 @@ class TestInfoFileUrl(InstarTestBase):
                         f'{image_id}: info --verbose {target} printed an image report other '
                         f'than the one the plain path printed: {stdout!r}'
                     )
-                    self._assert_every_layer_is_accounted_for(stderr, f'{image_id} {target}')
+                    confinement.assert_every_layer_is_accounted_for(
+                        self, stderr, f'{image_id} {target}')
 
     def test_a_path_reports_no_sandbox_because_it_has_no_fetcher(self):
         """A path says nothing about a layer, however verbose the run.
@@ -938,7 +898,7 @@ class TestInfoFileUrl(InstarTestBase):
         stdout, stderr, rc = self._info(str(image.path.resolve()), image, verbose=True)
         self.assertEqual(0, rc, f'info --verbose on the path exited {rc}; stderr={stderr!r}')
         self.assertNotEqual('', stdout, 'info --verbose on the path printed nothing')
-        for layer in CONFINEMENT_APPLIED:
+        for layer in confinement.CONFINEMENT_APPLIED:
             self.assertNotIn(
                 layer, stderr,
                 f'a plain path reported {layer}, so the sandbox lines are not the '

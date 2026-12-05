@@ -895,7 +895,15 @@ mod finished_output_tests {
         let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         // The read end is opened non-blocking so this thread is the
         // reader without waiting for the writer below.
-        let rfd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
+        // O_CLOEXEC because other threads of this process fork fetchers
+        // whose descriptor set is asserted, and a FIFO held here without it
+        // lands in one of them.
+        let rfd = unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
         assert!(rfd >= 0, "{}", std::io::Error::last_os_error());
         let answer = open_finished_output(&path);
         unsafe { libc::close(rfd) };

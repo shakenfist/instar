@@ -261,10 +261,13 @@ def parse_makefile_list(makefile_text, target):
 # output file left where a caller testing for the file's existence reads
 # it as success. A skip and a pass are indistinguishable for both.
 #
-# The file:// confinement test is a weaker shape of the same thing: it
-# does not skip without its layers, it settles for asserting that their
-# absence was reported, and that passes. Each variable makes the weaker
-# branch a failure for its own layer.
+# The file:// and http:// confinement tests are a weaker shape of the
+# same thing: neither skips without its layers, each settles for
+# asserting that their absence was reported, and that passes. Each
+# variable makes the weaker branch a failure for its own layer. The two
+# routes need separate entries because a fetcher serving a URL runs under
+# its own syscall policy, so a kernel or a build that confined one and not
+# the other would be reported by one entry and not the other.
 #
 # The two flush-counting classes are the shape at its purest. They count
 # the `fsync` calls a finished conversion or create makes, so what they
@@ -284,6 +287,8 @@ ENV_REQUIRED_BY = (
     ('TestAFailedFlushIsReported', 'INSTAR_REQUIRE_STRACE'),
     ('TestInfoFileUrl', 'INSTAR_REQUIRE_LANDLOCK'),
     ('TestInfoFileUrl', 'INSTAR_REQUIRE_SECCOMP'),
+    ('TestInfoOverHttp', 'INSTAR_REQUIRE_LANDLOCK'),
+    ('TestInfoOverHttp', 'INSTAR_REQUIRE_SECCOMP'),
 )
 
 

@@ -45,26 +45,50 @@
 //!   would hide that.
 //! * Every error message is written here, from a status value or a number.
 //!   The peer sends no text and its bytes are never interpolated into one.
+//! * One message from the peer is not a reply: a request for a replacement
+//!   connection, which a fetcher reading over a network sends when its
+//!   connection fails. It is answered only by a client that was given a
+//!   [`Reconnector`] to answer it with, and is a protocol error to any other.
+//!   Answering one never extends the deadline of the read it arrived during,
+//!   and how many are answered is the reconnector's bound, not the peer's.
 //!
 //! # Status to error kind
 //!
-//! | Status        | `io::ErrorKind`  | Meaning to this side                      |
-//! |---------------|------------------|-------------------------------------------|
-//! | `BadRequest`  | `InvalidInput`   | the peer rejected a request this side built |
-//! | `Unsupported` | `Unsupported`    | the peer does not implement what was asked |
-//! | `OutOfRange`  | `InvalidInput`   | the range lies outside the capacity        |
-//! | `ShortRead`   | `UnexpectedEof`  | the source ended inside the advertised range |
-//! | `IoError`     | `Other`          | reading the source failed                  |
+//! | Status             | `io::ErrorKind`     | Meaning to this side                         |
+//! |--------------------|---------------------|----------------------------------------------|
+//! | `BadRequest`       | `InvalidInput`      | the peer rejected a request this side built  |
+//! | `Unsupported`      | `Unsupported`       | the peer does not implement what was asked   |
+//! | `OutOfRange`       | `InvalidInput`      | the range lies outside the capacity          |
+//! | `ShortRead`        | `UnexpectedEof`     | the source ended inside the advertised range |
+//! | `IoError`          | `Other`             | reading the source failed                    |
+//! | `NotFound`         | `NotFound`          | there is nothing at the target               |
+//! | `Forbidden`        | `PermissionDenied`  | the source refused access                    |
+//! | `RangeUnsupported` | `Unsupported`       | the source cannot serve a byte range         |
+//! | `SourceChanged`    | `Other`             | the source changed while it was being read   |
+//! | `Network`          | `ConnectionAborted` | reaching the source failed, and retrying did not help |
+//! | `Timeout`          | `TimedOut`          | the source did not answer in time            |
+//! | `NotPinnable`      | `Unsupported`       | the source offers nothing to detect a change by |
+//! | `Redirected`       | `Unsupported`       | the source answered with a redirect, which is never followed |
 //!
 //! A reply that cannot be decoded, names an unknown status or id, or carries
 //! the wrong amount of payload is `InvalidData`.
+//!
+//! The eight remote statuses render the same way as the five local ones, and
+//! that is the property worth stating: each sentence is a literal from this
+//! file, chosen by a number. A remote source answers with a status line, a
+//! reason phrase, headers and a body, and none of them appears in any
+//! sentence below -- not quoted, not summarised, not interpolated. What a
+//! user reads about a `403` is this crate's sentence about access being
+//! refused, written before any server was ever contacted.
 
 use std::io;
 use std::time::{Duration, Instant};
 
+use crate::reconnect::Reconnector;
 use crate::socket::SeqPacketSocket;
 use crate::wire::{
-    InitReply, InitRequest, ReadReply, ReadRequest, Status, INIT_REPLY_LEN, READ_REPLY_LEN,
+    InitReply, InitRequest, ReadReply, ReadRequest, ReconnectRequest, Status, INIT_REPLY_LEN,
+    READ_REPLY_LEN,
 };
 
 /// How long a whole read may take before the client gives up on the peer.
@@ -104,6 +128,52 @@ fn status_error(status: Status, what: &str) -> Option<io::Error> {
             io::ErrorKind::Other,
             "the fetcher failed to read its source",
         ),
+        Status::NotFound => (
+            io::ErrorKind::NotFound,
+            "the source does not exist at the address it was asked for",
+        ),
+        Status::Forbidden => (
+            io::ErrorKind::PermissionDenied,
+            "the source refused access, and instar sends no credentials",
+        ),
+        // The sentence names the flag rather than describing the condition
+        // twice, because a user who met this has one thing to do about it.
+        Status::RangeUnsupported => (
+            io::ErrorKind::Unsupported,
+            "the source cannot serve a byte range and offered its whole body instead; \
+             reading a source whole needs --spool, which instar does not have yet",
+        ),
+        Status::SourceChanged => (
+            io::ErrorKind::Other,
+            "the source changed while it was being read, so the bytes read so far and \
+             the bytes still to come are not one image",
+        ),
+        Status::Network => (
+            io::ErrorKind::ConnectionAborted,
+            "the connection to the source failed and could not be re-established",
+        ),
+        Status::Timeout => (
+            io::ErrorKind::TimedOut,
+            "the source did not answer within the time the fetcher allows it",
+        ),
+        // Names what happened and the one thing to do about it. The address
+        // the redirect pointed at is not in the sentence and is not in this
+        // process: it reached the fetcher, which did not follow it and did
+        // not pass it on.
+        Status::Redirected => (
+            io::ErrorKind::Unsupported,
+            "the source answered with a redirect, and instar does not follow one -- the \
+             address a redirect names was never resolved or screened -- so pass the URL the \
+             redirect leads to instead",
+        ),
+        // Names the two headers, because the person reading this is the one
+        // who can go and look at what their server sends.
+        Status::NotPinnable => (
+            io::ErrorKind::Unsupported,
+            "the source offers nothing to pin it to -- no strong ETag and no Last-Modified -- \
+             so a change to it part-way through a read could not be detected, and instar \
+             will not read it",
+        ),
     };
     Some(io::Error::new(kind, format!("fetch {what}: {sentence}")))
 }
@@ -133,6 +203,10 @@ pub struct FetchClient {
     /// outstanding, which is exactly what has been lost. So the first
     /// failure ends the client, and the caller opens another one.
     failed: bool,
+    /// What answers the fetcher's requests for a replacement connection, and
+    /// is told when a request has been answered. `None` for a source that
+    /// has no connection to replace, to which such a request is an error.
+    reconnector: Option<Box<dyn Reconnector>>,
 }
 
 impl FetchClient {
@@ -140,7 +214,34 @@ impl FetchClient {
     ///
     /// Fails if the fetcher refuses, speaks a different version, or proposes
     /// a block size this side cannot carry.
+    ///
+    /// This is the client for a source with no connection to replace. A
+    /// fetcher that asks it for one has sent something that is not a reply,
+    /// and the exchange fails.
     pub fn new(socket: SeqPacketSocket) -> io::Result<Self> {
+        Self::open(socket, None)
+    }
+
+    /// As [`FetchClient::new`], for a source the fetcher reaches over a
+    /// connection the privileged side made.
+    ///
+    /// `reconnector` answers the fetcher when it asks for that connection to
+    /// be replaced, during the init exchange -- which for such a source
+    /// includes the fetcher's first request to it -- and during any read
+    /// after it. It is told each time the fetcher answers with what was
+    /// asked for, which is what lets it bound replacements by how many were
+    /// made for nothing rather than by how many were made.
+    pub fn with_reconnector(
+        socket: SeqPacketSocket,
+        reconnector: Box<dyn Reconnector>,
+    ) -> io::Result<Self> {
+        Self::open(socket, Some(reconnector))
+    }
+
+    fn open(
+        socket: SeqPacketSocket,
+        mut reconnector: Option<Box<dyn Reconnector>>,
+    ) -> io::Result<Self> {
         socket.set_recv_timeout(DEFAULT_REPLY_TIMEOUT)?;
         // Both directions, because a peer that stops reading blocks a send
         // in the kernel just as a peer that stops answering blocks a recv.
@@ -153,12 +254,25 @@ impl FetchClient {
         socket.send(&InitRequest::new(max_datagram).encode())?;
 
         let mut init = [0u8; INIT_REPLY_LEN];
-        let len = recv_nonempty(&socket, &mut init, "init reply")?;
+        let deadline = Instant::now() + DEFAULT_REPLY_TIMEOUT;
+        let len = recv_reply(
+            &socket,
+            &mut init,
+            "init reply",
+            deadline,
+            reconnector.as_deref_mut(),
+        )?;
         let reply = InitReply::decode(&init[..len])?;
         if let Some(err) = status_error(reply.status, "initialisation") {
             return Err(err);
         }
         let block_size = reply.accepted_block_size(max_datagram)?;
+        // A remote source's init reply is `Ok` only once the source has
+        // answered the request that sized it, so this is a request answered
+        // in the sense the reconnector counts.
+        if let Some(reconnector) = reconnector.as_deref_mut() {
+            reconnector.progressed();
+        }
 
         let buf_len = READ_REPLY_LEN
             .checked_add(block_size as usize)
@@ -171,6 +285,7 @@ impl FetchClient {
             reply_timeout: DEFAULT_REPLY_TIMEOUT,
             failed: false,
             recv_buf: vec![0u8; buf_len],
+            reconnector,
         })
     }
 
@@ -316,7 +431,13 @@ impl FetchClient {
             return Err(err);
         }
 
-        let got = match recv_nonempty(&self.socket, &mut self.recv_buf, "read reply") {
+        let got = match recv_reply(
+            &self.socket,
+            &mut self.recv_buf,
+            "read reply",
+            deadline,
+            self.reconnector.as_deref_mut(),
+        ) {
             Ok(got) => got,
             // The kernel reports an expired `SO_RCVTIMEO` as `EAGAIN`, which
             // renders as "resource temporarily unavailable" and names
@@ -356,7 +477,60 @@ impl FetchClient {
         }
         chunk.copy_from_slice(payload);
         self.failed = false;
+        // Here and nowhere earlier: the status has been checked and the
+        // payload is the length that was asked for. A fetcher cannot claim
+        // progress with anything less than an answer.
+        if let Some(reconnector) = self.reconnector.as_deref_mut() {
+            reconnector.progressed();
+        }
         Ok(())
+    }
+}
+
+/// Receive the reply to the request in flight, answering any request for a
+/// replacement connection that arrives ahead of it.
+///
+/// `deadline` is the read's, and it does not move. Each wait is given what
+/// is left of it, and so is the reconnector, so a peer that asks for one
+/// connection after another is spending the read's own time and runs out of
+/// it like any other peer that does not answer.
+///
+/// A datagram is a reconnection request only if it decodes as one, which
+/// takes its exact length and its opcode. A reply to a read has a different
+/// opcode and an init reply a different length, so nothing that is a reply
+/// can be taken for a request, and anything that is neither is returned for
+/// the caller's decoder to refuse.
+fn recv_reply(
+    socket: &SeqPacketSocket,
+    buf: &mut [u8],
+    what: &str,
+    deadline: Instant,
+    mut reconnector: Option<&mut (dyn Reconnector + 'static)>,
+) -> io::Result<usize> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining < MIN_REPLY_WINDOW {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("the fetcher did not send its {what} in time"),
+            ));
+        }
+        socket.set_recv_timeout(remaining)?;
+        socket.set_send_timeout(remaining)?;
+        let len = recv_nonempty(socket, buf, what)?;
+        let Ok(request) = ReconnectRequest::decode(&buf[..len]) else {
+            return Ok(len);
+        };
+        let Some(reconnector) = reconnector.as_deref_mut() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the fetcher asked for a replacement connection instead of sending its \
+                     {what}, and this source has no connection to replace"
+                ),
+            ));
+        };
+        reconnector.reconnect(socket, &request, remaining)?;
     }
 }
 
@@ -709,6 +883,143 @@ mod tests {
     }
 
     #[test]
+    fn not_found_status() -> io::Result<()> {
+        error_status_case(Status::NotFound, io::ErrorKind::NotFound, "does not exist")
+    }
+
+    #[test]
+    fn forbidden_status() -> io::Result<()> {
+        error_status_case(
+            Status::Forbidden,
+            io::ErrorKind::PermissionDenied,
+            "refused access",
+        )
+    }
+
+    /// The refusal names `--spool`, because that is the one thing a user who
+    /// met a server that cannot range can do about it.
+    #[test]
+    fn range_unsupported_status_names_the_opt_in() -> io::Result<()> {
+        error_status_case(
+            Status::RangeUnsupported,
+            io::ErrorKind::Unsupported,
+            "--spool",
+        )
+    }
+
+    #[test]
+    fn source_changed_status() -> io::Result<()> {
+        error_status_case(Status::SourceChanged, io::ErrorKind::Other, "changed while")
+    }
+
+    #[test]
+    fn network_status() -> io::Result<()> {
+        error_status_case(
+            Status::Network,
+            io::ErrorKind::ConnectionAborted,
+            "could not be re-established",
+        )
+    }
+
+    #[test]
+    fn timeout_status() -> io::Result<()> {
+        error_status_case(Status::Timeout, io::ErrorKind::TimedOut, "did not answer")
+    }
+
+    /// A source that cannot be pinned is refused by name: the sentence says
+    /// what the source lacks, and is not the sentence a redirect gets.
+    #[test]
+    fn not_pinnable_status_names_what_the_source_lacks() -> io::Result<()> {
+        error_status_case(
+            Status::NotPinnable,
+            io::ErrorKind::Unsupported,
+            "no strong ETag and no Last-Modified",
+        )?;
+        let unpinnable = status_error(Status::NotPinnable, "read").expect("an error");
+        let redirected = status_error(Status::Redirected, "read").expect("an error");
+        assert_ne!(unpinnable.to_string(), redirected.to_string());
+        Ok(())
+    }
+
+    /// A redirect's sentence names a redirect and says what to do about it.
+    ///
+    /// Three statuses render `ErrorKind::Unsupported`, so the kind is not
+    /// what tells them apart: the sentence is. This asserts the two things
+    /// the sentence is for -- that the word a user would search for is in it,
+    /// and that it names the remedy -- and that it is not the sentence a
+    /// fetcher declining an opcode gets, which is what it used to be.
+    #[test]
+    fn redirected_status_names_a_redirect_and_the_remedy() -> io::Result<()> {
+        error_status_case(Status::Redirected, io::ErrorKind::Unsupported, "redirect")?;
+        let redirected = status_error(Status::Redirected, "read")
+            .expect("an error")
+            .to_string();
+        assert!(
+            redirected.contains("pass the URL"),
+            "the sentence does not say what to do about a redirect: {redirected}"
+        );
+        let unsupported = status_error(Status::Unsupported, "read")
+            .expect("an error")
+            .to_string();
+        assert_ne!(redirected, unsupported);
+        assert!(
+            !unsupported.contains("redirect"),
+            "the generic sentence still claims to be about a redirect: {unsupported}"
+        );
+        Ok(())
+    }
+
+    /// Every status renders a sentence, and the sentence is this crate's.
+    ///
+    /// The status vocabulary exists so that a user reading about a failure is
+    /// reading text written here from a number. A fetcher speaking to a
+    /// remote source has a status line, a reason phrase, headers and a body
+    /// in hand, and none of them can reach this sentence -- there is no field
+    /// in which to send one. This walks the whole vocabulary rather than the
+    /// six statuses that were added, because the property is the vocabulary's
+    /// and not any one status's.
+    #[test]
+    fn every_status_renders_a_sentence_this_crate_wrote() {
+        let every = [
+            Status::Ok,
+            Status::BadRequest,
+            Status::Unsupported,
+            Status::OutOfRange,
+            Status::ShortRead,
+            Status::IoError,
+            Status::NotFound,
+            Status::Forbidden,
+            Status::RangeUnsupported,
+            Status::SourceChanged,
+            Status::Network,
+            Status::Timeout,
+            Status::NotPinnable,
+            Status::Redirected,
+        ];
+        let mut sentences = Vec::new();
+        for status in every {
+            let Some(err) = status_error(status, "read") else {
+                assert_eq!(status, Status::Ok, "only Ok is not an error");
+                continue;
+            };
+            let sentence = err.to_string();
+            assert!(
+                sentence.starts_with("fetch read: "),
+                "{status:?}: {sentence}"
+            );
+            assert!(sentence.is_ascii(), "{status:?}: {sentence}");
+            sentences.push(sentence);
+        }
+        assert_eq!(sentences.len(), every.len() - 1, "one sentence per status");
+        // Distinct, because a status that rendered as another's sentence
+        // would be a status nobody can act on.
+        let mut unique = sentences.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), sentences.len(), "{sentences:?}");
+    }
+
+    #[test]
     fn ok_reply_with_the_wrong_length_is_an_error() -> io::Result<()> {
         let (mut client, handle) = client_for(|sock| {
             let req = next_request(sock);
@@ -798,6 +1109,14 @@ mod tests {
             (Status::OutOfRange, io::ErrorKind::InvalidInput),
             (Status::ShortRead, io::ErrorKind::UnexpectedEof),
             (Status::IoError, io::ErrorKind::Other),
+            (Status::NotFound, io::ErrorKind::NotFound),
+            (Status::Forbidden, io::ErrorKind::PermissionDenied),
+            (Status::RangeUnsupported, io::ErrorKind::Unsupported),
+            (Status::SourceChanged, io::ErrorKind::Other),
+            (Status::Network, io::ErrorKind::ConnectionAborted),
+            (Status::Timeout, io::ErrorKind::TimedOut),
+            (Status::NotPinnable, io::ErrorKind::Unsupported),
+            (Status::Redirected, io::ErrorKind::Unsupported),
         ];
         for (status, kind) in cases {
             let (client, handle) = spawn_peer(InitReply::new(status, 0, 0), |_| {})?;

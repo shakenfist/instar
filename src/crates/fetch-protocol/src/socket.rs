@@ -23,6 +23,7 @@
 
 use crate::wire::{MAX_BLOCK_SIZE, READ_REPLY_LEN};
 use std::io;
+use std::mem::size_of;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
@@ -45,6 +46,27 @@ pub const DATAGRAM_OVERHEAD: u32 = 32;
 /// charges on top. What a side can actually offer is the buffer it was
 /// granted, not this figure, so it is only ever a request.
 pub const WANTED_SOCKET_BUFFER: u32 = MAX_BLOCK_SIZE + READ_REPLY_LEN as u32 + DATAGRAM_OVERHEAD;
+
+/// Most descriptors one datagram of this protocol may carry.
+///
+/// Every message that passes a descriptor passes exactly one -- a connected
+/// socket, at open or as a replacement -- so this is a bound and not a
+/// capacity to grow into. It is stated as a constant because the receiving
+/// side has to size a control buffer before it knows what arrived, and a
+/// bound chosen by the sender is not a bound.
+pub const MAX_PASSED_FDS: usize = 1;
+
+/// Words of control-message buffer a receive offers the kernel.
+///
+/// `u64` rather than `u8` because a `cmsghdr` has an alignment and a byte
+/// array has none worth relying on. The size is one descriptor past
+/// [`MAX_PASSED_FDS`], deliberately: a sender passing one too many then
+/// *fits* in the buffer and is refused by count, with a sentence saying so,
+/// instead of being truncated by the kernel into a case that looks like a
+/// short control message. Sized generously -- a `cmsghdr` is 16 bytes and the
+/// descriptors are 4 each -- and checked against `CMSG_SPACE` at runtime
+/// rather than trusted.
+const CONTROL_WORDS: usize = 8;
 
 /// What one `recv` delivered.
 ///
@@ -216,6 +238,258 @@ impl SeqPacketSocket {
             });
         }
         Ok(Datagram::Whole(len))
+    }
+
+    /// Send one datagram together with the descriptors it carries.
+    ///
+    /// The descriptors ride in a single `SCM_RIGHTS` control message, which
+    /// is what makes them descriptors in the receiver rather than numbers:
+    /// the kernel installs them in the receiving process, so nothing here
+    /// depends on the two sides sharing a descriptor table. The datagram
+    /// itself is sent exactly as [`SeqPacketSocket::send`] would, all or
+    /// nothing and with `MSG_NOSIGNAL`.
+    ///
+    /// Use [`SeqPacketSocket::send`] for a message that carries none; this
+    /// refuses an empty descriptor list rather than quietly sending a
+    /// datagram with no control message, because a caller that reached for
+    /// this call and passed nothing has made a mistake worth hearing about.
+    pub fn send_with_fds(&self, datagram: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+        if fds.is_empty() || fds.len() > MAX_PASSED_FDS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "a datagram carrying descriptors carries 1 to {MAX_PASSED_FDS} of them, \
+                     not {}",
+                    fds.len()
+                ),
+            ));
+        }
+        if datagram.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an empty datagram reads as the peer having closed its end",
+            ));
+        }
+        let payload = u32::try_from(size_of::<RawFd>() * fds.len())
+            .map_err(|_| io::Error::other("descriptor list does not fit a control message"))?;
+        // SAFETY: CMSG_SPACE is arithmetic on its argument and touches no
+        // memory.
+        let space = unsafe { libc::CMSG_SPACE(payload) } as usize;
+        let mut control = [0u64; CONTROL_WORDS];
+        if space > size_of::<[u64; CONTROL_WORDS]>() {
+            return Err(io::Error::other(format!(
+                "{} descriptors need {space} bytes of control message, past the {} reserved",
+                fds.len(),
+                size_of::<[u64; CONTROL_WORDS]>()
+            )));
+        }
+        let mut iov = libc::iovec {
+            iov_base: datagram.as_ptr().cast::<libc::c_void>().cast_mut(),
+            iov_len: datagram.len(),
+        };
+        // SAFETY: a zeroed msghdr is a valid one with no name, no control
+        // message and no flags; every field this call uses is set below.
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = std::ptr::addr_of_mut!(iov);
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        // SAFETY: msg_control points at `control`, which is 8-byte aligned
+        // and at least `space` bytes, and msg_controllen is that space, so
+        // the header CMSG_FIRSTHDR returns lies inside the buffer. The
+        // descriptors are copied into CMSG_DATA, which CMSG_LEN has already
+        // accounted for, one RawFd at a time.
+        unsafe {
+            let cmsg = libc::CMSG_FIRSTHDR(std::ptr::addr_of!(msg));
+            if cmsg.is_null() {
+                return Err(io::Error::other(
+                    "the kernel's control message header did not fit a buffer sized for it",
+                ));
+            }
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(payload) as _;
+            let data = libc::CMSG_DATA(cmsg);
+            for (index, fd) in fds.iter().enumerate() {
+                let raw = fd.as_raw_fd();
+                std::ptr::copy_nonoverlapping(
+                    std::ptr::addr_of!(raw).cast::<u8>(),
+                    data.add(index * size_of::<RawFd>()),
+                    size_of::<RawFd>(),
+                );
+            }
+        }
+        // SAFETY: msg describes the datagram and the control message built
+        // above, both of which outlive the call, and the result is checked
+        // before it is used.
+        let ret = unsafe {
+            libc::sendmsg(
+                self.fd.as_raw_fd(),
+                std::ptr::addr_of!(msg),
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        if ret < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let sent = usize::try_from(ret).unwrap_or(0);
+        if sent != datagram.len() {
+            return Err(io::Error::other(format!(
+                "sent {sent} of {} bytes of one datagram",
+                datagram.len()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Receive one datagram and the descriptors it carried, up to `max_fds`.
+    ///
+    /// This is the most security-sensitive call in the crate, because the
+    /// privileged side runs it on ancillary data chosen by the untrusted
+    /// peer. Four things are therefore not taken on trust:
+    ///
+    /// * **The count.** At most `max_fds` are accepted, and the control
+    ///   buffer has room for one more than that, so a peer sending a
+    ///   descriptor too many is refused by count rather than silently
+    ///   truncated. The exact number a given message is defined to carry is
+    ///   checked by the message, with [`crate::wire::expect_fd_count`];
+    ///   this call enforces only the bound.
+    /// * **Close-on-exec.** `MSG_CMSG_CLOEXEC` sets the flag as the kernel
+    ///   installs each descriptor, so there is no window in which a
+    ///   descriptor the peer chose could survive an `exec` of this process.
+    ///   Setting it afterwards with `fcntl` would leave exactly that window.
+    /// * **The kind of control message.** Anything that is not
+    ///   `SOL_SOCKET`/`SCM_RIGHTS` is refused rather than skipped: a peer
+    ///   that attached credentials or an unknown message has sent something
+    ///   this protocol does not define, and ignoring it would be a decision
+    ///   made for the peer's benefit.
+    /// * **Truncation.** `MSG_CTRUNC` means the kernel dropped part of the
+    ///   control data, and any descriptor it dropped was closed as it went.
+    ///   That is refused, because the message that arrived is not the message
+    ///   that was sent.
+    ///
+    /// Descriptors that arrive on a datagram this call goes on to refuse are
+    /// owned the moment they are collected, so they are closed as the error
+    /// returns rather than leaked.
+    pub fn recv_with_fds(
+        &self,
+        buf: &mut [u8],
+        max_fds: usize,
+    ) -> io::Result<(usize, Vec<OwnedFd>)> {
+        if max_fds == 0 || max_fds > MAX_PASSED_FDS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "a receive expecting descriptors expects 1 to {MAX_PASSED_FDS}, not {max_fds}"
+                ),
+            ));
+        }
+        // One descriptor past what is accepted, so that one too many is a
+        // refusal by count instead of a truncated control message.
+        let room = u32::try_from(size_of::<RawFd>() * (max_fds + 1))
+            .map_err(|_| io::Error::other("descriptor bound does not fit a control message"))?;
+        // SAFETY: CMSG_SPACE is arithmetic on its argument.
+        let space = unsafe { libc::CMSG_SPACE(room) } as usize;
+        let mut control = [0u64; CONTROL_WORDS];
+        if space > size_of::<[u64; CONTROL_WORDS]>() {
+            return Err(io::Error::other(format!(
+                "a bound of {max_fds} descriptors needs {space} bytes of control message, past \
+                 the {} reserved",
+                size_of::<[u64; CONTROL_WORDS]>()
+            )));
+        }
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr().cast(),
+            iov_len: buf.len(),
+        };
+        // SAFETY: as in send_with_fds, a zeroed msghdr is a valid one.
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = std::ptr::addr_of_mut!(iov);
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        // SAFETY: msg describes `buf` and `control`, both of which outlive
+        // the call. `MSG_TRUNC` makes an oversized datagram's real length
+        // visible, as it does for the plain receive; `MSG_CMSG_CLOEXEC` sets
+        // the flag on each descriptor as it is installed.
+        let ret = unsafe {
+            libc::recvmsg(
+                self.fd.as_raw_fd(),
+                std::ptr::addr_of_mut!(msg),
+                libc::MSG_TRUNC | libc::MSG_CMSG_CLOEXEC,
+            )
+        };
+        if ret < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let len = usize::try_from(ret).unwrap_or(usize::MAX);
+
+        // Collect first, so every descriptor the kernel installed is owned
+        // by something that closes it before any check below returns.
+        let mut fds = Vec::new();
+        let mut wrong_kind = None;
+        // SAFETY: the iteration is the documented CMSG_FIRSTHDR/CMSG_NXTHDR
+        // walk over the control buffer the kernel just filled, and
+        // msg_controllen is what it reported writing, which bounds the walk.
+        // A cmsg_len smaller than its own header saturates the payload to
+        // zero rather than wrapping, so the copy loop does not run at all on
+        // a length the kernel did not produce.
+        unsafe {
+            let mut cmsg = libc::CMSG_FIRSTHDR(std::ptr::addr_of!(msg));
+            while !cmsg.is_null() {
+                if (*cmsg).cmsg_level != libc::SOL_SOCKET || (*cmsg).cmsg_type != libc::SCM_RIGHTS {
+                    wrong_kind = Some(((*cmsg).cmsg_level, (*cmsg).cmsg_type));
+                } else {
+                    let header = libc::CMSG_LEN(0) as usize;
+                    let total = (*cmsg).cmsg_len as usize;
+                    let payload = total.saturating_sub(header);
+                    let data = libc::CMSG_DATA(cmsg);
+                    for index in 0..payload / size_of::<RawFd>() {
+                        let mut raw: RawFd = -1;
+                        std::ptr::copy_nonoverlapping(
+                            data.add(index * size_of::<RawFd>()),
+                            std::ptr::addr_of_mut!(raw).cast::<u8>(),
+                            size_of::<RawFd>(),
+                        );
+                        fds.push(OwnedFd::from_raw_fd(raw));
+                    }
+                }
+                cmsg = libc::CMSG_NXTHDR(std::ptr::addr_of_mut!(msg), cmsg);
+            }
+        }
+
+        if msg.msg_flags & libc::MSG_CTRUNC != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the peer's control message was truncated, so descriptors it sent were discarded",
+            ));
+        }
+        if let Some((level, kind)) = wrong_kind {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the peer attached a control message of level {level} and type {kind}"),
+            ));
+        }
+        if fds.len() > max_fds {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the peer attached {} descriptors to one datagram, past the {max_fds} \
+                     this message may carry",
+                    fds.len()
+                ),
+            ));
+        }
+        if len > buf.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "peer sent a {len}-byte datagram into a {}-byte buffer",
+                    buf.len()
+                ),
+            ));
+        }
+        Ok((len, fds))
     }
 
     /// The granted send buffer, as the kernel reports it.
@@ -713,6 +987,184 @@ mod tests {
             asked > small,
             "asking did not grow the buffers: {small} then {asked}"
         );
+    }
+
+    /// Whether a descriptor has close-on-exec set.
+    fn is_cloexec(fd: RawFd) -> bool {
+        // SAFETY: fd is live for the duration of the call and F_GETFD only
+        // reads its flags.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert!(flags >= 0, "fcntl failed: {}", io::Error::last_os_error());
+        flags & libc::FD_CLOEXEC == libc::FD_CLOEXEC
+    }
+
+    /// A descriptor worth passing: one end of a stream whose other end the
+    /// test keeps, so what arrives can be proved to be the same object
+    /// rather than merely a number.
+    fn passable_pair() -> (UnixStream, OwnedFd) {
+        let (keep, give) = UnixStream::pair().expect("UnixStream::pair");
+        (keep, OwnedFd::from(give))
+    }
+
+    #[test]
+    fn a_passed_descriptor_arrives_as_the_same_object_and_close_on_exec() {
+        use std::io::{Read, Write};
+
+        let (a, b) = SeqPacketSocket::pair().expect("socketpair");
+        let (mut keep, give) = passable_pair();
+        a.send_with_fds(b"hello", &[give.as_fd()])
+            .expect("send with a descriptor");
+
+        let mut buf = [0u8; 64];
+        let (len, fds) = b
+            .recv_with_fds(&mut buf, 1)
+            .expect("recv with a descriptor");
+        assert_eq!(&buf[..len], b"hello", "the datagram arrived beside the fd");
+        assert_eq!(fds.len(), 1);
+        assert!(
+            is_cloexec(fds[0].as_raw_fd()),
+            "a received descriptor must not survive an exec"
+        );
+
+        // The same object: a write on the end the test kept is readable on
+        // the end that crossed the socket.
+        let mut received = UnixStream::from(fds.into_iter().next().expect("one fd"));
+        keep.write_all(b"ping").expect("write on the kept end");
+        let mut got = [0u8; 4];
+        received
+            .read_exact(&mut got)
+            .expect("read on the passed end");
+        assert_eq!(&got, b"ping");
+    }
+
+    #[test]
+    fn a_datagram_carrying_too_many_descriptors_is_refused() {
+        // The count is the sender's, so a receiver expecting one must refuse
+        // two rather than adopt the first and leak the second. The control
+        // buffer has room for the extra one precisely so this is a refusal
+        // by count and not a truncation.
+        let (a, b) = SeqPacketSocket::pair().expect("socketpair");
+        let (_keep_one, one) = passable_pair();
+        let (_keep_two, two) = passable_pair();
+        send_raw_fds(&a, b"two", &[one.as_raw_fd(), two.as_raw_fd()]);
+
+        let mut buf = [0u8; 64];
+        let err = b
+            .recv_with_fds(&mut buf, 1)
+            .expect_err("two descriptors where one was expected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("2 descriptors"), "{err}");
+    }
+
+    #[test]
+    fn a_datagram_carrying_no_descriptor_is_received_and_then_refused_by_its_message() {
+        // A peer can always send a datagram with no control message at all,
+        // so the bound cannot refuse it: what refuses it is the message's own
+        // expected count. The receive reports zero rather than inventing one.
+        let (a, b) = SeqPacketSocket::pair().expect("socketpair");
+        a.send(b"bare").expect("plain send");
+        let mut buf = [0u8; 64];
+        let (len, fds) = b.recv_with_fds(&mut buf, 1).expect("the datagram arrived");
+        assert_eq!(&buf[..len], b"bare");
+        assert!(fds.is_empty());
+        assert_eq!(
+            crate::wire::expect_fd_count("open request", 1, fds.len()),
+            Err(crate::wire::ProtocolError::DescriptorCount {
+                message: "open request",
+                expected: 1,
+                got: 0
+            })
+        );
+    }
+
+    #[test]
+    fn send_with_fds_refuses_a_list_that_is_empty_or_past_the_bound() {
+        let (a, _b) = SeqPacketSocket::pair().expect("socketpair");
+        let err = a.send_with_fds(b"x", &[]).expect_err("no descriptors");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let (_keep_one, one) = passable_pair();
+        let (_keep_two, two) = passable_pair();
+        let err = a
+            .send_with_fds(b"x", &[one.as_fd(), two.as_fd()])
+            .expect_err("past the bound");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        // An empty datagram is indistinguishable from a closed peer, so it
+        // is refused whatever it carries.
+        let err = a
+            .send_with_fds(b"", &[one.as_fd()])
+            .expect_err("empty datagram");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn recv_with_fds_refuses_a_bound_it_cannot_honour() {
+        let (a, _b) = SeqPacketSocket::pair().expect("socketpair");
+        let mut buf = [0u8; 16];
+        for max in [0, MAX_PASSED_FDS + 1] {
+            let err = a
+                .recv_with_fds(&mut buf, max)
+                .expect_err("an unusable bound");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
+        }
+    }
+
+    #[test]
+    fn a_datagram_overrunning_the_buffer_is_refused_even_with_a_descriptor() {
+        let (a, b) = SeqPacketSocket::pair().expect("socketpair");
+        let (_keep, give) = passable_pair();
+        a.send_with_fds(&[0u8; 200], &[give.as_fd()])
+            .expect("send with a descriptor");
+        let mut buf = [0u8; 10];
+        let err = b
+            .recv_with_fds(&mut buf, 1)
+            .expect_err("oversized datagram");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("200-byte datagram"), "{err}");
+    }
+
+    /// Send `fds` as `SCM_RIGHTS` without the bound `send_with_fds` applies.
+    ///
+    /// A hostile peer is under no obligation to use this crate, so a test for
+    /// what the receiver does with a message the sender would refuse to build
+    /// has to build it the way the kernel would accept it.
+    fn send_raw_fds(socket: &SeqPacketSocket, datagram: &[u8], fds: &[RawFd]) {
+        let payload = (size_of::<RawFd>() * fds.len()) as u32;
+        // SAFETY: CMSG_SPACE is arithmetic on its argument.
+        let space = unsafe { libc::CMSG_SPACE(payload) } as usize;
+        let mut control = vec![0u64; space.div_ceil(8)];
+        let mut iov = libc::iovec {
+            iov_base: datagram.as_ptr().cast::<libc::c_void>().cast_mut(),
+            iov_len: datagram.len(),
+        };
+        // SAFETY: a zeroed msghdr is valid; every field used is set below.
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = std::ptr::addr_of_mut!(iov);
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        // SAFETY: the control buffer is 8-byte aligned and at least `space`
+        // bytes, which is what msg_controllen says, so the header and its
+        // data lie inside it.
+        let ret = unsafe {
+            let cmsg = libc::CMSG_FIRSTHDR(std::ptr::addr_of!(msg));
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(payload) as _;
+            let data = libc::CMSG_DATA(cmsg);
+            for (index, fd) in fds.iter().enumerate() {
+                std::ptr::copy_nonoverlapping(
+                    std::ptr::addr_of!(*fd).cast::<u8>(),
+                    data.add(index * size_of::<RawFd>()),
+                    size_of::<RawFd>(),
+                );
+            }
+            libc::sendmsg(
+                socket.as_raw_fd(),
+                std::ptr::addr_of!(msg),
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        assert!(ret >= 0, "sendmsg failed: {}", io::Error::last_os_error());
     }
 
     /// A pair has already asked, so asking again changes nothing.

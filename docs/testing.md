@@ -223,6 +223,47 @@ unset, which the packaged harness sets to `/usr/bin/instar`.
 Tests against known-safe disk images. These run `qemu-img` directly and
 compare outputs character-for-character.
 
+### Remote inputs (`test_info_http.py`)
+
+`instar info` over `http://` and `https://`, end to end against a server on
+the machine running the suite. The server is `tests/helpers/range_server.py`:
+it serves one local file by byte range on a loopback port the kernel chooses,
+counts every request it answers, records the `If-Range` of each ranged GET,
+and can be told to misbehave -- to ignore the range, to change its validator
+once the probe has been answered, to offer no validator at all, to stop a
+body part-way through, to redirect, to answer `404` or `403`, and to say
+nothing until a deadline has passed. `RangeServer.over_tls` mints a throwaway
+CA and a leaf for `127.0.0.1` with `cryptography`, which
+`tests/requirements.txt` already declares, so the TLS path needs no `openssl`
+binary and no public trust store.
+
+Three things to know before adding a test here.
+
+**Nothing may reach the network, and two tests assert exactly that.** Every
+server binds loopback, every certificate is minted into the test's own
+temporary directory, and the refusal tests that name an address off this
+machine never get as far as a connection -- which they prove by the server
+they are pointed at having answered nothing. A test that resolves a public
+name is a defect even when it passes: a scheme instar serves resolves the
+host it is given, which is why `http` and `https` are not in
+`test_info_safe.py`'s `REFUSED_SCHEMES`.
+
+**Two environment variables are not optional.** Every address a server can
+bind to on a developer machine or a CI runner is on the address deny list, so
+`INSTAR_FETCH_ALLOW_LOOPBACK` is what makes a permitted address exist at all;
+it forgives a loopback denial and nothing else.
+`INSTAR_FETCH_TRUST_ANCHOR` names one DER certificate, read by the privileged
+process and passed to the fetcher over the protocol because the fetcher can
+open no path. Both print a line saying they were honoured, so that line is
+part of what a test reads on stderr rather than noise to filter out. See
+`docs/info.md` for what they mean to a user.
+
+**A remote report differs from a local one in exactly two ways**, and a
+comparison that allows more than that is not asserting much: the name, which
+is the URL, and the disk-size column, which reads `disk size: unavailable` in
+human form and is omitted as `actual-size` from the JSON, matching
+`qemu-img`. Nothing else, and no line count, may move.
+
 ### Malicious Images (`test_info_malicious.py`)
 
 Tests against images designed to exploit vulnerabilities (e.g., backing file
@@ -4211,6 +4252,8 @@ and this section has never named all of them.
 
 - `tests/manifest.json` - Defines test images and their safety levels
 - `tests/test_info_safe.py` - Tests against known-safe images
+- `tests/test_info_http.py` - `info` over `http://` and `https://`, with the
+  misbehaving-server harness in `tests/helpers/range_server.py`
 - `tests/test_info_malicious.py` - Tests against malicious images using expected overrides
 - `tests/test_check_formats.py` - Tests for check operation
   (format detection, corruption, validation, incompatible

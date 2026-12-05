@@ -540,8 +540,11 @@ mod tests {
         );
 
         let mut fds = [0 as libc::c_int; 2];
-        // SAFETY: pipe is given a pointer to two writable ints.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: pipe2 is given a pointer to two writable ints and a flag
+        // word. O_CLOEXEC rather than a plain pipe because the suite forks
+        // fetchers from other threads of this process, and a descriptor
+        // without it lands in a child that is asserted to hold five.
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
 
         let recorder = {
             let fatal = Arc::clone(&fatal);
