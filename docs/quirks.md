@@ -1416,7 +1416,7 @@ no bytes rather than failing the sector-zero read: `info` reports a
 virtual size of `0 B`, `measure` answers `0`, and `map` emits the one
 zero-length extent qemu-img emits for such a source.
 
-Two things to know about the answers:
+Three things to know about the answers:
 
 * `info` names a zero-length source `unknown` in secure mode and `raw`
   under `--unsafe-quirks`, which is the same rule it applies to every
@@ -1427,6 +1427,25 @@ Two things to know about the answers:
   asserted on a character device (`/dev/null`, which measures zero, as
   qemu-img reports for it) and on regular files. If a block device
   ever reports the wrong size, this is the paragraph that was wrong.
+* **the guest half of the fix reaches past those three operations**,
+  because backing-chain discovery probes an image by running the guest
+  `info` operation. Every operation that discovers a chain therefore
+  stopped failing on a source with no bytes at the same moment `info`
+  did; the table below says what each of them does instead.
+
+| Operation | Before #1030 | Now |
+|---|---|---|
+| `bench` | `error discovering backing chain for <file>: ...`, and no header | the header, then `Failed request: Input/output error` -- what `qemu-img bench` prints for such a source |
+| `compare` | the same discovery failure | `Images are identical.` for two sources of no bytes, which is what qemu-img says |
+| `convert`, `dd` | the same discovery failure | still refused, but by the host and under its own name: `input image has zero virtual size`, where qemu-img writes a zero-byte output (#1040) |
+
+`bench`'s divergence registry carried the old behaviour as
+`zero-byte-early-failure` and no longer does. The parity both it and
+`compare` now have is pinned by
+`TestBenchReadBehaviour.test_zero_byte_source_fails_like_qemu_img` and
+by `TestCompareZeroLengthSource`. `check` does not discover a chain
+for a plain input, so none of this reached it: it still answers `image
+check failed: no result received` where qemu-img exits 63 (#1041).
 
 `map` also splits the final partial sector, as qemu-img does, because
 the file's own bytes end before the virtual size does:

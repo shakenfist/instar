@@ -345,6 +345,33 @@ class TestCompareShortRawSourceLength(InstarTestBase):
             self.assertEqual(rc, qemu_rc)
 
 
+class TestCompareZeroLengthSource(InstarTestBase):
+    """compare answers for sources with no bytes, as qemu-img does.
+
+    Chain discovery probes an image with the guest `info` operation,
+    which refused a source with no sector to read until #1030 was
+    fixed, so compare failed before it reached the comparison at all.
+    Cross-validated against qemu-img 10.0.13.
+    """
+
+    def test_two_zero_length_sources_are_identical(self):
+        """Two empty files: identical, exit 0, byte-for-byte parity."""
+        with tempfile.TemporaryDirectory() as td:
+            one = Path(td) / 'one.raw'
+            two = Path(td) / 'two.raw'
+            one.write_bytes(b'')
+            two.write_bytes(b'')
+
+            stdout, stderr, rc = self.run_instar_compare(one, two)
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
+            self.assertIn('Images are identical.', stdout)
+            self.assertNotIn('size mismatch', stdout)
+
+            qemu_out, _, qemu_rc = self.run_qemu_img_compare(one, two)
+            self.assertEqual(stdout, qemu_out)
+            self.assertEqual(rc, qemu_rc)
+
+
 class TestCompareRawJson(InstarTestBase):
     """Test JSON output for compare operation."""
 

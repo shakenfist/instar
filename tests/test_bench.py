@@ -71,7 +71,7 @@ COMPLETION_RE = re.compile(r'^Run completed in \d+\.\d{3} seconds\.$')
 # (test_map.py:168): `dict[key, (scope, reason)]`. A cross-validation
 # failure NOT registered here is a real regression to investigate, not
 # to silence; `TestBenchDivergenceRegression` asserts each testable
-# entry (2-7, 9-11) still diverges, so an accidental fix surfaces as a
+# entry (2-7, 9-10) still diverges, so an accidental fix surfaces as a
 # registry-cleanup prompt instead of a silent pass.
 #
 # `scope` is a short tag for where the divergence is observable:
@@ -137,16 +137,14 @@ KNOWN_BENCH_DIVERGENCES = {
         "qemu-img: `Try 'instar bench --help' for more info` vs "
         "qemu's `Try 'qemu-img bench --help' for more info`."
     ),
-    'zero-byte-early-failure': (
-        'read',
-        'instar fails during backing-chain discovery for a zero-byte '
-        'image, before any header ever prints (`error discovering '
-        'backing chain for <file>: ...`); qemu-img prints the header '
-        'unconditionally then fails the first request (`Failed '
-        'request: Input/output error`). Both exit 1, but the failure '
-        'point and text are unrelated -- a stronger divergence than a '
-        'plain format-classification difference.'
-    ),
+    # (Previously held 'zero-byte-early-failure': bench failed during
+    # backing-chain discovery for a zero-byte image, before any header
+    # printed, where qemu-img printed the header and then failed the
+    # first request. Discovery probes an image with the guest `info`
+    # operation, which stopped refusing a source with no sector to read
+    # when #1030 was fixed, so bench now prints the same header and
+    # fails with the same text qemu-img does. Parity is asserted by
+    # TestBenchReadBehaviour.test_zero_byte_source_fails_like_qemu_img.)
     'write-formats-limited': (
         'write',
         '-w is refused on vmdk/vhd/vhdx (`bench: write tests are not '
@@ -755,7 +753,37 @@ class TestBenchValidation(BenchTestBase):
 
 
 class TestBenchReadBehaviour(BenchTestBase):
-    """EOF, wrap, and chain read-path behaviour (KVM; ~4 tests)."""
+    """EOF, wrap, and chain read-path behaviour (KVM; ~5 tests)."""
+
+    def test_zero_byte_source_fails_like_qemu_img(self):
+        """A zero-byte source: header prints, then a read I/O failure
+        -- both tools, same text and the same header bytes.
+
+        Chain discovery probes an image with the guest `info`
+        operation, which refused a source with no sector to read until
+        #1030 was fixed. bench inherited that refusal and failed before
+        printing anything, which `KNOWN_BENCH_DIVERGENCES` carried as
+        `zero-byte-early-failure`; the entry is gone and this is what
+        keeps the parity it was replaced by.
+        """
+        self._require_kvm()
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'empty.raw'
+            with open(img, 'wb'):
+                pass
+            args = ['-c', '10', '-f', 'raw', str(img)]
+
+            i_out, i_err, i_rc = self.run_instar_bench(*args)
+            self.assertEqual(i_rc, 1, f'stdout={i_out!r} stderr={i_err!r}')
+            self.assertIn('Failed request: Input/output error', i_err)
+            self.assertTrue(i_out.strip(), 'header should have printed')
+
+            q_out, q_err, q_rc = self.run_qemu_bench(*args)
+            self.assertEqual(q_rc, 1, f'stdout={q_out!r} stderr={q_err!r}')
+            self.assertIn('Failed request: Input/output error', q_err)
+            self.assertTrue(q_out.strip(), 'header should have printed')
+
+            self.assertEqual(self.header_line(i_out), self.header_line(q_out))
 
     def test_offset_past_eof_both_fail(self):
         """`-o` near EOF: header prints, then a read I/O failure --
@@ -1976,29 +2004,6 @@ class TestBenchDivergenceRegression(BenchTestBase):
                 f'qemu-img unexpectedly refused -s 3M (the divergence '
                 f'premise no longer holds): stderr={q_err!r}')
 
-    def test_zero_byte_early_failure_still_diverges(self):
-        self.assertIn('zero-byte-early-failure', KNOWN_BENCH_DIVERGENCES)
-        self._require_kvm()
-        with tempfile.TemporaryDirectory() as td:
-            img = Path(td) / 'empty.raw'
-            with open(img, 'wb'):
-                pass
-            i_out, i_err, i_rc = self.run_instar_bench(
-                '-c', '10', '-f', 'raw', str(img))
-            self.assertEqual(i_rc, 1, f'stdout={i_out!r} stderr={i_err!r}')
-            self.assertEqual(
-                i_out, '', 'instar must not print a header before '
-                           'discovery fails')
-            self.assertIn('error discovering backing chain', i_err)
-
-            q_out, q_err, q_rc = self.run_qemu_bench(
-                '-c', '10', '-f', 'raw', str(img))
-            self.assertEqual(q_rc, 1, f'stdout={q_out!r} stderr={q_err!r}')
-            self.assertNotEqual(
-                q_out.strip(), '',
-                'qemu-img is expected to print the header unconditionally')
-            self.assertIn('Failed request: Input/output error', q_err)
-
     def test_write_formats_limited_still_diverges(self):
         self.assertIn('write-formats-limited', KNOWN_BENCH_DIVERGENCES)
         with tempfile.TemporaryDirectory() as td:
@@ -2237,8 +2242,9 @@ class TestBenchQed(BenchTestBase):
             '-c', '100', str(image.path))
         self.assertEqual(
             i_rc, 1, f'stdout={i_out!r} stderr={i_err!r}')
-        # No header may be printed before discovery fails (mirrors the
-        # zero-byte early-failure divergence pin).
+        # No header may be printed before discovery fails: the gate
+        # runs on the host, before the guest that prints the header is
+        # ever launched.
         self.assertEqual(
             i_out, '', 'instar must not print a header before the '
                        'QED refusal')
