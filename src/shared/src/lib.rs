@@ -6689,6 +6689,123 @@ pub unsafe fn verify_sector_sizes(call_table: &CallTable, device_count: usize) -
     Some(sector_size)
 }
 
+/// Read the output config the host published and refuse it unless the
+/// guest can act on it.
+///
+/// `Some(config)` is a page this build can read, describing a layout
+/// whose rules hold and that the output device has room for; the
+/// reference is to the page itself rather than a copy, so the table it
+/// borrows is the one the host wrote. A guest writing a multi-extent
+/// output calls this once, before reading any field of the table, and
+/// treats `None` as its own failure: the reason has already been
+/// printed by then, so the caller reports a failure rather than a
+/// cause.
+///
+/// The refusals, in the order they are made, each naming itself:
+///
+/// 1. **No page at all.** Core's thunk returns a null result when the
+///    page's magic does not match, which is how "the host published no
+///    output config" arrives. It is told apart from the page being
+///    unreadable below, because the two mean different things to
+///    whoever is reading the output: nothing was published, against
+///    something was published that this build cannot read.
+/// 2. **A page shorter than the structure.** The result the thunk
+///    returns describes the whole page rather than the structure, so a
+///    length short of the structure means the publisher and this build
+///    disagree about the structure's size, and reading the table would
+///    run off the end of what was published.
+/// 3. **A page this build does not read**, by
+///    [`OutputConfig::is_valid`]: the magic, the version, or an extent
+///    count of zero.
+/// 4. **A table that is not the layout the host lays out**, by
+///    [`OutputConfig::extents_are_sound`].
+/// 5. **A table the output device has no room for.** The reserved runs
+///    tile the device from zero, so their total is the device address
+///    the last extent's run ends at, and a device shorter than that
+///    has extents whose bytes have nowhere to go.
+///    [`OutputConfig::extents_are_sound`] is a function on the
+///    structure alone and has no way to ask how large the device is,
+///    which is why nothing checks this until here.
+///
+/// Every one of them is instar disagreeing with itself rather than
+/// anything about the image the user asked for: the host computes this
+/// layout and publishes it, so a page the guest declines is a host
+/// error, and a caller reports it as such and not as a bad input.
+///
+/// # Safety
+///
+/// Caller must ensure `call_table` points to a valid, initialized
+/// [`CallTable`]. The page `get_output_config` names must be aligned
+/// for an [`OutputConfig`] and must outlive the guest, which is what
+/// makes the returned reference `'static`: core's thunk returns the
+/// fixed page at [`OUTPUT_CONFIG_ADDR`], which does.
+// `debug_print` takes a `*const u8`, so a NUL-terminated byte string is
+// the exact type it takes. A `c"..."` literal yields `*const c_char` and
+// would need an `as *const u8` cast at every call site, which is why
+// every guest refusal passes `b"...\n\0".as_ptr()`.
+#[allow(clippy::manual_c_str_literals)]
+pub unsafe fn verify_output_config(call_table: &CallTable) -> Option<&'static OutputConfig> {
+    let result = (call_table.get_output_config)();
+    if result.ptr.is_null() || result.len == 0 {
+        (call_table.debug_print)(b"verify_output_config: no output config page\n\0".as_ptr());
+        return None;
+    }
+    // `len` is the page, not the structure, so this is only the floor
+    // below which the structure is not all there; the table's own
+    // bound is `extent_count`, which `extents()` applies.
+    if result.len < core::mem::size_of::<OutputConfig>() {
+        (call_table.debug_print)(
+            b"verify_output_config: output config page is shorter than the structure\n\0".as_ptr(),
+        );
+        return None;
+    }
+    let config = &*(result.ptr as *const OutputConfig);
+    if !config.is_valid() {
+        (call_table.debug_print)(
+            b"verify_output_config: output config magic, version or extent count is not one this build reads\n\0"
+                .as_ptr(),
+        );
+        return None;
+    }
+    if !config.extents_are_sound() {
+        (call_table.debug_print)(
+            b"verify_output_config: output config extent table is not what the host lays out\n\0"
+                .as_ptr(),
+        );
+        return None;
+    }
+    // The device's capacity is a sector count, as every other reader
+    // of it treats it, so the comparison is made in bytes: a reserved
+    // total held against a sector count would accept a table whose
+    // runs are the sector size over the device.
+    //
+    // Saturating, because a device whose byte count does not fit a u64
+    // is larger than any total that does, and that is the answer the
+    // comparison wants rather than a refusal.
+    let device_bytes = (call_table.get_output_capacity)()
+        .saturating_mul((call_table.get_output_sector_size)() as u64);
+    let fits = match config.extents().iter().try_fold(0u64, |total, extent| {
+        total.checked_add(extent.reserved_length)
+    }) {
+        Some(reserved_total) => reserved_total <= device_bytes,
+        // Unreachable for a table that got this far: its runs tile
+        // exactly from zero and no run end overflows, so their total
+        // is the last run's end. Summed with `checked_add` rather than
+        // taken on trust all the same, because a wrapped total
+        // compares small and would let through the one table nothing
+        // before this refuses.
+        None => false,
+    };
+    if !fits {
+        (call_table.debug_print)(
+            b"verify_output_config: output config reserves more than the output device holds\n\0"
+                .as_ptr(),
+        );
+        return None;
+    }
+    Some(config)
+}
+
 /// Operation entry point signature.
 ///
 /// Operations must export a function with this signature at the start
@@ -6700,6 +6817,7 @@ pub type OperationEntry = unsafe extern "C" fn() -> u64;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::sync::atomic::{AtomicU8, Ordering};
 
     #[test]
     fn every_identified_format_has_a_qemu_driver_name() {
@@ -10032,6 +10150,653 @@ mod tests {
         // hand back a device offset of zero, the first extent's base.
         assert!(config.locate_virtual(8192).is_none());
         assert!(config.locate_virtual(u64::MAX).is_none());
+    }
+
+    /// An output config laid out the way the host lays one out, built
+    /// in a const context so that a test can put it in a `static` and
+    /// hand the gate a page that outlives the call: `count` flat
+    /// extents of `reserved_length` bytes each, covering as much of
+    /// the virtual disk as they reserve, tiling the device from zero.
+    ///
+    /// `output_config` builds the same shape at run time and is what
+    /// the pure-function tests use. This exists because
+    /// [`verify_output_config`] hands back a `'static` reference, so a
+    /// config on a test's stack cannot stand in for the page at
+    /// [`OUTPUT_CONFIG_ADDR`].
+    const fn flat_output_page(count: u32, reserved_length: u64) -> OutputConfig {
+        let mut config = OutputConfig::new();
+        let mut idx = 0;
+        while idx < count as usize {
+            config.extents[idx] = OutputExtent {
+                device_offset: idx as u64 * reserved_length,
+                reserved_length,
+                virtual_span: reserved_length,
+                kind: OutputExtent::KIND_FLAT,
+                _reserved: 0,
+            };
+            idx += 1;
+        }
+        config.extent_count = count;
+        config
+    }
+
+    /// The page every gate test that is not about a broken page uses.
+    /// Shared rather than one per test because nothing writes it.
+    static SOUND_OUTPUT_PAGE: OutputConfig = flat_output_page(3, 4096);
+
+    /// Bytes `SOUND_OUTPUT_PAGE`'s three runs reserve between them,
+    /// written out rather than summed from the table so that a gate
+    /// that summed wrongly cannot agree with an expectation that
+    /// summed it the same wrong way.
+    const SOUND_OUTPUT_RESERVED: u64 = 12288;
+
+    unsafe extern "C" fn s_sound_output_page() -> ConfigResult {
+        ConfigResult {
+            ptr: &SOUND_OUTPUT_PAGE as *const OutputConfig as *const u8,
+            len: OUTPUT_CONFIG_MAX_SIZE,
+        }
+    }
+
+    unsafe extern "C" fn s_out_secsz_512() -> usize {
+        512
+    }
+
+    unsafe extern "C" fn s_out_secsz_4096() -> usize {
+        4096
+    }
+
+    /// A `debug_print` for the tests that are about what the gate
+    /// returns rather than what it said.
+    unsafe extern "C" fn s_dbg_nowhere(_: *const u8) {}
+
+    /// A `debug_print` stub's record of the message it was last handed,
+    /// so a refusal test can prove *which* refusal fired rather than
+    /// only that one did. Five refusals behind one message is a
+    /// debugging session, and nothing else would notice two of them
+    /// drifting into the same string.
+    ///
+    /// `debug_print` is an `extern "C" fn` and closes over nothing, so
+    /// the record has to be a static the stub can reach. Each test
+    /// declares its own log and its own stub beside it, so two tests
+    /// running at once cannot overwrite each other's; atomics rather
+    /// than a `static mut` for the same reason.
+    struct MessageLog {
+        bytes: [AtomicU8; Self::LIMIT],
+    }
+
+    impl MessageLog {
+        /// Longer than the longest message the gate prints, so a
+        /// comparison is over the whole of it including its
+        /// terminator.
+        const LIMIT: usize = 160;
+
+        const fn new() -> Self {
+            Self {
+                bytes: [const { AtomicU8::new(0) }; Self::LIMIT],
+            }
+        }
+
+        /// Copy a null-terminated message in, keeping the terminator
+        /// and stopping at it or at the end of the buffer.
+        ///
+        /// # Safety
+        ///
+        /// `message` must point to a null-terminated string.
+        unsafe fn record(&self, message: *const u8) {
+            for idx in 0..Self::LIMIT {
+                let byte = *message.add(idx);
+                self.bytes[idx].store(byte, Ordering::Relaxed);
+                if byte == 0 {
+                    break;
+                }
+            }
+        }
+
+        /// Whether the recorded message is exactly `expected`,
+        /// terminator and all.
+        fn says(&self, expected: &[u8]) -> bool {
+            if expected.len() > Self::LIMIT {
+                return false;
+            }
+            expected
+                .iter()
+                .enumerate()
+                .all(|(idx, &byte)| self.bytes[idx].load(Ordering::Relaxed) == byte)
+        }
+    }
+
+    /// A call table whose output-side entries are the three a test
+    /// varies and whose other entries do nothing.
+    ///
+    /// The gate reads the config page, the device's capacity, its
+    /// sector size and `debug_print`, and nothing else; the rest are
+    /// here because the structure has the fields. The three varying
+    /// ones have different signatures, so a call that passed them in
+    /// the wrong order would not compile.
+    fn stub_call_table(
+        get_output_config: unsafe extern "C" fn() -> ConfigResult,
+        get_output_capacity: unsafe extern "C" fn() -> u64,
+        get_output_sector_size: unsafe extern "C" fn() -> usize,
+        debug_print: unsafe extern "C" fn(*const u8),
+    ) -> CallTable {
+        unsafe extern "C" fn s_dev_count() -> u32 {
+            1
+        }
+        unsafe extern "C" fn s_read_in(_: u32, _: u64, _: *mut u8, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn s_in_cap(_: u32) -> u64 {
+            0
+        }
+        unsafe extern "C" fn s_in_secsz(_: u32) -> usize {
+            512
+        }
+        unsafe extern "C" fn s_write_out(_: u64, _: *const u8, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn s_prog_int() -> u32 {
+            100
+        }
+        unsafe extern "C" fn s_send_prog(_: *const u8, _: u64, _: u64, _: u32) {}
+        unsafe extern "C" fn s_send_err(_: *const u8, _: *const u8, _: u64, _: u32) {}
+        unsafe extern "C" fn s_send_complete(_: *const u8, _: u64, _: bool) {}
+        unsafe extern "C" fn s_verb(_: *const u8) {}
+        unsafe extern "C" fn s_get_op_cfg() -> ConfigResult {
+            ConfigResult {
+                ptr: core::ptr::null(),
+                len: 0,
+            }
+        }
+        unsafe extern "C" fn s_get_chain_cfg() -> ConfigResult {
+            ConfigResult {
+                ptr: core::ptr::null(),
+                len: 0,
+            }
+        }
+        unsafe extern "C" fn s_send_info(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+        ) {
+        }
+        unsafe extern "C" fn s_send_info_q(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+            _: *const Qcow2Info,
+        ) {
+        }
+        unsafe extern "C" fn s_send_info_v(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+            _: *const VmdkInfo,
+        ) {
+        }
+        unsafe extern "C" fn s_send_info_vdi(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+            _: *const VdiInfo,
+        ) {
+        }
+        unsafe extern "C" fn s_send_info_l(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+            _: *const LuksInfo,
+        ) {
+        }
+        unsafe extern "C" fn s_send_check(_: *const CheckResult) {}
+        unsafe extern "C" fn s_send_compare(_: *const CompareResult) {}
+        unsafe extern "C" fn s_send_measure(_: *const MeasureResult) {}
+        unsafe extern "C" fn s_send_create(_: *const CreateResult) {}
+        unsafe extern "C" fn s_read_out(_: u64, _: *mut u8, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn s_send_resize(_: *const ResizeResult) {}
+        unsafe extern "C" fn s_send_rebase(_: *const RebaseResult) {}
+        unsafe extern "C" fn s_send_commit(_: *const CommitResult) {}
+        unsafe extern "C" fn s_write_in(_: u32, _: u64, _: *const u8, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn s_send_map_ex(_: *const MapExtentRecord) {}
+        unsafe extern "C" fn s_send_map_res(_: *const MapResult) {}
+        unsafe extern "C" fn s_send_snap_ent(_: *const SnapshotEntryRecord) {}
+        unsafe extern "C" fn s_send_snap_res(_: *const SnapshotResult) {}
+        unsafe extern "C" fn s_fsync_in(_: u32) -> bool {
+            true
+        }
+        unsafe extern "C" fn s_send_amend(_: *const AmendResult) {}
+        unsafe extern "C" fn s_send_bitmap(_: *const BitmapResult) {}
+        unsafe extern "C" fn s_send_bench_start() {}
+        unsafe extern "C" fn s_send_bench_result(_: *const BenchResult) {}
+        CallTable {
+            magic: CallTable::MAGIC,
+            version: CallTable::VERSION,
+            get_input_device_count: s_dev_count,
+            read_input_sector: s_read_in,
+            get_input_capacity: s_in_cap,
+            get_input_sector_size: s_in_secsz,
+            write_output_sector: s_write_out,
+            get_output_capacity,
+            get_output_sector_size,
+            get_progress_interval: s_prog_int,
+            send_progress: s_send_prog,
+            send_error: s_send_err,
+            send_complete: s_send_complete,
+            debug_print,
+            verbose_print: s_verb,
+            get_operation_config: s_get_op_cfg,
+            get_chain_config: s_get_chain_cfg,
+            get_output_config,
+            send_info_result: s_send_info,
+            send_info_result_qcow2: s_send_info_q,
+            send_info_result_vmdk: s_send_info_v,
+            send_info_result_vdi: s_send_info_vdi,
+            send_info_result_luks: s_send_info_l,
+            send_check_result: s_send_check,
+            send_compare_result: s_send_compare,
+            send_measure_result: s_send_measure,
+            send_create_result: s_send_create,
+            read_output_sector: s_read_out,
+            send_resize_result: s_send_resize,
+            send_rebase_result: s_send_rebase,
+            send_commit_result: s_send_commit,
+            write_input_sector: s_write_in,
+            send_map_extent: s_send_map_ex,
+            send_map_result: s_send_map_res,
+            send_snapshot_entry: s_send_snap_ent,
+            send_snapshot_result: s_send_snap_res,
+            fsync_input: s_fsync_in,
+            send_amend_result: s_send_amend,
+            send_bitmap_result: s_send_bitmap,
+            send_bench_start: s_send_bench_start,
+            send_bench_result: s_send_bench_result,
+        }
+    }
+
+    #[test]
+    fn verify_output_config_accepts_the_layout_the_host_publishes() {
+        // Capacity far more than the runs reserve, so the only thing
+        // under test is that a good page is accepted and handed back
+        // as the page itself rather than a copy: a guest that was given
+        // a copy would read a table that had stopped tracking the one
+        // the host wrote.
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+        let call_table =
+            stub_call_table(s_sound_output_page, roomy, s_out_secsz_512, s_dbg_nowhere);
+        let config =
+            unsafe { verify_output_config(&call_table) }.expect("a sound page is accepted");
+        assert_eq!(config.extent_count, 3);
+        assert!(core::ptr::eq(config, &SOUND_OUTPUT_PAGE), "the page itself");
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_page_that_is_not_there() {
+        // Core's thunk returns a null result when the page's magic does
+        // not match, which is the "the host published nothing" case,
+        // and it must not be reported as a page this build cannot
+        // read: the two mean different things to whoever is debugging.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn absent() -> ConfigResult {
+            ConfigResult {
+                ptr: core::ptr::null(),
+                len: 0,
+            }
+        }
+        // A pointer with nothing behind it is the same absence, and
+        // dereferencing it would be reading whatever the length
+        // describes rather than a table.
+        unsafe extern "C" fn empty() -> ConfigResult {
+            ConfigResult {
+                ptr: &SOUND_OUTPUT_PAGE as *const OutputConfig as *const u8,
+                len: 0,
+            }
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        for page in [
+            absent as unsafe extern "C" fn() -> ConfigResult,
+            empty as unsafe extern "C" fn() -> ConfigResult,
+        ] {
+            let call_table = stub_call_table(page, roomy, s_out_secsz_512, record);
+            assert!(unsafe { verify_output_config(&call_table) }.is_none());
+            assert!(
+                SEEN.says(b"verify_output_config: no output config page\n\0"),
+                "the absent page has its own message"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_page_shorter_than_the_structure() {
+        // The result's length describes the page, not the structure, so
+        // a length short of the structure is a publisher that does not
+        // agree with this build about the structure's size. Reading the
+        // table then runs off the end of what was published.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn short_page() -> ConfigResult {
+            ConfigResult {
+                ptr: &SOUND_OUTPUT_PAGE as *const OutputConfig as *const u8,
+                len: core::mem::size_of::<OutputConfig>() - 1,
+            }
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        let call_table = stub_call_table(short_page, roomy, s_out_secsz_512, record);
+        assert!(unsafe { verify_output_config(&call_table) }.is_none());
+        assert!(
+            SEEN.says(
+                b"verify_output_config: output config page is shorter than the structure\n\0"
+            ),
+            "the short page has its own message"
+        );
+
+        // One byte more is the structure entire, and the same page is
+        // then accepted: what was refused is the length and nothing
+        // else about it.
+        unsafe extern "C" fn exact_page() -> ConfigResult {
+            ConfigResult {
+                ptr: &SOUND_OUTPUT_PAGE as *const OutputConfig as *const u8,
+                len: core::mem::size_of::<OutputConfig>(),
+            }
+        }
+        let call_table = stub_call_table(exact_page, roomy, s_out_secsz_512, record);
+        assert!(unsafe { verify_output_config(&call_table) }.is_some());
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_page_this_build_does_not_read() {
+        // Magic, version and a zero count are one refusal with one
+        // message, because they are one question: whether this build
+        // reads the page at all. The null case above is the separate
+        // one.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        const fn without_the_magic() -> OutputConfig {
+            let mut config = flat_output_page(1, 4096);
+            config.magic = 0;
+            config
+        }
+        const fn of_another_vintage() -> OutputConfig {
+            let mut config = flat_output_page(1, 4096);
+            config.version = OutputConfig::VERSION + 1;
+            config
+        }
+        const fn naming_no_extents() -> OutputConfig {
+            let mut config = flat_output_page(1, 4096);
+            config.extent_count = 0;
+            config
+        }
+        static NO_MAGIC: OutputConfig = without_the_magic();
+        static WRONG_VERSION: OutputConfig = of_another_vintage();
+        static NO_EXTENTS: OutputConfig = naming_no_extents();
+
+        unsafe extern "C" fn no_magic() -> ConfigResult {
+            ConfigResult {
+                ptr: &NO_MAGIC as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+        unsafe extern "C" fn wrong_version() -> ConfigResult {
+            ConfigResult {
+                ptr: &WRONG_VERSION as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+        unsafe extern "C" fn no_extents() -> ConfigResult {
+            ConfigResult {
+                ptr: &NO_EXTENTS as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+
+        for page in [
+            no_magic as unsafe extern "C" fn() -> ConfigResult,
+            wrong_version as unsafe extern "C" fn() -> ConfigResult,
+            no_extents as unsafe extern "C" fn() -> ConfigResult,
+        ] {
+            let call_table = stub_call_table(page, roomy, s_out_secsz_512, record);
+            assert!(unsafe { verify_output_config(&call_table) }.is_none());
+            assert!(
+                SEEN.says(
+                    b"verify_output_config: output config magic, version or extent count is not one this build reads\n\0"
+                ),
+                "a page this build does not read has its own message"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_table_that_is_not_what_the_host_lays_out() {
+        // A gap between two runs: the host and the guest would disagree
+        // about where the second extent's file begins, which is what
+        // `extents_are_sound` is for. The gate's part is that the
+        // refusal is reported as the table's rather than as the
+        // device's, the refusal after it.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+        const fn with_a_gap() -> OutputConfig {
+            let mut config = flat_output_page(2, 4096);
+            config.extents[1].device_offset = 8192;
+            config
+        }
+        static GAPPED: OutputConfig = with_a_gap();
+        unsafe extern "C" fn gapped() -> ConfigResult {
+            ConfigResult {
+                ptr: &GAPPED as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+
+        assert!(
+            !GAPPED.extents_are_sound(),
+            "the fixture is the unsound table"
+        );
+        let call_table = stub_call_table(gapped, roomy, s_out_secsz_512, record);
+        assert!(unsafe { verify_output_config(&call_table) }.is_none());
+        assert!(
+            SEEN.says(
+                b"verify_output_config: output config extent table is not what the host lays out\n\0"
+            ),
+            "an unsound table has its own message"
+        );
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_table_the_device_has_no_room_for() {
+        // The check no predicate can make: `extents_are_sound` is a
+        // function on the structure and cannot ask how large the device
+        // is, so a table reserving more than the device holds passes
+        // every rule and is refused only here.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        // One sector short of the reserved total, which with
+        // sector-aligned runs is the smallest shortfall there is.
+        unsafe extern "C" fn one_sector_short() -> u64 {
+            SOUND_OUTPUT_RESERVED / 512 - 1
+        }
+        unsafe extern "C" fn no_device_at_all() -> u64 {
+            0
+        }
+
+        assert!(
+            SOUND_OUTPUT_PAGE.extents_are_sound(),
+            "the table itself is sound; only the device is too small"
+        );
+        for capacity in [
+            one_sector_short as unsafe extern "C" fn() -> u64,
+            no_device_at_all as unsafe extern "C" fn() -> u64,
+        ] {
+            let call_table =
+                stub_call_table(s_sound_output_page, capacity, s_out_secsz_512, record);
+            assert!(unsafe { verify_output_config(&call_table) }.is_none());
+            assert!(
+                SEEN.says(
+                    b"verify_output_config: output config reserves more than the output device holds\n\0"
+                ),
+                "a device with no room has its own message"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_output_config_accepts_a_table_that_exactly_fills_the_device() {
+        // The boundary of the capacity check from both sides. The step
+        // between the two cases is one sector rather than one byte,
+        // because a capacity is a sector count and every reserved
+        // length is a whole number of sectors by rule 8, so one sector
+        // is the smallest difference either quantity can express.
+        unsafe extern "C" fn exactly() -> u64 {
+            SOUND_OUTPUT_RESERVED / 512
+        }
+        unsafe extern "C" fn a_sector_less() -> u64 {
+            SOUND_OUTPUT_RESERVED / 512 - 1
+        }
+
+        let call_table =
+            stub_call_table(s_sound_output_page, exactly, s_out_secsz_512, s_dbg_nowhere);
+        let config = unsafe { verify_output_config(&call_table) }
+            .expect("a table that exactly fills the device fits it");
+        assert_eq!(
+            config
+                .extents()
+                .iter()
+                .map(|e| e.reserved_length)
+                .sum::<u64>(),
+            SOUND_OUTPUT_RESERVED
+        );
+
+        let call_table = stub_call_table(
+            s_sound_output_page,
+            a_sector_less,
+            s_out_secsz_512,
+            s_dbg_nowhere,
+        );
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_none(),
+            "the smallest excess there is must still be refused"
+        );
+    }
+
+    #[test]
+    fn verify_output_config_measures_the_device_in_bytes_not_sectors() {
+        // The capacity is a sector count, as `write_plan` and the
+        // convert writers read it, and the reserved lengths are bytes.
+        // Three sectors of 4096 hold the reserved total exactly; three
+        // bytes, or three sectors taken as 512 each, do not.
+        unsafe extern "C" fn three_sectors() -> u64 {
+            SOUND_OUTPUT_RESERVED / 4096
+        }
+
+        let call_table = stub_call_table(
+            s_sound_output_page,
+            three_sectors,
+            s_out_secsz_4096,
+            s_dbg_nowhere,
+        );
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_some(),
+            "three 4096-byte sectors hold three 4096-byte runs"
+        );
+
+        let call_table = stub_call_table(
+            s_sound_output_page,
+            three_sectors,
+            s_out_secsz_512,
+            s_dbg_nowhere,
+        );
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_none(),
+            "the same count of 512-byte sectors does not"
+        );
+    }
+
+    #[test]
+    fn verify_output_config_counts_only_the_extents_the_table_declares() {
+        // `ConfigResult.len` is the whole page and the array is the
+        // whole table, so what bounds the sum is `extent_count`. A
+        // page whose later entries were left filled in by an earlier
+        // writer -- or never cleared -- reserves nothing as far as this
+        // is concerned, and a gate that summed the array instead would
+        // refuse a device sixty-four times larger than it needs.
+        const fn one_declared_entry_in_a_full_table() -> OutputConfig {
+            let mut config = flat_output_page(MAX_OUTPUT_EXTENTS as u32, 4096);
+            config.extent_count = 1;
+            config
+        }
+        static MOSTLY_UNDECLARED: OutputConfig = one_declared_entry_in_a_full_table();
+        unsafe extern "C" fn mostly_undeclared() -> ConfigResult {
+            ConfigResult {
+                ptr: &MOSTLY_UNDECLARED as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+        // Room for the one declared run and nothing more.
+        unsafe extern "C" fn eight_sectors() -> u64 {
+            8
+        }
+
+        let call_table = stub_call_table(
+            mostly_undeclared,
+            eight_sectors,
+            s_out_secsz_512,
+            s_dbg_nowhere,
+        );
+        let config = unsafe { verify_output_config(&call_table) }
+            .expect("only the declared entry is reserved");
+        assert_eq!(config.extents().len(), 1);
     }
 
     #[test]

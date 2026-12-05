@@ -246,8 +246,15 @@ written so that garbage lands in the refusal path regardless.
 
 4. **The gate checks the table against the device; the predicate
    cannot.** A fifth refusal joins the three the page already implies:
-   the sum of the extents' reserved lengths must not exceed
-   `get_output_capacity()`. `extents_are_sound` is a pure function on
+   the sum of the extents' reserved lengths must not exceed the
+   device's size. **This decision was wrong as first written and is
+   corrected here:** it said "must not exceed `get_output_capacity()`",
+   but that call returns a *sector count* (`src/shared/src/lib.rs:1124`,
+   "Get output device capacity in sectors"), so holding a byte total
+   against it directly would accept a table whose runs overrun the
+   device by a factor of the sector size. The comparison is made in
+   bytes, against `get_output_capacity()` multiplied by
+   `get_output_sector_size()`. Step 7b found this. `extents_are_sound` is a pure function on
    a struct and has no way to ask, which is why nothing checks it
    today; a gate that holds the call table does. The precedent is
    `verify_sector_sizes` (`src/shared/src/lib.rs:6512`), which is
@@ -346,8 +353,13 @@ where there is one.
    that order, each with its own distinct `debug_print` string, each
    proved by its own named test, and the null and invalid cases are
    not collapsed.
-6. A table whose reserved total exactly equals `get_output_capacity()`
-   is accepted and one byte over is refused, by test.
+6. A table whose reserved total exactly equals the device's size in
+   bytes is accepted, and the smallest expressible excess is refused,
+   by test. That excess is one *sector*, not one byte: the device's
+   size is a sector count and rule 8 of `extents_are_sound` forces
+   whole-sector reserved lengths, so a one-byte overrun cannot be
+   represented. Amended when step 7b proved the one-byte form
+   unsatisfiable.
 7. One mutation case per new refusal exists in
    `tools/mutate-differencing.sh`, every mutant is killed, or each
    survivor is registered both as a `rust_survivor_case` and in
@@ -445,14 +457,47 @@ both were confirmed as the plan proposes:
    kind of claim a later reader uses to justify deleting the
    `checked_add`.
 
+4. **`get_output_capacity` is a sector count, and decision 4 said
+   bytes.** Corrected at its source above, together with definition of
+   done item 6, which asked for a one-byte overrun that cannot be
+   represented. The gate multiplies by `get_output_sector_size()`,
+   saturating, so a device whose byte count does not fit a `u64` reads
+   as larger than any total that does rather than as a refusal, and
+   `verify_output_config_measures_the_device_in_bytes_not_sectors`
+   pins it. Had this gone in as written, the gate would have accepted
+   a table overrunning the device by a factor of the sector size --
+   the one thing it exists to catch.
+5. **The shared crate had no stub call table**, contrary to step 7b's
+   brief, which asserted one was there to copy. The brief was wrong:
+   the stubs live in the operations and in other crates' test modules.
+   One is adapted from `src/crates/vdi/src/lib.rs:699`, which makes
+   the tree's hand-written stub count worse by one and so makes
+   [#1028](https://github.com/shakenfist/instar/issues/1028) slightly
+   worse. Accepted rather than fixed: a function taking `&CallTable`
+   cannot be tested without one, and factoring the stubs together
+   touches every crate that has one, which is #1028's own job.
+6. **One `checked_add` arm is unreachable and shares its message.**
+   The reserved-total sum in the gate is computed with `checked_add`,
+   but by the time it runs `extents_are_sound` has already proved the
+   runs tile exactly from zero with no run end overflowing, so the
+   total is the last run's end and cannot wrap. The arm is kept --
+   a wrapped total compares small, and would let through the one table
+   nothing before it refuses -- but it reuses the capacity message
+   rather than inventing a sixth that no test could reach. **Step 7c
+   should expect a mutant weakening that `checked_add` to survive, and
+   register it as a documented survivor rather than contriving a test
+   for it.**
+
 ### Measurements
 
 | Figure | Value |
 |---|---|
 | `make test-rust`, develop `2709e7e7` | 3291 passed, 0 failed, 3 ignored, 83 suites |
 | `make test-rust`, after step 7a | 3297 passed, 0 failed, 3 ignored, 83 suites |
+| `make test-rust`, after step 7b | 3306 passed, 0 failed, 3 ignored, 83 suites |
 | New `#[test]` functions in 7a | 6 |
-| `src/shared/src/lib.rs` | 10,169 lines (baseline raised from 9,745) |
+| New `#[test]` functions in 7b | 9 |
+| `src/shared/src/lib.rs` | 10,934 lines (baseline raised from 9,745) |
 
 The develop baseline is **3291**, not the 3276 phase 6's execution
 notes record. Phase 6 measured its figure before its final rebase onto
