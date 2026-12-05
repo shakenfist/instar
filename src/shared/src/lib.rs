@@ -4333,6 +4333,13 @@ impl ResizeResult {
     /// grow it into an image that is flagged fixed but has
     /// unallocated blocks.
     pub const ERROR_FIXED_VHDX: u32 = 15;
+    /// The image's backing reference does not fit the header
+    /// cluster the resize rebuilds: its path, plus the header
+    /// extensions and their terminator, is longer than one
+    /// cluster. Reachable only on a small-cluster image with a
+    /// long backing path, and refused before the planner so the
+    /// reason names the reference rather than the scratch buffer.
+    pub const ERROR_BACKING_METADATA_TOO_LARGE: u32 = 16;
 
     /// True if magic matches.
     pub fn is_valid(&self) -> bool {

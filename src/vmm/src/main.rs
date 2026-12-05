@@ -325,6 +325,8 @@ const RESIZE_RESULT_ERROR_WRITE_FAILED: u32 = 11;
 const RESIZE_RESULT_ERROR_PARSE_FAILED: u32 = 12;
 const RESIZE_RESULT_ERROR_HEADER_MISMATCH: u32 = 13;
 const RESIZE_RESULT_ERROR_BITMAPS_UNSUPPORTED: u32 = 14;
+const RESIZE_RESULT_ERROR_BACKING_METADATA_TOO_LARGE: u32 =
+    shared::ResizeResult::ERROR_BACKING_METADATA_TOO_LARGE;
 const RESIZE_RESULT_ERROR_FIXED_VHDX: u32 = 15;
 
 // CheckResult flag constants (must match shared crate)
@@ -11179,22 +11181,16 @@ fn probe_resize_target(
         shared::ImageFormat::Raw => (IMAGE_FORMAT_RAW, current_file_size, false, 1),
         shared::ImageFormat::Qcow2 => {
             let header = qcow2::QcowHeader::parse(&buf).ok_or("resize: invalid qcow2 header")?;
-            // Defensive guard against silent backing-chain
-            // orphaning. The qcow2 grow / shrink planners do not
-            // thread the existing backing reference through to
-            // `build_header`, so a resize would rewrite the
-            // header with `backing_file_offset = 0` and the
-            // overlay would lose its parent. Reject up-front
-            // pending a follow-up phase that plumbs the backing
-            // bytes + format through `ResizeConfig`. Mirrors
-            // VHDX's `has_parent` rejection.
-            if header.backing_file_offset != 0 || header.backing_file_size != 0 {
-                return Err("resize: qcow2 images with a backing file are not yet \
-                     supported (resize would orphan the backing reference); \
-                     resize the base image directly or flatten via \
-                     `instar convert` first"
-                    .into());
-            }
+            // A backed overlay is resized like any other qcow2. The
+            // guard that used to stand here refused one outright,
+            // because the guest passed `backing_file: None` to a
+            // planner that rebuilds the whole header cluster, so a
+            // resize would have rewritten the header with
+            // `backing_file_offset = 0` and orphaned the parent --
+            // every unallocated cluster then reading as zeros rather
+            // than through the backing. The guest now carries the
+            // reference it found in the image, so there is nothing
+            // left to refuse (issue #1009).
             (
                 IMAGE_FORMAT_QCOW2,
                 header.virtual_size,
@@ -11442,6 +11438,13 @@ fn map_resize_error(code: u32) -> String {
              read (concurrent modification, a pathological image, \
              or a planner accounting bug); retry the operation, or \
              run `instar check` if the image may be corrupt"
+                .into()
+        }
+        RESIZE_RESULT_ERROR_BACKING_METADATA_TOO_LARGE => {
+            "the image's backing reference does not fit the header cluster \
+             a resize rebuilds (its path plus the header extensions exceed \
+             one cluster); convert it to a larger cluster size, or shorten \
+             the backing path with `instar rebase -u -b`"
                 .into()
         }
         RESIZE_RESULT_ERROR_BITMAPS_UNSUPPORTED => {
