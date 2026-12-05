@@ -118,6 +118,17 @@ by `tests/test_resize.py:TestResizeBaselineMatrix`). For vmdk / vpc
 post-resize state is verified by `tests/test_resize.py:TestResize
 Consistency` (instar resize → instar info → instar check).
 
+**A backed qcow2 overlay resizes like any other.** Growing an
+overlay without touching its shared base is one of the commonest
+resize shapes, and `qemu-img resize` has always allowed it. The
+resize rebuilds the whole header cluster, so the guest reads the
+overlay's backing reference out of the image -- the path bytes and
+the backing-format record -- and the rebuild writes both back. A
+reference that cannot fit the rebuilt header cluster is refused by
+name rather than silently dropped; see the resize section of
+[quirks.md](quirks.md) for that case and for what happens to an
+overlay that records no backing format.
+
 **A qcow2 shrink keeps the size it was given.** The header records
 the requested size, not a cluster-aligned version of it, as qemu does:
 shrinking a 10 MiB image to 5 MiB + 4096 reports a virtual size of

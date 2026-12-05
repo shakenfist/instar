@@ -679,3 +679,56 @@ fn grow_matrix_on_unaligned_files_matches_issue_373() {
         assert_eq!(parsed.refcount_table_offset % cs as u64, 0, "cs={}", cs);
     }
 }
+
+// ---------------------------------------------------------------------------
+// The backing reference the rebuild carries
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_backing_reference_survives_the_header_rebuild() {
+    // The planner rebuilds the whole header cluster, so what it is
+    // not handed is what the resized image loses. A resize used to be
+    // refused on the host for exactly this reason: the guest passed
+    // `backing_file: None` and the overlay would have come out with
+    // `backing_file_offset = 0`, orphaning its parent (#1009).
+    let (mut bytes, header) = build_starting_image(4 << 20, 65536);
+    let mut opts = opts_from_image(&bytes, &header, 8 << 20, Preallocation::Off, false);
+    opts.backing_file = Some(b"parent.qcow2");
+    opts.backing_format = Some(b"qcow2");
+
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("resize plan");
+    apply_resize(&mut bytes, &plan);
+
+    let parsed = QcowHeader::parse(&bytes).expect("re-parse after resize");
+    assert_eq!(parsed.virtual_size, 8 << 20);
+    assert_eq!(parsed.backing_file_size as usize, b"parent.qcow2".len());
+    assert_ne!(parsed.backing_file_offset, 0);
+    let path_start = parsed.backing_file_offset as usize;
+    let path_end = path_start + parsed.backing_file_size as usize;
+    assert_eq!(&bytes[path_start..path_end], b"parent.qcow2");
+}
+
+#[test]
+fn a_backing_reference_too_long_for_the_cluster_is_refused() {
+    // The path and the extensions share the header cluster, so a
+    // 512-byte cluster cannot hold a 400-byte path. `build_header`
+    // refuses rather than overrun the cluster, and the refusal has its
+    // own reason: nothing about the guest's staging budget would help,
+    // which is what `ScratchTooSmall` would have implied.
+    //
+    // No image qemu-img writes reaches this -- it puts the path in the
+    // header cluster and refuses to record one that does not fit -- so
+    // what this guards is an image whose path lives elsewhere in the
+    // file, which the format allows.
+    let (bytes, header) = build_starting_image(4 << 20, 512);
+    let long_path = [b'b'; 400];
+    let mut opts = opts_from_image(&bytes, &header, 8 << 20, Preallocation::Off, false);
+    opts.backing_file = Some(&long_path);
+    opts.backing_format = Some(b"qcow2");
+
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let err = plan_resize_qcow2(&opts, &mut scratch)
+        .expect_err("a path that cannot fit the header cluster must be refused");
+    assert_eq!(err, ResizeError::BackingMetadataTooLarge);
+}

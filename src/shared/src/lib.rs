@@ -4343,6 +4343,13 @@ impl ResizeResult {
     /// The qcow2 is encrypted, and the header rebuild cannot yet
     /// carry its `crypt_method` and LUKS header pointer (#1043).
     pub const ERROR_ENCRYPTED_UNSUPPORTED: u32 = 18;
+    /// The image's backing reference does not fit the header
+    /// cluster the resize rebuilds: its path, plus the header
+    /// extensions and their terminator, is longer than one
+    /// cluster. Reachable only on a small-cluster image with a
+    /// long backing path, and refused before the planner so the
+    /// reason names the reference rather than the scratch buffer.
+    pub const ERROR_BACKING_METADATA_TOO_LARGE: u32 = 19;
 
     /// True if magic matches.
     pub fn is_valid(&self) -> bool {

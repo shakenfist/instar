@@ -1984,20 +1984,39 @@ to qemu-img's output. `-q` suppresses it. `--output=json`
 swaps in a structured envelope (filename, format, action,
 old/new virtual size, new file size) and ignores `-q`.
 
-### qcow2 overlays with a backing file are rejected up-front
+### qcow2 overlays with a backing file carry it through the rebuild
 
-`instar resize` of a qcow2 image whose header carries a
-`backing_file_offset` / `backing_file_size` rejects with
-`resize: qcow2 images with a backing file are not yet
-supported (resize would orphan the backing reference);
-resize the base image directly or flatten via
-`instar convert` first`. The qcow2 resize planners do not
-yet thread the existing backing reference through the
-header-rewrite path, so without this guard the rewritten
-header would have `backing_file_offset = 0` and the overlay
-would lose its parent. The rejection mirrors VHDX's
-`has_parent` guard. Lifting it is tracked as
-[#1009](https://github.com/shakenfist/instar/issues/1009).
+`instar resize` of a backed qcow2 overlay used to be rejected
+up-front, because the resize rebuilds the whole header cluster
+and the guest handed the planner no backing reference: the
+rewritten header would have carried `backing_file_offset = 0`
+and the overlay would have lost its parent, every unallocated
+cluster then reading as zeros. The guest now reads the
+reference out of the image -- the path bytes the header points
+at, and the `EXT_BACKING_FORMAT` record from the first sector --
+and the rebuild writes both back, so a grow or a shrink leaves
+the chain as it was (#1009).
+
+Two things follow from where those bytes have to go. The path
+shares the rebuilt header cluster with the extensions, so a
+reference that cannot fit one cluster is refused with its own
+reason rather than as a scratch-buffer failure; no image
+`qemu-img` writes can reach that, since qemu puts the path in
+the header cluster and refuses to record one that does not fit.
+And an overlay that records no backing format keeps recording
+none: a reader with no record probes the backing, while one
+with a wrong record opens it with the wrong driver and refuses
+the overlay, so nothing is invented.
+
+A v2 (`compat=0.10`) overlay keeps its reference too, but
+`build_header` writes a v3 header, so the resized image comes
+out `compat=1.1` where `qemu-img resize` leaves it at 0.10.
+That upgrade is not specific to a backed image -- an unbacked
+v2 qcow2 is upgraded by a resize the same way. Only a v2 image
+from another writer reaches it, because `instar create` ignores
+`-o compat=0.10` as well; the create-time half is recorded in
+`tests/test_resize.py:KNOWN_RESIZE_DIVERGENCES`, and neither
+half has an issue of its own yet.
 
 ### Same file is exposed as input device 0 and output device 1
 

@@ -30,7 +30,7 @@ use resize::{
     VhdxResizeOpts, VmdkResizeOpts, VmdkSubformat, QCOW2_MAX_REQUIRED_BLOCKS,
 };
 use shared::{
-    be_u64,
+    be_u32, be_u64,
     format_detection::{detect_format_from_header, detect_vhd_footer},
     validate_call_table, CallTable, ImageFormat, ResizeConfig, ResizeResult, CALL_TABLE_ADDR,
     MAX_SECTOR_SIZE, OPERATION_CONFIG_ADDR, SCRATCH_MEM_BASE,
@@ -122,6 +122,7 @@ fn map_error(e: ResizeError) -> u32 {
         }
         ResizeError::ShrinkDiscardsCompressed => ResizeResult::ERROR_SHRINK_DISCARDS_COMPRESSED,
         ResizeError::EncryptedUnsupported => ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED,
+        ResizeError::BackingMetadataTooLarge => ResizeResult::ERROR_BACKING_METADATA_TOO_LARGE,
     }
 }
 
@@ -341,6 +342,54 @@ fn err_result(config: &ResizeConfig, error: u32) -> ResizeResult {
 // --- QCOW2 ---
 
 /// QCOW2 pre-pass + planner dispatch + applicator.
+/// The backing-format record in an image's first sector, copied out
+/// of it.
+///
+/// The record is the `EXT_BACKING_FORMAT` header extension, and it
+/// sits between the header and the backing path: inside the first
+/// sector for every image qemu or instar writes, which is why `rebase`
+/// looks for it there too. It is copied rather than borrowed because
+/// `HEADER_BUF` is the bounce buffer every staging read goes through,
+/// so the first sector is gone by the time the planner runs.
+///
+/// Extensions start where the header ends: at the `header_length` a v3
+/// header states, and at 72 in a v2 image, which has no such field.
+/// `qcow2::parse_header_extensions` answers for v3 only -- whether a
+/// v2 overlay's record should be read everywhere is issue #987 -- so
+/// the walk is done here, over the one record a resize has to carry.
+///
+/// A record longer than the buffer is reported as absent rather than
+/// truncated: the names qemu writes are at most `parallels` plus
+/// padding, and carrying half of a longer one would record a format
+/// no reader knows.
+fn backing_format_record(header: &[u8], parsed: &qcow2::QcowHeader) -> Option<([u8; 16], usize)> {
+    let mut off = if parsed.version >= 3 {
+        parsed.header_length as usize
+    } else {
+        72
+    };
+    while off + 8 <= header.len() {
+        let ext_type = be_u32(header, off);
+        let ext_len = be_u32(header, off + 4) as usize;
+        if ext_type == qcow2::EXT_END {
+            return None;
+        }
+        if off + 8 + ext_len > header.len() {
+            return None;
+        }
+        if ext_type == qcow2::EXT_BACKING_FORMAT {
+            if ext_len == 0 || ext_len > 16 {
+                return None;
+            }
+            let mut record = [0u8; 16];
+            record[..ext_len].copy_from_slice(&header[off + 8..off + 8 + ext_len]);
+            return Some((record, ext_len));
+        }
+        off += 8 + ((ext_len + 7) & !7);
+    }
+    None
+}
+
 unsafe fn run_qcow2(
     call_table: &CallTable,
     config: &ResizeConfig,
@@ -368,6 +417,20 @@ unsafe fn run_qcow2(
     // a resize keeps a v2 image at v2 (#1034), that is a path users
     // reach.
     let current_autoclear_features = qcow2::autoclear_features(header, &parsed);
+
+    // The backing-format record, captured from the same first sector
+    // and for the same reason: it is read now or not at all.
+    //
+    // `build_header` writes the header cluster from nothing, so a
+    // field it is not handed is a field the resized image loses --
+    // which is why resize refuses a bitmap-bearing image. The backing
+    // reference is such a field. The planner has taken it since it was
+    // written (`backing_file` and `backing_format` in
+    // `Qcow2ResizeOpts`) and this op passed `None` for both, so the
+    // host refused a backed overlay outright rather than let a resize
+    // orphan its parent. Carrying it here is what lets that refusal go
+    // (issue #1009).
+    let backing_format_rec = backing_format_record(header, &parsed);
 
     let cluster_size = parsed.cluster_size as usize;
     if cluster_size == 0 || cluster_size > 2 * 1024 * 1024 {
@@ -547,6 +610,43 @@ unsafe fn run_qcow2(
         }
     }
 
+    // The backing path, the last of the staged existing-state
+    // regions. The bytes are the image's own: the header states where
+    // they are and how many of them there are, and the rebuild copies
+    // them verbatim, so the resized overlay keeps the parent reference
+    // exactly as it was written.
+    let backing_off = l2_off + l2_bytes_total;
+    let backing_len = parsed.backing_file_size as usize;
+    if backing_len > 0 {
+        // The header is the image's, so the offset it states is
+        // checked rather than trusted: a reference that does not lie
+        // inside the file is a header the resize cannot carry.
+        let backing_end = parsed
+            .backing_file_offset
+            .saturating_add(backing_len as u64);
+        if parsed.backing_file_offset == 0 || backing_end > file_size_before {
+            return err_result(config, ResizeResult::ERROR_PARSE_FAILED);
+        }
+        if backing_off + backing_len > EXISTING_STATE_LIMIT {
+            return err_result(config, ResizeResult::ERROR_SCRATCH_TOO_SMALL);
+        }
+        if !read_byte_range(
+            call_table,
+            sector_size,
+            parsed.backing_file_offset,
+            state_base.add(backing_off),
+            backing_len,
+        ) {
+            return err_result(config, ResizeResult::ERROR_READ_FAILED);
+        }
+        // Whether the reference then fits the rebuilt header cluster
+        // is the planner's answer: `build_header` is what lays the
+        // extensions and the path out, and it refuses with
+        // `BackingMetadataTooLarge` rather than overrunning the
+        // cluster. Checking it here as well would be the same
+        // arithmetic in a second place.
+    }
+
     let existing_l1 = core::slice::from_raw_parts(state_base.add(l1_off), l1_bytes);
     let existing_rt = core::slice::from_raw_parts(state_base.add(rt_off), rt_bytes);
     let existing_rb = core::slice::from_raw_parts(state_base.add(blocks_off), blocks_total);
@@ -582,8 +682,23 @@ unsafe fn run_qcow2(
         // The rebuild writes this version back rather than v3
         // unconditionally (#1034).
         current_version: parsed.version,
-        backing_file: None,
-        backing_format: None,
+        // A format record without a path is not carried: it would
+        // record a format for a backing file the header does not name.
+        backing_file: if backing_len > 0 {
+            Some(core::slice::from_raw_parts(
+                state_base.add(backing_off),
+                backing_len,
+            ))
+        } else {
+            None
+        },
+        backing_format: if backing_len > 0 {
+            backing_format_rec
+                .as_ref()
+                .map(|(record, len)| &record[..*len])
+        } else {
+            None
+        },
         lazy_refcounts: parsed.lazy_refcounts,
     };
 

@@ -35,7 +35,7 @@
 2213 src/operations/snapshot/src/main.rs
 11029 src/shared/src/lib.rs
 2979 src/vmm/src/chain.rs
-28031 src/vmm/src/main.rs
+28034 src/vmm/src/main.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
 2253 tests/test_bench.py
