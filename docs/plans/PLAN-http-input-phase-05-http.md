@@ -1,0 +1,509 @@
+# HTTP input phase 5: the HTTP backend
+
+## Status: Not started
+
+## Planning effort
+
+High. This phase changes a security boundary, changes the wire
+protocol, and adds the plan's first third-party dependency. The
+project's guidance puts security boundary changes, protocol changes
+and new shared crates at high effort, and this phase is all three at
+once.
+
+Review effort: high. The master plan asks for a high-effort review of
+any phase that moves the confinement, and the decision in the next
+section moves where a policy is enforced rather than only what it
+denies.
+
+## Decisions already taken by the operator
+
+**The parent resolves, pins and connects; the fetcher is handed a
+connected socket.** Decided 2026-12-05, after the survey established
+that phase 4's confinement permits no network at all and that an
+address policy enforced inside the fetcher could not bind a
+compromised fetcher. The three designs put were: the parent connects
+and passes the descriptor; the parent resolves and policy-checks and
+the fetcher connects to the address it is given; and the fetcher does
+all of it behind a widened sandbox. The first was chosen.
+
+What follows from it, and is therefore not reopened by this plan:
+
+* the fetcher never holds `socket` or `connect`, so the address
+  policy is not advisory -- a fetcher compromised by a hostile server
+  cannot dial the metadata service, because it has no way to make a
+  socket;
+* Landlock stays deny-all with no rules, so the sandbox needs no
+  access to `/etc/resolv.conf`, `/etc/hosts` or `/etc/nsswitch.conf`
+  and no NSS module may be loaded;
+* DNS rebinding is not defended against, it is structurally absent:
+  the name is resolved once, an address is pinned, and every
+  connection and reconnection the parent makes goes to that address;
+* the privileged process gains `getaddrinfo` and `connect`. That is
+  the honest cost, and it is not an HTTP client: no TLS stack, no
+  header parser and no redirect follower enters `instar`.
+
+## Scope
+
+**In.** `instar info https://host/path` and `instar info
+http://host/path`, end to end, reading only the bytes the image's own
+metadata asks for. The parent resolving, policy-checking, pinning and
+connecting. Descriptor passing over the existing control socket. The
+fetcher's HTTP/1.1 and TLS client over an inherited socket: the
+ranged-GET probe, sizing, validator pinning, ranged reads, retry and
+backoff, and the mapping of every failure onto the protocol's closed
+status vocabulary. A second named syscall policy for the HTTP
+backend. The protocol statuses this needs. The host-side reads that
+assume the input has a path. A test server that can be told to
+misbehave.
+
+**Out, and where it goes instead.** The block cache, coalescing and
+readahead are phase 6. `--spool` and the whole-body fallback for a
+server that cannot range are phase 8, and so is the wording of a
+SIGSYS death. Every operation other than `info` is phase 7, which
+owns the refusal-by-name policy across all eighteen `Kvm::new()`
+sites; this phase refuses on the `info` path alone, exactly as phase
+3 did. Credentials of every kind are refused for v1 by open question
+7: no `.netrc`, no bearer token, no `--header`, and a URL carrying
+userinfo is refused by name. Image-supplied URLs are phase 7 to
+enforce and phase 10 to write up. Remote output is refused
+throughout. The full fault-injection rig is phase 9; this phase
+builds the minimum it needs to prove its own failure paths.
+
+## What the survey found
+
+Surveyed 2026-12-05 at `9fb87e8e`. The master plan's phase 5 section
+was written on 2026-11-18, before any phase ran, and the survey
+found it materially incomplete rather than merely stale: it describes
+the HTTP client and says nothing about the three other systems the
+phase has to move. Findings 6, 7, 14 and 15 are the ones that
+changed the shape of the phase. The corrections named in findings 5,
+6, 11, 15 and 16 were made at source in `PLAN-http-input.md` and
+`docs/plans/index.md` in the same commit that added this file, so a
+later step must not redo them.
+
+**1. The fetcher and its serving loop.** Package `instar-fetch` at
+`src/fetch/` (`src/fetch/Cargo.toml:2`), a workspace member
+(`src/Cargo.toml:3`), depending on `fetch-protocol` and `libc` and
+nothing else (`src/fetch/Cargo.toml:19-20`). `main` is at
+`src/fetch/src/main.rs:135`. `serve()` at `:250` adopts the two
+inherited descriptors, reads the capacity from the file's metadata at
+`:278-288`, applies confinement at `:307`, does the init exchange at
+`:310`, and then runs a blocking `recv` loop at `:319` calling
+`answer()` at `:341`.
+
+**2. The backend seam is a read seam and nothing more.** `trait
+Source` is private to `src/fetch/src/main.rs:102` with one method,
+`read_at`; `impl Source for File` is at `:108`; `answer` and
+`read_source` take `&dyn Source` (`:417`, `:497`). It carries no
+capacity, no identity, no error vocabulary and no construction path,
+and `serve()` hard-codes `File` with the capacity computed outside
+the trait and passed separately as a `u64`. The argument parser
+demands exactly two descriptor numbers and refuses a non-regular file
+(`:159`, `:279`). So "slot an HTTP backend in beside the file
+backend" understates the work: the seam has to grow three of the four
+things a remote source needs. Phase 4's own plan cites `main.rs:372`
+for this trait, which is now `:417` and `:497`.
+
+**3. No HTTP, TLS, URL or DNS code exists anywhere in the tree.** No
+manifest names `ureq`, `rustls`, `reqwest`, `hyper`, `http`, `url`,
+`native-tls`, `openssl`, `webpki`, `ring`, `hickory` or `trust-dns`,
+and no source file mentions `TcpStream`, `ToSocketAddrs`,
+`getaddrinfo`, `IpAddr`, `Range:`, `ETag`, `Last-Modified`,
+`Content-Length`, `169.254`, `backoff` or `spool`. Note that
+`src/Cargo.lock` is gitignored (`src/.gitignore:4`) and stale, so it
+is evidence that nothing is *declared*, not proof that nothing
+arrives transitively; finding 4 is the argument that matters.
+
+**4. `cargo tree -p instar` cannot change.** `instar` is the
+privileged binary at `src/vmm` (`src/vmm/Cargo.toml:2`, `[[bin]]` at
+`:12-14`). `instar-fetch` is not a dependency of `instar` or of any
+other crate -- the only references to it are its own manifest and the
+packaging asset lines at `src/vmm/Cargo.toml:48`, `:75` and `:110`.
+`instar` depends on `fetch-protocol`, which depends only on `libc`.
+Adding a dependency to `src/fetch/Cargo.toml` therefore cannot enter
+`instar`'s tree, which makes the master plan's verification
+condition structurally satisfied rather than something to be careful
+about. It is still worth running, because a careless edit could add
+the crate to the wrong manifest.
+
+**5. The master plan's "make instar builds only the VMM" finding is
+stale: it has been fixed.** Phase 2's survey found that `make instar`
+built the VMM package rather than the workspace, so a new binary
+would not be built or packaged. `src/build.sh:340-352` now builds
+`vmm` and then `fetch`, with the reason in the comment at `:344-346`;
+`Makefile:237` and `:263` refuse to package when
+`target/release/instar-fetch` is missing; `.github/workflows/release.yml:173`
+copies it; and `tools/ci/check-glibc-floor.sh` already runs against
+it (`release.yml:161`, `functional-tests.yml:689`). Open question 8
+is satisfied and needs no work in this phase.
+
+**6. Phase 4's confinement permits no network, on two independent
+counts, and the Landlock half is deliberate.** The ruleset sends only
+`handled_access_fs` (`src/fetch/src/confine.rs:163-167`), and the
+comment at `:155-162` says why: "the network and scope policies are
+not this layer's business, and what they would deny is denied
+outright by the syscall policy instead". So Landlock does not forbid
+connecting; the syscall filter does, and it is the only thing that
+does.
+
+**7. The syscall policy, measured.** `FILE_SOURCE_POLICY` at
+`src/fetch/src/confine.rs:238`, applied unconditionally by
+`apply()` at `:499` -- `Confinement` carries no backend field. The
+measured list of 11 (`:252-282`) is `recvfrom`, `pread64`, `sendto`,
+`write`, `close`, `exit_group`, `brk`, `mmap`, `munmap`, `gettid`,
+`futex`. The margin list of 10 (`:294-328`) is `mremap`, `madvise`,
+`mprotect`, `writev`, `getrandom`, `clock_gettime`, `rt_sigreturn`,
+`restart_syscall`, `sigaltstack`, `rseq` -- note that `getrandom` is
+already allowed, which TLS needs. Absent from both: `socket`,
+`connect`, `recvmsg`, `read`, `open`, `openat`, `poll`, `epoll_*`,
+`clone`, `nanosleep`, `getsockopt`, `setsockopt`. `FILTER_CAPACITY`
+is 48 (`:343`) with a compile-time assertion at `:348-354` covering
+the file policy's entries. Phase 4's tests assert that `socket`,
+`socketpair`, `connect`, `bind` and `open` are killed
+(`src/fetch/src/confine/tests.rs:106-112`, `:321-347`), so those
+tests are the specification of what this phase must not quietly
+undo.
+
+**8. The parent's limits.** Set in `pre_exec`
+(`src/vmm/src/fetch/mod.rs:606-628`, constants near
+`src/fetch/src/confine.rs:62`): `RLIMIT_NPROC` 0, `RLIMIT_CORE` 0,
+`RLIMIT_NOFILE` 8, and `PR_SET_NO_NEW_PRIVS`. `RLIMIT_NPROC` 0
+forbids threads, which constrains the HTTP client choice in decision
+9 and contradicts phase 6's stated design (finding 16).
+
+**9. The protocol already reserved this phase's error vocabulary.**
+`RESERVED_STATUS_FIRST` 6 to `RESERVED_STATUS_LAST` 11
+(`src/crates/fetch-protocol/src/wire.rs:102-105`), documented at
+`:126-131` in the order `NOT_FOUND`, `FORBIDDEN`,
+`RANGE_UNSUPPORTED`, `SOURCE_CHANGED`, `NETWORK`, `TIMEOUT`, and
+"documented rather than defined: adding one is a deliberate change to
+this enum and to the sentence that renders it". The live `Status`
+enum is `:134-151`. The same doc comment states the rule this phase
+must honour: the vocabulary "is a closed set owned by the privileged
+side ... the sentence a user reads is written here, from a number,
+never by the peer". No HTTP status text, no server header and no
+error body may reach the user.
+
+**10. What the client already does, and will not redo.** The
+advertised capacity is read once at init (`client.rs:169`, doc
+`:12-14`) and never re-read. `read_at` zero-fills wholly and partly
+past the advertised capacity without a round trip (`client.rs:235-244`,
+doc `:219-224`). `DEFAULT_REPLY_TIMEOUT` is 60 s (`client.rs:65`),
+which is the window any open-time probe and its retries sit inside.
+`InitRequest` is 16 bytes (`wire.rs:INIT_REQUEST_LEN`) with no URL
+field, and `InitReply`'s reserved `flags` field is rejected by every
+decoder when non-zero -- so neither message can carry a target or a
+validator today.
+
+**11. The host side has no variant for an input with no path.** `enum
+InputSource { Path, FileUrl }` (`src/vmm/src/fetch/mod.rs:70`) always
+reduces to a path, and `run_info` binds `input_path` at
+`src/vmm/src/main.rs:14451-14453`, which then feeds the VMDK
+descriptor preflight (`:14544`), `std::fs::metadata` for the size and
+`st_blocks` (`:14562-14566`), and `--chain` (`:14468`). The comment
+at `:14553-14560` names this phase as where that stops being true.
+One correction to the master plan's Future work: it lists a "LUKS
+probe" among the host-side reads, and the survey could not find one
+on the `info` path; grepping `luks` and `probe_luks` in `main.rs`
+found nothing matching. Step 5f re-checks before accepting that the
+item is wrong.
+
+**12. The refusal machinery to edit is already in one place.**
+`REFUSED_SCHEMES` at `src/vmm/src/fetch/mod.rs:85-102` names `https`,
+`http`, `s3` and `nbd` with "does not accept ... yet; pass a local
+path", and `classify_input` (`:174-189`) refuses any other scheme
+generically. Phase 3 put the table there specifically so this phase
+turns `https` on by editing it. `parse_file_url` (`:122-160`) is
+hand-written and refuses a query, a fragment, a `%`, a NUL and a
+non-localhost authority, with a module comment that "a real parser
+belongs with the first protocol that needs one". This phase is that
+protocol.
+
+**13. Nothing of this phase's scope exists yet, in any form.** No
+ranged GET, no `Content-Length` sizing, no `206` probe, no
+`ETag`/`Last-Modified` handling, no retry or backoff, no redirect
+handling, no scheme or address policy, no link-local or RFC1918 deny,
+no address pinning. Only the refusals of finding 12.
+
+**14. ureq's connector seam exists, and ureq calls it unstable.**
+ureq 3 exposes a `Connector`/`Transport` seam -- in
+`ureq::unversioned::transport`, which its own documentation describes
+as unstable -- and a published third-party connector builds a
+`TcpStream`, wraps it in a custom `Transport` with ureq's
+`LazyBuffers`, and returns it. A connector that adopts an inherited
+descriptor instead of calling `TcpStream::connect` is the same shape,
+so decision 1's design is reachable through ureq rather than against
+it. This is from ureq's documentation and a third-party example, not
+from a build in this tree: step 5a measures it against the pinned
+version before anything compiles against it, and decision 9 names the
+fallback.
+
+**15. Open question 4's reasoning for rustls is wrong, though its
+conclusion survives.** The question says rustls is "memory-safe Rust"
+and that "a C TLS stack would show up in the package metadata, and
+rustls will not". rustls' built-in crypto providers are `aws-lc-rs`,
+which is the default and wants `cmake` at build time, and `ring`,
+behind a crate feature; both wrap C and assembly. A pure-Rust
+provider exists only as the third-party `rustls-rustcrypto`, whose
+own project describes its performance as inferior to ring's. From
+rustls 0.24 the providers moved out into separate crates. So C enters
+the *fetcher's* package whichever provider is chosen. The conclusion
+still holds, for a better reason than the one written down: the C is
+in the confined process, behind a deny-all Landlock ruleset and a
+syscall allowlist, and is not in `instar`. Corrected at source.
+
+**16. Phase 6's stated design contradicts phase 4's limits.** Open
+question 3 settles cache and readahead in the fetcher with
+"thread-per-outstanding-request". `RLIMIT_NPROC` 0 and an allowlist
+with no `clone` forbid threads outright. Not this phase's problem to
+solve, but it is this phase's problem to record, because phase 5
+chooses whether the HTTP client needs a thread and would otherwise
+discover the same wall by accident. Recorded in the master plan's
+Future work against phase 6.
+
+**17. What phases 1-4 deferred here.** The three host-side path reads
+(`PLAN-http-input.md:1244-1255`), with the instruction that the disk
+size question be *measured* against real `qemu-img` on a remote
+source rather than reasoned about. The fetcher's stderr rate, which a
+peer sets and whatever routes it into a log must bound or sample
+(`:1267-1272`). Phase 4's plan also states the shape this phase must
+take: "phase 5 adds a second policy instead of loosening this one"
+(`PLAN-http-input-phase-04-confinement.md:71-74`) and "one named
+policy per backend" (its decision 17, `:392-396`).
+
+## Decisions
+
+**1. The parent resolves, pins and connects.** The operator's, above.
+Everything below is downstream of it.
+
+**2. The target never enters the fetcher's argv.** `/proc/<pid>/cmdline`
+is readable by any process of the same user, and open question 7
+requires that a signed URL stay out of output. The fetcher learns its
+request target, `Host` value and scheme over the control socket,
+after it has confined itself, not from `argv`. This also means the
+fetcher cannot be run by hand against a URL, which is a small loss
+worth taking.
+
+**3. The init exchange changes shape, and `VERSION` becomes 2.**
+Today the fetcher sizes the source before confining and answers
+`InitRequest` with the capacity. For HTTP the capacity is only
+knowable after a network round trip, which must happen after
+confinement and after the socket arrives. So the parent sends a new
+variable-length `OpenRequest` -- scheme, `Host`, request target,
+and the connected descriptor as `SCM_RIGHTS` -- and only then the
+init exchange, whose reply carries the capacity the probe measured.
+`VERSION` goes to 2. The fetcher and `instar` ship in the same
+package and are always the same build, so the version is a tripwire
+rather than a compatibility surface, and bumping it is cheap and
+honest. A version-1 peer must be refused with the existing
+mismatch path.
+
+**4. Sizing is `206` plus `Content-Range`, and a `200` is refused by
+name.** The probe is one ranged GET of `Range: bytes=0-0`. A `206`
+yields the total from the `Content-Range` header, which is the size.
+A `200` means the server ignored the range and is offering the whole
+body, which this phase refuses as `RANGE_UNSUPPORTED` with a sentence
+naming `--spool` as the phase-8 opt-in. The master plan's "sizing
+from `Content-Length`" is imprecise: on a ranged reply
+`Content-Length` is the length of the range, not of the source, and
+sizing from it would under-report every image by the whole file.
+Corrected at source.
+
+**5. The source is pinned by validator, and anything but `206`
+afterwards is `SOURCE_CHANGED`.** The probe records the `ETag`, or
+`Last-Modified` when there is no `ETag`. Every subsequent ranged GET
+carries `If-Range` with that validator, so a server whose object
+changed answers `200` with a whole body instead of `206`; any reply
+after a successful probe that is not `206` is therefore
+`SOURCE_CHANGED`, and so is a `412`. A source offering neither
+validator is refused at open, by name, because there is no way to
+notice it changing underneath a 164,000-round-trip read. Future work
+records `--no-pin` as the relaxation if anyone meets a server like
+that in practice.
+
+**6. A redirect is `Unsupported`, not a new status.** The reserved
+vocabulary has no entry for a redirect, and `Unsupported` already
+means "well formed but asks for something this fetcher does not
+implement", which is exactly a `3xx` that is not followed. The
+sentence the privileged side renders for it names redirects and says
+to pass the final URL. This adds no status and no code beyond the
+mapping.
+
+**7. The address policy is a deny list, applied in the parent, and a
+mixed answer refuses the name.** After resolution and before any
+connection: deny loopback, link-local (`169.254.0.0/16`,
+`fe80::/10`), RFC1918 (`10/8`, `172.16/12`, `192.168/16`), CGNAT
+(`100.64/10`), multicast, the unspecified address, IPv4-mapped IPv6,
+and IPv6 unique-local (`fc00::/7`). If *any* address a name resolves
+to is denied, the name is refused rather than the surviving addresses
+being tried. That is the decision a reviewer is most likely to argue
+with, and the reasoning is in the risks table.
+
+**8. One connection at a time; a reconnection is a request to the
+parent, and always goes to the pinned address.** The fetcher cannot
+make a socket, so when a connection fails it asks for another over
+the control socket and the parent connects to the address pinned at
+open, never re-resolving. Retry and backoff are the fetcher's, since
+it owns the request; the socket is always the parent's. Bound the
+reconnections per read and the total elapsed time, and map exhaustion
+to `NETWORK`. The 60 s reply timeout of finding 10 is the outer bound
+and the backoff schedule must fit inside it.
+
+**9. ureq with rustls in the fetcher's crate, with the provider
+pinned explicitly, and a named fallback.** Open question 4's choice
+stands. Prefer the `ring` provider over the default `aws-lc-rs`,
+because `aws-lc-rs` wants `cmake` at build time and the release image
+is not known to carry it -- but measure both in the image rather than
+assume, since finding 15 means the provider is now a deliberate
+choice rather than a detail. Trust anchors are compiled in; nothing
+is read from the filesystem, because Landlock denies it. **The
+fallback, if step 5a finds the connector seam cannot adopt an
+inherited descriptor or needs a thread:** rustls directly over the
+inherited socket with a hand-written HTTP/1.1 ranged-GET client in the
+fetcher. That is a few hundred lines against a closed surface --
+ranged GET, three response headers, chunk-free bodies -- and it is
+cheaper than reopening decision 1. Record the rejected alternatives
+open question 4 asks for: `reqwest`, `libcurl`, and exec'ing
+`curl --range` per block.
+
+**10. Extra trust anchors are read by the parent and passed over the
+protocol.** A consequence of decision 1 worth stating because it is
+what makes HTTPS testable offline: the fetcher cannot open a PEM
+file, so a test or an operator supplying an additional trust anchor
+has the *parent* read it and pass the DER in the `OpenRequest`. The
+fetcher's Landlock deny-all stays intact and the integration suite can
+mint a throwaway certificate instead of reaching the public internet.
+
+**11. The three host-side path reads, each answered rather than
+deferred.** The device capacity already comes from the protocol via
+`BackingStore::open_remote`. The `disk size` column has no answer over
+HTTP and is rendered as a dash, not a zero and not the virtual size --
+and step 5f **measures** what real `qemu-img info` prints for a remote
+source before settling the rendering, because the master plan requires
+that question be measured and because matching `qemu-img` is this
+project's standing contract. The VMDK descriptor preflight and
+`--chain` both resolve sibling paths and are refused by name for a URL
+input, on the `info` path only.
+
+**12. The misbehaving server is this phase's, and minimal.** A
+`http.server` subclass in the integration suite that serves ranged
+GETs and can be told to ignore `Range`, to change its `ETag`
+mid-transfer, to close mid-body, to redirect, to answer `404` and
+`403`, and to stall past a deadline. It goes in one module the suite
+already claims so `tools/ci/check-test-partition.sh` stays green.
+Phase 9 owns the full rig; this is the floor that proves this phase's
+own failure paths.
+
+## Steps
+
+One commit per step, with the subject given in the brief. The steps
+are sequential and share the worktree: every one runs
+`pre-commit run --all-files` and `make test-rust`, which two
+concurrent steps would trip over. On a cold `src/target` run
+`make instar` before `make test-rust`, since they share one target
+directory with different container images and the dev image's build
+script dies in the release image. Do not run `make test-ci` or
+`make test-integration` on this host; they take the machine down
+through page-cache pressure. Run the touched test classes and let CI
+run the suite.
+
+**Step 5a gates the rest of the phase.** Steps 5b to 5h compile
+against its answer, so it stops for the back brief before anything
+else starts.
+
+| Step | Effort | Model | Isolation | Brief for sub-agent |
+|------|--------|-------|-----------|---------------------|
+| 5a | high | opus | none | **Measure the dependency and the seam, and write down what you measured.** No production code in this step beyond `src/fetch/Cargo.toml`, and revert even that if it does not build. Work inside the release image (`make instar`), because the host has no Rust toolchain by policy. Establish, each with the command and its output recorded in this plan's `## Measurements` section: (i) the ureq version that builds in that image, and whether its `Connector`/`Transport` seam can adopt an **already-connected descriptor** rather than calling `TcpStream::connect` -- write the smallest connector that wraps a `TcpStream` built `from_raw_fd` and drive one plain-`http` request over a socket the test opened itself, since finding 14 is from documentation and a third-party example and not from this tree; (ii) whether that path needs a thread, which `RLIMIT_NPROC` 0 forbids (finding 8); (iii) `ring` versus `aws-lc-rs` -- which builds in the release image, whether `cmake` is present, and what each adds, since finding 15 means this is a choice and not a detail; (iv) `tools/ci/check-glibc-floor.sh` against the resulting `instar-fetch`; (v) `cargo tree -p instar -e normal,build,dev --offline` before and after, which must diff empty (finding 4), and `cargo tree -p instar-fetch` recorded for the record; (vi) the syscalls a TLS handshake and one ranged GET actually make, by running that probe under `strace -f -c` in the image -- this list is step 5e's input and guessing it is the single most expensive mistake available in this phase. If (i) or (ii) fails, say so plainly and recommend decision 9's fallback; do not start building it. Commit subject: `Measure what an HTTP fetcher costs the sandbox.` |
+| 5b | medium | opus | none | **Teach the protocol to open a remote source.** In `src/crates/fetch-protocol/`: define the statuses this phase uses from the reserved range at `wire.rs:102-131`, in the documented order and no others -- `NotFound` 6, `Forbidden` 7, `RangeUnsupported` 8, `SourceChanged` 9, `Network` 10, `Timeout` 11 -- updating the `Status` enum (`wire.rs:134-151`), `from_u32` (`:~155-171`), the client's `status_error` table and its sentences (`client.rs:80-107`), the reserved-range test (`wire.rs:~1132`) and the table in the module docs. Every sentence is written here and rendered from a number: no HTTP status text, no server header and no response body may appear in it, per finding 9's closed-vocabulary rule. Add the `OpenRequest` of decision 3 -- scheme, `Host`, request target, optional extra trust anchor (decision 10), carrying one descriptor as `SCM_RIGHTS` -- and the reconnect request of decision 8. Descriptor passing goes in `socket.rs` beside the existing `libc` wrappers, following the `SeqPacketSocket` pattern at `socket.rs:65-130`; `sendmsg`/`recvmsg` with a `cmsghdr`, with the received descriptor set `CLOEXEC` and the message refused if it carries a different number of descriptors than expected. Bump `VERSION` to 2 (`wire.rs:63`) and keep the mismatch refusal working. Extend the decoder's existing fuzz target to the new messages -- this decoder is still the only untrusted parse in the privileged process. Unit tests per message and per status, including a truncated `OpenRequest`, one with a target longer than the negotiated maximum, one carrying two descriptors, one carrying none, and a non-zero reserved field. Commit subject: `Let the fetch protocol open a remote source.` |
+| 5c | high | opus | none | **Resolve, police, pin and connect, in the parent.** In `src/vmm/src/fetch/`: add a real URL parser for `http` and `https` beside `parse_file_url` (`mod.rs:122-160`), whose module comment already says a real parser belongs with the first protocol that needs one. Still no crate: `cargo tree -p instar` must not move (finding 4). Refuse userinfo by name (open question 7), refuse a non-default port only if you find a reason to -- otherwise accept it -- and normalise the target so that the `Host` header and the request line are built here, not in the fetcher. Add `InputSource::Url` carrying the parsed parts and **no path**, which is the first variant without one; turn `https` and `http` on in `REFUSED_SCHEMES` (`mod.rs:85-102`), which phase 3 put there for this. Resolve with `ToSocketAddrs`, apply decision 7's deny list to **every** returned address and refuse the whole name if any is denied, with a sentence naming the address family that failed and not the address itself. Pin one address. Connect to it, and pass the descriptor with step 5b's `OpenRequest`. Add the reconnect service of decision 8: a request on the control socket makes a fresh connection **to the pinned address**, never a fresh resolution, bounded in count and elapsed time. Unit tests for the parser and for the deny list -- table-driven over every range in decision 7, in both families, including `127.0.0.1`, `169.254.169.254`, `10.0.0.1`, `100.64.0.1`, `::1`, `fe80::1`, `fc00::1`, `::ffff:10.0.0.1` and a mixed-answer name that must be refused whole. Do not reach the network in a unit test; inject the resolver. Commit subject: `Resolve, police and pin a remote input's address.` |
+| 5d | high | fable | none | **The HTTP client, inside the sandbox, over a socket it was given.** In `src/fetch/`: grow the `Source` seam of finding 2 so it carries capacity and identity as well as `read_at`, keeping `File` working unchanged, then add the HTTP source. It is handed a connected descriptor and the `OpenRequest`'s parts; it never resolves, never connects and never opens a path. The probe, sizing and pinning are decisions 4 and 5: one `Range: bytes=0-0`, require `206`, size from `Content-Range`, record `ETag` or `Last-Modified`, refuse a source with neither, refuse a `200` as `RangeUnsupported`. Every later read is a ranged GET carrying `If-Range`; anything but `206` is `SourceChanged`. Map `404` to `NotFound`, `401`/`403` to `Forbidden`, `3xx` to `Unsupported` per decision 6, a timeout to `Timeout`, and a transport failure to `Network` after decision 8's bounded retry and backoff -- requesting a new socket from the parent rather than making one. Reorder `serve()` (`main.rs:250-320`) so confinement is applied **before** the first peer byte and before any network byte, which means before the probe: the capacity now comes from the probe, so it can no longer be read before `apply()`. This is the ordering claim phase 4 made and this step must not break. Keep the stderr diagnostics to one bounded line per failure class, not one per failed request -- finding 17's rate is set by the peer. Tests against a `TcpListener` the test itself opens and a hand-written server in the test, covering each mapping above and a body that stops early. Commit subject: `Serve a remote image over a socket the parent opened.` |
+| 5e | high | opus | none | **A second syscall policy, measured, not guessed.** In `src/fetch/src/confine.rs`: add `HTTP_SOURCE_POLICY` beside `FILE_SOURCE_POLICY` (`:238`) and a backend field on `Confinement` selecting it, which is phase 4's decisions 15 and 17 made real -- do not widen the file policy, and do not let the file backend gain one syscall. Build the list from step 5a's measurement (vi), not from reasoning: expect `recvmsg` for the descriptor, `read` and `write` or `recvfrom` and `sendto` for the socket, `getrandom` which is already allowed, and whatever the TLS provider needs; `pread64` should be absent, since this backend has no file. Raise `FILTER_CAPACITY` (`:343`) and extend the compile-time assertion at `:348-354` to both policies. Landlock stays deny-all with no rules -- if you find yourself adding a rule, stop: the design exists to avoid that, and needing one means decision 1 was not implemented. `RLIMIT_NOFILE` 8 (`src/fetch/src/confine.rs:62`) must rise to a measured number, counting stdio, the control socket, the TCP socket and one in hand during a reconnection; `RLIMIT_NPROC` stays 0. Tests in `confine/tests.rs` beside phase 4's: the HTTP policy still kills `socket`, `socketpair`, `connect`, `bind` and `open` -- phase 4's assertions at `:106-112` and `:321-347` are the specification and must pass for both policies -- and the file policy still kills everything the HTTP policy adds. Commit subject: `Allow the HTTP fetcher only the syscalls it needs.` |
+| 5f | high | opus | none | **Make `instar info` work on a URL, and answer the host-side reads.** Wire `InputSource::Url` into `run_info`, where `input_path` is bound at `src/vmm/src/main.rs:14451-14453`. Spawn the fetcher before `Kvm::new()` (`:~14232`), as phase 3 established. Then answer each of finding 17's reads: capacity from the protocol, already done; the VMDK descriptor preflight (`:14544`) and `--chain` (`:14468`) refused by name for a URL, on this path only; and the `disk size` column (`:14562-14566`). **Measure before choosing the rendering**: run real `qemu-img info` against an HTTP source and record in this plan's `## Measurements` section what it prints for the disk size, then match it or justify not matching it -- the master plan requires this be measured and the project's contract is parity with `qemu-img`. Decision 11 expects a dash. Also re-check the "LUKS probe" of finding 11: grep the `info` path for it, and if it genuinely is not there, correct the master plan's Future work entry in this step. Update the comment at `:14553-14560`, which names this phase. No plan or phase numbers in any code comment. Commit subject: `Read instar info's input over HTTP.` |
+| 5g | high | opus | none | **Prove it end to end, and prove the tests bite.** Build decision 12's misbehaving server in the integration suite, in a module the suite already claims -- run `tools/ci/check-test-partition.sh` and confirm it exits 0. Tests: `instar info` over `http://` and over `https://` with a minted certificate passed per decision 10 produces stdout identical to the same image served `file://`, in both `human` and `json` output, except for the disk-size column that step 5f settled; a server that ignores `Range` is refused naming `--spool`; a server that changes its `ETag` mid-read fails as a changed source; a server with neither validator is refused at open; a `404`, a `403` and a `302` each produce their own sentence and a non-zero exit; a body that stops early and a server that stalls each fail within the bound rather than hanging; `http://127.0.0.1/x`, `http://169.254.169.254/x` and a URL with userinfo are each refused by the parent before any connection, which the test proves by the server never being reached. Then prove the tests bite, per the `mutation-check` skill: break five things in a scratch copy and confirm a **named** test fails for each -- (i) accept a `200` at probe time as if it were a `206`; (ii) drop `If-Range` from the per-read request; (iii) let the address deny list pass link-local; (iv) have the reconnect path re-resolve the name instead of using the pinned address; (v) remove `recvmsg` from `HTTP_SOURCE_POLICY`. Restore from the copy, never `git checkout <dir>`; clear `__pycache__` and bump mtimes after restoring a Python file, since CPython trusts a `.pyc` on (mtime, size) at one-second granularity. Record each mutation and its catching test in a `## Mutation results` section, and classify the run with `tools/ci/check-stestr-run.sh` rather than the totals block, recording the `Ran: N` line as read. Commit subject: `Test instar info over HTTP end to end.` |
+| 5h | medium | sonnet | none | **Document it, then close the phase.** `docs/info.md` gains what an `http://` and `https://` input is, what is refused and why -- redirects, userinfo, credentials, a server that cannot range, a source with no validator, a private or link-local address -- and the disk-size column's behaviour. `docs/crates/fetch-protocol.md` gains the new statuses, the `OpenRequest`, descriptor passing, and the `VERSION` 2 bump. Add a page under `docs/` for the remote-input threat model only if phase 10 does not already own it -- check the plan before adding, and leave a summary and a link rather than prose in `ARCHITECTURE.md`. Judge whether `AGENTS.md` needs anything: the rule that the fetcher never resolves or connects is a convention an agent cannot infer from one file, so it probably does -- one line, with the detail in `docs/`. Then fold this phase's findings back into `PLAN-http-input.md`: finding 16 against phase 6, decision 5's `--no-pin` and decision 7's opt-in into Future work, and a note of what step 5a measured about the provider. Check that the corrections this phase's survey made at source are still there and still accurate. Confirm `git diff origin/develop...HEAD -- src/ docs/ tests/ .github/ ':!docs/plans' \| grep -nE 'PLAN-\|[Pp]hase [0-9]\|step 5[a-h]'` prints nothing. Confirm `cargo tree -p instar` still names no crate it does not name on `develop`. Do not change the Execution table's status for this phase; the next phase's first commit closes it out. Commit subject: `Record phase 5's findings in the master plan.` |
+
+## Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| ureq's connector seam cannot adopt an inherited descriptor, or wants a thread, and the discovery arrives in step 5d with four steps built on it | Step 5a measures exactly this before anything compiles against it, and the phase stops for the back brief on its answer. Decision 9 names the fallback -- rustls over the socket plus a hand-written ranged-GET client -- so the recovery is a step's work, not a redesign |
+| The deny list is enforced in the parent but the fetcher is handed a descriptor it can do anything with, and "anything" turns out to include `connect` on an already-connected socket | A connected socket cannot be redirected, and the policy of step 5e gives the fetcher no `socket` and no `connect` to make a second one. Step 5g's mutation (v) and phase 4's own kill-tests at `confine/tests.rs:106-112` are what keep that true as the policy grows |
+| Refusing a whole name because one of its addresses is private breaks a real user's split-horizon DNS, and the error is baffling | This is the decision most likely to be argued with, and it is deliberate: picking the addresses that pass lets a hostile or compromised resolver decide which of its answers instar connects to, which is the rebind attack with extra steps. The mitigation is the sentence, which names what was refused and why, and a Future work entry for an explicit opt-in. If it proves wrong in practice it is one function to change, and the tests of step 5c are table-driven |
+| Confinement moves later in `serve()` to accommodate a probe that needs the network, and the fetcher ends up handling server bytes unconfined -- the exact property phase 4 bought | Step 5d's brief makes the ordering explicit: `apply()` before the first network byte, which is why the capacity must come from the probe rather than before it. The management session reads that ordering in the diff, because no test fails if it is wrong. Consider making it falsifiable in 5d: assert the policy is active by attempting a denied syscall from a test seam before the probe |
+| The syscall list is guessed, the fetcher dies with SIGSYS in the field on a path no test took, and the privileged side reads it as a policy violation | Step 5a measures the list under `strace -f -c`, and step 5e builds from the measurement. Phase 4 established the measured-plus-margin shape for exactly this reason; keep both lists and keep saying which is which. Note that phase 4's Future work already flags the SIGSYS wording as phase 8's |
+| `aws-lc-rs` needs `cmake`, the release image lacks it, and the failure appears only in CI's fresh resolve rather than locally | Step 5a builds in the release image, which is what CI builds in, and records which provider was chosen and why. `check-glibc-floor.sh` already runs on `instar-fetch` and would catch a floor regression |
+| A server-chosen failure rate turns the fetcher's stderr into a flood, which is finding 17 inherited from phase 3 | Step 5d bounds the diagnostics to one line per failure class rather than per failed request. Worth a reviewer's eye: this is the kind of bound that is easy to write and easy to regress |
+| The phase is the largest so far, and a step that overruns leaves the tree half-migrated | The step boundaries are chosen so each commits a tree that builds and passes: 5b adds messages nothing sends, 5c adds a parent path nothing reaches, 5e adds a policy nothing selects until 5d and 5f meet. Only 5f turns the feature on |
+| `instar info` over HTTPS cannot be tested without reaching the public internet, so the TLS path ships untested | Decision 10's consequence: the parent reads an extra trust anchor and passes it, so step 5g mints a certificate and tests TLS offline. If step 5a finds the client cannot take an injected anchor, say so in the back brief -- it changes what 5g can prove |
+
+## Definition of done
+
+Each item is falsifiable, and the ones needing a suite run say so.
+
+1. `instar info https://host/path` and `instar info http://host/path`
+   print stdout byte-identical to `instar info file:///path` for the
+   same image, in both `human` and `json` output, except the
+   `disk size` column settled by step 5f. (Integration suite.)
+2. `cargo tree -p instar -e normal,build,dev --offline` diffs empty
+   against `develop`, taken from the same lock state on both sides.
+3. `cargo tree -p instar-fetch` names ureq and rustls and a recorded
+   crypto provider, and `tools/ci/check-glibc-floor.sh` passes on the
+   built `instar-fetch`.
+4. The fetcher holds no `socket`, `connect`, `open` or `openat`:
+   `HTTP_SOURCE_POLICY` omits them, and phase 4's existing kill-tests
+   pass against both policies.
+5. Landlock is still deny-all with no rules for either backend --
+   `grep` finds no rule-adding call reachable from `apply()`.
+6. No filesystem path is read by the fetcher for DNS, trust anchors
+   or anything else; the extra trust anchor arrives over the protocol.
+7. The reconnect path cannot re-resolve: no resolver call is
+   reachable from it, proved by step 5g's mutation (iv) failing a
+   named test.
+8. `http://127.0.0.1/x`, `http://169.254.169.254/x`,
+   `http://10.0.0.1/x` and a URL with userinfo are each refused
+   before any connection is attempted, proved by the test server
+   never being contacted.
+9. A server that answers `200` to a ranged probe is refused with a
+   sentence naming `--spool`; a source whose validator changes
+   mid-read fails as a changed source; a source with neither
+   validator is refused at open.
+10. No sentence a user sees contains text chosen by the server: every
+    status renders from a number, per the closed-vocabulary rule at
+    `wire.rs:126-131`.
+11. `VERSION` is 2 and a version-1 peer is refused.
+12. `## Measurements` records, with commands and output: the ureq
+    connector result, the thread question, the provider comparison,
+    the strace syscall list, and what `qemu-img info` prints for a
+    remote source's disk size.
+13. `## Mutation results` records all five mutations of step 5g with
+    the named test that caught each, or the measurement explaining a
+    survivor.
+14. No code comment or commit message outside `docs/plans` cites a
+    plan file, phase number or step letter.
+15. `pre-commit run --all-files` passes with every new file `git
+    add`ed first, since it is blind to untracked files.
+16. The documentation of step 5h exists and no fact about what is
+    refused is stated differently on two pages.
+
+## Back brief
+
+**Gate after step 5a, before 5b.** Step 5a's answer decides whether
+the phase builds on ureq or on decision 9's fallback, and steps 5b to
+5h all compile against that choice. Report: the ureq version and
+whether its connector adopts an inherited descriptor; whether a
+thread is needed; which crypto provider was chosen and what it costs;
+the measured syscall list; and the `cargo tree` diff. If the
+connector seam does not work, recommend the fallback and stop -- do
+not begin building it without the gate clearing.
+
+**Second gate, informational rather than blocking, after step 5c.**
+The address deny list of decision 7 and its refuse-the-whole-name
+rule is the decision most likely to be wrong. When 5c lands, say in
+one paragraph what the list refuses and what sentence a user sees, so
+it can be argued with before three more steps depend on its shape.
+
+Everything else runs to the step table. The management session
+reviews each step's diff before committing it, and reads two things
+no test will catch: the ordering of confinement against the first
+network byte in step 5d, and whether any sentence rendered to a user
+could contain server-chosen text.

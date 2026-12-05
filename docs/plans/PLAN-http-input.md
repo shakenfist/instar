@@ -311,12 +311,29 @@ give it -- and both say so in their own text.
 4. **What implements HTTP inside the fetcher?**
    *Resolved 2026-11-18: `ureq` with `rustls`, in the fetcher's own
    crate, never a dependency of the VMM binary.* It is blocking,
-   which suits a thread-per-outstanding-request fetcher; it does not
-   pull tokio; and rustls is memory-safe Rust, so the residual risk
-   is low even before confinement. Being pure Rust it also adds no
-   shared library, which matters because `cargo deb`'s `$auto` and
-   `generate-rpm`'s `auto-req` scan the packaged binaries: a C TLS
-   stack would show up in the package metadata, and rustls will not.
+   which suits a thread-per-outstanding-request fetcher -- though see
+   the correction below and the one against phase 6, because phase
+   4's `RLIMIT_NPROC` 0 forbids threads outright; it does not pull
+   tokio; and rustls keeps the protocol state machine in memory-safe
+   Rust, so the residual risk is low even before confinement.
+
+   *Corrected 2026-12-05 by phase 5's survey.* This answer said
+   rustls is "pure Rust" and that "a C TLS stack would show up in
+   the package metadata, and rustls will not". That is wrong.
+   rustls' built-in crypto providers are `aws-lc-rs`, the default,
+   which also wants `cmake` at build time, and `ring` behind a crate
+   feature; both wrap C and assembly. A pure-Rust provider exists
+   only as the third-party `rustls-rustcrypto`, whose own project
+   calls its performance inferior to ring's, and from rustls 0.24 the
+   providers moved out into separate crates. The conclusion survives
+   for a better reason than the one written here: the C lands in the
+   *fetcher's* package, behind a deny-all Landlock ruleset and a
+   syscall allowlist, and never in `instar`. Phase 5 therefore picks
+   the provider deliberately and records what it costs -- including
+   whether the release image has `cmake` -- rather than relying on
+   there being no C to find. `cargo deb`'s `$auto` and
+   `generate-rpm`'s `auto-req` still scan the packaged binaries, so
+   the package metadata is worth reading after the choice.
    Phase 5's plan should record the rejected alternatives: `reqwest`
    (tokio and hundreds of crates, which still have to be audited and
    packaged even though the VMM does not link them); `libcurl` (C in
@@ -499,7 +516,7 @@ there is a confined process to put it in.
 | 2. Fetch protocol and a file-backed fetcher | [PLAN-http-input-phase-02-protocol.md](PLAN-http-input-phase-02-protocol.md) | Complete | 49d6b9b9 |
 | 3. Remote backing store | [PLAN-http-input-phase-03-backing.md](PLAN-http-input-phase-03-backing.md) | Complete | c43b08f1 |
 | 4. Confinement | [PLAN-http-input-phase-04-confinement.md](PLAN-http-input-phase-04-confinement.md) | Complete | ea619ceb |
-| 5. HTTP backend | PLAN-http-input-phase-05-http.md | Not started | |
+| 5. HTTP backend | [PLAN-http-input-phase-05-http.md](PLAN-http-input-phase-05-http.md) | In progress | |
 | 6. Cache and prefetch | PLAN-http-input-phase-06-prefetch.md | Not started | |
 | 7. Operation scope and chain policy | PLAN-http-input-phase-07-scope.md | Not started | |
 | 8. Failure semantics and UX | PLAN-http-input-phase-08-failures.md | Not started | |
@@ -707,13 +724,68 @@ and says so under `--verbose`. `INSTAR_REQUIRE_LANDLOCK` and
 `build-and-test` job sets both. Its findings for phases 5, 8 and 9 are
 in Future work below.
 
-**5. HTTP backend.** Ranged GETs, sizing from `Content-Length`, the
-`206` probe, `ETag`/`Last-Modified` pinning so a source that changes
-mid-transfer fails cleanly, retry with backoff, redirects refused,
-scheme and host policy including a default deny for link-local and
-RFC1918, and resolve-then-connect-to-the-pinned-address so a DNS
-rebind cannot walk past the policy check. Verifies that
-`cargo tree -p instar` is unchanged.
+**5. HTTP backend.** Ranged GETs, sizing from the `206` probe's
+`Content-Range`, `ETag`/`Last-Modified` pinning so a source that
+changes mid-transfer fails cleanly, retry with backoff, redirects
+refused, scheme and address policy including a default deny for
+link-local and RFC1918, and
+resolve-then-connect-to-the-pinned-address so a DNS rebind cannot
+walk past the policy check. Verifies that `cargo tree -p instar` is
+unchanged.
+
+Planned 2026-12-05. The survey found this section described the HTTP
+client and none of the three other systems the phase has to move.
+The corrections and additions below were made at source here, so a
+later reader does not trip over the original.
+
+*Sizing.* This section said "sizing from `Content-Length`". On a
+ranged reply `Content-Length` is the length of the range, not of the
+source, so sizing from it would under-report every image by the whole
+file. The size comes from `Content-Range` on the `206`, and a server
+that answers `200` to a ranged probe is refused by name with
+`--spool` named as the phase-8 opt-in.
+
+*Confinement, which is the part this section missed entirely.* Phase
+4 left the fetcher with a deny-all Landlock ruleset and an
+eleven-syscall allowlist holding no `socket`, no `connect` and no
+`open`, and its Landlock layer deliberately handles no network mask
+because "what they would deny is denied outright by the syscall
+policy instead". So this phase is not adding a network to a sandbox
+that merely lacked one; it decides where the socket comes from.
+**The operator decided on 2026-12-05 that the parent resolves,
+applies the address policy, pins one address, connects, and passes
+the connected descriptor to the fetcher over the control socket.**
+The fetcher never holds `socket` or `connect`, and that is what makes
+the link-local and RFC1918 deny a boundary rather than advice: a
+fetcher compromised by a hostile server has no way to make a socket
+of its own. DNS rebinding becomes structurally absent rather than
+defended against, because every reconnection goes to the address
+pinned at open and the fetcher cannot ask for a different one. The
+cost, stated plainly, is `getaddrinfo` and `connect` in the process
+holding the user's authority; no TLS stack, no header parser and no
+redirect follower enters `instar`. The fetcher gains a second named
+syscall policy beside the file one, as phase 4's decision 17
+requires, and Landlock stays deny-all with no rules -- which is why
+nothing in the sandbox has to read `/etc/resolv.conf`, and why an
+extra TLS trust anchor is read by the parent and passed over the
+protocol.
+
+*The protocol.* "A source that changes mid-transfer fails cleanly"
+needs a status that does not exist. Phase 2 reserved values 6 to 11
+for exactly this, in the order `NOT_FOUND`, `FORBIDDEN`,
+`RANGE_UNSUPPORTED`, `SOURCE_CHANGED`, `NETWORK`, `TIMEOUT`,
+documented rather than defined; this phase defines them, and keeps
+phase 2's rule that the sentence a user reads is rendered from a
+number and never written by the peer. The init exchange also changes
+shape, because an HTTP capacity is only knowable after a round trip
+that must happen after confinement: a new `OpenRequest` carries the
+target and the descriptor, and `VERSION` becomes 2.
+
+*The host.* This is the first input with no path, which the phase 3
+section anticipated as where "the path goes away". `InputSource`
+gains a variant carrying no path, and the three host-side reads
+phase 3 left in Future work are each answered here rather than
+deferred again.
 
 **6. Cache and prefetch.** The block cache, coalescing of
 sub-block requests, asynchronous readahead, several requests
@@ -1245,7 +1317,10 @@ chosen to defer to here, so that we do not forget them.
   survey found three that are not the device's bytes:
   `std::fs::metadata` on the input for the apparent size and
   `metadata.blocks()` for the disk-size column, the VMDK flat
-  descriptor preflight, and the LUKS probe. A `file://` input still
+  descriptor preflight, and the LUKS probe -- though phase 5's survey
+  could not find a LUKS probe on the `info` path, so that third item
+  is unconfirmed and phase 5 re-checks it before accepting it exists.
+  A `file://` input still
   resolves to a path, so phase 3 leaves all three alone and its
   output stays byte-identical to the path case. Phase 5 is the first
   phase with no path, and each of the three then has to be routed
@@ -1253,6 +1328,19 @@ chosen to defer to here, so that we do not forget them.
   including deciding what `disk size` means for a source that has no
   allocated block count, which is a question to **measure** against
   real `qemu-img` on a remote source rather than to guess.
+* **Phase 6's thread-per-outstanding-request design cannot work as
+  written.** Open question 3 settles the cache and readahead in the
+  fetcher with a thread per outstanding request. Phase 4 set
+  `RLIMIT_NPROC` 0 in the child before `exec` and left `clone` off
+  the syscall allowlist, so the fetcher cannot create a thread at
+  all. Found by phase 5's survey on 2026-12-05 and recorded here
+  rather than resolved: phase 6 either argues for raising
+  `RLIMIT_NPROC` and allowing `clone` -- which widens the sandbox for
+  a performance feature, and needs to be argued as such -- or
+  concurrency inside the fetcher becomes non-blocking I/O over a
+  single thread, with the readahead a pipeline rather than a thread
+  pool. Phase 5 records in its measurements whether its HTTP client
+  needs a thread, which is the same wall reached one phase earlier.
 * **The measured datagram ceiling, for phase 6's block-size
   decision.** On a stock Linux host a socket pair that asks for the
   largest buffers is granted 425984 bytes an end, giving a
