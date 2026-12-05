@@ -3601,6 +3601,25 @@ accepted rather than refused. The case count deliberately does not
 appear here: a count in prose is one more place to go stale, which is
 what it did. `--check-patterns` prints it.
 
+`tools/mutate/address-policy.sh` is a third harness, for the remote
+input's address policy and the fetcher's diagnostic bitset: the NAT64
+and tunnel prefixes that carry an IPv4 address inside an IPv6 one, the
+IANA special-purpose IPv4 ranges, the reading of
+`INSTAR_FETCH_ALLOW_LOOPBACK`, and the shift that chooses the bit a
+reported failure class is recorded by. It is the cheapest of the three
+to run: every guard it breaks is reachable from a Rust unit test, so a
+case is a crate rebuild and one test module, with no `instar` binary, no
+integration suite and no `/dev/kvm`. It shares
+`tools/mutate/backups.sh` with the other two and has the same
+`--check-patterns`, which pre-commit runs.
+
+Some of its cases widen a range rather than removing a check, because a
+deny list's tests are the ones most likely to be satisfied by a function
+that does nothing: a table of refused addresses passes against a screen
+that refuses everything, and a table of permitted ones against a screen
+that refuses nothing, so both halves of the table need a mutant of their
+own.
+
 `tools/check-no-capability-claims.py` is a related but separate tool,
 not one of the three above: it fails, naming the line, if anything in
 the tree says instar cannot read or compose a differencing image — a

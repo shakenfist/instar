@@ -25,6 +25,7 @@
 //! resolution, because this function never sees more than one address and
 //! could not apply it.
 
+use std::ffi::OsStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Which protocol family an address belongs to, for the sentence.
@@ -84,6 +85,38 @@ pub enum DeniedClass {
     /// `::10.0.0.1`, which is a private address written so as not to look
     /// like one.
     Ipv4Compatible,
+    /// `64:ff9b::/96` and `64:ff9b:1::/48`, the NAT64 prefixes of RFC 6052
+    /// and RFC 8215.
+    ///
+    /// The third embedding, and the one that is routable today. A network
+    /// with a NAT64 gateway -- the ordinary arrangement for an IPv6-only
+    /// cloud, which is where something that fetches disk images from a URL
+    /// actually runs -- carries `64:ff9b::169.254.169.254` to the IPv4
+    /// metadata service, and nothing in the IPv4 half of this list ever sees
+    /// that address.
+    Nat64,
+    /// `2002::/16`, the 6to4 range, which holds an IPv4 address in the
+    /// thirty-two bits after its prefix.
+    SixToFour,
+    /// `2001::/32`, the Teredo range, which holds the IPv4 address of the
+    /// relay it tunnels through and, obfuscated, one for the client.
+    Teredo,
+    /// `0.0.0.0/8`, `192.0.0.0/24`, `192.88.99.0/24`, `198.18.0.0/15` and
+    /// `240.0.0.0/4`.
+    ///
+    /// The IANA special-purpose ranges that mean the same thing the classes
+    /// above do. `0.0.0.0/8` is routed to the local host by some stacks,
+    /// `192.0.0.0/24` holds the protocol assignments including the
+    /// `192.0.0.170` NAT64 discovery address, `198.18.0.0/15` is reserved for
+    /// benchmarking and is used inside networks for service addresses,
+    /// `240.0.0.0/4` is reserved and used privately inside some clouds, and
+    /// `192.88.99.0/24` is the 6to4 relay anycast address -- the IPv4 half of
+    /// [`DeniedClass::SixToFour`].
+    ///
+    /// One class rather than five because what a user has to do about any of
+    /// them is identical, and because the registry is where the ranges are
+    /// written down.
+    SpecialPurpose,
 }
 
 /// One address that will not be dialled, and enough to say so without
@@ -132,6 +165,10 @@ impl AddressDenial {
             DeniedClass::Multicast => "multicast address",
             DeniedClass::Broadcast => "broadcast address",
             DeniedClass::Unspecified => "unspecified address",
+            DeniedClass::Nat64 => "NAT64 address",
+            DeniedClass::SixToFour => "6to4 address",
+            DeniedClass::Teredo => "Teredo address",
+            DeniedClass::SpecialPurpose => "special-purpose address",
             // The two classes whose phrases name both families, because that
             // is what each of them is: a family prefix in front of either
             // would read as a contradiction.
@@ -189,6 +226,11 @@ fn screen_v4(addr: Ipv4Addr) -> Result<(), DeniedClass> {
     if addr.is_broadcast() {
         return Err(DeniedClass::Broadcast);
     }
+    // Last, because the limited broadcast address is inside `240.0.0.0/4` and
+    // is reported as the broadcast address it is.
+    if is_special_purpose(addr) {
+        return Err(DeniedClass::SpecialPurpose);
+    }
     Ok(())
 }
 
@@ -213,6 +255,15 @@ fn screen_v6(addr: Ipv6Addr) -> Result<(), DeniedClass> {
     }
     if is_ipv4_compatible(addr) {
         return Err(DeniedClass::Ipv4Compatible);
+    }
+    if is_nat64(addr) {
+        return Err(DeniedClass::Nat64);
+    }
+    if is_six_to_four(addr) {
+        return Err(DeniedClass::SixToFour);
+    }
+    if is_teredo(addr) {
+        return Err(DeniedClass::Teredo);
     }
     if is_unicast_link_local(addr) {
         return Err(DeniedClass::LinkLocal);
@@ -266,6 +317,43 @@ fn is_ipv4_compatible(addr: Ipv6Addr) -> bool {
     addr.segments()[..6] == [0; 6]
 }
 
+/// `0.0.0.0/8`, `192.0.0.0/24`, `192.88.99.0/24`, `198.18.0.0/15` and
+/// `240.0.0.0/4`.
+///
+/// Written out for the same reason as the ranges above: the standard
+/// library's `Ipv4Addr::is_reserved`, `is_benchmarking` and
+/// `is_ietf_protocol_assignment` are all unstable.
+fn is_special_purpose(addr: Ipv4Addr) -> bool {
+    let [first, second, third, ..] = addr.octets();
+    first == 0
+        || (first == 192 && second == 0 && third == 0)
+        || (first == 192 && second == 88 && third == 99)
+        || (first == 198 && (second == 18 || second == 19))
+        || first >= 240
+}
+
+/// `64:ff9b::/96` and `64:ff9b:1::/48`.
+///
+/// Two prefixes and one class: the well-known prefix a NAT64 gateway
+/// advertises, and the range RFC 8215 set aside for a network that uses its
+/// own. An address in either is an IPv4 address with ninety-six or
+/// forty-eight bits of prefix in front of it.
+fn is_nat64(addr: Ipv6Addr) -> bool {
+    let segments = addr.segments();
+    segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] || segments[..3] == [0x0064, 0xff9b, 0x0001]
+}
+
+/// `2002::/16`.
+fn is_six_to_four(addr: Ipv6Addr) -> bool {
+    addr.segments()[0] == 0x2002
+}
+
+/// `2001::/32`, which is `2001:0000::/32` and not the whole of `2001::/16`:
+/// `2001:db8::1` is in the documentation range and is permitted.
+fn is_teredo(addr: Ipv6Addr) -> bool {
+    addr.segments()[..2] == [0x2001, 0x0000]
+}
+
 /// The environment variable that forgives a loopback denial.
 ///
 /// Spelled as a question about the sandbox rather than as a convenience,
@@ -306,17 +394,61 @@ impl Allowance {
     /// address because of an environment variable is a run whose output
     /// should say so, whoever is reading it.
     pub fn from_environment() -> (Self, Option<String>) {
-        match std::env::var_os(ALLOW_LOOPBACK_VAR) {
-            Some(value) if !value.is_empty() && value != "0" => (
+        Self::from_value(std::env::var_os(ALLOW_LOOPBACK_VAR).as_deref())
+    }
+
+    /// The allowance one value of the variable gives, and the line to print
+    /// about it.
+    ///
+    /// Split from [`Allowance::from_environment`] so that the reading of the
+    /// value is testable without a test mutating the environment of every
+    /// other test in the process.
+    ///
+    /// Only an explicit yes -- `1`, `true`, `yes` or `on`, in any case --
+    /// turns the forgiveness on, because this variable only ever widens what
+    /// instar will dial: a reading that took any non-empty value as a yes
+    /// would turn `INSTAR_FETCH_ALLOW_LOOPBACK=false` into permission. A
+    /// value that is neither a yes nor one of the ordinary spellings of no
+    /// forgives nothing *and says so*, since somebody who wrote `y` asked for
+    /// something and would otherwise have no way to tell they did not get it.
+    fn from_value(value: Option<&OsStr>) -> (Self, Option<String>) {
+        let Some(value) = value else {
+            return (Self::default(), None);
+        };
+        // A value that is not UTF-8 cannot be any of the spellings below, and
+        // falls to the last arm rather than being guessed at: it is a value
+        // somebody set, and what they get told is that it was not read as a
+        // yes.
+        let text = value.to_str().map(str::trim);
+        let is = |spellings: &[&str]| {
+            text.is_some_and(|text| {
+                spellings
+                    .iter()
+                    .any(|spelling| text.eq_ignore_ascii_case(spelling))
+            })
+        };
+        if is(&["1", "true", "yes", "on"]) {
+            return (
                 Self { loopback: true },
                 Some(format!(
                     "instar: {ALLOW_LOOPBACK_VAR} is set, so a remote input may name a loopback \
                      address on this machine. Nothing else the address policy refuses is allowed \
                      by it"
                 )),
-            ),
-            _ => (Self::default(), None),
+            );
         }
+        // An empty value is what an unset variable looks like to a shell that
+        // exported it anyway, and is silent for the same reason unset is.
+        if text == Some("") || is(&["0", "false", "no", "off"]) {
+            return (Self::default(), None);
+        }
+        (
+            Self::default(),
+            Some(format!(
+                "instar: {ALLOW_LOOPBACK_VAR} is set to something that is not one of 1, true, yes \
+                 or on, so it allows nothing and a loopback address is still refused"
+            )),
+        )
     }
 
     /// An allowance that forgives a loopback denial, for a test that has
@@ -360,6 +492,23 @@ mod tests {
         ("239.255.255.255", Family::V4, DeniedClass::Multicast),
         ("255.255.255.255", Family::V4, DeniedClass::Broadcast),
         ("0.0.0.0", Family::V4, DeniedClass::Unspecified),
+        // The IANA special-purpose ranges, each of which means the same thing
+        // the classes above do: `0.0.0.0/8` is routed to the local host by
+        // some stacks, `192.0.0.170` is the NAT64 discovery address,
+        // `192.88.99.0/24` is the 6to4 relay anycast, `198.18.0.0/15` is used
+        // for service addresses inside networks and `240.0.0.0/4` inside some
+        // clouds.
+        ("0.0.0.1", Family::V4, DeniedClass::SpecialPurpose),
+        ("0.255.255.255", Family::V4, DeniedClass::SpecialPurpose),
+        ("192.0.0.170", Family::V4, DeniedClass::SpecialPurpose),
+        ("192.0.0.1", Family::V4, DeniedClass::SpecialPurpose),
+        ("192.88.99.1", Family::V4, DeniedClass::SpecialPurpose),
+        ("198.18.0.1", Family::V4, DeniedClass::SpecialPurpose),
+        ("198.19.255.254", Family::V4, DeniedClass::SpecialPurpose),
+        ("240.0.0.1", Family::V4, DeniedClass::SpecialPurpose),
+        // One below the limited broadcast address, which is in `240.0.0.0/4`
+        // and is refused for the range rather than as a broadcast address.
+        ("255.255.255.254", Family::V4, DeniedClass::SpecialPurpose),
         // IPv6.
         ("::1", Family::V6, DeniedClass::Loopback),
         ("fe80::1", Family::V6, DeniedClass::LinkLocal),
@@ -383,6 +532,23 @@ mod tests {
         ("::169.254.169.254", Family::V6, DeniedClass::Ipv4Compatible),
         ("::93.184.216.34", Family::V6, DeniedClass::Ipv4Compatible),
         ("::2", Family::V6, DeniedClass::Ipv4Compatible),
+        // The embedding a deny list written against the other two lets
+        // through, and the one that is routable today: on a network with a
+        // NAT64 gateway each of these reaches the IPv4 address inside it.
+        ("64:ff9b::169.254.169.254", Family::V6, DeniedClass::Nat64),
+        ("64:ff9b::10.0.0.1", Family::V6, DeniedClass::Nat64),
+        // Refused for the embedding and not for what it wraps, as with the
+        // other two.
+        ("64:ff9b::93.184.216.34", Family::V6, DeniedClass::Nat64),
+        // RFC 8215's local-use prefix, which a network using its own NAT64
+        // translation carries instead.
+        ("64:ff9b:1::a9fe:a9fe", Family::V6, DeniedClass::Nat64),
+        ("64:ff9b:1:ffff::1", Family::V6, DeniedClass::Nat64),
+        // The two tunnel ranges, which embed an IPv4 address the same way.
+        ("2002::1", Family::V6, DeniedClass::SixToFour),
+        ("2002:a9fe:a9fe::1", Family::V6, DeniedClass::SixToFour),
+        ("2001::1", Family::V6, DeniedClass::Teredo),
+        ("2001:0:a9fe:a9fe::1", Family::V6, DeniedClass::Teredo),
     ];
 
     /// Addresses the deny list must let through.
@@ -407,8 +573,16 @@ mod tests {
         "169.253.255.255",
         "169.255.0.0",
         "223.255.255.255",
-        // One below the limited broadcast address, which is denied.
-        "255.255.255.254",
+        // Just outside each special-purpose range, so a widened mask there is
+        // a failure here. `239.255.255.255` would bound `240.0.0.0/4` from
+        // underneath and is refused as multicast, which is why no row for it
+        // is in this list.
+        "1.0.0.0",
+        "192.0.1.0",
+        "192.88.98.255",
+        "192.88.100.0",
+        "198.17.255.255",
+        "198.20.0.0",
         "2606:2800:220:1:248:1893:25c8:1946",
         "2001:db8::1",
         // Below `fc00::/7` and below `fe80::/10`, which bound the two masks
@@ -421,6 +595,17 @@ mod tests {
         // One bit past `::/96`, so an off-by-one in that mask shows up here
         // rather than as a quietly wider deny list.
         "::1:0:0",
+        // Just outside each of the embedding and tunnel prefixes: one past
+        // the NAT64 well-known `/96`, one past its local-use `/48`, one past
+        // the prefix itself, one past `2002::/16`, and one past
+        // `2001:0000::/32` -- which is the row that records that Teredo is a
+        // `/32` and not the whole of `2001::/16`, as `2001:db8::1` above also
+        // does.
+        "64:ff9b::1:0:0",
+        "64:ff9b:2::1",
+        "64:ff9c::1",
+        "2003::1",
+        "2001:1::1",
     ];
 
     #[test]
@@ -519,12 +704,80 @@ mod tests {
             ("224.0.0.1", "an IPv4 multicast address"),
             ("255.255.255.255", "an IPv4 broadcast address"),
             ("fec0::1", "an IPv6 site-local address"),
+            ("64:ff9b::169.254.169.254", "an IPv6 NAT64 address"),
+            ("2002::1", "an IPv6 6to4 address"),
+            ("2001::1", "an IPv6 Teredo address"),
+            ("192.0.0.170", "an IPv4 special-purpose address"),
         ];
         for (text, expected) in cases {
             let addr: IpAddr = text.parse().expect("a test address parses");
             let denial = screen(addr).expect_err("a denied address");
             assert_eq!(denial.describe(), expected);
         }
+    }
+
+    /// How the loopback variable's value is read.
+    ///
+    /// It matters more than a boolean usually does because this variable only
+    /// ever widens the deny list: a spelling of no taken as a yes is
+    /// permission nobody asked for, and the mistake is invisible on a run
+    /// that happens never to name a loopback address.
+    #[test]
+    fn only_an_explicit_yes_forgives_a_loopback_denial() {
+        for value in ["1", "true", "TRUE", "True", "yes", "YES", "on", " on "] {
+            let (allowance, warning) = Allowance::from_value(Some(OsStr::new(value)));
+            assert_eq!(
+                allowance,
+                Allowance::loopback(),
+                "{value:?} was not read as a yes"
+            );
+            let warning = warning.unwrap_or_else(|| panic!("{value:?} forgave loopback silently"));
+            assert!(
+                warning.contains(ALLOW_LOOPBACK_VAR),
+                "the line about {value:?} does not name the variable: {warning}"
+            );
+        }
+        // Every ordinary spelling of no, including the empty value an
+        // exported-but-blank variable has, is silent as well as refused.
+        for value in ["0", "false", "FALSE", "no", "No", "off", "OFF", "", "  "] {
+            let (allowance, warning) = Allowance::from_value(Some(OsStr::new(value)));
+            assert_eq!(
+                allowance,
+                Allowance::default(),
+                "{value:?} was read as a yes"
+            );
+            assert_eq!(warning, None, "{value:?} is a no and was spoken about");
+        }
+        // Anything else forgives nothing and says so, because somebody who
+        // wrote one of these asked for something and would otherwise have no
+        // way to tell that they did not get it. A value that is not UTF-8 is
+        // one of these.
+        let unreadable = std::os::unix::ffi::OsStrExt::from_bytes(&[0xff, 0xfe][..]);
+        for value in [
+            OsStr::new("y"),
+            OsStr::new("2"),
+            OsStr::new("maybe"),
+            OsStr::new("true-ish"),
+            unreadable,
+        ] {
+            let (allowance, warning) = Allowance::from_value(Some(value));
+            assert_eq!(
+                allowance,
+                Allowance::default(),
+                "{value:?} was read as a yes"
+            );
+            let warning = warning.unwrap_or_else(|| panic!("{value:?} was ignored silently"));
+            assert!(
+                warning.contains(ALLOW_LOOPBACK_VAR) && warning.contains("allows nothing"),
+                "the line about {value:?} does not say it allowed nothing: {warning}"
+            );
+        }
+        // And an unset variable is the quiet default.
+        assert_eq!(
+            Allowance::from_value(None),
+            (Allowance::default(), None),
+            "an unset variable is not the default allowance"
+        );
     }
 
     /// The default allowance forgives nothing at all, which is what makes

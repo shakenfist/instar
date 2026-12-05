@@ -874,6 +874,34 @@ asserting:
   cited instead of duplicated. Evidence:
   `.../scratchpad/step-5e/mutant-no-recvmsg.log`.
 
+### Review round one
+
+The round that followed the first automated review added guards of its
+own, and the mutations for them are no longer kept in a scratchpad: they
+are `tools/mutate/address-policy.sh`, which a later round can re-run and
+add to. Ten cases, ten killed, run on kasm on 2026-12-06. Each is a
+crate rebuild and one Rust test module rather than a build of `instar`
+and an integration suite, because every guard the round added is
+reachable from a unit test.
+
+| Mutation | Caught by |
+|---|---|
+| The NAT64 arm removed from `screen_v6` -- the tree as the review found it | `every_denied_range_is_refused_under_its_own_class` |
+| NAT64 narrowed to the well-known `/96`, missing RFC 8215's local-use `/48` | the same |
+| The 6to4 arm removed | the same |
+| Teredo widened from `2001:0000::/32` to the whole of `2001::/16` | `a_public_address_is_permitted_in_both_families`, on `2001:db8::1` |
+| The special-purpose IPv4 arm removed | `every_denied_range_is_refused_under_its_own_class` |
+| The benchmarking range widened from `198.18.0.0/15` to `198.0.0.0/8` | `a_public_address_is_permitted_in_both_families`, on `198.17.255.255` |
+| The special-purpose arm screened before the broadcast address, so `255.255.255.255` is reported as a reserved range | `every_denied_range_is_refused_under_its_own_class` |
+| Any non-empty `INSTAR_FETCH_ALLOW_LOOPBACK` read as a yes -- the reading the review found | `only_an_explicit_yes_forgives_a_loopback_denial`, on `false` |
+| A value that is neither a yes nor a no ignored in silence | the same |
+| The class-bit shift unchecked again | `a_class_past_the_width_of_the_word_gets_no_bit_rather_than_another_class_bit` |
+
+Two of the ten widen a range rather than removing a check, which is the
+half of a deny list's tests that is easy to leave unproven: a table of
+refused addresses is satisfied by a screen that refuses everything, and
+the permitted rows are the only thing that says otherwise.
+
 ## Risks and mitigations
 
 | Risk | Mitigation |

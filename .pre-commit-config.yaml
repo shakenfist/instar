@@ -175,6 +175,19 @@ repos:
         # harnesses source it before --check-patterns returns.
         files: ^(src/.*\.rs|tools/mutate/(output-integrity|backups)\.sh)$
 
+      # The same check for the address-policy harness. Its literals are
+      # pinned the same way, and the code they land in -- a screen made
+      # of one `if` per class -- is the shape a later class gets added
+      # to, which is exactly when a case silently stops landing.
+      - id: address-policy-mutation-patterns
+        name: Address-policy mutation literals still have one place to land
+        entry: ./tools/mutate/address-policy.sh --check-patterns
+        language: script
+        pass_filenames: false
+        # backups.sh for the reason the hooks above list it: every
+        # harness sources it before --check-patterns returns.
+        files: ^(src/.*\.rs|tools/mutate/(address-policy|backups)\.sh)$
+
       # The ci-tooling job is a pile of independent guards, and GitHub
       # Actions stops a job at its first failing step -- which is how
       # one drifted mutation literal left forty guards reported as

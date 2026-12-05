@@ -82,6 +82,21 @@ pub enum Class {
 
 const _: () = assert!((Class::Internal as u32) < u32::BITS);
 
+/// Which bit of [`Reporter`]'s word records the class with discriminant
+/// `index`, or `None` if the word has no bit that far up.
+///
+/// Checked rather than written as `1u32 << index`, because that shift is not
+/// something the compiler refuses: past the width of the word it panics in a
+/// debug build and wraps the shift amount in a release one, so a class
+/// appended to the enum beyond the thirty-second would quietly take the first
+/// class's bit and silence whichever of the two spoke second. The assertion
+/// above names the class that happens to be last today and would not notice a
+/// class added after it; this is what makes the consequence a line said every
+/// time rather than a diagnostic that disappears.
+fn bit_for(index: u32) -> Option<u32> {
+    1u32.checked_shl(index)
+}
+
 impl Class {
     /// The sentence for this class. Fixed text from this file.
     pub fn sentence(self) -> &'static str {
@@ -145,7 +160,13 @@ impl Reporter {
     /// Report `class` if it has not been reported before, with `detail`
     /// appended to its sentence. Returns whether a line was written.
     pub fn once(&self, class: Class, detail: &dyn fmt::Display) -> bool {
-        let bit = 1u32 << (class as u8);
+        let Some(bit) = bit_for(class as u32) else {
+            // No bit to record it with, so it is said every time rather than
+            // aliased onto another class's bit. Without the sentence about
+            // being reported once, which would not be true of it.
+            say(&format_args!("{}{detail}", class.sentence()));
+            return true;
+        };
         if self.seen.get() & bit != 0 {
             return false;
         }
@@ -185,6 +206,26 @@ mod tests {
         assert!(reporter.once(Class::ConnectionLost, &""));
         assert!(!reporter.once(Class::ConnectionLost, &""));
         assert!(!reporter.once(Class::Stalled, &""));
+    }
+
+    /// The word that records the classes has a bit for every class that
+    /// exists, and a class past its width gets no bit at all rather than
+    /// another class's.
+    ///
+    /// The arithmetic rather than the enum, because a thirty-third class
+    /// cannot be written in a test -- and the hazard is not that one exists
+    /// today but that `1u32 << 32` wraps to the first class's bit in a
+    /// release build, which would silence a diagnostic instead of failing.
+    #[test]
+    fn a_class_past_the_width_of_the_word_gets_no_bit_rather_than_another_class_bit() {
+        assert_eq!(bit_for(0), Some(1));
+        assert_eq!(bit_for(31), Some(1 << 31));
+        assert_eq!(bit_for(32), None);
+        assert_eq!(bit_for(33), None);
+        assert_eq!(bit_for(u32::MAX), None);
+        // Every class that exists has one, including the two ends of the list.
+        assert!(bit_for(Class::MalformedRequest as u32).is_some());
+        assert!(bit_for(Class::Internal as u32).is_some());
     }
 
     /// Every class has a bit of its own, so the most this process can ever

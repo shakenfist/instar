@@ -139,10 +139,25 @@ Refused, by class: loopback, link-local (`169.254.0.0/16` and `fe80::/10`,
 which is where a cloud metadata service lives), the private ranges (`10/8`,
 `172.16/12`, `192.168/16`), carrier-grade NAT (`100.64/10`), IPv6
 unique-local (`fc00::/7`) and the deprecated site-local range (`fec0::/10`),
-multicast, broadcast, the unspecified address, and an IPv4 address written as
-an IPv6 one in either embedding (`::ffff:0:0/96` and `::/96`). Everything
+multicast, broadcast, the unspecified address, an IPv4 address written as an
+IPv6 one in any of its embeddings (`::ffff:0:0/96`, `::/96`, the NAT64
+prefixes `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4 `2002::/16` and Teredo
+`2001::/32`), and the IANA special-purpose IPv4 ranges that mean what the
+classes above mean (`0.0.0.0/8`, which some stacks route to the local host,
+`192.0.0.0/24`, which holds the `192.0.0.170` NAT64 discovery address,
+`192.88.99.0/24`, the 6to4 relay anycast address, `198.18.0.0/15`, reserved
+for benchmarking and used inside networks for service addresses, and
+`240.0.0.0/4`, reserved and used privately inside some clouds). Everything
 else is permitted, which is the honest default for a program whose job is to
 read a file from a web server.
+
+The embeddings are refused for the embedding and not for what they wrap,
+because an IPv4 address arriving in one of these forms is an IPv4 address the
+rules above would never have seen. The NAT64 prefixes are the ones that
+matter today: an IPv6-only network with a NAT64 gateway — the ordinary
+arrangement in an IPv6-only cloud — carries `64:ff9b::169.254.169.254` to the
+IPv4 metadata service, so a resolver answering with an address in that prefix
+would otherwise reach exactly what the link-local class is there to refuse.
 
 The message names the family and the class and never the address, because the
 address came from the resolver and a resolver is the thing being defended
@@ -205,7 +220,9 @@ data is read:
 - **A connection that keeps failing.** A failed connection is replaced by
   asking the privileged process for another to the pinned address, up to four
   connections in a row with no answer over any of them and thirty seconds of
-  reconnecting; past either, the read fails.
+  reconnecting; past either, the read fails. Each failed connection prints one
+  line on stderr naming the attempt, at any verbosity, so a read that
+  recovered from one still says that it happened.
 
 No sentence a user sees contains text the server chose. Every one of them is
 written by instar and selected by a number that crosses the socket; a status
@@ -230,6 +247,17 @@ publicly-trusted certificate will fail while it is set. It exists so that a
 private certificate authority, or a test with a throwaway one, can be used
 without a public trust store.
 
+**A file that is not a single DER certificate is not diagnosed as one.** The
+privileged process parses nothing — that is what DER is for here — so a PEM
+file, which is the form most people have on hand, or a truncated certificate,
+is passed to the fetcher and refused there as an anchor no TLS session can be
+built on. What a user sees is the generic refusal that the TLS session could
+not be established or verified, with nothing in it naming the variable. A path
+that cannot be **read** is different, and ends the run naming both the
+variable and the file. So if a URL fails to connect while this is set,
+suspect the anchor: `openssl x509 -in anchor.pem -outform der -out
+anchor.der` converts the file most people have into the one this wants.
+
 ### Two environment variables
 
 | Variable | What it does |
@@ -239,10 +267,19 @@ without a public trust store.
 
 Both are environment variables rather than flags because `info`'s flags are
 held to `qemu-img`'s, and `SSL_CERT_FILE` is the precedent for the second.
-`INSTAR_FETCH_ALLOW_LOOPBACK` is honoured when it is set to anything other
-than the empty string or `0`, so `INSTAR_FETCH_ALLOW_LOOPBACK=0` is the same
-as not setting it. `INSTAR_FETCH_TRUST_ANCHOR` is a path, and a path that
-cannot be read ends the run naming the variable and the file.
+`INSTAR_FETCH_ALLOW_LOOPBACK` is honoured only when it is set to `1`, `true`,
+`yes` or `on`, in any case. It is read that strictly because it only ever
+widens what instar will dial: a reading that took any non-empty value as a yes
+would turn `INSTAR_FETCH_ALLOW_LOOPBACK=false` into permission. `0`, `false`,
+`no`, `off` and an empty value are each the same as not setting it, and any
+other value allows nothing and says so:
+
+```
+instar: INSTAR_FETCH_ALLOW_LOOPBACK is set to something that is not one of 1, true, yes or on, so it allows nothing and a loopback address is still refused
+```
+
+`INSTAR_FETCH_TRUST_ANCHOR` is a path, and a path that cannot be read ends the
+run naming the variable and the file.
 
 `INSTAR_FETCH_ALLOW_LOOPBACK` exists because every address a server can be
 bound to on a developer machine or a build runner is on the deny list, so
@@ -315,6 +352,22 @@ cause reach the default output means teaching the host to prefer a
 backing-store failure over its generic no-result message, which is an error
 path every operation shares; it is tracked in
 [the remote-input plan](plans/PLAN-http-input.md).
+
+### Known limitation: a source pinned by its modification date has one-second resolution
+
+A source is pinned to a strong `ETag` when it offers one and to its
+`Last-Modified` date when it does not, and every later read carries the pinned
+value back as `If-Range`, so a source that changes under a read is detected
+and the read fails. A date is only as precise as HTTP writes one, which is a
+second: a source rewritten inside the same second as the date that was pinned
+answers the conditional question with a yes, and the reads after it would
+stitch bytes from two different images together with nothing noticing. Every
+other inconsistency on this path is detected and fails as a changed source.
+
+This is HTTP's own weakness rather than instar's, and it applies only to a
+server that offers no entity tag at all — a strong tag has no such window.
+Refusing every source that offers only a date would refuse a large share of
+real object stores, which is why it is written down here instead.
 
 ### Known limitation: the `/file` child is still described as a file
 

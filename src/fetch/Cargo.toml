@@ -39,9 +39,13 @@ publish = false
 # ureq a socket it did not open, and the only way to do that is through
 # `ureq::unversioned`, which ureq documents as outside its semver
 # promise: a compatible-looking release may change the connector,
-# transport and resolver traits this crate implements. So a new ureq is
-# a deliberate change here, made with the fetcher's tests run against
-# it, and not something a lockfile refresh may do.
+# transport and resolver traits this crate implements. Those three impls
+# are `Adopter`, `Handed` and the resolver in `src/remote/link.rs`, and
+# they are what a new ureq has to be read against. So a new ureq is a
+# deliberate change here, made with the fetcher's tests run against it,
+# and not something a lockfile refresh may do: renovate.json holds this
+# crate behind dependency-dashboard approval so that a bump cannot
+# arrive as an ordinary automated pull request.
 [dependencies]
 fetch-protocol = { path = "../crates/fetch-protocol" }
 libc = "0.2"
