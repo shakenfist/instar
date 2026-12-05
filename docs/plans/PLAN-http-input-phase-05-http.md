@@ -816,6 +816,64 @@ child's shape, and whatever the `s3` and `nbd` schemes will want -- and it
 belongs with whichever step owns the child node's rendering, not with the
 column this entry measured.
 
+## Mutation results
+
+Measured at step 5g on 2026-12-06, on kasm. Each mutant was made in the
+checkout with the pristine file kept in
+`/srv/nobackups/claude-tmp/claude-1000/s/101817134425/scratchpad/step-5g/pristine/`
+and restored from that copy, never with `git checkout`; the diff of each,
+its build log and its test log are in the same directory as
+`mutant-<n>.diff`, `mutant-<n>-build.log` and `mutant-<n>-tests.log`. After
+the last restore the three files matched their pristine copies by `md5sum`
+and `git status` reported no change under `src/`. Every mutant ran under
+`timeout`, one per run. No Python source was mutated, so the stale-`.pyc`
+hazard did not arise.
+
+| Mutation | Caught by | Where |
+|---|---|---|
+| (i) accept a `200` at probe time as if it were a `206` -- `if status != 206` becomes `if status != 206 && status != 200` in `remote.rs`'s `attempt` | `test_info_http.TestInfoOverHttp.test_a_server_that_ignores_the_range_is_refused_naming_spool`, on `assertIn('cannot serve a byte range', stderr)`; also `test_a_source_that_changes_under_the_read_fails_as_a_changed_source` | killed in Python |
+| (ii) drop `If-Range` from the per-read request | `test_info_http.TestInfoOverHttp.test_every_read_after_the_probe_is_conditional_on_the_pinned_validator`, and that test alone -- 13 of 14 passed | killed in Python |
+| (iii) the address deny list passes IPv4 link-local -- the `is_link_local` arm removed from `screen_v4` | `test_info_http.TestInfoOverHttp.test_a_refused_address_is_never_contacted`, on `assertIn('IPv4 link-local address', stderr)` | killed in Python |
+| (iv) the reconnect path re-resolves the name instead of using the pinned address -- `PinnedEndpoint` gains the host and `connect_within` resolves it again | `instar`'s `fetch::connect::tests::every_connection_goes_to_the_pinned_address_and_nothing_is_resolved_again` | killed in Rust |
+| (v) remove `recvmsg` from `HTTP_SOURCE_POLICY` | `instar-fetch`'s `confine::tests::neither_policy_carries_the_other_backends_calls` and `confine::tests::the_http_policy_leaves_the_remote_serving_loop_every_call_it_makes` | already killed in Rust at step 5e |
+
+No survivors. Four things the exercise established that the row did not
+anticipate, and they are the reason it was worth running rather than
+asserting:
+
+* **Mutation (ii) is the one that justified writing a test nobody asked
+  for.** The obvious test of `If-Range` is the outcome test -- a server that
+  changes its validator must fail the read -- and that test *passes* under
+  the mutant. A server whose object has not changed answers a conditional
+  and an unconditional ranged GET with the same bytes, and the server built
+  here reports a changed object by sending a different `ETag` on its `206`,
+  which the fetcher notices whether or not it sent the header. So the
+  conditional-read property had to be observed on the wire: the server
+  records the `If-Range` of every ranged GET and
+  `test_every_read_after_the_probe_is_conditional_on_the_pinned_validator`
+  reads the record. Without it, mutation (ii) survives a suite that looks
+  like it covers validators thoroughly.
+* **Mutation (iii) demonstrates the defect rather than only failing.** The
+  mutant's run shows `instar cannot connect to http://169.254.169.254:
+  connection timed out` -- a real connection attempt to the cloud metadata
+  address, routed via this host's default gateway, taking 11.5 s. That is
+  the attack the deny list exists for, performed.
+* **Mutation (iv) is the same.** The mutant's three connections went to
+  `172.66.147.243`, `104.20.23.154` and `172.66.147.243` where the pinned
+  address was `93.184.216.34`: the re-resolution both left the screened
+  address and returned a *different* answer on the second call, which is
+  the rebinding step the pinning removes. Note that the mutant run performs
+  a DNS lookup -- the injected dialer connects to nothing -- and that is the
+  mutant's doing, not any committed test's.
+* **(v) adds nothing at the integration level and was not re-run.** Step
+  5e's two failures are a named assertion that `recvmsg` is on the remote
+  side of the two policies and a live sandboxed probe that takes a
+  connection over its control socket; removing the call fails both. An
+  integration-level repeat would have shown the fetcher dying on SIGSYS,
+  which is a weaker statement about the same line, so the Rust result is
+  cited instead of duplicated. Evidence:
+  `.../scratchpad/step-5e/mutant-no-recvmsg.log`.
+
 ## Risks and mitigations
 
 | Risk | Mitigation |
@@ -858,9 +916,11 @@ Each item is falsifiable, and the ones needing a suite run say so.
    before any connection is attempted, proved by the test server
    never being contacted.
 9. A server that answers `200` to a ranged probe is refused with a
-   sentence naming `--spool`; a source whose validator changes
-   mid-read fails as a changed source; a source with neither
-   validator is refused at open.
+   sentence naming `--spool`; a source with neither validator is
+   refused at open. A source whose validator changes mid-read is
+   detected and the read fails -- but see the amendment below: the
+   sentence naming it appears on the fetcher's stderr, at
+   `--verbose`, and not in the default output.
 10. No sentence a user sees contains text chosen by the server: every
     status renders from a number, per the closed-vocabulary rule at
     `wire.rs:126-131`.
@@ -1130,6 +1190,118 @@ because it is the kind of thing that breaks only on an unusual format:
 omitting a JSON key made a trailing comma conditional, and the formats
 that emit no format-specific section would otherwise have ended the
 object on a comma.
+
+**Step 5g, 2026-12-06.** The suite now proves the feature end to end and
+the mutations prove the suite. `## Mutation results` records all five. Five
+things the step settled or found that the row had not, two of which are the
+operator's to read rather than only to know.
+
+* **A new test module, `tests/test_info_http.py`, rather than growing
+  `test_info_safe.py`.** Decision 12 asked for a module the suite already
+  claims, to keep `check-test-partition.sh` green. Both routes keep it green
+  -- `test-container-core`'s selector is exclude-based, so it claims any new
+  module -- and the deciding fact was elsewhere: `test_info_safe.py` is 1,014
+  lines and the tests needed about 580, which would have put a 1,600-line
+  module across the 1,500-line source-size ratchet and bought a baseline
+  entry for nothing. `check-test-partition.sh` exits 0 and reports
+  `test-container-core` claiming 2,890 of 3,261 ids, the matrix halves
+  covering their baseline exactly, and every environment-variable pairing
+  travelling with its claim; log `partition-02.log`. Two entries were added
+  to that script's `ENV_REQUIRED_BY` for the new class, because a fetcher
+  serving a URL runs under its own syscall policy: a build that confined one
+  backend and not the other would be reported by the `file://` entry and not
+  by anything else.
+* **The `file://` class's REFUSED_SCHEMES still named `http` and `https`,
+  and that was a test about to reach the public internet.** Step 5c turned
+  both schemes on and nothing updated the list, so
+  `test_a_scheme_instar_does_not_serve_is_refused_by_name` was still running
+  `instar info https://example.com/disk.qcow2`. It would have *passed*: the
+  assertions are that stderr names the scheme and does not say "No such
+  file", and `instar cannot resolve https://example.com: ...` satisfies
+  both. So the test would have resolved a public name on every CI run, and
+  on a runner with egress it would have connected to somebody else's
+  server, while staying green. The two schemes are out of that list and the
+  comment says why.
+* **A mid-read failure does not render its own status sentence.** This is
+  the step's one substantive gap and it needs a decision. A source that
+  changes under the read, or a body that stops early, fails inside the guest
+  rather than at open, and the privileged side prints `Error: "No info
+  result received from guest"` -- the status's sentence
+  (`the source changed while it was being read ...`,
+  `the connection to the source failed and could not be re-established`) is
+  on the fetcher's own bounded stderr, which is inherited only under
+  `--verbose`. Definition of done item 9 is met at that level and the tests
+  assert it there, naming why in their docstrings. What is not met is the
+  spirit of finding 9: the user of a default run learns that something went
+  wrong and not what. Every failure refused *at open* -- `404`, `403`, a
+  redirect, a `200` to the probe, an unpinnable source, a stall -- renders
+  its sentence correctly, because the status travels on the init reply. The
+  fix belongs with whoever owns how a guest read failure's cause reaches
+  `run_info`, and it is not a test's to invent.
+* **Decision 6's sentence is not what ships, and the row's requirement is
+  met anyway.** The decision says the privileged side's sentence for a
+  refused redirect "names redirects and says to pass the final URL". A
+  redirect maps to `Status::Unsupported`, whose sentence is the generic
+  "the fetcher does not support the request"; `Unsupported` is also the
+  status for a version mismatch and an unknown opcode, so naming redirects
+  in it would be wrong for those. The row asked that a `404`, a `403` and a
+  `302` each produce their own sentence, and they do -- three distinct
+  sentences, asserted as distinct. What names the redirect is the fetcher's
+  own diagnostic, `the source answered with a redirect, which is not
+  followed (HTTP status 302)`, under `--verbose`, and the `Location` the
+  server sent appears nowhere, which is also asserted. Either the decision's
+  wording should be relaxed to that, or `Unsupported` should split; both are
+  a sentence's worth of work and neither is this step's to choose.
+* **The only differences between a remote report and a local one, measured
+  rather than assumed.** Over five fixtures, one per format, in both output
+  forms: the name (the URL, as `qemu-img` prints it) and the disk-size
+  column, and nothing else. In human form the two `disk size:` lines -- the
+  image's and the `/file` child's -- read `unavailable`; in JSON the
+  `actual-size` key is absent from the image and from every child. The
+  comparison substitutes the URL for the path and then asserts that every
+  differing line is a disk-size line and that no other line, and no line
+  count, moved. `vmdk-flat-1m` is not in that list because a descriptor is
+  refused over a URL, which has its own test together with the proof that
+  the refusal is on the bytes and not on the target's spelling.
+
+Two limits recorded rather than smoothed over. The suite was run selectively
+-- `stestr run '(test_info_http\.|test_info_safe\.)'` with
+`INSTAR_REQUIRE_LANDLOCK=1 INSTAR_REQUIRE_SECCOMP=1`, classified by
+`tools/ci/check-stestr-run.sh` at `Ran: 1185 tests`, 0 skipped, no worker
+lost -- because this host cannot run the whole Python suite; CI runs the
+rest. And `tests/helpers/confinement.py` is new: the two sentences
+`--verbose` prints for each confinement layer, and the assertion that reads
+them, moved out of `test_info_safe.py` so that the `file://` class and the
+`http://` class share one copy. Two copies of a sentence a test asserts the
+presence of is a pair that can drift into asserting nothing, which is the
+failure mode the suite has already met once in `INSTAR_REQUIRE_ZSTD`.
+
+**Two sentences are vaguer than this plan promised, found at step 5g,
+and the operator settled them on 2026-12-05.**
+
+*Amended: definition of done item 9.* A mid-read failure -- a changed
+validator, or a body that stops early -- happens while the guest is
+reading, so the operation fails with the generic sentence the host
+prints when no result arrives from the guest, and the status that
+explains it reaches the user only on the fetcher's bounded stderr at
+`--verbose`, where step 5g's tests assert it. Every *open-time*
+refusal renders its own sentence correctly. Rendering a mid-read
+status in the default output means teaching the host to prefer a
+backing-store failure over its generic guest-failure message, which
+is an error path shared with every other operation; that is phase 8's
+business -- it is the phase named for failure semantics and UX -- and
+it is recorded in the master plan's Future work against it. Item 9 is
+amended above to claim only what holds, rather than keeping a tick
+that overclaims.
+
+*Fixed rather than deferred: decision 6's wording.* A refused
+redirect was rendering `Unsupported`'s generic sentence, which it
+shares with a version mismatch and an unknown opcode, so nothing told
+the user a redirect was what happened. That is the same defect the
+unpinnable case had, and it is fixed the same way -- its own status
+and its own sentence -- because decision 6 states in terms that the
+sentence names redirects, and a plan saying one thing while the code
+does another is worse than either.
 
 ## Back brief
 
