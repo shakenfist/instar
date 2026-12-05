@@ -721,6 +721,101 @@ Readings that matter for step 5e:
   two of those close the probe's `/proc/self/task` directory handles
   and one closes the socket.
 
+### (viii) What `qemu-img info` prints for a remote source's disk size
+
+**`unavailable`, in words, and the JSON key is omitted entirely.** Not a
+dash, which decision 11 expected, and not a zero. Measured at step 5f against
+the `qemu-img` on this host, which does speak `http`:
+
+```
+$ qemu-img --version
+qemu-img version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)
+$ python3 -I <scratch>/file-range-server.py --file <scratch>/disk-dd.qcow2 --port 0
+READY 40639
+$ qemu-img info http://127.0.0.1:40639/disk-dd.qcow2
+image: http://127.0.0.1:40639/disk-dd.qcow2
+file format: qcow2
+virtual size: 4 MiB (4194304 bytes)
+disk size: unavailable
+cluster_size: 65536
+Format specific information:
+    compat: 1.1
+    compression type: zlib
+    lazy refcounts: false
+    refcount bits: 16
+    corrupt: false
+    extended l2: false
+Child node '/file':
+    filename: http://127.0.0.1:40639/disk-dd.qcow2
+    protocol type: http
+    file length: 4.31 MiB (4521984 bytes)
+    disk size: unavailable
+```
+
+and in JSON, where the whole key is absent from both the image object and its
+protocol child -- the same file served from disk reports
+`"actual-size": 4460544` in both:
+
+```
+$ qemu-img info --output=json http://127.0.0.1:40639/disk-dd.qcow2
+{
+    "children": [
+        {
+            "name": "file",
+            "info": {
+                "children": [
+                ],
+                "virtual-size": 4521984,
+                "filename": "http://127.0.0.1:40639/disk-dd.qcow2",
+                "format": "http"
+            }
+        }
+    ],
+    "virtual-size": 4194304,
+    "filename": "http://127.0.0.1:40639/disk-dd.qcow2",
+    "cluster-size": 65536,
+    "format": "qcow2",
+    "format-specific": { ... }
+    "dirty-flag": false
+}
+```
+
+Full outputs: `qemu-img-remote.txt` and `qemu-img-local-json.txt` in
+`/srv/nobackups/claude-tmp/claude-1000/s/101817134425/scratchpad/step-5f/`.
+The server is `file-range-server.py` in the same directory: a `http.server`
+subclass serving one file by byte range, which is all `qemu-img`'s curl
+driver needs.
+
+**Matched, in both renderings.** `disk size: unavailable` in the human output
+for the image and for the `/file` child, and no `actual-size` key in the JSON
+for either. Three things that follow and are worth stating:
+
+* Matching is cheap and the alternative is not. A dash would have been
+  instar's own invention in the one column the project's contract says must
+  agree, and a zero would be worse than either: an image whose allocation
+  nobody knows would read as one occupying no space, which is a claim about
+  sparseness that no measurement supports.
+* Omitting the JSON key makes the format line's trailing comma conditional.
+  `actual-size` was always emitted, so the key before it always needed a
+  comma; `parallels`, `bochs`, `cloop` and `dmg` emit no `dirty-flag` and no
+  format-specific section, so one of those four served over a URL would have
+  ended the object on a comma. The emitter now asks whether anything follows
+  before deciding, and the JSON is parsed in the step's proof.
+* `--ignore-quirks` does not rescue the column. It asks for the true
+  filesystem size in place of the computed one, and there is no filesystem,
+  so the column stays `unavailable` whichever was asked for. The apparent
+  length of a remote object is reported where it belongs, as `file length`.
+
+**One difference from `qemu-img` left deliberately in place**, because it is
+not the disk-size column and the definition of done says the rest of the
+output stays as it is: `qemu-img` reports the child's `protocol type` as
+`http` and its JSON `format` as `"http"`, and drops the child's
+`format-specific` and `dirty-flag` members, where instar still says `file`
+and keeps both. Changing that is a bundle -- the word for `https`, the JSON
+child's shape, and whatever the `s3` and `nbd` schemes will want -- and it
+belongs with whichever step owns the child node's rendering, not with the
+column this entry measured.
+
 ## Risks and mitigations
 
 | Risk | Mitigation |
@@ -915,6 +1010,126 @@ skipped, so the confinement tests ran in their strong form rather than
 the kernel-cannot-do-this fallback. That is worth repeating in later
 steps: this repository has had a green run that silently skipped the
 check it existed for.
+
+**Step 5f, 2026-12-05.** The feature is on: `instar info` reads an `http`
+and an `https` URL end to end. Four things the step settled that the row had
+not, two of which need the operator's agreement rather than only his
+knowledge.
+
+* **Every address a server can be bound to on this machine is on the deny
+  list, so without an opt-in the happy path cannot be exercised at all.**
+  `ip -o addr` on this host offers loopback, `192.168.1.7`, three `172.x`
+  container bridges and a dozen `fe80::` link-locals: private, loopback or
+  link-local without exception, and CI is no different. Decision 7 refuses
+  each of them, which is right, and the consequence is that step 5g's
+  happy-path tests and this step's own proof have nowhere to put a server.
+  The step added one escape hatch, `INSTAR_FETCH_ALLOW_LOOPBACK`, which
+  forgives **a loopback denial and nothing else** -- the metadata service,
+  the RFC1918 ranges and every other class stay refused whatever the
+  environment says, which two table-driven tests assert over the whole deny
+  list. A run that honours it prints a line saying so, at any verbosity.
+  This is the Future work opt-in decision 7's risks row anticipated, arriving
+  earlier than planned because the phase cannot be tested without it; whether
+  it should instead be a flag, or a security-config key, is the operator's
+  call and a one-function change.
+* **An extra trust anchor needs a way in, and it is
+  `INSTAR_FETCH_TRUST_ANCHOR`, a path to one DER certificate.** Decision 10
+  says the parent reads it and passes it over the protocol, and it is what
+  makes HTTPS testable offline, but nothing said how the parent learns which
+  file. DER rather than PEM so the privileged process parses nothing: it
+  reads bytes and sends them, and the certificate is validated inside the
+  sandbox. An environment variable rather than a CLI flag because `info`'s
+  flags are snapshot-tested for parity with `qemu-img`, and because
+  `SSL_CERT_FILE` sets the precedent; it is listed beside the loopback
+  variable for the same ratification.
+* **The VMDK preflight had to move after the input is opened.** The row says
+  the preflight is "refused by name for a URL", and the first implementation
+  refused every URL, which is wrong: it would have made `instar info` over
+  HTTP impossible for any image at all. Telling a flat descriptor from
+  anything else means reading the input's first bytes, and for a remote input
+  the only way to read a byte is through the fetcher, so the preflight now
+  runs after `open_info_input` and reads the magic through the backing store.
+  A remote input that is a descriptor is refused by name; every other remote
+  input passes. Refusing on the request target's spelling was considered and
+  rejected: `.vmdk` is a guess about somebody else's naming.
+* **There is no LUKS probe, and the master plan now says so.** Checked as
+  the row asked: the only `std::fs` read left in `run_info` after the input
+  is opened is of `--luks-passphrase-file`, a path from the command line and
+  not the input, and LUKS is detected and unlocked in the guest. Finding 11
+  was right. The re-check turned up a read nobody had listed in its place --
+  `std::fs::canonicalize` in the info printer -- which falls back to the name
+  it was given, so a URL prints as itself. Both corrections are in
+  `PLAN-http-input.md`'s Future work.
+
+Two things the step found that were nobody's row, and fixed because the
+alternative was shipping them:
+
+* **Three descriptors in the VMM were not close-on-exec**, and the fetcher
+  inherited them. `IoEvent::new` and `IoEventWithMatch::new` created their
+  eventfds with `EFD_NONBLOCK` alone, a test helper in `io_thread` used
+  `pipe` rather than `pipe2`, and an `output_finish` test opened a FIFO
+  without `O_CLOEXEC`. Found by phase 4's own assertion that the child holds
+  exactly five descriptors, which failed intermittently under the load of a
+  full `make test-rust` with the child holding two extra -- twice in five
+  runs, and never when the crate was run alone. Production is saved by
+  ordering rather than by flags today, because every operation starts its
+  fetcher before the first `IoEvent`, so this is defence in depth; what it
+  stops being is a property that depends on nobody reordering two lines. All
+  four sites now carry the flag, and three consecutive full runs are clean.
+  Worth saying plainly: the flake was real evidence of a real leak, and the
+  tempting reading -- that a test asserting a process-wide property is simply
+  flaky under load -- would have buried it.
+* **`src/vmm/src/fetch/mod.rs` was going to cross the source-size ratchet**,
+  so the fetcher-starting half moved to `src/vmm/src/fetch/spawn.rs`: the
+  child's descriptor numbers, the staging, the local-file open, the `fork`
+  with its limits, and both `spawn_*` entry points. mod.rs went from 1,415
+  lines to 1,123 and holds what it is named for, telling an input apart and
+  owning the child's lifetime. Removing the `#[allow(dead_code)]` that
+  phase 5c put on `mod address` and `mod connect` -- stale now that `info`
+  reaches both -- then exposed two accessors only the tests use, which are
+  `#[cfg(test)]` rather than allowed.
+
+One limit, recorded rather than smoothed over: the step's end-to-end proof is
+by hand against a loopback server and in Rust tests, because this host cannot
+run the integration suite. Step 5g owns the suite, and it inherits two things
+to document in 5h that did not exist when the rows were written -- the two
+environment variables above.
+
+**The two environment variables, ratified 2026-12-05.** Step 5f found
+that the happy path could not be tested at all: every address a server
+can be bound to on this host and in CI -- loopback, the host's own
+RFC1918 address, three bridge networks and a dozen link-locals -- is on
+decision 7's deny list, so there was no address a test server could
+listen on that the policy would permit. Decision 7 had deferred any
+opt-in to Future work, so `INSTAR_FETCH_ALLOW_LOOPBACK` and
+`INSTAR_FETCH_TRUST_ANCHOR` arrive earlier than the plan intended. The
+operator ratified them on 2026-12-05 as environment variables rather
+than flags, to be documented with the feature at step 5h.
+
+What makes the first one acceptable rather than a hole: it forgives a
+loopback denial and nothing else -- the metadata service, RFC1918 and
+every other class stay refused whatever the environment says, which a
+table-driven test asserts over the whole deny list -- and a run that
+honours it prints a line saying so at any verbosity, because a run that
+reached a loopback address because of an environment variable is one
+whose output should admit it. The second carries a path to a single DER
+certificate, DER so that the privileged side parses no PEM, and
+`SSL_CERT_FILE` is the precedent for its being an environment variable.
+Flags were weighed and declined for a specific reason: `info`'s flag
+surface is snapshot-tested for `qemu-img` parity, so adding two flags
+there moves those snapshots for a reason unrelated to parity.
+
+**Decision 11 was overruled by its own measurement, which is why the
+plan demanded one.** It expected the `disk size` column to render as a
+dash for a remote source. Real `qemu-img` 10.0.13 prints
+`disk size: unavailable` and omits the `actual-size` key from its JSON
+entirely, so that is what instar now does. A dash would have been
+instar's invention in the one column the project's contract says must
+agree. See `## Measurements` (viii). One consequence worth knowing,
+because it is the kind of thing that breaks only on an unusual format:
+omitting a JSON key made a trailing comma conditional, and the formats
+that emit no format-specific section would otherwise have ended the
+object on a comma.
 
 ## Back brief
 

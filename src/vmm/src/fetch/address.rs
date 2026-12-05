@@ -98,6 +98,11 @@ pub struct AddressDenial {
 
 impl AddressDenial {
     /// Which family the refused address was in.
+    ///
+    /// Only the deny list's own table-driven test asks: every sentence a user
+    /// reads is built by [`AddressDenial::describe`], which is what keeps the
+    /// family and the class from being spelled two ways.
+    #[cfg(test)]
     pub fn family(&self) -> Family {
         self.family
     }
@@ -259,6 +264,72 @@ fn is_site_local(addr: Ipv6Addr) -> bool {
 /// is reached; everything else here is an IPv4 address written as an IPv6 one.
 fn is_ipv4_compatible(addr: Ipv6Addr) -> bool {
     addr.segments()[..6] == [0; 6]
+}
+
+/// The environment variable that forgives a loopback denial.
+///
+/// Spelled as a question about the sandbox rather than as a convenience,
+/// because that is what it is.
+const ALLOW_LOOPBACK_VAR: &str = "INSTAR_FETCH_ALLOW_LOOPBACK";
+
+/// Which denials are forgiven for one remote input.
+///
+/// This exists because of a fact about the deny list that is easy to miss
+/// until something has to be tested: every address a machine can offer a
+/// server on is on it. Loopback is denied, the RFC1918 ranges a LAN and a
+/// container bridge use are denied, and an IPv6 link-local address is denied,
+/// so there is no address instar will dial that a test, or an operator trying
+/// the feature out, can actually bind a server to. Without a way to forgive
+/// one class of denial, the only way to exercise a remote read at all is to
+/// reach the public internet, which no test may do.
+///
+/// Only loopback can be forgiven, and nothing else can, which is the whole of
+/// why this is safe enough to exist. The denials that carry the risk the list
+/// was written for -- a link-local metadata service holding a cloud instance's
+/// credentials, a private address naming a service inside somebody's network
+/// -- have no opt-in here at all and cannot be reached whatever the
+/// environment says. What is forgiven is a connection to the machine instar
+/// is already running on, by somebody who set a variable saying so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Allowance {
+    /// Whether a loopback address may be dialled.
+    loopback: bool,
+}
+
+impl Allowance {
+    /// The allowance a run gets from its environment, and the warning to
+    /// print if it forgives anything.
+    ///
+    /// The warning is returned rather than printed so that the caller decides
+    /// where it goes and so that nothing in this module writes to a terminal.
+    /// It is not conditional on verbosity: a run that reaches a loopback
+    /// address because of an environment variable is a run whose output
+    /// should say so, whoever is reading it.
+    pub fn from_environment() -> (Self, Option<String>) {
+        match std::env::var_os(ALLOW_LOOPBACK_VAR) {
+            Some(value) if !value.is_empty() && value != "0" => (
+                Self { loopback: true },
+                Some(format!(
+                    "instar: {ALLOW_LOOPBACK_VAR} is set, so a remote input may name a loopback \
+                     address on this machine. Nothing else the address policy refuses is allowed \
+                     by it"
+                )),
+            ),
+            _ => (Self::default(), None),
+        }
+    }
+
+    /// An allowance that forgives a loopback denial, for a test that has
+    /// nowhere else to put a server.
+    #[cfg(test)]
+    pub fn loopback() -> Self {
+        Self { loopback: true }
+    }
+
+    /// Whether `denial` is forgiven.
+    pub fn forgives(self, denial: AddressDenial) -> bool {
+        self.loopback && denial.class() == DeniedClass::Loopback
+    }
 }
 
 #[cfg(test)]
@@ -453,6 +524,39 @@ mod tests {
             let addr: IpAddr = text.parse().expect("a test address parses");
             let denial = screen(addr).expect_err("a denied address");
             assert_eq!(denial.describe(), expected);
+        }
+    }
+
+    /// The default allowance forgives nothing at all, which is what makes
+    /// every row of the table above a refusal on an ordinary run.
+    #[test]
+    fn nothing_is_forgiven_by_default() {
+        let allowance = Allowance::default();
+        for (text, _, _) in DENIED {
+            let addr: IpAddr = text.parse().expect("a test address parses");
+            let denial = screen(addr).expect_err("a denied address");
+            assert!(
+                !allowance.forgives(denial),
+                "{text} was forgiven by the default allowance"
+            );
+        }
+    }
+
+    /// The loopback allowance forgives loopback and nothing else. The two
+    /// addresses this test cares about most are the metadata service and a
+    /// private one: an allowance that leaked to either would turn a test
+    /// convenience into the hole the deny list exists to close.
+    #[test]
+    fn the_loopback_allowance_forgives_only_loopback() {
+        let allowance = Allowance::loopback();
+        for (text, _, class) in DENIED {
+            let addr: IpAddr = text.parse().expect("a test address parses");
+            let denial = screen(addr).expect_err("a denied address");
+            assert_eq!(
+                allowance.forgives(denial),
+                *class == DeniedClass::Loopback,
+                "{text} was judged wrongly by the loopback allowance"
+            );
         }
     }
 }

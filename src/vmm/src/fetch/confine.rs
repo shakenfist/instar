@@ -174,6 +174,19 @@ impl KernelConfinement {
         });
         lines
     }
+
+    /// Print [`KernelConfinement::report`] on stderr when `verbose`.
+    ///
+    /// Here rather than at each caller so that both kinds of fetcher say the
+    /// same thing in the same place, and so that a third kind cannot be added
+    /// that quietly says nothing.
+    pub(super) fn say_report(&self, verbose: bool) {
+        if verbose {
+            for line in self.report() {
+                eprintln!("{line}");
+            }
+        }
+    }
 }
 
 /// The Landlock ABI the running kernel implements, or `None` if it has none.

@@ -62,12 +62,14 @@ use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use fetch_protocol::{
-    OpenRequest, ReconnectReply, ReconnectRequest, Reconnector, SeqPacketSocket, Status,
-    MAX_UNANSWERED_CONNECTIONS,
+    FetchClient, OpenRequest, ReconnectReply, ReconnectRequest, Reconnector, SeqPacketSocket,
+    Status, MAX_UNANSWERED_CONNECTIONS,
 };
 
-use super::address;
+use super::address::{self, Allowance};
+use super::spawn::{self, ChildBacking, StartedFetcher, FETCHER_BINARY};
 use super::url::RemoteTarget;
+use super::RemoteSource;
 
 /// How long one connection attempt may take.
 ///
@@ -180,6 +182,12 @@ impl PinnedEndpoint {
     }
 
     /// The pinned address.
+    ///
+    /// Only the tests ask. Production code never needs to see it, which is
+    /// the property this module is built around: the address is handed to a
+    /// dialer and never to anything that could log it or compose it into a
+    /// sentence.
+    #[cfg(test)]
     pub fn address(&self) -> SocketAddr {
         self.addr
     }
@@ -271,6 +279,7 @@ impl PinnedEndpoint {
 pub fn pin_target(
     resolver: &dyn ResolveHost,
     target: &RemoteTarget,
+    allowance: Allowance,
 ) -> Result<PinnedEndpoint, String> {
     let answers = resolver
         .resolve(target.host(), target.port())
@@ -284,6 +293,14 @@ pub fn pin_target(
     // Every answer, not only the one about to be pinned. See above.
     for answer in &answers {
         if let Err(denial) = address::screen(answer.ip()) {
+            // An allowance forgives at most a loopback denial, and only
+            // because somebody set an environment variable saying so. It is
+            // checked here rather than inside the policy so that the policy
+            // stays a judgement of an address and this stays the one place a
+            // judgement can be overridden.
+            if allowance.forgives(denial) {
+                continue;
+            }
             return Err(format!(
                 "instar will not read {}: the host resolves to {}, which instar refuses for a \
                  remote input. A name is refused whole when any one of its addresses is refused, \
@@ -410,16 +427,108 @@ impl<D: Dial + fmt::Debug + Send> Reconnector for Replacements<D> {
     }
 }
 
+/// Start a fetcher serving `target`, and return it together with a client
+/// that has completed the init exchange.
+///
+/// The order is the whole of this function's content, and every step of it
+/// is before the one that could not be undone:
+///
+/// 1. resolve, screen every answer and pin one address. A refused name stops
+///    here, having started no process and sent no packet;
+/// 2. start the fetcher, which confines itself before it reads a byte from
+///    anybody;
+/// 3. connect to the pinned address and hand the descriptor over with the
+///    target the request is built from;
+/// 4. complete the init exchange, whose reply carries the capacity the
+///    fetcher's probe measured -- which is why the client is built last and
+///    with a reconnector: the probe is a network round trip, it happens
+///    inside the init exchange, and a connection that fails during it is
+///    replaced by [`Replacements`] rather than failing the open.
+///
+/// Call it before opening `/dev/kvm`, for the reason given on
+/// [`super::spawn_file_fetcher`].
+pub fn spawn_remote_fetcher(
+    target: &RemoteTarget,
+    allowance: Allowance,
+    trust_anchor: &[u8],
+    verbose: bool,
+) -> Result<RemoteSource, String> {
+    let endpoint = pin_target(&SystemResolver, target, allowance)?;
+    let fetcher = crate::get_binary_path(FETCHER_BINARY);
+    spawn_remote_fetcher_binary(&fetcher, target, endpoint, trust_anchor, verbose)
+}
+
+/// Start `fetcher` serving `target` at an address that is already pinned.
+///
+/// Separate from [`spawn_remote_fetcher`] so that a test can run the binary
+/// it has just built against an endpoint it pinned itself, which is also the
+/// only way a test reaches a server it can actually bind.
+fn spawn_remote_fetcher_binary(
+    fetcher: &std::path::Path,
+    target: &RemoteTarget,
+    endpoint: PinnedEndpoint,
+    trust_anchor: &[u8],
+    verbose: bool,
+) -> Result<RemoteSource, String> {
+    let StartedFetcher {
+        child,
+        socket,
+        confinement,
+    } = spawn::start_fetcher(fetcher, ChildBacking::Remote, verbose)
+        .map_err(|err| err.to_string())?;
+
+    // The child is alive from here, so it is owned by a value whose `Drop`
+    // reaps it before anything else can fail.
+    let mut source = RemoteSource {
+        child,
+        client: None,
+    };
+    source.client = Some(open_and_init(
+        socket,
+        target,
+        endpoint,
+        trust_anchor,
+        &confinement,
+        verbose,
+    )?);
+    confinement.say_report(verbose);
+    Ok(source)
+}
+
+/// Tell a started fetcher what to open and complete the init exchange.
+///
+/// The socket is taken by value, which is the point of the function existing:
+/// every way out of it either moves the socket into the client or drops it,
+/// and dropping it is how the fetcher is told to exit. A version of this
+/// written inline would leave the parent's end open in the caller's frame
+/// while the caller waited for a child that was waiting for a request.
+fn open_and_init(
+    socket: SeqPacketSocket,
+    target: &RemoteTarget,
+    mut endpoint: PinnedEndpoint,
+    trust_anchor: &[u8],
+    confinement: &super::confine::KernelConfinement,
+    verbose: bool,
+) -> Result<FetchClient, String> {
+    open_remote_source(&socket, target, trust_anchor, &mut endpoint, &SystemDialer)?;
+    let replacements = Replacements::new(endpoint, SystemDialer);
+    FetchClient::with_reconnector(socket, Box::new(replacements))
+        .map_err(|err| spawn::explain_init_failure(err, &confinement.confine_argument(), verbose))
+        .map_err(|err| format!("instar cannot read {}: {err}", target.origin()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fetch::url::parse_http_url;
     use fetch_protocol::{
-        FetchClient, InitReply, InitRequest, ReadReply, ReadRequest, Scheme, MAX_OPEN_REQUEST_LEN,
+        InitReply, InitRequest, ReadReply, ReadRequest, Scheme, MAX_OPEN_REQUEST_LEN,
         OPEN_REQUEST_FD_COUNT, RECONNECT_REPLY_FD_COUNT, RECONNECT_REPLY_LEN,
     };
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::os::fd::OwnedFd;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
 
@@ -608,7 +717,8 @@ mod tests {
     #[test]
     fn a_public_answer_is_pinned() {
         let resolver = FixedResolver::always(&["93.184.216.34"]);
-        let endpoint = pin_target(&resolver, &target("example.com")).expect("a public address");
+        let endpoint = pin_target(&resolver, &target("example.com"), Allowance::default())
+            .expect("a public address");
         assert_eq!(endpoint.address(), socket_addr("93.184.216.34"));
         assert_eq!(resolver.times_asked(), 1);
     }
@@ -618,7 +728,8 @@ mod tests {
         // The resolver's order is the host's own preference policy, so the
         // first answer is pinned rather than, say, the first IPv4 one.
         let resolver = FixedResolver::always(&["2606:2800:220:1::1", "93.184.216.34"]);
-        let endpoint = pin_target(&resolver, &target("example.com")).expect("public addresses");
+        let endpoint = pin_target(&resolver, &target("example.com"), Allowance::default())
+            .expect("public addresses");
         assert_eq!(endpoint.address(), socket_addr("2606:2800:220:1::1"));
     }
 
@@ -628,7 +739,7 @@ mod tests {
         // is not tried. Picking the survivors would let the resolver choose
         // which of its answers instar dials.
         let resolver = FixedResolver::always(&["93.184.216.34", "10.0.0.1"]);
-        let why = pin_target(&resolver, &target("example.com"))
+        let why = pin_target(&resolver, &target("example.com"), Allowance::default())
             .expect_err("an answer holding a private address");
         assert!(
             why.contains("IPv4 private address"),
@@ -648,7 +759,7 @@ mod tests {
     fn a_mixed_answer_is_refused_whichever_order_it_arrives_in() {
         for answer in [["10.0.0.1", "93.184.216.34"], ["93.184.216.34", "10.0.0.1"]] {
             let resolver = FixedResolver::always(&answer);
-            pin_target(&resolver, &target("example.com"))
+            pin_target(&resolver, &target("example.com"), Allowance::default())
                 .expect_err(&format!("{answer:?} holds a private address"));
         }
     }
@@ -679,7 +790,7 @@ mod tests {
         ];
         for (addr, class) in cases {
             let resolver = FixedResolver::always(&[addr]);
-            let why = pin_target(&resolver, &target("example.com"))
+            let why = pin_target(&resolver, &target("example.com"), Allowance::default())
                 .expect_err(&format!("{addr} is a denied address"));
             assert!(
                 why.contains(class),
@@ -698,13 +809,17 @@ mod tests {
         // the address itself and consults no name server to do it. The point
         // is that there is one policy entry point: writing the address out
         // rather than naming a host does not step around it.
-        let why = pin_target(&SystemResolver, &target("169.254.169.254"))
-            .expect_err("a link-local literal is refused");
+        let why = pin_target(
+            &SystemResolver,
+            &target("169.254.169.254"),
+            Allowance::default(),
+        )
+        .expect_err("a link-local literal is refused");
         assert!(
             why.contains("IPv4 link-local address"),
             "a literal address was refused without naming the class: {why}"
         );
-        let why = pin_target(&SystemResolver, &target("[::1]"))
+        let why = pin_target(&SystemResolver, &target("[::1]"), Allowance::default())
             .expect_err("a loopback literal is refused");
         assert!(
             why.contains("IPv6 loopback address"),
@@ -714,8 +829,12 @@ mod tests {
 
     #[test]
     fn a_resolver_failure_names_the_input_and_not_an_address() {
-        let why = pin_target(&FailingResolver, &target("example.com"))
-            .expect_err("a name that does not resolve");
+        let why = pin_target(
+            &FailingResolver,
+            &target("example.com"),
+            Allowance::default(),
+        )
+        .expect_err("a name that does not resolve");
         assert!(
             why.contains("http://example.com") && why.contains("no such host"),
             "a resolution failure is not explained: {why}"
@@ -724,7 +843,8 @@ mod tests {
 
     #[test]
     fn an_empty_answer_is_refused_rather_than_panicking() {
-        let why = pin_target(&EmptyResolver, &target("example.com")).expect_err("an empty answer");
+        let why = pin_target(&EmptyResolver, &target("example.com"), Allowance::default())
+            .expect_err("an empty answer");
         assert!(
             why.contains("no address"),
             "an empty answer is not explained: {why}"
@@ -743,7 +863,8 @@ mod tests {
         let reachable = listener.local_addr().expect("the listener's address");
         let dialer = RecordingDialer::reaching(reachable);
 
-        let mut endpoint = pin_target(&resolver, &target("example.com")).expect("a public address");
+        let mut endpoint = pin_target(&resolver, &target("example.com"), Allowance::default())
+            .expect("a public address");
         let pinned = endpoint.address();
         assert_eq!(pinned, socket_addr("93.184.216.34"));
 
@@ -1187,6 +1308,147 @@ mod tests {
             reply.expected_fds(),
             0,
             "a refusal claiming to carry a descriptor would leave the fetcher waiting for one"
+        );
+    }
+
+    /// The bytes of the image the test server serves: every offset has a
+    /// value that depends on it, so a read of the wrong place is caught.
+    fn image_bytes(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|at| (at.wrapping_mul(131).wrapping_add(at >> 7) & 0xff) as u8)
+            .collect()
+    }
+
+    /// A loopback server answering ranged GETs over one in-memory image,
+    /// counting the connections it is given.
+    ///
+    /// Hand-written rather than brought in, because what is being tested is
+    /// the privileged side and the fetcher between them: the server only has
+    /// to be honest enough for a probe and a read.
+    struct HttpServer {
+        addr: SocketAddr,
+        connections: Arc<AtomicUsize>,
+    }
+
+    impl HttpServer {
+        fn start(image: Vec<u8>) -> io::Result<Self> {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            let connections = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&connections);
+            let image = Arc::new(image);
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let image = Arc::clone(&image);
+                    thread::spawn(move || serve_ranges(stream, &image));
+                }
+            });
+            Ok(Self { addr, connections })
+        }
+
+        fn connections(&self) -> usize {
+            self.connections.load(Ordering::SeqCst)
+        }
+    }
+
+    /// Answer every ranged GET on one connection until it closes.
+    fn serve_ranges(mut stream: TcpStream, image: &[u8]) {
+        loop {
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte) {
+                    Ok(1) => head.push(byte[0]),
+                    _ => return,
+                }
+            }
+            let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            let Some((first, last)) = text
+                .split("\r\n")
+                .find_map(|line| line.strip_prefix("range: bytes="))
+                .and_then(|range| range.split_once('-'))
+                .and_then(|(first, last)| {
+                    Some((first.parse::<usize>().ok()?, last.parse::<usize>().ok()?))
+                })
+            else {
+                return;
+            };
+            let last = last.min(image.len() - 1);
+            let body = &image[first..=last];
+            let mut reply = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\
+                 Content-Range: bytes {first}-{last}/{}\r\nETag: \"test\"\r\n\r\n",
+                body.len(),
+                image.len()
+            )
+            .into_bytes();
+            reply.extend_from_slice(body);
+            if stream.write_all(&reply).is_err() {
+                return;
+            }
+        }
+    }
+
+    /// The whole of this step's point, in one test: a URL goes in, a fetcher
+    /// is started, and the image's bytes come back out through the protocol
+    /// with the capacity the fetcher's own probe measured.
+    ///
+    /// The endpoint is pinned by the test rather than resolved, because the
+    /// only address a test can bind a server to is one the deny list
+    /// refuses; that the deny list refuses it is the next test.
+    #[test]
+    fn a_remote_fetcher_serves_the_image_at_the_pinned_address() {
+        const LEN: usize = 128 * 1024;
+        let image = image_bytes(LEN);
+        let server = HttpServer::start(image.clone()).expect("a loopback server");
+        let target = parse_http_url(Scheme::Http, &format!("{}/image.raw", server.addr))
+            .expect("the server's address parses as a target");
+        let mut source = spawn_remote_fetcher_binary(
+            &crate::fetch::test_support::fetcher_binary(),
+            &target,
+            PinnedEndpoint::new(server.addr),
+            &[],
+            true,
+        )
+        .expect("the fetcher serves the loopback server");
+
+        assert_eq!(
+            source.capacity(),
+            LEN as u64,
+            "the capacity came from somewhere other than the probe's Content-Range"
+        );
+        let client = source.client_mut();
+        client
+            .set_reply_timeout(crate::fetch::test_support::TEST_READ_TIMEOUT)
+            .expect("a test timeout the client accepts");
+        let mut buf = [0u8; 4096];
+        client.read_at(64 * 1024, &mut buf).expect("a read");
+        assert_eq!(
+            buf.as_slice(),
+            &image[64 * 1024..64 * 1024 + 4096],
+            "the bytes served are not the bytes at that offset"
+        );
+        assert!(server.connections() >= 1);
+    }
+
+    /// The same server, reached the way a user reaches it, is refused before
+    /// a process is started or a packet is sent -- which the server proves by
+    /// never being contacted.
+    #[test]
+    fn a_loopback_url_is_refused_before_the_server_is_contacted() {
+        let server = HttpServer::start(image_bytes(4096)).expect("a loopback server");
+        let target = parse_http_url(Scheme::Http, &format!("{}/image.raw", server.addr))
+            .expect("the server's address parses as a target");
+        let why = spawn_remote_fetcher(&target, Allowance::default(), &[], true)
+            .err()
+            .expect("a loopback address is refused");
+        assert!(why.contains("loopback address"), "{why}");
+        assert_eq!(
+            server.connections(),
+            0,
+            "the refusal came after something connected to the server"
         );
     }
 }

@@ -623,11 +623,11 @@ named above is `info`, because `Kvm::new()` is called at eighteen
 separate sites with their own input-opening preambles, and because
 phase 7 already owns the refusal-by-name policy that would edit all
 eighteen again. Its survey also found that the host reads the input
-*path* for three things that are not the device's bytes -- the
-apparent size and the allocated block count behind the disk-size
-column, the VMDK flat-descriptor preflight, and the LUKS probe --
-all of which keep working for a `file://` input because it still
-resolves to a path. That is what makes this phase an oracle and not
+*path* for things that are not the device's bytes -- the apparent
+size and the allocated block count behind the disk-size column, the
+VMDK flat-descriptor preflight, and what it took for a LUKS probe but
+which phase 5 established is not one -- all of which keep working for
+a `file://` input because it still resolves to a path. That is what makes this phase an oracle and not
 yet the hard problem; phase 5 is where the path goes away.
 
 Built 2026-11-25, with six departures from the phase plan recorded in
@@ -1314,20 +1314,25 @@ chosen to defer to here, so that we do not forget them.
   inherits the fix rather than carrying it, and phase 3's planning
   removed the instruction from its section above.
 * **The host's own reads of the input path, for phase 5.** Phase 3's
-  survey found three that are not the device's bytes:
+  survey named three that are not the device's bytes:
   `std::fs::metadata` on the input for the apparent size and
   `metadata.blocks()` for the disk-size column, the VMDK flat
-  descriptor preflight, and the LUKS probe -- though phase 5's survey
-  could not find a LUKS probe on the `info` path, so that third item
-  is unconfirmed and phase 5 re-checks it before accepting it exists.
-  A `file://` input still
-  resolves to a path, so phase 3 leaves all three alone and its
-  output stays byte-identical to the path case. Phase 5 is the first
-  phase with no path, and each of the three then has to be routed
-  through the client, derived from the protocol, or refused --
-  including deciding what `disk size` means for a source that has no
-  allocated block count, which is a question to **measure** against
-  real `qemu-img` on a remote source rather than to guess.
+  descriptor preflight, and a LUKS probe. **There is no LUKS probe**,
+  and the item is struck rather than carried: phase 5's survey could
+  not find one and phase 5's last step re-checked, finding that the
+  only `std::fs` read left in `run_info` after the input is opened is
+  of the `--luks-passphrase-file` path, which is a file named on the
+  command line and not the input. LUKS is detected and unlocked in the
+  guest. What the re-check did find in its place is a fourth read
+  nobody had listed: `std::fs::canonicalize` of the reported name in
+  the info printer, which falls back to the name it was given, so a
+  URL prints as itself and needed no change. A `file://` input still
+  resolves to a path, so phase 3 left all of them alone and its output
+  stayed byte-identical to the path case. Phase 5 is the first phase
+  with no path, and each read is now routed through the client,
+  derived from the protocol, or refused. What `disk size` means for a
+  source with no allocated block count was **measured** against real
+  `qemu-img` rather than guessed: see entry (viii) of phase 5's plan.
 * **Phase 6's thread-per-outstanding-request design cannot work as
   written.** Open question 3 settles the cache and readahead in the
   fetcher with a thread per outstanding request. Phase 4 set

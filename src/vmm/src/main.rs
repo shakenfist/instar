@@ -2802,6 +2802,22 @@ fn format_message(msg: &guest_::GuestMessage) -> String {
     format!("[{level}] {}", terminal_safe(&payload_str))
 }
 
+/// The `disk size` column's text: a size, or what is printed when there is
+/// no allocation to report.
+///
+/// The word is `qemu-img`'s, measured against version 10.0.13 on an image
+/// served over HTTP, which prints `disk size: unavailable` for the image and
+/// for its protocol child. It is not a dash and not a zero, and a zero would
+/// be worse than either: an image whose allocation is unknown would read as
+/// an image occupying no space, which is a statement about sparseness that
+/// nobody made.
+fn format_disk_size(size: Option<u64>, qemu_compat: bool) -> String {
+    match size {
+        Some(size) => format_size_human(size, qemu_compat),
+        None => "unavailable".to_string(),
+    }
+}
+
 /// Format a byte size as human-readable string
 ///
 /// When `qemu_compat` is true, uses qemu-img's 3-significant-figure formatting.
@@ -2989,8 +3005,11 @@ fn file_disk_size(path: &Path, apparent: bool) -> Option<u64> {
 /// missing (issue #922).
 struct InfoDiskSizes {
     /// The input file's own allocation: the `/file` child's figure, and
-    /// the whole image's for every single-file format.
-    descriptor: u64,
+    /// the whole image's for every single-file format. `None` for an input
+    /// whose allocation nobody on this machine can measure, which is a
+    /// remote one: a server reports the length of the object it serves and
+    /// says nothing about how much space its own copy occupies.
+    descriptor: Option<u64>,
     /// Each resolved flat extent's own allocation, in descriptor order.
     /// Empty for an image that is a single file.
     extents: Vec<u64>,
@@ -2998,8 +3017,9 @@ struct InfoDiskSizes {
     /// its protocol child reports it. Empty for an image that is a
     /// single file.
     extent_lengths: Vec<u64>,
-    /// The image's allocation: the descriptor plus every extent.
-    total: u64,
+    /// The image's allocation: the descriptor plus every extent, or `None`
+    /// when the descriptor's own allocation is unknown.
+    total: Option<u64>,
 }
 
 /// The cluster size `info` prints for the image as a whole, and 0 for
@@ -3040,7 +3060,7 @@ impl InfoDiskSizes {
     /// `descriptor` allocation. An extent that cannot be stat'd falls back
     /// to its declared size.
     fn new(
-        descriptor: u64,
+        descriptor: Option<u64>,
         vmdk_flat: Option<&crate::chain::ResolvedVmdkDescriptor>,
         apparent: bool,
     ) -> Self {
@@ -3065,7 +3085,7 @@ impl InfoDiskSizes {
                 )
             })
             .unwrap_or_default();
-        let total = sum_with_descriptor(descriptor, &extents);
+        let total = descriptor.map(|descriptor| sum_with_descriptor(descriptor, &extents));
         Self {
             descriptor,
             extents,
@@ -3180,7 +3200,7 @@ fn print_info_result(
     msg: &guest_::GuestMessage,
     filename: &str,
     file_size: u64,
-    disk_blocks: u64,
+    allocation: Option<u64>,
     ignore_quirks: bool,
     extra_detail: bool,
     profile: &version::OutputProfile,
@@ -3193,16 +3213,21 @@ fn print_info_result(
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| filename.to_string());
 
-        // Calculate disk size
-        // qemu-img reports disk size based on st_blocks (actual disk blocks used),
-        // which accounts for sparse files. st_blocks is in 512-byte units.
-        // With --ignore-quirks, use the actual file size.
-        let disk_size = if ignore_quirks {
-            file_size
-        } else {
-            // st_blocks is in 512-byte units
-            disk_blocks * 512
-        };
+        // qemu-img reports the disk size as the file's allocation, which
+        // accounts for sparse files, and --ignore-quirks asks for its
+        // apparent length instead. An input with no allocation to read has
+        // neither figure -- the apparent length of a remote object is not a
+        // filesystem size and must not be printed as one -- so the column
+        // stays unavailable whichever was asked for.
+        let disk_size = allocation.map(
+            |allocation| {
+                if ignore_quirks {
+                    file_size
+                } else {
+                    allocation
+                }
+            },
+        );
         // The input file's allocation is the whole image's only when the
         // image is one file. A resolved VMDK descriptor names extents that
         // carry the data, and they count towards the image's allocation.
@@ -3267,7 +3292,7 @@ fn print_info_result(
         // files it reports the sum over all of them.
         println!(
             "disk size: {}",
-            format_size_human(disk_sizes.total, qemu_compat)
+            format_disk_size(disk_sizes.total, qemu_compat)
         );
 
         // Encrypted line: qemu-img prints "encrypted: yes" between the
@@ -3525,7 +3550,7 @@ fn print_info_result(
             );
             println!(
                 "    disk size: {}",
-                format_size_human(disk_sizes.descriptor, qemu_compat)
+                format_disk_size(disk_sizes.descriptor, qemu_compat)
             );
         }
     }
@@ -3657,10 +3682,12 @@ fn print_info_result_json(
             json_escape(abs_path)
         );
         println!("                \"format\": \"file\",");
-        println!(
-            "                \"actual-size\": {},",
-            disk_sizes.descriptor
-        );
+        // Absent rather than zero when there is no allocation to report,
+        // which is what qemu-img does for a remote protocol node: it emits
+        // no "actual-size" key at all.
+        if let Some(descriptor) = disk_sizes.descriptor {
+            println!("                \"actual-size\": {descriptor},");
+        }
         println!("                \"format-specific\": {{");
         println!("                    \"type\": \"file\",");
         println!("                    \"data\": {{}}");
@@ -3713,8 +3740,6 @@ fn print_info_result_json(
         println!("    \"cluster-size\": {cluster_size},");
     }
 
-    println!("    \"format\": \"{}\",", json_escape(&info.format));
-
     // qemu-img omits the top-level "dirty-flag" entirely for the
     // detection-and-info-only drivers (parallels, bochs, cloop, dmg): those
     // block drivers do not implement bdrv_get_info, so QEMU never populates
@@ -3727,10 +3752,25 @@ fn print_info_result_json(
         info.format.as_str(),
         "parallels" | "bochs" | "cloop" | "dmg"
     );
-    if emit_dirty_flag {
-        println!("    \"actual-size\": {},", disk_sizes.total);
-    } else {
-        println!("    \"actual-size\": {}", disk_sizes.total);
+    // "actual-size" is absent altogether for an input whose allocation
+    // cannot be measured, matching qemu-img on a remote source, so the
+    // format line has to know whether anything at all follows it: one of
+    // those four formats served over a URL would otherwise end the object on
+    // a comma.
+    let after_format =
+        disk_sizes.total.is_some() || emit_dirty_flag || should_emit_encrypted_line(info);
+    println!(
+        "    \"format\": \"{}\"{}",
+        json_escape(&info.format),
+        if after_format { "," } else { "" }
+    );
+
+    if let Some(total) = disk_sizes.total {
+        if emit_dirty_flag {
+            println!("    \"actual-size\": {total},");
+        } else {
+            println!("    \"actual-size\": {total}");
+        }
     }
 
     // Encrypted key: qemu-img emits "encrypted": true immediately after
@@ -14453,13 +14493,9 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // argument naming a scheme instar does not serve has to say so, rather
     // than being opened as a path and reported as a missing file.
     let input_source = fetch::classify_input(&args.input)?;
-    // A URL naming a local file still resolves to a path, which is what every
-    // host-side read below uses; an input with no path at all is refused here.
-    let input_path: &Path = input_source.local_path()?;
-    // The name the result is reported under. It is the path in both cases,
-    // never the URL, because the printer canonicalises it: a URL and the
-    // path it names have to produce the same output, down to the byte.
-    let input_display = input_path.to_string_lossy().into_owned();
+    // The name the result is reported under: the path for an input that has
+    // one, and the URL for an input that has not.
+    let input_display = fetch::input_display(&input_source);
 
     // Handle --chain flag: discover and display backing file chain
     if args.chain {
@@ -14469,11 +14505,12 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
         // byte through the fetcher -- a feature that looks supported and is
         // not. Discovering a chain through a fetcher is its own piece of
         // work.
-        if matches!(input_source, fetch::InputSource::FileUrl(_)) {
+        if !matches!(input_source, fetch::InputSource::Path(_)) {
             return Err(
                 "instar cannot discover a backing chain over a URL yet; pass a local path".into(),
             );
         }
+        let input_path: &Path = input_source.local_path()?;
         let security_config = config::load_config().config.security;
 
         // `info` composes nothing, so it states no composition
@@ -14532,83 +14569,31 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
         operation_path.display()
     );
 
-    // VMDK monolithicFlat descriptor pre-flight validation.
+    // Open the input, and take from the host side the two figures that are
+    // not in the image: its length and its allocation.
     //
-    // The guest info operation parses descriptor text directly,
-    // but it can't run the security-sensitive rejections — backing
-    // allowlist, multi-extent, parent-hint, non-zero offset —
-    // because those all touch the host filesystem. Do that here so
-    // an unsupported descriptor fails cleanly before we launch the
-    // guest instead of silently producing misleading output.
-    //
-    // The resolved descriptor (when present) is also threaded into
-    // JSON info output so each flat extent appears as a separate
-    // child entry, matching qemu-img.
-    let vmdk_flat_resolved: Option<crate::chain::ResolvedVmdkDescriptor> =
-        if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
-            let security_config = config::load_config().config.security;
-            Some(
-                resolve_vmdk_flat_descriptor(input_path, &security_config)
-                    .map_err(|e| format!("error resolving VMDK descriptor: {e}"))?,
-            )
-        } else {
-            None
-        };
+    // The length comes from the protocol for every input a fetcher serves,
+    // because that is the only size a fetcher reading from somewhere other
+    // than a local file can report. The allocation is `st_blocks` of a file
+    // on this machine, so an input that is not one has none, and the column
+    // says so rather than being given a zero.
+    let mut input = fetch::open_info_input(&input_source, verbose)?;
+    let input_size = input.apparent_size;
 
-    // Get input file metadata (size and disk blocks)
-    //
-    // This is read on this side, of the path, because the disk-size column
-    // is the file's allocation -- `st_blocks` -- and nothing a byte server
-    // reports stands in for it. It is also the first thing an input with no
-    // local path at all will not have: the apparent size can come from the
-    // advertised capacity, but the allocation cannot, so each of these reads
-    // then has to be derived from the protocol or refused.
-    let input_metadata = std::fs::metadata(input_path)?;
-    let input_size = input_metadata.len();
-    // Get disk blocks allocated (for sparse file disk size calculation)
-    #[cfg(unix)]
-    let input_disk_blocks = {
-        use std::os::unix::fs::MetadataExt;
-        input_metadata.blocks()
-    };
-    #[cfg(not(unix))]
-    let input_disk_blocks = (input_size + 511) / 512; // Fallback for non-Unix
+    // VMDK monolithicFlat descriptor pre-flight validation, which is also
+    // where a descriptor named by a URL is refused: its extents are sibling
+    // files of the descriptor and nobody can resolve a sibling of a URL.
+    // After the input is opened rather than before it, because telling a
+    // descriptor from any other image means reading its first bytes, and for
+    // a remote input the only way to read a byte is through the fetcher.
+    let vmdk_flat_resolved = fetch::vmdk_flat_preflight(&input_source, &mut input)?;
     debug!(
-        "Input file: {} ({} bytes, {} sectors @ {} bytes/sector)",
+        "Input: {} ({} bytes, {} sectors @ {} bytes/sector)",
         args.input,
         input_size,
         input_size / args.sector_size as u64,
         args.sector_size
     );
-
-    // Open backing store (input only, read-only).
-    //
-    // A URL is served by a fetcher, started here. That is before
-    // `/dev/kvm` is opened, which is the ordering that matters: a child
-    // cannot inherit a descriptor its parent has not opened yet, so none of
-    // the VM's descriptors can cross the `exec` whatever flags they were
-    // opened with. The fetcher is owned by the store from here on, and the
-    // store by the device, so whichever way this function returns -- an
-    // error out of the middle of it, or a panic in the vCPU loop -- the
-    // child is waited for as the device is dropped.
-    //
-    // The device's size is the capacity the fetcher advertised, not the
-    // length stat'ed above: the advertised capacity is the only size a
-    // fetcher reading from somewhere other than a local file could report,
-    // and taking it from the protocol while there is still a local file to
-    // check it against is what keeps this honest.
-    let (input_backing, device_size) = match &input_source {
-        fetch::InputSource::Path(path) => {
-            (BackingStore::open(path, true, None, false)?, input_size)
-        }
-        fetch::InputSource::FileUrl(path) => {
-            let fetcher = fetch::spawn_file_fetcher(path, verbose)?;
-            let capacity = fetcher.capacity();
-            (BackingStore::open_remote(fetcher), capacity)
-        }
-        // Refused above, where the input's local path is bound.
-        fetch::InputSource::Url(target) => return Err(target.unsupported_here().into()),
-    };
 
     // Parse --max-guest-memory for LUKS v2 Argon2id support
     let guest_mem_size: u64 = if let Some(ref mem_str) = args.max_guest_memory {
@@ -14759,8 +14744,8 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     let input_mmio = device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
-        input_backing,
-        device_size,
+        input.backing,
+        input.device_size,
         args.sector_size as u64,
         true, // read-only
         input_mmio,
@@ -14872,7 +14857,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                                     &msg,
                                     &input_display,
                                     input_size,
-                                    input_disk_blocks,
+                                    input.disk_size,
                                     args.ignore_quirks,
                                     args.extra_detail,
                                     &profile,

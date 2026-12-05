@@ -78,10 +78,6 @@ pub struct RemoteTarget {
     target: String,
 }
 
-// Most of these are read by the connector, which nothing in an operation
-// reaches yet: a remote input is parsed and policed here before any operation
-// learns to read one. The attribute goes when the first one does.
-#[allow(dead_code)]
 impl RemoteTarget {
     /// Which protocol to speak to this input.
     pub fn scheme(&self) -> Scheme {
@@ -117,6 +113,24 @@ impl RemoteTarget {
     /// input rather than telling them something a resolver said.
     pub fn origin(&self) -> String {
         format!("{}://{}", scheme_name(self.scheme), self.host_header)
+    }
+
+    /// The whole URL, as this parse understood it.
+    ///
+    /// Built from the parsed parts rather than kept from the argument, which
+    /// is the same reason there is no original string in this struct: a
+    /// second copy of the text is a second answer to "what is being read",
+    /// and the one that matters is the one the request was built from. A user
+    /// who typed a default port, or no path at all, sees the canonical form
+    /// of what they asked for, which is also what `qemu-img` prints for a
+    /// remote input.
+    pub fn url(&self) -> String {
+        format!(
+            "{}://{}{}",
+            scheme_name(self.scheme),
+            self.host_header,
+            self.target
+        )
     }
 
     /// The refusal for an operation that cannot read a remote input yet.
