@@ -96,7 +96,12 @@ single device, mirroring the read side, is work in progress. The ABI
 is defined — an `OutputConfig` structure at `OUTPUT_CONFIG_ADDR` that
 states each extent's reserved run of the device — but nothing writes
 that page yet, and a write to a concatenated store is still refused
-outright, so an output today is always a single file. See
+outright, so an output today is always a single file. The guest can
+already resolve a position in that table and gate it before use
+(`OutputConfig::locate_virtual` and `verify_output_config` in
+`src/shared`), but no operation calls either. How a span of the
+virtual disk differs from the run reserved for it is set out in
+[docs/vmdk/vmdk-format.md](docs/vmdk/vmdk-format.md). See
 [docs/plans/PLAN-multi-extent-vmdk.md](docs/plans/PLAN-multi-extent-vmdk.md)
 for the plan and
 [docs/vmdk/vmdk-extents.md](docs/vmdk/vmdk-extents.md) for the read
