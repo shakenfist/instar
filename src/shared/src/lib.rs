@@ -6276,6 +6276,76 @@ const _: () = assert!(
     "OutputConfig does not fit the page reserved for it at OUTPUT_CONFIG_ADDR"
 );
 
+/// Where an offset into the virtual disk a multi-extent output
+/// represents lands: the extent that covers it, and the address its
+/// byte is to be written at on the output device.
+///
+/// [`OutputConfig::locate_virtual`] is what produces one. A structure
+/// rather than the tuple the read side's extent walk returns, because
+/// [`Self::device_offset`] is arithmetic over the table's own rules
+/// and a caller left to do it itself is a caller that can do it
+/// wrongly: every writer would repeat the one addition that must not
+/// wrap, and every writer would need the straddle bound
+/// [`Self::remaining_in_span`] gives it. A grain written across an
+/// extent boundary lands half in one file and half in the next, and
+/// is reported as success.
+///
+/// Three of the five fields are byte counts of the same width and
+/// they are not the same kind of quantity: [`Self::within`] and
+/// [`Self::remaining_in_span`] are in the virtual disk's terms, while
+/// [`Self::device_offset`] is an address on the output device. Each
+/// field's doc says which it is, because a writer that mixes them
+/// lands bytes in the wrong file.
+pub struct OutputLocation<'a> {
+    /// Which entry of [`OutputConfig::extents`] covers the offset,
+    /// counted in table order, which is both device order and virtual
+    /// order.
+    ///
+    /// An index into the table as the config declares it, so it is
+    /// usable against [`OutputConfig::extents`]. It is not a
+    /// descriptor line number and not an index into anything the host
+    /// has opened: at the time the guest reads this table none of the
+    /// extent files exist.
+    pub extent_index: usize,
+
+    /// The covering entry itself, borrowed from the table.
+    pub extent: &'a OutputExtent,
+
+    /// How far into this extent's [`OutputExtent::virtual_span`] the
+    /// offset falls.
+    ///
+    /// In span terms: bytes of the virtual disk, counted from where
+    /// this extent's span begins. Not an offset into the extent's
+    /// file, which for a sparse extent carries a header, a grain
+    /// directory and grain tables before any of the data, and not an
+    /// offset into the reserved run, although for an extent whose
+    /// span fits inside its run the two happen to be the same number.
+    pub within: u64,
+
+    /// Where the byte lives in the output device's address space:
+    /// [`OutputExtent::device_offset`] plus [`Self::within`], added
+    /// once, here, by the code that owns the table's rules.
+    ///
+    /// A device address, which is what a write to the output device
+    /// is issued at. It is not an offset into the extent's file; for a
+    /// flat extent subtracting the extent's own `device_offset` gives
+    /// one, and for a sparse extent the file's layout is the guest's
+    /// to decide and no subtraction yields it.
+    pub device_offset: u64,
+
+    /// Bytes of this extent's span left from the located byte
+    /// onwards, counting that byte, so never zero.
+    ///
+    /// The bound a caller writing a run clamps to, so that the write
+    /// stops at the extent boundary instead of being divided between
+    /// two files. In span terms, like [`Self::within`]: not how much
+    /// of the reserved run is left, and not how much room the
+    /// extent's file has, neither of which this table states. For an
+    /// extent whose span is longer than its reserved run it is larger
+    /// than the room that remains.
+    pub remaining_in_span: u64,
+}
+
 impl OutputConfig {
     /// Magic value for output config
     pub const MAGIC: u32 = 0x4F455854; // "OEXT"
@@ -6362,6 +6432,94 @@ impl OutputConfig {
             if device_offset >= extent.device_offset && device_offset < end {
                 return Some((idx, extent));
             }
+        }
+        None
+    }
+
+    /// The extent whose virtual span covers `virtual_offset`, where in
+    /// that span the offset falls, and where its byte lives on the
+    /// output device.
+    ///
+    /// The sibling of [`Self::extent_of`], keyed the other way round.
+    /// That one is handed a device address and finds the reserved run
+    /// containing it; this one is handed an offset into the virtual
+    /// disk the output represents and finds the extent covering it.
+    /// The spans lie end to end in table order -- the first extent's
+    /// span starts at virtual offset zero and each later one starts
+    /// where its predecessor ended -- which is the order the reserved
+    /// runs tile the device in, so for any byte the two resolvers name
+    /// the same extent. `output_location_agrees_with_extent_of` is
+    /// what holds them to that.
+    ///
+    /// `None` when the offset is past the last extent's span: an
+    /// offset off the end of the virtual disk belongs to no extent
+    /// rather than to the last one, exactly as an address off the end
+    /// of the device does in [`Self::extent_of`]. Also `None` when the
+    /// device address would overflow, which is refused rather than
+    /// wrapped round to the start of the device, where it would name
+    /// the first extent's file. That addition cannot overflow for a
+    /// byte inside an extent's reserved run on a table
+    /// [`Self::extents_are_sound`] accepts, because such a table's run
+    /// ends do not overflow either. It is checked rather than assumed
+    /// for two reasons: nothing stops a caller walking a table that
+    /// was never checked, and even an accepted table may declare a
+    /// span reaching past its own run, which the next section is
+    /// about.
+    ///
+    /// # A byte outside the extent's reserved run is refused
+    ///
+    /// The run reserved for an extent can be shorter than the span the
+    /// extent covers, and no rule in [`Self::extents_are_sound`]
+    /// refuses that. For a sparse extent the honest relationship
+    /// between the two is the geometry's -- how much room a header, a
+    /// grain directory and grain tables need, and how many grains are
+    /// ever allocated -- and a run shorter or longer than the span is
+    /// ordinary. For a flat extent a short run is the host having laid
+    /// out an extent with nowhere to put its own data. So the offset
+    /// is resolved against the span and then held to the run, and a
+    /// byte past the end of the run is refused here instead of
+    /// resolving to an address in the next extent's file.
+    ///
+    /// That refusal is instar disagreeing with itself, not a judgement
+    /// about the image the user asked for: the host computed this
+    /// layout and published it, so a span that does not fit its run is
+    /// a host error the guest is declining to act on. A caller reports
+    /// it as such rather than as a bad input.
+    pub fn locate_virtual(&self, virtual_offset: u64) -> Option<OutputLocation<'_>> {
+        let mut within = virtual_offset;
+        for (extent_index, extent) in self.extents().iter().enumerate() {
+            if within >= extent.virtual_span {
+                // Past this extent, so what is left of the offset
+                // carries into the next one. The subtraction cannot
+                // underflow under the condition just tested.
+                within -= extent.virtual_span;
+                continue;
+            }
+            // Checked, so an address that would leave the device is a
+            // refusal rather than a wrap: `?` here returns `None`.
+            let device_offset = extent.device_offset.checked_add(within)?;
+            // `within` is the offset into the reserved run as well as
+            // into the span, because the run and the span both start
+            // where the extent does. So the end of the run is tested
+            // in span terms rather than by adding `reserved_length` to
+            // the base a second time, which is the same comparison
+            // with another chance to overflow.
+            if within >= extent.reserved_length {
+                return None;
+            }
+            // Cannot underflow: the walk only reaches here with
+            // `within` inside the span. `saturating_sub` would turn a
+            // walk that had stopped at the wrong extent into a zero
+            // bound, which a caller would clamp every write to and
+            // read as a full output device.
+            let remaining_in_span = extent.virtual_span - within;
+            return Some(OutputLocation {
+                extent_index,
+                extent,
+                within,
+                device_offset,
+                remaining_in_span,
+            });
         }
         None
     }
@@ -9249,6 +9407,42 @@ mod tests {
         config
     }
 
+    /// Three extents of differing kinds and differing spans, each
+    /// extent's span inside its own reserved run, which is what lets
+    /// every virtual offset in the table resolve: the sparse one
+    /// reserves far more room than it covers, the way one whose
+    /// metadata has to fit somewhere does, and the flat ones reserve
+    /// exactly their spans. `mixed_output_config` is deliberately not
+    /// this shape -- its first extent covers two gigabytes in a
+    /// megabyte of reserved run -- so the two fixtures exercise the
+    /// resolver's two answers.
+    fn locatable_output_config() -> OutputConfig {
+        let mut config = OutputConfig::new();
+        config.extents[0] = OutputExtent {
+            device_offset: 0,
+            reserved_length: 8192,
+            virtual_span: 8192,
+            kind: OutputExtent::KIND_FLAT,
+            _reserved: 0,
+        };
+        config.extents[1] = OutputExtent {
+            device_offset: 8192,
+            reserved_length: 32768,
+            virtual_span: 4096,
+            kind: OutputExtent::KIND_SPARSE,
+            _reserved: 0,
+        };
+        config.extents[2] = OutputExtent {
+            device_offset: 40960,
+            reserved_length: 2048,
+            virtual_span: 2048,
+            kind: OutputExtent::KIND_FLAT,
+            _reserved: 0,
+        };
+        config.extent_count = 3;
+        config
+    }
+
     #[test]
     fn output_extent_layout_is_what_the_host_writes_by_hand() {
         // The host writes these offsets one field at a time into guest
@@ -9595,6 +9789,236 @@ mod tests {
                 "one past the end of extent {idx}"
             );
         }
+    }
+
+    #[test]
+    fn output_location_resolves_every_boundary_of_every_extent() {
+        let config = locatable_output_config();
+        assert!(config.extents_are_sound(), "the fixture is a sound table");
+
+        // Each extent's index, the virtual offset its span starts at,
+        // and the span itself. The virtual bases are written out
+        // rather than accumulated from the table, so a walk that
+        // summed the spans wrongly cannot agree with an expectation
+        // that summed them the same wrong way.
+        for (idx, base, span) in [(0usize, 0u64, 8192u64), (1, 8192, 4096), (2, 12288, 2048)] {
+            let extent = &config.extents()[idx];
+            assert_eq!(extent.virtual_span, span, "extent {idx}'s span");
+
+            let first = config
+                .locate_virtual(base)
+                .expect("the first byte of a span");
+            assert_eq!(first.extent_index, idx, "the first byte of extent {idx}");
+            assert_eq!(first.within, 0, "nothing into extent {idx}'s span");
+            assert_eq!(
+                first.device_offset, extent.device_offset,
+                "extent {idx} starts where the table says"
+            );
+            assert_eq!(
+                first.remaining_in_span, span,
+                "the whole of extent {idx}'s span is still ahead"
+            );
+            assert_eq!(first.extent.kind, extent.kind, "extent {idx}'s kind");
+
+            let last = config
+                .locate_virtual(base + span - 1)
+                .expect("the last byte of a span");
+            assert_eq!(last.extent_index, idx, "the last byte of extent {idx}");
+            assert_eq!(last.within, span - 1, "the end of extent {idx}'s span");
+            assert_eq!(
+                last.device_offset,
+                extent.device_offset + span - 1,
+                "the last byte of extent {idx} on the device"
+            );
+            assert_eq!(
+                last.remaining_in_span, 1,
+                "one byte of extent {idx}'s span left, the byte itself"
+            );
+
+            // One past the end of a span is the next extent's first
+            // byte, and past the last span it is no extent's byte: an
+            // offset off the end of the virtual disk is not clamped
+            // into the last extent.
+            let past = config.locate_virtual(base + span);
+            let next = (idx + 1 < 3).then_some(idx + 1);
+            assert_eq!(
+                past.as_ref().map(|loc| loc.extent_index),
+                next,
+                "one past the end of extent {idx}"
+            );
+            if let Some(loc) = past {
+                assert_eq!(loc.within, 0, "the next extent's span starts over");
+            }
+        }
+    }
+
+    #[test]
+    fn output_location_agrees_with_extent_of() {
+        // The two resolvers are keyed differently, and a writer of a
+        // multi-extent output leans on them naming the same extent for
+        // a byte and for that byte's address without knowing that it
+        // does. Every byte of every span is walked rather than only
+        // the boundaries: at this size that is cheap, and it includes
+        // them.
+        let config = locatable_output_config();
+        let span_total: u64 = config.extents().iter().map(|e| e.virtual_span).sum();
+        assert_eq!(span_total, 8192 + 4096 + 2048);
+
+        for virtual_offset in 0..span_total {
+            let located = config
+                .locate_virtual(virtual_offset)
+                .expect("every byte of a span resolves in this table");
+            let (idx, extent) = config
+                .extent_of(located.device_offset)
+                .expect("a located byte lies in some extent's reserved run");
+            assert_eq!(
+                idx, located.extent_index,
+                "virtual offset {virtual_offset} resolved to extent {} but its device offset {} to extent {idx}",
+                located.extent_index, located.device_offset
+            );
+            assert_eq!(
+                extent.device_offset, located.extent.device_offset,
+                "the two resolvers returned different entries for virtual offset {virtual_offset}"
+            );
+            assert_eq!(
+                located.device_offset,
+                located.extent.device_offset + located.within,
+                "the device offset is the extent's base plus the offset into its span"
+            );
+            assert_eq!(
+                located.remaining_in_span,
+                located.extent.virtual_span - located.within,
+                "what is left of the span and what has been consumed sum to it"
+            );
+        }
+
+        // Neither resolver takes the byte after the last span or the
+        // byte after the last run.
+        assert!(config.locate_virtual(span_total).is_none());
+        let device_total: u64 = config.extents().iter().map(|e| e.reserved_length).sum();
+        assert!(config.extent_of(device_total).is_none());
+    }
+
+    #[test]
+    fn locate_virtual_refuses_an_offset_past_the_last_span() {
+        let config = locatable_output_config();
+        let span_total = 8192 + 4096 + 2048;
+        assert!(
+            config.locate_virtual(span_total).is_none(),
+            "one past the last span"
+        );
+        assert!(
+            config.locate_virtual(u64::MAX).is_none(),
+            "far past the last span"
+        );
+
+        // A single-extent table is the case where the last span is
+        // also the first, so there is no earlier span for a wrong walk
+        // to absorb the offset into.
+        assert!(output_config(1).locate_virtual(4096).is_none());
+    }
+
+    #[test]
+    fn locate_virtual_refuses_a_device_offset_that_overflows() {
+        // Only an unsound table can bring this about -- the run here
+        // leaves the device, which `extents_are_sound` refuses -- and
+        // nothing weaker can: inside a sound table the run end does
+        // not overflow and the byte is inside the run, so the base
+        // plus the offset into the span cannot overflow either. What
+        // is pinned is that such an entry is refused rather than
+        // having its device address wrapped round to the start of the
+        // device, where it would name the first extent's file.
+        let mut config = output_config(1);
+        config.extents[0].device_offset = u64::MAX - 511;
+        config.extents[0].reserved_length = u64::MAX;
+        config.extents[0].virtual_span = u64::MAX;
+        assert!(
+            !config.extents_are_sound(),
+            "the table this walks is not a sound one"
+        );
+        assert!(
+            config.locate_virtual(512).is_none(),
+            "an offset whose device address wraps"
+        );
+
+        // The bytes before the wrap still resolve, so what is refused
+        // is the addition and not the entry.
+        let located = config
+            .locate_virtual(511)
+            .expect("the last byte before the wrap");
+        assert_eq!(located.device_offset, u64::MAX);
+    }
+
+    #[test]
+    fn locate_virtual_refuses_a_byte_outside_the_reserved_run() {
+        // A flat extent covering twice what it reserves. The table is
+        // sound -- no rule relates a span to its run, because for a
+        // sparse extent the relationship is the geometry's -- so the
+        // refusal has to come from the resolver, at the first byte the
+        // extent has no room for.
+        let mut config = output_config(2);
+        config.extents[0].virtual_span = 8192;
+        assert!(
+            config.extents_are_sound(),
+            "a run shorter than a span is not an unsound table"
+        );
+        assert_eq!(
+            config.locate_virtual(4095).map(|loc| loc.extent_index),
+            Some(0),
+            "the last byte of the run"
+        );
+        assert!(
+            config.locate_virtual(4096).is_none(),
+            "the first byte past the run"
+        );
+        assert!(
+            config.locate_virtual(8191).is_none(),
+            "the last byte of the span"
+        );
+
+        // The extent after it still resolves: the refusal is this
+        // entry's, not the end of the walk, and the byte past the
+        // short extent's span is the next extent's first byte as it
+        // would have been anyway.
+        let next = config
+            .locate_virtual(8192)
+            .expect("the extent after the short one");
+        assert_eq!(next.extent_index, 1);
+        assert_eq!(next.within, 0);
+
+        // The shipped mixed fixture is the sparse version of the same
+        // shape: a megabyte of reserved run under a two-gigabyte span.
+        let config = mixed_output_config();
+        assert!(config.extents_are_sound());
+        assert_eq!(
+            config.locate_virtual((1 << 20) - 1).map(|loc| loc.within),
+            Some((1 << 20) - 1),
+            "the last byte of the reserved run"
+        );
+        assert!(
+            config.locate_virtual(1 << 20).is_none(),
+            "a byte of the span the run has no room for"
+        );
+    }
+
+    #[test]
+    fn locate_virtual_never_leaves_the_table() {
+        // Whatever a config that was never checked claims, the walk is
+        // over the clamped slice, so a count past the table is not a
+        // read past it.
+        let mut config = output_config(2);
+        config.extent_count = u32::MAX;
+        assert_eq!(
+            config.locate_virtual(0).map(|loc| loc.extent_index),
+            Some(0)
+        );
+
+        // The entries the count claims past the two the host filled in
+        // cover no span at all, so the walk runs out of spans rather
+        // than resolving an offset into a zeroed entry -- which would
+        // hand back a device offset of zero, the first extent's base.
+        assert!(config.locate_virtual(8192).is_none());
+        assert!(config.locate_virtual(u64::MAX).is_none());
     }
 
     #[test]
