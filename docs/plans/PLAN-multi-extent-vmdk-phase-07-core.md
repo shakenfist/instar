@@ -398,4 +398,68 @@ is most likely to want changed.
 
 ## Execution notes
 
-Filled in as the phase runs.
+Implementation began 2026-12-06 (AEDT).
+
+### Back brief
+
+Both gates were put to the operator before any code was written, and
+both were confirmed as the plan proposes:
+
+* **The `OutputLocation` field list** is the five fields of decision 2
+  and no more. A sixth field carrying the bytes left in the *reserved
+  run*, so a writer could clamp to `min(span, reserved)` rather than
+  meeting the run as a refusal, was offered and declined.
+* **Decision 3 stands.** `extents_are_sound` gains no rule relating
+  `virtual_span` to `reserved_length`; `locate_virtual` refuses at the
+  point of use. Adding the rule for `KIND_FLAT` alone, and adding it
+  for both kinds, were both offered and declined.
+
+### Departures from the plan, and facts corrected at their source
+
+1. **The reserved-run refusal is written in span terms.** Step 7a's
+   brief described holding the resolved device address to
+   `[device_offset, device_offset + reserved_length)`. The implemented
+   test is `within >= extent.reserved_length`, which is the same
+   predicate -- the run and the span share the extent's base -- and
+   needs no second addition that could overflow. It also matters for
+   the mutation step: with the run-end form, the `checked_add` guard
+   is subsumed by the run-end overflow check and a mutant weakening it
+   survives. The form used leaves the overflow guard independently
+   killable, and
+   `locate_virtual_refuses_a_device_offset_that_overflows` is the test
+   that kills it, with `within` (512) well inside `reserved_length`
+   (`u64::MAX`) so that only the addition can refuse it.
+2. **`tools/source-size-baseline` is bumped** for
+   `src/shared/src/lib.rs`, 9745 to 10163. The `source-size-ratchet`
+   pre-commit hook requires it and the plan did not mention it; phase
+   6 did the same.
+3. **A doc claim was corrected in review.** `locate_virtual`'s doc
+   said a device-address overflow is something "only a table
+   `extents_are_sound` refuses can bring about". That is false as
+   stated: a table satisfying all ten rules may declare a span
+   reaching past its own reserved run, and a byte in that part of the
+   span can overflow the addition. The claim is true only of a byte
+   *inside* the reserved run, which is how the test's own comment
+   already put it, and the doc now says that and gives both reasons
+   the guard is checked rather than assumed. Left as it was, it is the
+   kind of claim a later reader uses to justify deleting the
+   `checked_add`.
+
+### Measurements
+
+| Figure | Value |
+|---|---|
+| `make test-rust`, develop `2709e7e7` | 3291 passed, 0 failed, 3 ignored, 83 suites |
+| `make test-rust`, after step 7a | 3297 passed, 0 failed, 3 ignored, 83 suites |
+| New `#[test]` functions in 7a | 6 |
+| `src/shared/src/lib.rs` | 10,169 lines (baseline raised from 9,745) |
+
+The develop baseline is **3291**, not the 3276 phase 6's execution
+notes record. Phase 6 measured its figure before its final rebase onto
+`9fb87e8e`, which brought fifteen tests with it, so the two numbers are
+both right about different trees. Phase 8 should compare against the
+figure for the commit it branches from rather than against either of
+these. Step 7a's own contribution is the arithmetic difference, six
+tests, and the branch changes no other test file --
+`git diff --stat develop...HEAD` lists only plan documents besides
+`src/shared/src/lib.rs` and `tools/source-size-baseline`.

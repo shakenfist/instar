@@ -33,7 +33,7 @@
 2655 src/operations/info/src/main.rs
 2137 src/operations/rebase/src/main.rs
 2213 src/operations/snapshot/src/main.rs
-9759 src/shared/src/lib.rs
+10183 src/shared/src/lib.rs
 2979 src/vmm/src/chain.rs
 27827 src/vmm/src/main.rs
 1601 tests/base.py
