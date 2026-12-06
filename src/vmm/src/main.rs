@@ -3745,9 +3745,8 @@ fn print_info_result_json(
     // block drivers do not implement bdrv_get_info, so QEMU never populates
     // ImageInfo.dirty-flag for them. Every other format QEMU reports (qcow2,
     // vmdk, vpc, vhdx, qed, vdi, raw, ...) emits it. When it is suppressed,
-    // "actual-size" becomes the object's last member — and for these four
-    // formats nothing else follows it (no format-specific section, no backing
-    // file) — so drop its trailing comma to keep the JSON well-formed.
+    // "actual-size" becomes the object's last member, so drop its trailing
+    // comma to keep the JSON well-formed.
     let emit_dirty_flag = !matches!(
         info.format.as_str(),
         "parallels" | "bochs" | "cloop" | "dmg"
@@ -3757,8 +3756,20 @@ fn print_info_result_json(
     // format line has to know whether anything at all follows it: one of
     // those four formats served over a URL would otherwise end the object on
     // a comma.
-    let after_format =
-        disk_sizes.total.is_some() || emit_dirty_flag || should_emit_encrypted_line(info);
+    //
+    // Every key that can follow the format line is a term here, rather than
+    // the three that happen to be non-empty for the formats in the tree
+    // today. A format moving into or out of the dirty-flag set, or gaining a
+    // format-specific section, then cannot make the object malformed by
+    // disagreeing with an assumption recorded in a comment a hundred lines
+    // from the print site it is about.
+    let has_format_specific = matches!(info.format.as_str(), "qcow2" | "vmdk")
+        || (extra_detail && matches!(info.format.as_str(), "vdi" | "luks"));
+    let after_format = disk_sizes.total.is_some()
+        || should_emit_encrypted_line(info)
+        || has_format_specific
+        || has_backing_file
+        || emit_dirty_flag;
     println!(
         "    \"format\": \"{}\"{}",
         json_escape(&info.format),
@@ -3784,7 +3795,9 @@ fn print_info_result_json(
         println!("    \"encrypted\": true,");
     }
 
-    // Format-specific section
+    // Format-specific section. The conditions below are the ones
+    // `has_format_specific` above is written from; a branch added here needs
+    // a term there.
     if info.format == "qcow2" {
         println!("    \"format-specific\": {{");
         println!("        \"type\": \"qcow2\",");

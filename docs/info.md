@@ -245,7 +245,16 @@ nothing and only the sandbox validates the certificate.
 sets it trusts that one certificate and no public root, so a URL served by a
 publicly-trusted certificate will fail while it is set. It exists so that a
 private certificate authority, or a test with a throwaway one, can be used
-without a public trust store.
+without a public trust store. Because narrowing what instar trusts deserves
+the same visibility as widening what it dials, a run that reads an anchor
+says so on stderr at any verbosity:
+
+```
+instar: INSTAR_FETCH_TRUST_ANCHOR is set, so this run trusts only the certificate in /path/to/anchor.der and none of the compiled-in public roots
+```
+
+That line is what explains a public source failing verification months after
+somebody left the variable in an environment file.
 
 **A file that is not a single DER certificate is not diagnosed as one.** The
 privileged process parses nothing — that is what DER is for here — so a PEM
@@ -257,6 +266,19 @@ that cannot be **read** is different, and ends the run naming both the
 variable and the file. So if a URL fails to connect while this is set,
 suspect the anchor: `openssl x509 -in anchor.pem -outform der -out
 anchor.der` converts the file most people have into the one this wants.
+
+**Two shapes are refused by name rather than passed on**, because for both
+the generic TLS refusal would be the wrong sentence. A file longer than
+16 KiB cannot be the single certificate this takes, and is refused as such
+before anything is sent; the read itself stops one byte past that bound, so a
+variable naming `/dev/zero` or a pipe something keeps writing to ends the run
+instead of filling memory. A FIFO with no writer still blocks in `open`, which
+no read limit reaches and which instar does not time out: a path the operator
+named that nothing will answer is the same problem as one on a dead NFS mount.
+An **empty** file is refused too: empty is how the
+protocol spells "no anchor", so passing one on would leave the compiled-in
+roots in place while the run believed it had replaced them — the one
+misreading of this variable that would otherwise fail silently.
 
 ### Two environment variables
 
@@ -278,8 +300,9 @@ other value allows nothing and says so:
 instar: INSTAR_FETCH_ALLOW_LOOPBACK is set to something that is not one of 1, true, yes or on, so it allows nothing and a loopback address is still refused
 ```
 
-`INSTAR_FETCH_TRUST_ANCHOR` is a path, and a path that cannot be read ends the
-run naming the variable and the file.
+`INSTAR_FETCH_TRUST_ANCHOR` is a path, and a path that cannot be read -- or
+that names an empty or oversized file -- ends the run naming the variable and
+the file. A path that is read prints the line above.
 
 `INSTAR_FETCH_ALLOW_LOOPBACK` exists because every address a server can be
 bound to on a developer machine or a build runner is on the deny list, so

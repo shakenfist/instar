@@ -1000,6 +1000,53 @@ fn an_open_request_without_its_descriptor_is_refused() {
     assert!(server.requests().is_empty());
 }
 
+/// An init datagram the socket layer refuses is answered rather than left to
+/// be inferred from a closed socket.
+///
+/// `open`'s contract is that both of the peer's datagrams are read before
+/// anything is sent and that every exit but the peer closing its end owes the
+/// peer an answer. An overlong init datagram is the one way the second read
+/// can fail while the socket is still open, so it is the case that tells a
+/// refusal apart from a bare `return`: without one the privileged side learns
+/// only that the fetcher went away, and reports a connection failure instead
+/// of the protocol error it was.
+#[test]
+fn an_init_datagram_the_socket_refuses_is_answered_rather_than_dropped() {
+    let server = Server::start(honest);
+    let (control, parent) = SeqPacketSocket::pair().expect("a socket pair");
+    let request = OpenRequest::new(Scheme::Http, &server.host(), TARGET, &[]).expect("well formed");
+    let stream = TcpStream::connect(server.addr).expect("the server accepts");
+    parent
+        .send_with_fds(&request.encode(), &[stream.as_fd()])
+        .expect("the open request is sent");
+    // One byte past the buffer `open` reads an init request into, which
+    // `recv` reports as `InvalidData` rather than truncating.
+    parent
+        .send(&vec![0u8; crate::REQUEST_BUFFER + 1])
+        .expect("the overlong init request is sent");
+    drop(stream);
+    // Bounded, because the regression this test guards against is a path
+    // that sends *nothing*: without a timeout the reply below would wait for
+    // a datagram that is never coming, and a hung test costs whatever CI's
+    // own bound is and says less than a failed one.
+    parent
+        .set_recv_timeout(Duration::from_secs(10))
+        .expect("a receive bound on the test's own end");
+
+    let reporter = Reporter::new();
+    let max_datagram = control.max_datagram().expect("a datagram ceiling");
+    let result = open(
+        &Confined::for_tests(),
+        &control,
+        max_datagram,
+        &reporter,
+        QUICK,
+    );
+    assert!(result.is_err(), "an overlong init request is not an open");
+    assert_eq!(init_reply(&parent).status, Status::BadRequest);
+    assert!(server.requests().is_empty());
+}
+
 /// A peer that goes away before asking for anything is how a run that was
 /// never needed ends, and is not an error.
 #[test]

@@ -82,12 +82,16 @@ RESTORE_FAILED='no'
 
 ADDRESS='src/vmm/src/fetch/address.rs'
 REPORT='src/fetch/src/report.rs'
+INPUT='src/vmm/src/fetch/input.rs'
+REMOTE='src/fetch/src/remote.rs'
 
-FILES=("${ADDRESS}" "${REPORT}")
+FILES=("${ADDRESS}" "${REPORT}" "${INPUT}" "${REMOTE}")
 
-# The two test modules the cases name, as CRATE:FILTER.
+# The test modules the cases name, as CRATE:FILTER.
 SCREEN='instar:fetch::address::tests'
 BITSET='instar-fetch:report::tests'
+ANCHOR='instar:fetch::input::tests'
+OPENING='instar-fetch:remote::tests'
 
 restore() {
     # Every file, not just the mutated one: a case that failed between
@@ -336,6 +340,67 @@ case_ 'the-class-bit-shift-is-unchecked' "${REPORT}" \
     '    1u32.checked_shl(index)' \
     '    Some(1u32 << index) // MUTATED' \
     "${BITSET}::a_class_past_the_width_of_the_word_gets_no_bit_rather_than_another_class_bit"
+
+# --- How the trust-anchor variable is read -----------------------------
+
+# The read unbounded again, which is the tree as the second review round
+# found it. An oversized regular file is still caught by the length check
+# below, so the only case that tells the two guards apart is a file with
+# no end: `/dev/zero` read to the end never returns, so this mutant hangs
+# rather than failing, and the timeout is the kill.
+case_ 'the-anchor-read-is-unbounded' "${INPUT}" \
+    '    file.take(MAX_TRUST_ANCHOR_LEN as u64 + 1)
+        .read_to_end(&mut anchor)
+        .map_err(unreadable)?;' \
+    '    let mut file = file; // MUTATED
+    file.read_to_end(&mut anchor).map_err(unreadable)?;' \
+    "${ANCHOR}::an_endless_anchor_is_refused_rather_than_read_to_the_end"
+
+# The bound not checked after the read, so a file one byte past it is
+# passed on and refused by the wire format instead -- in a sentence about
+# an open-request field rather than about the variable somebody set.
+case_ 'the-anchor-bound-is-not-enforced' "${INPUT}" \
+    '    if anchor.len() > MAX_TRUST_ANCHOR_LEN {' \
+    '    if false { // MUTATED' \
+    "${ANCHOR}::an_oversized_anchor_is_refused_by_the_variable_that_named_it"
+
+# An empty file read as no anchor at all, which leaves the compiled-in
+# roots in place while the operator believes they were replaced. This is
+# the one misreading of the variable that fails silently rather than
+# failing a TLS session.
+case_ 'an-empty-anchor-is-read-as-no-anchor' "${INPUT}" \
+    '    if anchor.is_empty() {' \
+    '    if false { // MUTATED' \
+    "${ANCHOR}::an_empty_anchor_is_refused_rather_than_read_as_none"
+
+# The notice dropped, so a run that replaced every public root says
+# nothing about having done so. The asymmetry is the point: the variable
+# that widens what instar dials prints a line, and the one that narrows
+# what it trusts has to as well.
+case_ 'narrowing-the-trust-store-is-silent' "${INPUT}" \
+    '        Some(format!(
+            "instar: {TRUST_ANCHOR_VAR} is set, so this run trusts only the certificate in {} and \
+             none of the compiled-in public roots",
+            path.display()
+        )),' \
+    '        None, // MUTATED' \
+    "${ANCHOR}::an_anchor_that_fits_is_read_and_announced"
+
+# --- What the fetcher owes the peer on the way out ---------------------
+
+# The init receive back to a bare `?`, which returns with nothing sent.
+# The privileged side then sees only a closed socket and reports a
+# connection failure in place of the protocol error it was.
+case_ 'a-refused-init-datagram-goes-unanswered' "${REMOTE}" \
+    '    let init_len = match socket.recv(&mut init) {
+        Ok(init_len) => init_len,
+        Err(err) => {
+            refuse(socket, Status::BadRequest);
+            return Err(err);
+        }
+    };' \
+    '    let init_len = socket.recv(&mut init)?; // MUTATED' \
+    "${OPENING}::an_init_datagram_the_socket_refuses_is_answered_rather_than_dropped"
 
 if [ "${CHECK_PATTERNS}" = 'yes' ]; then
     printf 'every one of the %d mutation search literals has exactly one place to land\n' \

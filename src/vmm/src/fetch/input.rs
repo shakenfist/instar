@@ -32,6 +32,9 @@
 //! name.
 
 use std::io;
+use std::io::Read;
+
+use fetch_protocol::MAX_TRUST_ANCHOR_LEN;
 
 use super::address::Allowance;
 use super::{connect, InputSource};
@@ -184,7 +187,10 @@ pub fn open_info_input(
             if let Some(warning) = warning {
                 eprintln!("{warning}");
             }
-            let anchor = trust_anchor()?;
+            let (anchor, notice) = trust_anchor()?;
+            if let Some(notice) = notice {
+                eprintln!("{notice}");
+            }
             let fetcher = connect::spawn_remote_fetcher(target, allowance, &anchor, verbose)?;
             let capacity = fetcher.capacity();
             Ok(OpenedInput {
@@ -219,13 +225,47 @@ fn allocation(metadata: &std::fs::Metadata) -> u64 {
     }
 }
 
-/// The extra trust anchor this run was given, or an empty vector.
-fn trust_anchor() -> io::Result<Vec<u8>> {
-    let Some(path) = std::env::var_os(TRUST_ANCHOR_VAR) else {
-        return Ok(Vec::new());
+/// The extra trust anchor this run was given, and the line to print about it.
+///
+/// The notice is returned rather than printed for the reason
+/// [`Allowance::from_environment`]'s is, and it is printed for the mirror of
+/// that reason: the loopback variable widens what instar will *dial* and says
+/// so at any verbosity, and this one narrows what instar will *trust* --
+/// replacing the compiled-in roots rather than adding to them -- so a run
+/// whose public source now fails verification should say why in the same
+/// breath.
+///
+/// The read is bounded here rather than left to the wire format. The variable
+/// names a path an operator chose, so it can name `/dev/zero` or a pipe
+/// something keeps writing to, and an unbounded read of either exhausts
+/// memory long before [`MAX_TRUST_ANCHOR_LEN`] would be consulted in
+/// `OpenRequest::from_parts`. Reading one byte past the bound is what
+/// distinguishes a file that fits from one that does not, and refusing it
+/// here is what makes the refusal a sentence naming the variable rather than
+/// one naming an open-request field.
+///
+/// What the bound does not cover is the `open` itself: a FIFO with no writer
+/// blocks there, before a byte is read, and no read limit reaches that. It is
+/// left alone because the privileged side blocking on a path its own operator
+/// named is not a boundary this process defends -- the same variable could
+/// name a path on a dead NFS mount -- and because a timeout here would be a
+/// second deadline with nothing to measure it against.
+fn trust_anchor() -> io::Result<(Vec<u8>, Option<String>)> {
+    trust_anchor_at(std::env::var_os(TRUST_ANCHOR_VAR).as_deref())
+}
+
+/// The anchor one value of the variable gives, and the line to print about it.
+///
+/// Split from [`trust_anchor`] for the reason
+/// [`Allowance::from_value`](super::address::Allowance) is: so that each
+/// refusal is testable without a test mutating the environment of every other
+/// test in the process.
+fn trust_anchor_at(value: Option<&std::ffi::OsStr>) -> io::Result<(Vec<u8>, Option<String>)> {
+    let Some(path) = value else {
+        return Ok((Vec::new(), None));
     };
     let path = std::path::PathBuf::from(path);
-    std::fs::read(&path).map_err(|err| {
+    let unreadable = |err: io::Error| {
         io::Error::new(
             err.kind(),
             format!(
@@ -233,7 +273,46 @@ fn trust_anchor() -> io::Result<Vec<u8>> {
                 path.display()
             ),
         )
-    })
+    };
+    let file = std::fs::File::open(&path).map_err(unreadable)?;
+    let mut anchor = Vec::new();
+    file.take(MAX_TRUST_ANCHOR_LEN as u64 + 1)
+        .read_to_end(&mut anchor)
+        .map_err(unreadable)?;
+    if anchor.len() > MAX_TRUST_ANCHOR_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the trust anchor named by {TRUST_ANCHOR_VAR}, {}, is longer than \
+                 {MAX_TRUST_ANCHOR_LEN} bytes, so it is not the single DER certificate this \
+                 expects",
+                path.display()
+            ),
+        ));
+    }
+    // An empty file is refused rather than passed on, because empty is the
+    // protocol's spelling of "no anchor": letting it through would leave the
+    // compiled-in roots in place while the operator believed they had
+    // replaced them, which is the one misreading of this variable that fails
+    // silently instead of failing a TLS session.
+    if anchor.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the trust anchor named by {TRUST_ANCHOR_VAR}, {}, is empty, so it is not the \
+                 single DER certificate this expects",
+                path.display()
+            ),
+        ));
+    }
+    Ok((
+        anchor,
+        Some(format!(
+            "instar: {TRUST_ANCHOR_VAR} is set, so this run trusts only the certificate in {} and \
+             none of the compiled-in public roots",
+            path.display()
+        )),
+    ))
 }
 
 #[cfg(test)]
@@ -306,6 +385,104 @@ mod tests {
         assert!(vmdk_flat_preflight(&source, &mut opened)
             .expect("not a descriptor")
             .is_none());
+    }
+
+    /// An unset variable is no anchor and no notice: the compiled-in roots
+    /// are what an ordinary run trusts, and it says nothing about them.
+    #[test]
+    fn no_variable_is_no_anchor_and_no_notice() {
+        let (anchor, notice) = trust_anchor_at(None).expect("no variable is not a failure");
+        assert!(anchor.is_empty(), "{anchor:?}");
+        assert!(notice.is_none(), "{notice:?}");
+    }
+
+    /// A readable certificate-sized file is passed on, and the run says that
+    /// it replaced the public roots rather than added to them. The notice is
+    /// the point of the test: an operator who leaves this set has no other
+    /// way to find out why a public source stopped verifying.
+    #[test]
+    fn an_anchor_that_fits_is_read_and_announced() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("anchor.der");
+        std::fs::write(&path, [0x30u8; 1024]).expect("the fixture is written");
+        let (anchor, notice) = trust_anchor_at(Some(path.as_os_str())).expect("a readable anchor");
+        assert_eq!(anchor.len(), 1024);
+        let notice = notice.expect("a run that narrows its trust says so");
+        assert!(notice.contains(TRUST_ANCHOR_VAR), "{notice}");
+        assert!(
+            notice.contains("none of the compiled-in public roots"),
+            "{notice}"
+        );
+    }
+
+    /// A file one byte past the bound is refused here, where the sentence can
+    /// name the variable, rather than by the wire format, where it would name
+    /// an open-request field.
+    #[test]
+    fn an_oversized_anchor_is_refused_by_the_variable_that_named_it() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("anchor.der");
+        std::fs::write(&path, vec![0x30u8; MAX_TRUST_ANCHOR_LEN + 1])
+            .expect("the fixture is written");
+        let why = trust_anchor_at(Some(path.as_os_str())).expect_err("refused");
+        assert_eq!(why.kind(), io::ErrorKind::InvalidData, "{why}");
+        let why = why.to_string();
+        assert!(why.contains(TRUST_ANCHOR_VAR), "{why}");
+        assert!(why.contains("longer than"), "{why}");
+    }
+
+    /// Exactly the bound is accepted, which is what makes the refusal above a
+    /// bound rather than an off-by-one.
+    #[test]
+    fn an_anchor_of_exactly_the_bound_is_accepted() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("anchor.der");
+        std::fs::write(&path, vec![0x30u8; MAX_TRUST_ANCHOR_LEN]).expect("the fixture is written");
+        let (anchor, _) = trust_anchor_at(Some(path.as_os_str())).expect("at the bound");
+        assert_eq!(anchor.len(), MAX_TRUST_ANCHOR_LEN);
+    }
+
+    /// A file with no end is refused rather than read to one.
+    ///
+    /// This is the case the bound exists for, and the only one that
+    /// distinguishes a bounded read from a length check: an oversized regular
+    /// file is caught by either, while `/dev/zero` read to the end never
+    /// returns at all. A regression here does not fail this test, it hangs
+    /// it, which is why the mutation harness counts a timeout as a kill.
+    #[test]
+    fn an_endless_anchor_is_refused_rather_than_read_to_the_end() {
+        let why = trust_anchor_at(Some(std::ffi::OsStr::new("/dev/zero")))
+            .expect_err("refused")
+            .to_string();
+        assert!(why.contains(TRUST_ANCHOR_VAR), "{why}");
+        assert!(why.contains("longer than"), "{why}");
+    }
+
+    /// An empty file is refused rather than read as no anchor at all, which
+    /// is the one misreading of this variable that would otherwise leave the
+    /// public roots in place without a word.
+    #[test]
+    fn an_empty_anchor_is_refused_rather_than_read_as_none() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("anchor.der");
+        std::fs::write(&path, b"").expect("the fixture is written");
+        let why = trust_anchor_at(Some(path.as_os_str())).expect_err("refused");
+        let why = why.to_string();
+        assert!(why.contains(TRUST_ANCHOR_VAR), "{why}");
+        assert!(why.contains("is empty"), "{why}");
+    }
+
+    /// A path that cannot be opened names both the variable and the file, as
+    /// it did before the read was bounded.
+    #[test]
+    fn an_unreadable_anchor_names_the_variable_and_the_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("absent.der");
+        let why = trust_anchor_at(Some(path.as_os_str()))
+            .expect_err("refused")
+            .to_string();
+        assert!(why.contains(TRUST_ANCHOR_VAR), "{why}");
+        assert!(why.contains("absent.der"), "{why}");
     }
 
     /// A path that is not a descriptor resolves to nothing, as it always has.

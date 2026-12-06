@@ -3558,8 +3558,11 @@ seek to the end of the descriptor -- and whether its length, its own
 bytes under the guest's zero-padded final sector, and its zero ranges
 survive, which files a failed `create` removes, what a failed flush
 does to each subcommand's output, and what the three passes that finish
-an output do when the output is not a regular file. Twenty cases as
-of round four. Each case breaks
+an output do when the output is not a regular file. It also holds the
+one guard on the JSON report's punctuation: the comma after the
+`format` key, which only a remote source of a dirty-flag-omitting
+format can make wrong. Twenty-one cases as
+of round five. Each case breaks
 one guard, rebuilds and requires a named test to fail -- an integration
 test for most, and `make test-rust-one` for the three mutants only a
 Rust unit test can reach. One is a reopen that waits for a FIFO reader,
@@ -3602,10 +3605,15 @@ appear here: a count in prose is one more place to go stale, which is
 what it did. `--check-patterns` prints it.
 
 `tools/mutate/address-policy.sh` is a third harness, for the remote
-input's address policy and the fetcher's diagnostic bitset: the NAT64
+input's address policy, its two environment variables and the fetcher's
+diagnostic bitset: the NAT64
 and tunnel prefixes that carry an IPv4 address inside an IPv6 one, the
 IANA special-purpose IPv4 ranges, the reading of
-`INSTAR_FETCH_ALLOW_LOOPBACK`, and the shift that chooses the bit a
+`INSTAR_FETCH_ALLOW_LOOPBACK`, the reading of
+`INSTAR_FETCH_TRUST_ANCHOR` -- its bound, its refusal of an empty file
+and the line it prints about having replaced the public roots -- the
+refusal the fetcher owes a peer whose init datagram the socket layer
+would not take, and the shift that chooses the bit a
 reported failure class is recorded by. It is the cheapest of the three
 to run: every guard it breaks is reachable from a Rust unit test, so a
 case is a crate rebuild and one test module, with no `instar` binary, no

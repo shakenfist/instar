@@ -1,6 +1,6 @@
 # HTTP input phase 5: the HTTP backend
 
-## Status: Not started
+## Status: In progress
 
 ## Planning effort
 
@@ -901,6 +901,52 @@ Two of the ten widen a range rather than removing a check, which is the
 half of a deny list's tests that is easy to leave unproven: a table of
 refused addresses is satisfied by a screen that refuses everything, and
 the permitted rows are the only thing that says otherwise.
+
+### Review round two
+
+The second round's one `fix` item asserted that nothing in
+`tests/test_info_http.py` asks for JSON. That is not so --
+`test_http_prints_what_a_local_file_prints` has run `--output=json`
+against the loopback server since step 5g, parses it and asserts the
+allocation key is absent -- but the gap underneath the claim is real and
+narrower: none of the five fixtures it loops over is one of the four
+formats whose JSON omits the top-level `dirty-flag`, and those four are
+the only ones for which a remote source makes `format` the object's last
+member. Measured on kasm on 2026-12-06, all four end locally on
+`"format": "<name>",` followed by `"actual-size"`, so the branch that
+drops the comma is reachable only over a URL and was never taken by a
+test.
+
+The round took that, three documentation items and four of the six
+`consider` items, and the guards it added have their mutations in the
+two standing harnesses rather than in a scratchpad: six cases, six
+killed, run on kasm on 2026-12-06.
+
+| Mutation | Caught by |
+|---|---|
+| The anchor read unbounded again, so `/dev/zero` is read to the end | `an_endless_anchor_is_refused_rather_than_read_to_the_end` |
+| `MAX_TRUST_ANCHOR_LEN` not checked after the read, leaving the wire format to refuse the file in a sentence about an open-request field | `an_oversized_anchor_is_refused_by_the_variable_that_named_it` |
+| An empty anchor file read as no anchor at all, leaving the public roots in place | `an_empty_anchor_is_refused_rather_than_read_as_none` |
+| The notice dropped, so replacing every public root is silent | `an_anchor_that_fits_is_read_and_announced` |
+| The init receive back to a bare `?`, which returns owing the peer an answer | `an_init_datagram_the_socket_refuses_is_answered_rather_than_dropped` |
+| `after_format` always true, so `format` takes a comma with nothing after it | `test_json_stays_well_formed_when_format_is_the_last_member` |
+
+The last is the round's only integration-level mutant and lives in
+`tools/mutate/output-integrity.sh` rather than the address-policy
+harness, because it needs a built `instar` and a server; the other five
+are in `tools/mutate/address-policy.sh` beside round one's.
+
+Two notes on the shape of the fixes rather than their content. The
+`after_format` disjunction now names every key that can follow the
+format line -- the format-specific section and the backing filenames
+included -- rather than the three that happen to be non-empty for the
+formats in the tree today; the round's own `consider` item asked for a
+debug assertion instead, and a term is cheaper than an assertion that
+only fires in a debug build. And the anchor bound does not cover the
+`open` itself: a FIFO with no writer blocks there, which no read limit
+reaches, and timing it out would be a second deadline with nothing to
+measure it against. That is recorded in the function and in
+`docs/info.md` rather than fixed.
 
 ## Risks and mitigations
 

@@ -615,7 +615,18 @@ pub fn open<'a>(
         return Ok(None);
     }
     let mut init = [0u8; crate::REQUEST_BUFFER];
-    let init_len = socket.recv(&mut init)?;
+    // A refusal here for the same reason the refused-open arm below carries
+    // one: every path out of this function that is not the peer closing its
+    // end owes the peer an answer. `recv` turns an overlong init datagram
+    // into `InvalidData`, and returning on it with nothing sent would leave
+    // the privileged side to infer a protocol error from a closed socket.
+    let init_len = match socket.recv(&mut init) {
+        Ok(init_len) => init_len,
+        Err(err) => {
+            refuse(socket, Status::BadRequest);
+            return Err(err);
+        }
+    };
     if init_len == 0 {
         say(&"the peer closed the socket before the init exchange");
         return Ok(None);

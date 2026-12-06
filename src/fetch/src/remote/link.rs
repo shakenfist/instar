@@ -27,7 +27,7 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::OwnedFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ureq::config::Config;
@@ -49,9 +49,19 @@ use ureq::unversioned::transport::{
 pub struct Link {
     /// A descriptor the privileged side passed that no request has used yet.
     waiting: Mutex<Option<OwnedFd>>,
-    /// Whether a transport made from an earlier descriptor is still alive,
+    /// How many transports made from a descriptor are still alive, each
     /// either carrying a request or kept for the next one.
-    in_use: AtomicBool,
+    ///
+    /// A count rather than a flag because the flag's correctness rested on
+    /// the HTTP client never holding two transports at once: a client that
+    /// built a replacement before dropping the one it replaced would have had
+    /// the older transport's `Drop` clear the flag while a live connection
+    /// remained, and [`Link::has_connection`] would then have asked the
+    /// privileged side for a connection it already had -- spending one of the
+    /// four it will answer. The client is pinned to one version precisely
+    /// because its internals are load-bearing here, and this is one of the
+    /// places not to depend on them.
+    live: AtomicUsize,
 }
 
 impl Link {
@@ -74,7 +84,7 @@ impl Link {
     /// True for a connection that is believed open, which is not the same as
     /// one that is; see the module documentation.
     pub fn has_connection(&self) -> bool {
-        self.in_use.load(Ordering::Relaxed)
+        self.live.load(Ordering::Relaxed) > 0
             || self
                 .waiting
                 .lock()
@@ -114,7 +124,7 @@ impl Connector<()> for Adopter {
                 io::ErrorKind::NotConnected,
             )));
         };
-        self.0.in_use.store(true, Ordering::Relaxed);
+        self.0.live.fetch_add(1, Ordering::Relaxed);
         Ok(Some(Handed {
             stream: TcpStream::from(fd),
             buffers: LazyBuffers::new(
@@ -210,7 +220,16 @@ impl Transport for Handed {
 
 impl Drop for Handed {
     fn drop(&mut self) {
-        self.link.in_use.store(false, Ordering::Relaxed);
+        // Saturating, so that a count already at zero -- which would mean a
+        // transport was dropped twice, and cannot happen while `connect` is
+        // the only thing that builds one -- cannot wrap round to a link that
+        // claims a connection forever.
+        self.link
+            .live
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
+                Some(live.saturating_sub(1))
+            })
+            .ok();
     }
 }
 

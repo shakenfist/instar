@@ -40,12 +40,36 @@ HTTP_FIXTURES = (
     'raw-mbr-partitioned',
 )
 
+# One image per format that `qemu-img` reports with no top-level `dirty-flag`
+# key, because those block drivers do not implement `bdrv_get_info`. These
+# four are the whole of that set, and they are the only formats for which a
+# remote source makes `format` the last member of the JSON object: locally
+# `actual-size` follows it, and a remote source has no allocation to report.
+# Nothing else is suppressed for them either -- no format-specific section, no
+# backing file -- so a comma after `format` has nothing to separate it from
+# and the document would not parse. None of HTTP_FIXTURES is in this set,
+# which is why the comparison above cannot reach the branch.
+LAST_MEMBER_IS_FORMAT_FIXTURES = (
+    'parallels-data-v2',
+    'bochs-growing',
+    'cloop-simple',
+    'dmg-simple',
+)
+
 # What the one column that cannot be answered over a URL reads instead, and
 # the JSON key that is omitted rather than rendered. `qemu-img` 10.0.13
 # prints this word for a remote source and emits no allocation key at all,
 # which is why instar does both.
 REMOTE_DISK_SIZE_LINE = 'disk size: unavailable'
 ALLOCATION_KEY = 'actual-size'
+
+# The variable naming an extra trust anchor, and the longest file it will
+# accept as one: `MAX_TRUST_ANCHOR_LEN` in `src/crates/fetch-protocol`, which
+# is also where the reasoning for the number is. Restated rather than derived
+# because nothing exports a Rust constant to a Python test, and a test that
+# asserted only "some bound fired" would pass against no bound at all.
+ANCHOR_VAR = 'INSTAR_FETCH_TRUST_ANCHOR'
+MAX_TRUST_ANCHOR_LEN = 16384
 
 # The subprocess bound for a run that is expected to fail. The fetcher gives
 # one request fifteen seconds and a whole read forty-five, and the privileged
@@ -248,6 +272,62 @@ class TestInfoOverHttp(InstarTestBase):
                 with self.subTest(image=image_id, output=output_format or 'human'):
                     self._assert_matches_local(image_id, path, output_format)
 
+    def test_json_stays_well_formed_when_format_is_the_last_member(self):
+        """The four formats whose remote JSON ends on the `format` key.
+
+        `test_http_prints_what_a_local_file_prints` already parses a remote
+        source's JSON, but not for a format in this set, and this is the one
+        shape where the omitted allocation changes punctuation rather than
+        only content: `format` becomes the object's last member, so an
+        emitter that printed its comma unconditionally would produce a
+        document no parser accepts. Every other format still prints
+        `dirty-flag` after it and so cannot reach the branch.
+
+        The last key is asserted rather than left to `json.loads`, because a
+        future key appended after `format` would make the document parse
+        again while leaving the branch this covers untested -- and the
+        failure would then be about a key nobody expected rather than about
+        well-formedness.
+        """
+        for image_id in LAST_MEMBER_IS_FORMAT_FIXTURES:
+            with self.subTest(image=image_id):
+                path = self._fixture(image_id)
+                _server, target, stdout, stderr, rc, _ = self._serve_and_run(
+                    path, output_format='json')
+                self.assertEqual(
+                    0, rc, f'{image_id}: info {target} exited {rc}; stderr={stderr!r}')
+                try:
+                    report = json.loads(stdout)
+                except json.JSONDecodeError as err:
+                    self.fail(
+                        f'{image_id}: a remote source printed JSON that does not parse '
+                        f'({err}): {stdout!r}'
+                    )
+                self.assertNotIn(
+                    ALLOCATION_KEY, report,
+                    f'{image_id}: a remote source reported an allocation it cannot know: '
+                    f'{stdout!r}'
+                )
+                self.assertNotIn(
+                    'dirty-flag', report,
+                    f'{image_id}: this format is in the set because qemu-img omits '
+                    f'dirty-flag for it, and instar printed one: {stdout!r}'
+                )
+                self.assertEqual(
+                    'format', list(report)[-1],
+                    f'{image_id}: the object no longer ends on the format key, so the '
+                    f'branch this test covers is not the one it exercised: {stdout!r}'
+                )
+                expected, local_err, local_rc, _ = self._run(str(path), 'json')
+                self.assertEqual(
+                    0, local_rc, f'{image_id}: the local run failed: {local_err!r}')
+                self.assertEqual(
+                    self._without_allocation(json.loads(expected)),
+                    self._without_allocation(json.loads(stdout.replace(target, str(path)))),
+                    f'{image_id}: the JSON differs from the local file\'s by more than '
+                    f'the allocation a source cannot report'
+                )
+
     def test_https_prints_what_a_local_file_prints(self):
         """The same over TLS, trusting a certificate minted by this test.
 
@@ -279,6 +359,68 @@ class TestInfoOverHttp(InstarTestBase):
             'the connection to the source failed', stderr,
             f'an untrusted certificate failed for some other reason: {stderr!r}'
         )
+
+    def test_a_run_that_reads_an_anchor_says_it_replaced_the_public_roots(self):
+        """The narrowing variable announces itself, as the widening one does.
+
+        `INSTAR_FETCH_ALLOW_LOOPBACK` prints a line at any verbosity because
+        it widens what instar will dial. This one narrows what instar will
+        trust, replacing the compiled-in roots rather than adding to them,
+        and a stale value left in an environment file turns every public
+        source into a TLS failure months later -- so the line that explains
+        it has to be in the run that failed.
+        """
+        path = self._fixture('cirros-qcow2')
+        _server, target, stdout, stderr, rc, _ = self._serve_and_run(path, tls=True)
+        self.assertEqual(0, rc, f'info {target} exited {rc}; stderr={stderr!r}')
+        self.assertNotEqual('', stdout, f'info {target} printed nothing')
+        self.assertIn(
+            ANCHOR_VAR, stderr,
+            f'a run reading an anchor did not name the variable: {stderr!r}'
+        )
+        self.assertIn(
+            'none of the compiled-in public roots', stderr,
+            f'the notice does not say the anchor replaces rather than adds: {stderr!r}'
+        )
+
+    def test_an_anchor_that_cannot_be_a_certificate_is_refused_by_name(self):
+        """Each shape of useless anchor file, refused where it was read.
+
+        The anchor is read before anything is resolved, dialled or spawned,
+        which is why no server appears here: the run ends on the variable,
+        not on a connection. `/dev/zero` is in the list because it is the
+        case the bound exists for -- an unbounded read of it never returns --
+        and an empty file is, because empty is how the protocol spells "no
+        anchor", so passing one on would leave the public roots in place
+        while the operator believed they had been replaced.
+        """
+        scratch = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, scratch, True)
+        empty = os.path.join(scratch, 'empty.der')
+        with open(empty, 'wb'):
+            pass
+        oversized = os.path.join(scratch, 'oversized.der')
+        with open(oversized, 'wb') as handle:
+            handle.write(b'\x30' * (MAX_TRUST_ANCHOR_LEN + 1))
+
+        cases = (
+            (empty, 'is empty'),
+            (oversized, f'longer than {MAX_TRUST_ANCHOR_LEN} bytes'),
+            ('/dev/zero', f'longer than {MAX_TRUST_ANCHOR_LEN} bytes'),
+            (os.path.join(scratch, 'absent.der'), 'cannot read the trust anchor'),
+        )
+        for anchor, why in cases:
+            with self.subTest(anchor=anchor):
+                stdout, stderr, rc, _ = self._run(
+                    'https://127.0.0.1:1/image.qcow2', anchor=anchor)
+                self.assertNotEqual(
+                    0, rc, f'{anchor} was accepted as a trust anchor; stdout={stdout!r}')
+                self.assertEqual('', stdout, f'{anchor}: an image report was printed: {stdout!r}')
+                self.assertIn(
+                    ANCHOR_VAR, stderr,
+                    f'{anchor}: the refusal does not name the variable: {stderr!r}'
+                )
+                self.assertIn(why, stderr, f'{anchor}: the refusal reads {stderr!r}')
 
     def test_every_read_after_the_probe_is_conditional_on_the_pinned_validator(self):
         """The wire carries `If-Range` on every read after the probe.
