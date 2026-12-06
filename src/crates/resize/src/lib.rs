@@ -98,6 +98,24 @@ pub enum ResizeError {
     /// Refused for every request, grow, no-op and shrink alike, as
     /// `qemu-img resize` refuses every VHDX.
     FixedVhdx,
+    /// A `--shrink` of a qcow2 with internal snapshots would free a
+    /// cluster. A snapshot shares every L2 table and data cluster
+    /// with the active image, and the shrink planner frees by setting
+    /// a refcount to 0 and rewrites a straddling L2 table in place:
+    /// the snapshot loses its copy of the data above the new size,
+    /// and a discarded L2 table it still points at is left with
+    /// `refcount=0 reference=1`. qemu copies the shared metadata on
+    /// write instead; until instar does (#1044) such a shrink is
+    /// refused. A shrink that frees nothing is unaffected.
+    ShrinkDiscardsSnapshotData,
+    /// A `--shrink` would discard a compressed cluster. A compressed
+    /// L2 entry names a byte range that can share host clusters with
+    /// other compressed clusters, not a host cluster of its own, so
+    /// the planner has nothing it can safely free for it and would
+    /// otherwise leak the range. zlib-compressed clusters do not set
+    /// `INCOMPAT_COMPRESSION`, so the incompatible-features gate does
+    /// not see them.
+    ShrinkDiscardsCompressed,
 }
 
 /// What the resize will do to the file. Carried in [`ResizePlan`]
@@ -394,6 +412,13 @@ pub struct Qcow2ResizeOpts<'a> {
     /// has no such word -- offset 88 is inside a v2 header's
     /// extension area, so the caller must not read it raw.
     pub current_autoclear_features: u64,
+    /// `crypt_method` from the existing header (offset 32, both
+    /// versions). Any non-zero value is refused with
+    /// [`ResizeError::UnsupportedFormat`]: the header rebuild writes
+    /// `crypt_method` back as 0 and drops the LUKS header-pointer
+    /// extension, which leaves an image whose payload nothing can
+    /// decrypt (#1043 tracks carrying them instead).
+    pub current_crypt_method: u32,
     /// `nb_snapshots` from the existing header (offset 60).
     ///
     /// Every qcow2 resize path rebuilds the whole header cluster, and
@@ -777,6 +802,8 @@ pub struct Qcow2ResizeGrowQuery<'a> {
     /// dirty bitmaps. See
     /// [`Qcow2ResizeOpts::current_autoclear_features`].
     pub current_autoclear_features: u64,
+    /// See [`Qcow2ResizeOpts::current_crypt_method`].
+    pub current_crypt_method: u32,
     pub preallocation: Preallocation,
     pub allow_shrink: bool,
     pub existing_refcount_table_bytes: &'a [u8],

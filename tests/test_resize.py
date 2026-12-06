@@ -1868,12 +1868,14 @@ class TestResizeSnapshotBearing(TestResizeSmoke):
     Carriage of the table is as far as the parity goes for ``--shrink``
     today. A snapshot shares every L2 table and data cluster with the
     active image, and the shrink planner frees and rewrites them as
-    though it owned them, so a shrink past a cluster a snapshot holds
-    loses the snapshot's copy of it -- silently, since both
-    ``qemu-img check`` and ``qemu-img snapshot -l`` stay clean
-    (#1044). ``test_shrink_keeps_internal_snapshots`` seeds below the
-    boundary deliberately: it pins the carriage, and the case that
-    discards a shared cluster belongs with the fix.
+    though it owned them: a shrink past a cluster a snapshot holds lost
+    the snapshot's copy silently when only a straddling L2 table was
+    rewritten, and left ``refcount=0 reference=1`` when a whole L2
+    table the snapshot still points at was freed. Until the planner
+    copies on write (#1044), such a shrink is refused, and the
+    ``test_shrink_past_shared_*`` cases pin that the refusal leaves
+    the image as it was. ``test_shrink_keeps_internal_snapshots``
+    seeds below the boundary, so it frees nothing and still proceeds.
     """
 
     def setUp(self):
@@ -1971,6 +1973,110 @@ class TestResizeSnapshotBearing(TestResizeSmoke):
     def test_shrink_keeps_internal_snapshots(self):
         """The shrink path builds its header at its own call site."""
         self._resize_case('64M', '32M', ['s1'], shrink=True)
+
+    SNAPSHOT_SHRINK_REFUSAL = 'refusing to shrink past allocated data'
+
+    def _refused_shrink_case(self, create_opts, virtual_size, seed_at,
+                             target):
+        """Seed data at `seed_at`, snapshot it, and require a shrink to
+        `target` to be refused without touching the image."""
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'snap.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2',
+                                    *create_opts, img, virtual_size)
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            for offset in ('0', seed_at):
+                _, err, rc = self._qemu_io(
+                    '-c', 'write -P 0x11 {} 4k'.format(offset), str(img))
+                self.assertEqual(rc, 0, 'seed write failed: {}'.format(err))
+            _, err, rc = self._qemu('snapshot', '-c', 's1', img)
+            self.assertEqual(rc, 0, 'snapshot -c failed: {}'.format(err))
+            before = self.sha256(img)
+
+            _, err, rc = self.run_instar_resize('--shrink', img, target)
+            self.assertNotEqual(rc, 0, 'shrink was not refused')
+            self.assertIn(self.SNAPSHOT_SHRINK_REFUSAL, err)
+            self.assertEqual(self.sha256(img), before,
+                             'a refused shrink must not touch the image')
+            self.assertEqual(['s1'], self._snapshot_tags(img))
+
+    def test_shrink_past_shared_data_in_a_straddling_l2_is_refused(self):
+        """The case that used to lose the snapshot's data silently: one
+        L2 table covers the whole image, and is rewritten in place."""
+        self._refused_shrink_case([], '64M', '48M', '32M')
+
+    def test_shrink_past_shared_data_in_a_discarded_l2_is_refused(self):
+        """The case that used to leave ``refcount=0 reference=1``: at 4
+        KiB clusters one L2 table covers 2 MiB, so a shrink from 8 MiB
+        to 2 MiB frees whole tables the snapshot still points at."""
+        self._refused_shrink_case(['-o', 'cluster_size=4096'], '8M', '6M',
+                                  '2M')
+
+
+class TestResizeQcow2UnsafeShapes(TestResizeSmoke):
+    """qcow2 shapes resize cannot yet handle are refused, untouched.
+
+    Each was an exit-0 resize that damaged the image. An encrypted
+    qcow2 came out with ``crypt_method`` 0 and no LUKS header pointer,
+    so nothing could decrypt its payload (#1043). A shrink past a
+    compressed cluster skipped the entry, since a compressed descriptor
+    names a byte range rather than a cluster, and leaked the range --
+    and zlib compression sets no incompatible-features bit, so nothing
+    earlier refused the image.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self._require_qemu_tools()
+
+    def _qemu(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _assert_refused(self, img, expected, *args):
+        before = self.sha256(img)
+        _, err, rc = self.run_instar_resize(*args)
+        self.assertNotEqual(rc, 0, 'resize was not refused')
+        self.assertIn(expected, err)
+        self.assertEqual(self.sha256(img), before,
+                         'a refused resize must not touch the image')
+
+    def test_encrypted_qcow2_is_refused(self):
+        """Grow and shrink alike: the gate runs before the dispatch."""
+        image = self.get_image('qcow2-luks')
+        if not image.path.exists():
+            self.skipTest(f'Image not found: {image.path}')
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'enc.qcow2'
+            shutil.copy(image.path, img)
+            for args in ([img, '20M'], ['--shrink', img, '5M']):
+                with self.subTest(args=args):
+                    self._assert_refused(
+                        img, 'format does not support resize', *args)
+
+    def test_shrink_past_a_compressed_cluster_is_refused(self):
+        """``qemu-img convert -c`` writes zlib clusters, which is the
+        common way a compressed qcow2 comes to exist."""
+        with tempfile.TemporaryDirectory() as td:
+            raw = Path(td) / 'src.raw'
+            img = Path(td) / 'c.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'raw', raw, '64M')
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            with open(raw, 'r+b') as f:
+                f.seek(48 << 20)
+                f.write(b'\x5a' * 65536)
+            _, err, rc = self._qemu('convert', '-c', '-O', 'qcow2', raw, img)
+            self.assertEqual(rc, 0, 'convert -c failed: {}'.format(err))
+            self._assert_refused(
+                img, 'refusing to shrink past compressed clusters',
+                '--shrink', img, '32M')
+            # Below the compressed data there is nothing to discard.
+            _, err, rc = self.run_instar_resize('--shrink', img, '56M')
+            self.assertEqual(rc, 0, 'shrink above the data failed: {}'.format(
+                err))
+            out, err, rc = self._qemu('check', img)
+            self.assertEqual(rc, 0, 'not check-clean: {}{}'.format(out, err))
 
 
 class TestResizeQcow2Version(TestResizeSmoke):

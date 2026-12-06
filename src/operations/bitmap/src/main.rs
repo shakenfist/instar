@@ -62,7 +62,7 @@ use qcow2::bitmap::{
 };
 use qcow2::{
     header_extension_area_end, parse_header_extensions, QcowHeader, AUTOCLEAR_FEATURES_OFFSET,
-    EXT_BITMAPS, EXT_END, HEADER_LENGTH_OFFSET, INCOMPAT_CORRUPT, INCOMPAT_DIRTY, L1_OFFSET_MASK,
+    EXT_BITMAPS, EXT_END, INCOMPAT_CORRUPT, INCOMPAT_DIRTY, L1_OFFSET_MASK,
 };
 use shared::{
     validate_call_table, write_be_u32, BitmapConfig, BitmapResult, CallTable, ImageFormat,
@@ -526,11 +526,7 @@ unsafe fn run_qcow2(call_table: &CallTable, config: &BitmapConfig) -> BitmapResu
     // bit 0 consistency check for us (bitmaps_present ⇔ extension +
     // bit set; bitmaps_inconsistent ⇔ extension present but bit clear).
     let ext = parse_header_extensions(header, &hdr);
-    let autoclear = if header.len() >= AUTOCLEAR_FEATURES_OFFSET + 8 {
-        read_u64_be(header, AUTOCLEAR_FEATURES_OFFSET)
-    } else {
-        0
-    };
+    let autoclear = qcow2::autoclear_features(header, &hdr);
 
     // A bitmaps extension present but autoclear-inconsistent (bit 0
     // clear) is refused UNLESS every requested action is --remove:
@@ -1472,7 +1468,7 @@ unsafe fn write_bitmaps_extension(
     let cluster_size_usize = hdr.cluster_size as usize;
     let header = core::slice::from_raw_parts_mut(HEADER_BUF as *mut u8, cluster_size_usize);
     let header_ro = core::slice::from_raw_parts(HEADER_BUF as *const u8, cluster_size_usize);
-    let header_length = read_u32_be(header_ro, HEADER_LENGTH_OFFSET) as usize;
+    let header_length = hdr.header_length as usize;
 
     // Find where EXT_END currently sits (its record header offset).
     let ext_end_after = match header_extension_area_end(header_ro, header_length) {

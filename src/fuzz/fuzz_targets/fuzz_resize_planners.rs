@@ -227,14 +227,19 @@ fuzz_target!(|data: &[u8]| {
                     // free flag bit so the fuzzer exercises resize's
                     // refuse-bitmap-bearing-images gate.
                     current_autoclear_features: ((flags >> 6) & 1) as u64,
+                    // Flag bit 7 drives the encrypted-image refusal.
+                    current_crypt_method: if flags & 0b1000_0000 != 0 { 2 } else { 0 },
                     // The header rebuild writes the version and the
                     // snapshot-table pointer back rather than defaulting
                     // them (#1034, #1011), so both arms want fuzzing:
                     // a v2 rebuild has a different layout and refuses
-                    // the features v2 cannot express. `data[3]` bit 5 is
-                    // free (bits 0-2 pick the vmdk subformat, bit 4 the
-                    // vhd one) and `data[2]`'s bits above the low three
-                    // (which select refcount_bits) feed the count.
+                    // the features v2 cannot express. `data[3]` is
+                    // otherwise read only by the vmdk and vhd arms, each
+                    // in its own way and never alongside this one, so
+                    // bit 5 can pick the version here. `data[2]`'s bits
+                    // above the low three (which select refcount_bits)
+                    // feed the count; a non-zero count makes any shrink
+                    // that frees a cluster a refusal (#1044).
                     current_version: if data[3] & 0b0010_0000 != 0 { 2 } else { 3 },
                     current_nb_snapshots: (data[2] >> 3) as u32,
                     current_snapshots_offset: current_file_size.wrapping_sub(16 * 1024),

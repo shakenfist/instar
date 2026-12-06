@@ -234,7 +234,18 @@ rules, not by masking the offset out of the L2 word:
 * an entry at host offset 0 in an image with an external data file is
   a real cluster, which is why the classifier takes the data-file
   flag. resize refuses such images outright, so the question does
-  not arise here, but the rule lives in one place for every caller.
+  not arise here, but the rule lives in one place for every caller;
+* a **compressed** entry names a byte range with a sector count
+  packed above it, which can share host clusters with other
+  compressed clusters, so there is no cluster the planner can
+  safely free for it. A shrink that would discard one is refused
+  (`ResizeResult::ERROR_SHRINK_DISCARDS_COMPRESSED`) rather than
+  leaking the range. zlib-compressed clusters, which is what
+  `qemu-img convert -c` writes, set no incompatible-features bit, so
+  this is the only gate that sees them.
+
+A `--shrink` of an image with internal snapshots that would free
+any cluster is refused too; see the divergence list below.
 
 ## Preallocation modes
 
@@ -317,18 +328,17 @@ Every qcow2 resize path rebuilds the whole header cluster through the
 create writer's `build_header`, which zero-fills the buffer and then
 writes the fields it is given. Anything the image carried that the
 rebuild is not handed is therefore destroyed, so each such field has
-to be either carried or refused. The table below is the enumeration,
-including the one field that is today neither:
+to be either carried or refused. The table below is the enumeration:
 
 | Header state | What resize does |
 |---|---|
 | The qcow2 version (4) | **Carried.** `qemu-img resize` leaves the version where it found it; instar rebuilt every image as v3, so a `compat=0.10` image came out `compat=1.1` ([issue #1034](https://github.com/shakenfist/instar/issues/1034)). A v2 header is not a v3 one with the version word changed: it has no feature words, no `refcount_order` and no `header_length`, and its extension chain starts at offset 72 where v3 keeps its feature words. Asking for a v2 header alongside extended L2, lazy refcounts or a refcount width other than 16 bits is refused, since each lives in a word v2 does not have |
-| `nb_snapshots` (60), `snapshots_offset` (64) | **Carried.** `qemu-img resize` keeps a snapshot-bearing image's snapshots on grow and on shrink alike, so instar does too. These are fixed header fields rather than an extension, so nothing in the extension machinery covered them: the rebuild used to write zeros, orphaning the snapshot table -- clusters still allocated and refcounted, pointed at by nothing, every snapshot gone and `qemu-img check` reporting them leaked ([issue #1011](https://github.com/shakenfist/instar/issues/1011)). Carrying the table is not yet the whole story for `--shrink`: the data a snapshot holds above the new size is still lost, as the divergence list below records ([issue #1044](https://github.com/shakenfist/instar/issues/1044)) |
+| `nb_snapshots` (60), `snapshots_offset` (64) | **Carried.** `qemu-img resize` keeps a snapshot-bearing image's snapshots on grow and on shrink alike, so instar does too. These are fixed header fields rather than an extension, so nothing in the extension machinery covered them: the rebuild used to write zeros, orphaning the snapshot table -- clusters still allocated and refcounted, pointed at by nothing, every snapshot gone and `qemu-img check` reporting them leaked ([issue #1011](https://github.com/shakenfist/instar/issues/1011)). A zero count beside a non-zero offset is carried as it stands, as qemu carries it. Carrying the table is not the whole story for `--shrink`, which is refused when it would free a cluster the snapshots share, as the divergence list below records ([issue #1044](https://github.com/shakenfist/instar/issues/1044)) |
 | Backing file path and format | Carried, from the parsed source header |
 | `refcount_order` (96) | Carried; writing the default 16 over a sub-byte image corrupted it ([issue #365](https://github.com/shakenfist/instar/issues/365)) |
 | `compatible_features` lazy-refcounts bit | Carried |
-| Bitmaps extension and autoclear word (88) | **Refused**: see the divergence list below |
-| `crypt_method` (32) and the LUKS header-pointer extension | **Neither carried nor refused** -- the one field this table cannot claim for. `build_header` writes `crypt_method` only when it is handed a LUKS header, and every resize call site hands it none, so a resize of a LUKS-encrypted qcow2 exits 0 having written `crypt_method` back as 0 and dropped the pointer record: the image is no longer encrypted as far as any reader is concerned, its LUKS header clusters are leaked, and its payload is unreadable. `validate_incompat` does not catch it either, because qcow2 LUKS is signalled by `crypt_method` rather than by an incompatible-features bit. Tracked as [issue #1043](https://github.com/shakenfist/instar/issues/1043), which also has the reproduction; do not resize an encrypted qcow2 until it is fixed |
+| Bitmaps extension and autoclear word (88) | **Refused** when the autoclear bitmaps bit is set: see the divergence list below. A bitmaps extension *without* the bit -- which includes every one in a v2 header, since v2 has no autoclear word -- is one qemu itself treats as inconsistent and drops on its next header update, so the rebuild drops it as qemu would |
+| `crypt_method` (32) and the LUKS header-pointer extension | **Refused**, grow and shrink alike, with `format does not support resize`. `build_header` writes `crypt_method` only when it is handed a LUKS header, and no resize call site hands it one, so a resize used to exit 0 having written `crypt_method` back as 0 and dropped the pointer record: the image was no longer encrypted as far as any reader was concerned, its LUKS header clusters were leaked, and its payload was unreadable. qcow2 encryption is signalled by `crypt_method` rather than an incompatible-features bit, so it has a gate of its own. [Issue #1043](https://github.com/shakenfist/instar/issues/1043) tracks carrying both instead |
 | Unknown header extensions | Dropped, which is why a bitmap-bearing image is refused rather than rebuilt |
 
 `instar create` still writes v3 whatever `-o compat=0.10` asks for,
@@ -337,25 +347,44 @@ compat=0.10` is the way to get a v2 image out of instar today.
 
 ## Known divergences from `qemu-img resize`
 
-- **A LUKS-encrypted qcow2 comes out unencrypted, and unreadable**.
- The header rebuild writes `crypt_method` back as 0 and drops the
- LUKS header-pointer extension, where `qemu-img resize` keeps both.
- The resize exits 0 and `qemu-img info` no longer reports the image
- as encrypted, so nothing surfaces the loss at the time; `qemu-img
- check` does report the LUKS header's clusters as leaked. Do not
- resize an encrypted qcow2. [Issue #1043](https://github.com/shakenfist/instar/issues/1043)
- tracks carrying the pointer, which is what the fix should be.
-- **`--shrink` of a qcow2 with internal snapshots loses the
- snapshots' data above the new size**. Taking a snapshot shares
- every L2 table and data cluster with the active image, and the
- shrink planner frees and rewrites them as though it owned them
- exclusively, where qemu copies a shared L2 table on write and
- decrements a shared cluster's refcount rather than freeing it. The
- snapshots themselves survive (they are carried, per the table
- above) and both `qemu-img check` and `qemu-img snapshot -l` are
- clean, so the loss is silent. A shrink that discards nothing — all
- allocated clusters below the new size — is unaffected.
- [Issue #1044](https://github.com/shakenfist/instar/issues/1044).
+- **An encrypted qcow2 is refused**. `qemu-img resize` resizes a
+ LUKS-encrypted qcow2 and keeps it encrypted; instar refuses it
+ with `format does not support resize`, because the header rebuild
+ cannot yet carry `crypt_method` and the LUKS header-pointer
+ extension, and dropping them leaves a payload nothing can decrypt.
+ [Issue #1043](https://github.com/shakenfist/instar/issues/1043)
+ tracks carrying them.
+- **`--shrink` of a qcow2 with internal snapshots is refused when
+ it would free a cluster**. Taking a snapshot shares every L2 table
+ and data cluster with the active image. The shrink planner frees
+ a cluster by setting its refcount to 0 and rewrites a straddling
+ L2 table in place, where qemu copies a shared L2 table on write
+ and decrements a shared cluster's refcount rather than freeing it.
+ Freeing anyway lost the snapshots' data above the new size --
+ silently when only a straddling table was rewritten, and with
+ `qemu-img check` reporting `refcount=0 reference=1` when a whole
+ L2 table the snapshot still points at was freed -- so instar now
+ fails with:
+
+  ```
+  refusing to shrink past allocated data in an image with internal
+  snapshots: the snapshots share those clusters and would lose them;
+  delete the snapshots first, or shrink no further than the
+  allocated data
+  ```
+
+ A shrink that frees nothing -- all allocated clusters below the
+ new size -- proceeds and keeps the snapshots. The refusal is
+ broader than it has to be: a cluster written after the last
+ snapshot is not shared, but telling it apart needs the
+ copy-on-write machinery
+ [issue #1044](https://github.com/shakenfist/instar/issues/1044)
+ tracks.
+- **`--shrink` past compressed clusters is refused**, where
+ `qemu-img resize` frees them; see "What a qcow2 shrink frees"
+ above. instar fails with `refusing to shrink past compressed
+ clusters, which resize cannot free; convert the image without
+ compression first`.
 - **vmdk / vpc / vhdx supported by instar only**. `qemu-img resize`
  rejects every version of these formats with `Image format driver
  does not support resize`. instar resizes all three (vhdx only when
@@ -406,11 +435,10 @@ The create-side carry-forwards are listed in
 ## Future work
 
 - Carry a LUKS-encrypted qcow2's `crypt_method` and header-pointer
- extension through the header rebuild, or refuse the image
+ extension through the header rebuild, lifting the refusal
  ([#1043](https://github.com/shakenfist/instar/issues/1043)).
 - Copy-on-write the metadata a `--shrink` shares with an internal
- snapshot, or refuse a shrink that would discard a cluster with a
- refcount above 1
+ snapshot, lifting the refusal
  ([#1044](https://github.com/shakenfist/instar/issues/1044)).
 - qcow2 `Preallocation::Metadata`: emit the populated
  L1/L2/refcount layout for the new range, mirroring create's

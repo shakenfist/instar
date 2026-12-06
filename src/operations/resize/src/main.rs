@@ -117,6 +117,10 @@ fn map_error(e: ResizeError) -> u32 {
         ResizeError::ParseFailed => ResizeResult::ERROR_PARSE_FAILED,
         ResizeError::BitmapsPresent => ResizeResult::ERROR_BITMAPS_UNSUPPORTED,
         ResizeError::FixedVhdx => ResizeResult::ERROR_FIXED_VHDX,
+        ResizeError::ShrinkDiscardsSnapshotData => {
+            ResizeResult::ERROR_SHRINK_DISCARDS_SNAPSHOT_DATA
+        }
+        ResizeError::ShrinkDiscardsCompressed => ResizeResult::ERROR_SHRINK_DISCARDS_COMPRESSED,
     }
 }
 
@@ -441,6 +445,7 @@ unsafe fn run_qcow2(
             current_refcount_table_clusters: parsed.refcount_table_clusters,
             current_incompatible_features: parsed.incompatible_features,
             current_autoclear_features,
+            current_crypt_method: parsed.crypt_method,
             preallocation: map_prealloc(config.flags),
             allow_shrink: config.allow_shrink(),
             existing_refcount_table_bytes: rt_slice,
@@ -568,6 +573,7 @@ unsafe fn run_qcow2(
         current_refcount_table_clusters: parsed.refcount_table_clusters,
         current_incompatible_features: parsed.incompatible_features,
         current_autoclear_features,
+        current_crypt_method: parsed.crypt_method,
         // Carried so the header rebuild can write them back: zeroing
         // them orphans the snapshot table (#1011).
         current_nb_snapshots: parsed.nb_snapshots,

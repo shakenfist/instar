@@ -1671,6 +1671,15 @@ pub fn l2_entry_names_host_cluster(l2_entry: u64, extended_l2: bool, has_data_fi
     )
 }
 
+/// Whether an L2 entry is a compressed cluster, as qemu's cluster type
+/// decides it. Its offset field is a byte address with a sector count
+/// packed above it, and the range it names can share host clusters
+/// with other compressed clusters, so a caller that frees clusters has
+/// to treat it separately rather than as "names no cluster".
+pub fn l2_entry_is_compressed(l2_entry: u64, extended_l2: bool, has_data_file: bool) -> bool {
+    cluster_type(l2_entry, extended_l2, has_data_file) == ClusterType::Compressed
+}
+
 /// Subclusters in one cluster: 32 with extended L2, else 1.
 fn subclusters_per_cluster(extended_l2: bool) -> u32 {
     if extended_l2 {

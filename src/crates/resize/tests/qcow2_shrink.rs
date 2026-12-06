@@ -254,6 +254,7 @@ fn opts_from_image<'a>(
         current_refcount_table_clusters: header.refcount_table_clusters,
         current_incompatible_features: header.incompatible_features,
         current_autoclear_features: 0,
+        current_crypt_method: 0,
         current_nb_snapshots: header.nb_snapshots,
         current_snapshots_offset: header.snapshots_offset,
         current_version: header.version,
@@ -711,6 +712,174 @@ fn shrink_to_one_sector() {
     apply_resize(&mut file, &plan);
     let parsed = QcowHeader::parse(&file).expect("re-parse");
     assert_eq!(parsed.virtual_size, 512);
+}
+
+/// Give a starting image `count` internal snapshots whose table sits
+/// at `offset`, and return the re-parsed header. The table itself is
+/// not forged: the planner reads only the two header fields.
+fn with_snapshot_fields(bytes: &mut [u8], count: u32, offset: u64) -> QcowHeader {
+    bytes[60..64].copy_from_slice(&count.to_be_bytes());
+    bytes[64..72].copy_from_slice(&offset.to_be_bytes());
+    QcowHeader::parse(bytes).expect("parse with snapshot fields")
+}
+
+/// Replace the entry at `l2_index` in L1[l1_index]'s (already
+/// allocated) L2 table with a compressed descriptor naming
+/// `host_offset`.
+fn make_entry_compressed(
+    bytes: &mut [u8],
+    header: &QcowHeader,
+    l1_index: u32,
+    l2_index: u32,
+    host_offset: u64,
+) {
+    let l1_entry = be_u64(
+        bytes,
+        header.l1_table_offset as usize + (l1_index as usize) * 8,
+    );
+    let l2_host = (l1_entry & qcow2::L2_OFFSET_MASK) as usize;
+    let cluster_bits = header.cluster_size.trailing_zeros();
+    let entry = qcow2::encode_compressed_l2_entry(host_offset, 1000, cluster_bits);
+    write_be_u64(bytes, l2_host + (l2_index as usize) * 8, entry);
+}
+
+#[test]
+fn shrink_refuses_to_free_a_snapshot_cluster_in_a_straddling_l2() {
+    // #1044: a snapshot shares the L2 table and the data cluster, and
+    // the planner frees by setting the refcount to 0 and rewrites the
+    // straddling table in place, so the snapshot's copy of guest 3 MiB
+    // would be lost without either qemu-img check or snapshot -l
+    // noticing.
+    let (mut bytes, header) = build_starting_image(4 << 20, 65536);
+    forge_allocated_cluster(&mut bytes, &header, 0, 48); // guest 3 MiB
+    let header = with_snapshot_fields(&mut bytes, 1, 0x9_0000);
+
+    let opts = opts_from_image(&bytes, &header, 2 << 20, true, &[0]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    assert_eq!(
+        plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+        ResizeError::ShrinkDiscardsSnapshotData
+    );
+}
+
+#[test]
+fn shrink_refuses_to_free_a_snapshot_cluster_in_a_discarded_l2() {
+    // The arm where the loss is not silent: L1[1]'s table is freed
+    // outright, and the snapshot's own L1 still points at it, which
+    // qemu-img check reports as `refcount=0 reference=1`.
+    let (mut bytes, header) = build_starting_image(1u64 << 30, 65536);
+    forge_allocated_cluster(&mut bytes, &header, 1, 0); // guest 512 MiB
+    let header = with_snapshot_fields(&mut bytes, 1, 0x9_0000);
+
+    let opts = opts_from_image(&bytes, &header, 256 << 20, true, &[1]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    assert_eq!(
+        plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+        ResizeError::ShrinkDiscardsSnapshotData
+    );
+}
+
+#[test]
+fn shrink_refuses_to_free_a_snapshot_l2_table_with_no_data() {
+    // The discarded L2 table holds only a zero-plain entry, so no
+    // data cluster is freed -- but the table itself is, and the
+    // snapshot shares it. The refusal has to cover the table too.
+    let (mut bytes, header) = build_starting_image(1u64 << 30, 65536);
+    forge_zero_plain_entry(&mut bytes, &header, 1, 0);
+    let header = with_snapshot_fields(&mut bytes, 1, 0x9_0000);
+
+    let opts = opts_from_image(&bytes, &header, 256 << 20, true, &[1]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    assert_eq!(
+        plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+        ResizeError::ShrinkDiscardsSnapshotData
+    );
+}
+
+#[test]
+fn shrink_with_snapshots_still_proceeds_below_the_data() {
+    // The refusal is about freeing a cluster, not about snapshots: a
+    // snapshot-bearing image whose allocated data all sits below the
+    // new size still shrinks, and keeps its table.
+    let (mut bytes, header) = build_starting_image(4 << 20, 65536);
+    let data_host = forge_allocated_cluster(&mut bytes, &header, 0, 16); // guest 1 MiB
+    let header = with_snapshot_fields(&mut bytes, 1, 0x9_0000);
+
+    let opts = opts_from_image(&bytes, &header, 2 << 20, true, &[0]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    let parsed = QcowHeader::parse(&file).expect("re-parse");
+    assert_eq!(parsed.virtual_size, 2 << 20);
+    assert_eq!(parsed.nb_snapshots, 1);
+    assert_eq!(refcount_of(&file, &header, data_host), 1);
+}
+
+#[test]
+fn shrink_carries_a_snapshot_offset_with_no_snapshots() {
+    // qemu writes both fields back as it read them, so a zero count
+    // beside a non-zero offset survives a qemu resize. Zeroing the
+    // offset would leak the cluster it names.
+    let (mut bytes, _) = build_starting_image(64 << 20, 65536);
+    let header = with_snapshot_fields(&mut bytes, 0, 0x9_0000);
+
+    let opts = opts_from_image(&bytes, &header, 32 << 20, true, &[]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    let parsed = QcowHeader::parse(&file).expect("re-parse");
+    assert_eq!(parsed.nb_snapshots, 0);
+    assert_eq!(parsed.snapshots_offset, 0x9_0000);
+}
+
+#[test]
+fn shrink_refuses_a_compressed_cluster_in_a_straddling_l2() {
+    // A compressed entry names a byte range, not a cluster, so the
+    // classifier says it names no host cluster -- and skipping it
+    // leaked the range. zlib compression sets no incompatible bit, so
+    // nothing earlier refuses the image.
+    let (mut bytes, header) = build_starting_image(4 << 20, 65536);
+    let data_host = forge_allocated_cluster(&mut bytes, &header, 0, 48);
+    make_entry_compressed(&mut bytes, &header, 0, 48, data_host);
+
+    let opts = opts_from_image(&bytes, &header, 2 << 20, true, &[0]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    assert_eq!(
+        plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+        ResizeError::ShrinkDiscardsCompressed
+    );
+}
+
+#[test]
+fn shrink_refuses_a_compressed_cluster_in_a_discarded_l2() {
+    let (mut bytes, header) = build_starting_image(1u64 << 30, 65536);
+    let data_host = forge_allocated_cluster(&mut bytes, &header, 1, 0);
+    make_entry_compressed(&mut bytes, &header, 1, 0, data_host);
+
+    let opts = opts_from_image(&bytes, &header, 256 << 20, true, &[1]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    assert_eq!(
+        plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+        ResizeError::ShrinkDiscardsCompressed
+    );
+}
+
+#[test]
+fn shrink_keeps_a_compressed_cluster_below_the_new_size() {
+    // Compressed data below the boundary is not discarded, so the
+    // image shrinks as any other does.
+    let (mut bytes, header) = build_starting_image(4 << 20, 65536);
+    let data_host = forge_allocated_cluster(&mut bytes, &header, 0, 16); // guest 1 MiB
+    make_entry_compressed(&mut bytes, &header, 0, 16, data_host);
+
+    let opts = opts_from_image(&bytes, &header, 2 << 20, true, &[0]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    assert_eq!(plan.action, ResizeAction::Shrink);
 }
 
 #[test]

@@ -119,6 +119,7 @@ pub(crate) fn compute_grow_query(
     }
     validate_incompat(q.current_incompatible_features)?;
     validate_no_bitmaps(q.current_autoclear_features)?;
+    validate_unencrypted(q.current_crypt_method)?;
     if q.new_virtual_size < q.current_virtual_size {
         if !q.allow_shrink {
             return Err(ResizeError::ShrinkWithoutFlag);
@@ -407,6 +408,7 @@ pub(crate) fn plan_grow<'a>(
     }
     validate_incompat(opts.current_incompatible_features)?;
     validate_no_bitmaps(opts.current_autoclear_features)?;
+    validate_unencrypted(opts.current_crypt_method)?;
     if opts.new_virtual_size < opts.current_virtual_size {
         if !opts.allow_shrink {
             return Err(ResizeError::ShrinkWithoutFlag);
@@ -1438,6 +1440,13 @@ fn plan_shrink<'a>(
                                  refblock_count: &mut usize,
                                  host_offset: u64|
      -> Result<(), ResizeError> {
+        // Every cluster a shrink frees comes through here, so this is
+        // the one place the snapshot refusal has to live. With a
+        // snapshot present the cluster is shared, and setting its
+        // refcount to 0 is wrong whichever arm asked (#1044).
+        if opts.current_nb_snapshots > 0 {
+            return Err(ResizeError::ShrinkDiscardsSnapshotData);
+        }
         let cluster_idx = host_offset / cluster_size;
         let block_idx = cluster_idx / entries_per_refblock;
         let local_idx = cluster_idx % entries_per_refblock;
@@ -1544,7 +1553,12 @@ fn plan_shrink<'a>(
                 // freed cluster 0 — the header — and left the image
                 // with `cluster 0 refcount=0 reference=1` (#794).
                 // qemu's own cluster-type rules decide this, through
-                // the shared classifier.
+                // the shared classifier. A compressed entry names a
+                // byte range rather than a cluster, so it is refused
+                // rather than skipped: skipping it leaks the range.
+                if qcow2::l2_entry_is_compressed(l2e, opts.extended_l2, false) {
+                    return Err(ResizeError::ShrinkDiscardsCompressed);
+                }
                 if qcow2::l2_entry_names_host_cluster(l2e, opts.extended_l2, false) {
                     let data_host = l2e & qcow2::L2_OFFSET_MASK;
                     decrement_cluster(
@@ -1703,7 +1717,11 @@ fn walk_l2_for_discard(
             return Err(ResizeError::ShrinkBelowAllocated);
         }
         // Only an entry that names a host cluster has one to free;
-        // see the matching note in the straddling-L2 walk (#794).
+        // see the matching note in the straddling-L2 walk (#794),
+        // which also explains the compressed refusal.
+        if qcow2::l2_entry_is_compressed(l2e, opts.extended_l2, false) {
+            return Err(ResizeError::ShrinkDiscardsCompressed);
+        }
         if !qcow2::l2_entry_names_host_cluster(l2e, opts.extended_l2, false) {
             continue;
         }
@@ -1779,6 +1797,19 @@ fn validate_no_bitmaps(autoclear_features: u64) -> Result<(), ResizeError> {
     Ok(())
 }
 
+/// Reject encrypted images. The header rebuild writes `crypt_method`
+/// back as 0 and drops the LUKS header-pointer extension, so a resized
+/// image would no longer be encrypted as far as any reader knows and
+/// its payload would be unreadable (#1043). qcow2 encryption is
+/// signalled by `crypt_method`, not an incompatible-features bit, so
+/// `validate_incompat` cannot see it.
+fn validate_unencrypted(crypt_method: u32) -> Result<(), ResizeError> {
+    if crypt_method != 0 {
+        return Err(ResizeError::UnsupportedFormat);
+    }
+    Ok(())
+}
+
 /// Compute `cluster_bits` from `cluster_size`, validating that
 /// cluster_size is a power of two in the qcow2-permitted range.
 fn cluster_bits_from(cluster_size: u32) -> Result<u32, ResizeError> {
@@ -1850,11 +1881,12 @@ fn header_version(opts: &Qcow2ResizeOpts<'_>) -> Qcow2Version {
 /// The existing image's snapshot table, for the header rebuild that
 /// every resize path ends with.
 ///
-/// `None` when the image has no snapshots, so the rebuild writes the
-/// zeros a snapshot-free image already had, and the fields stay out
-/// of the planner's other arithmetic.
+/// `None` only when both fields are zero, so the rebuild writes the
+/// zeros the image already had. A zero count with a non-zero offset
+/// is carried as it stands, as qemu writes back whatever it read:
+/// zeroing the offset would leak the cluster it names.
 fn snapshot_table(opts: &Qcow2ResizeOpts<'_>) -> Option<SnapshotTableRef> {
-    if opts.current_nb_snapshots == 0 {
+    if opts.current_nb_snapshots == 0 && opts.current_snapshots_offset == 0 {
         return None;
     }
     Some(SnapshotTableRef {
@@ -2189,6 +2221,7 @@ mod tests {
             current_refcount_table_clusters: layout.refcount_table_clusters as u32,
             current_incompatible_features: 0,
             current_autoclear_features: 0,
+            current_crypt_method: 0,
             preallocation: Preallocation::Off,
             allow_shrink: false,
             existing_refcount_table_bytes: rt_bytes_buf,
@@ -2238,6 +2271,23 @@ mod tests {
             compute_grow_query(&q).unwrap_err(),
             ResizeError::BitmapsPresent
         );
+    }
+
+    #[test]
+    fn compute_grow_query_refuses_an_encrypted_image() {
+        // The rebuild would write crypt_method back as 0 and drop the
+        // LUKS pointer extension (#1043). Both values qemu defines
+        // (1 = AES, 2 = LUKS) are refused, as is any other.
+        for crypt_method in [1, 2, 7] {
+            let mut rt = [0u8; 8192];
+            let mut q = make_query(&mut rt, 65536, 1 << 20, 4 << 20);
+            q.current_crypt_method = crypt_method;
+            assert_eq!(
+                compute_grow_query(&q).unwrap_err(),
+                ResizeError::UnsupportedFormat,
+                "crypt_method {crypt_method}"
+            );
+        }
     }
 
     #[test]

@@ -147,6 +147,7 @@ fn opts_from_image<'a>(
         current_refcount_table_clusters: header.refcount_table_clusters,
         current_incompatible_features: header.incompatible_features,
         current_autoclear_features: 0,
+        current_crypt_method: 0,
         current_nb_snapshots: header.nb_snapshots,
         current_snapshots_offset: header.snapshots_offset,
         current_version: header.version,
@@ -457,6 +458,25 @@ fn rejects_image_with_persistent_bitmaps() {
         plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
         ResizeError::BitmapsPresent
     );
+}
+
+#[test]
+fn rejects_an_encrypted_image_on_grow_and_shrink() {
+    // The rebuild writes crypt_method back as 0 and drops the LUKS
+    // header-pointer extension, leaving an image whose payload nothing
+    // can decrypt (#1043). The gate runs before the grow / shrink
+    // dispatch, so both directions are refused.
+    let (bytes, header) = build_starting_image(4 << 20, 65536);
+    for (new_size, allow_shrink) in [(8u64 << 20, false), (2u64 << 20, true)] {
+        let mut opts = opts_from_image(&bytes, &header, new_size, Preallocation::Off, allow_shrink);
+        opts.current_crypt_method = 2;
+        let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+        assert_eq!(
+            plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+            ResizeError::UnsupportedFormat,
+            "resize to {new_size}"
+        );
+    }
 }
 
 /// Put a snapshot table in an image's header: `nb_snapshots` at
