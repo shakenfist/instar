@@ -547,7 +547,7 @@ class TestConvertManifestImages(InstarTestBase):
         """Compute a per-operation timeout based on virtual size.
 
         Returns a timeout in seconds that scales with image
-        virtual size. Uses 120s as minimum and adds 30s per
+        virtual size. Uses 120s as minimum and adds 15s per
         GiB of virtual size to accommodate CI I/O variance.
         """
         if not vsize:
@@ -1697,7 +1697,7 @@ class TestConvertToQcow2ManifestQcow2(InstarTestBase):
         """Compute a per-operation timeout based on virtual size.
 
         Returns a timeout in seconds that scales with image
-        virtual size. Uses 120s as minimum and adds 30s per
+        virtual size. Uses 120s as minimum and adds 15s per
         GiB of virtual size to accommodate CI I/O variance.
         """
         if not vsize:
@@ -1793,26 +1793,35 @@ class TestConvertToQcow2ManifestQcow2(InstarTestBase):
                 f'{result.stderr}'
             )
 
-            # Convert both to raw via qemu-img
-            self.run_qemu_img_convert(
-                image.path, Path(raw_orig.name),
-                timeout=timeout
-            )
-            self.run_qemu_img_convert(
-                Path(reenc.name), Path(raw_reenc.name),
-                timeout=timeout
-            )
+            # Convert both to raw via qemu-img. A convert that fails or times
+            # out leaves a short raw file behind, and the compare below would
+            # then report a difference that is not in the re-encode.
+            for source, target in (
+                    (image.path, Path(raw_orig.name)),
+                    (Path(reenc.name), Path(raw_reenc.name))):
+                _, q_stderr, q_rc = self.run_qemu_img_convert(
+                    source, target, timeout=timeout
+                )
+                self.assertEqual(
+                    q_rc, 0,
+                    f'qemu-img convert of {source.name} failed for '
+                    f'{image_id}: {q_stderr}'
+                )
 
-            # Compare virtual content
-            cmp_out, _, cmp_rc = self.run_instar_compare(
+            # The compare reads both raw files in full, about twice the I/O
+            # of one convert, and under the matrix job's parallel workers
+            # the per-convert budget is too tight for the largest images.
+            # The helpers return rc -1 on a timeout with the reason in
+            # stderr, so the message must carry stderr as well as stdout.
+            cmp_out, cmp_err, cmp_rc = self.run_instar_compare(
                 Path(raw_orig.name),
                 Path(raw_reenc.name),
-                timeout=timeout
+                timeout=timeout * 2
             )
             self.assertEqual(
                 cmp_rc, 0,
-                f'Re-encoded {image_id} differs: '
-                f'{cmp_out}'
+                f'Re-encoded {image_id} differs (rc={cmp_rc}): '
+                f'{cmp_out or cmp_err}'
             )
 
     def test_reencode_cirros(self):
