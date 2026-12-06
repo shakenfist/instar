@@ -52,6 +52,43 @@ enum Storage {
     Remote(RemoteSource),
 }
 
+/// The length of an opened input in bytes, for a file that may be a
+/// device node.
+///
+/// `metadata().len()` is zero for every device node, so a device stat'ed
+/// for its length is a source with no bytes (issue #1030). qemu-img takes
+/// a block device's length from `BLKGETSIZE64` and a character device's
+/// from `lseek`; a seek to the end answers both.
+///
+/// A character device with no length of its own -- `/dev/null`, or one
+/// that cannot seek at all -- measures zero, which is what qemu-img
+/// reports for it too (measured on `/dev/null` and `/dev/zero` against
+/// qemu-img 10.0.13: `virtual size: 0 B`). A block device always has a
+/// length, so a seek that fails on one is returned as an error, as
+/// qemu-img reports a failed `BLKGETSIZE64`: zero would turn a disk whose
+/// size could not be read into a valid answer of an empty image.
+///
+/// `BackingStore::seek_end_capacity` makes the same seek on a conversion
+/// target and reads zero the other way, as no length at all, because
+/// there it bounds what may be written.
+///
+/// The seek leaves the file position at the end, which no caller can
+/// see: `read_at` seeks to an absolute offset before every read.
+pub fn input_length(file: &File) -> io::Result<u64> {
+    use std::os::unix::fs::FileTypeExt;
+
+    let metadata = file.metadata()?;
+    let file_type = metadata.file_type();
+    if !(file_type.is_block_device() || file_type.is_char_device()) {
+        return Ok(metadata.len());
+    }
+    let end = (&*file).seek(SeekFrom::End(0));
+    if file_type.is_block_device() {
+        return end;
+    }
+    Ok(end.unwrap_or(0))
+}
+
 /// Backing store for virtio-block devices using buffered file I/O.
 pub struct BackingStore {
     storage: Storage,
@@ -91,6 +128,16 @@ impl BackingStore {
                 .open(path)?
         };
 
+        // An input is measured by `input_length`, because `read_at`
+        // answers zeros past `current_size`: a device node measured by
+        // its stat would read as zeros from its first byte while the
+        // device advertised its real capacity. A writable target keeps
+        // the stat, since a sparse output grows from what it holds.
+        let actual_size = if read_only {
+            input_length(&file)?
+        } else {
+            file.metadata()?.len()
+        };
         let (capacity, current_size) = if let Some(cap) = capacity {
             if !read_only && !sparse {
                 // Pre-allocate to full capacity
@@ -98,11 +145,9 @@ impl BackingStore {
                 (cap, cap)
             } else {
                 // Sparse mode or read-only: file grows on demand
-                let actual_size = file.metadata()?.len();
                 (cap, actual_size)
             }
         } else {
-            let actual_size = file.metadata()?.len();
             (actual_size, actual_size)
         };
 
@@ -437,10 +482,10 @@ impl BackingStore {
     /// length rather than a length of zero, which is what `/dev/null`
     /// and every other device with no size of its own answers.
     ///
-    /// `input_byte_length` in `main.rs` makes the same seek on an input
-    /// and takes the opposite reading of zero, because there a source of
-    /// no bytes is a valid answer qemu-img gives too. A change to either
-    /// convention should be weighed against the other.
+    /// `input_length` makes the same seek on an input and takes the
+    /// opposite reading of zero, because there a source of no bytes is a
+    /// valid answer qemu-img gives too. A change to either convention
+    /// should be weighed against the other.
     ///
     /// The seek leaves the file position at the end, which no caller can
     /// see: `read_at` and `write_at` both seek to an absolute offset

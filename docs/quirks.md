@@ -1429,14 +1429,21 @@ Four things to know about the answers:
   under `--unsafe-quirks`, which is the same rule it applies to every
   source whose format it does not recognise, a megabyte of plain bytes
   included. qemu-img says `raw`.
-* the block-device length is reasoned rather than measured. No block
-  device is reachable from the test environment, so the seek is
-  asserted on a character device (`/dev/null`, which measures zero, as
-  qemu-img reports for it) and on regular files. If a block device
-  ever reports the wrong size, this is the paragraph that was wrong.
-  A seek that *fails* on a block device is reported as an error rather
-  than as a length of zero, since a block device always has one; only
-  a character device answers zero when it cannot seek.
+* a block device is read through its real length, not only measured
+  by it. The store the guest reads from takes its length by the same
+  seek (`backing::input_length`), because a store bounded by the stat
+  answers zeros from the first byte: `info` named a qcow2 on a block
+  device `unknown`, with the device's length as its virtual size. The
+  `/file` child is `host_device`, as qemu-img names it for any device
+  node, and the disk size is `0 B`, which is what qemu-img reports for
+  a device's allocation. No block device is reachable from the test
+  environment, so the suite asserts this on `/dev/null` and regular
+  files, and `tools/verify-block-device-parity.sh` diffs all three
+  operations against qemu-img on a loop device in a privileged
+  container, by hand. A seek that *fails* on a block device is
+  reported as an error rather than as a length of zero, since a block
+  device always has one; only a character device answers zero when it
+  cannot seek.
 * **the host half of the fix is those three operations only.** The
   guest `info` probe that chain discovery runs, `check` and `commit`
   still take an input's length from `stat`, so `convert`, `compare`,

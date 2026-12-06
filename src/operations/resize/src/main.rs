@@ -376,15 +376,33 @@ const EXT_AREA_LIMIT: usize = 4096;
 /// would otherwise be reported absent, and the resize would carry the
 /// path while dropping the format it names.
 ///
+/// A v3 `header_length` is the image's own claim and is checked
+/// against the range qemu opens: no shorter than the fixed v3 header,
+/// no longer than a cluster. Outside it the walk would start inside
+/// the fixed fields, or past everything staged and report the record
+/// absent, and either way the path would be carried without its
+/// format, so it is `Err`.
+///
 /// A record longer than 16 bytes is reported as absent rather than
 /// truncated: the names qemu writes are at most `parallels` plus
 /// padding, and carrying half of a longer one would record a format
-/// no reader knows.
+/// no reader knows. The bytes of a record that fits are carried as
+/// they are, a name instar does not recognise included: the resize
+/// keeps what the image says rather than judging it, and a reader
+/// that does not know the name refuses the overlay either way.
 fn backing_format_record(
     staged: &[u8],
     parsed: &qcow2::QcowHeader,
 ) -> Result<Option<([u8; 16], usize)>, ()> {
     let start = parsed.header_length as usize;
+    let shortest = if parsed.version >= 3 {
+        qcow2::QCOW2_HEADER_LENGTH_V3 as usize
+    } else {
+        qcow2::V2_HEADER_EXTENSION_OFFSET
+    };
+    if start < shortest || start as u64 > parsed.cluster_size {
+        return Err(());
+    }
     let path_offset = parsed.backing_file_offset;
     let path_in_staged = path_offset != 0 && path_offset <= staged.len() as u64;
     let area = if path_in_staged {
@@ -652,6 +670,14 @@ unsafe fn run_qcow2(
     let backing_off = l2_off + l2_bytes_total;
     let backing_len = parsed.backing_file_size as usize;
     if backing_len > 0 {
+        // A path longer than a cluster cannot fit the one header
+        // cluster the rebuild writes, whatever else is in it, so it is
+        // refused before a length the image chose is staged. Whether a
+        // shorter one fits beside the extensions is `build_header`'s
+        // answer, below.
+        if backing_len > cluster_size {
+            return err_result(config, ResizeResult::ERROR_BACKING_METADATA_TOO_LARGE);
+        }
         // The header is the image's, so the offset it states is
         // checked rather than trusted: a reference that does not lie
         // inside the file is a header the resize cannot carry.
@@ -677,8 +703,7 @@ unsafe fn run_qcow2(
         // is the planner's answer: `build_header` is what lays the
         // extensions and the path out, and it refuses with
         // `BackingMetadataTooLarge` rather than overrunning the
-        // cluster. Checking it here as well would be the same
-        // arithmetic in a second place.
+        // cluster.
     }
 
     let existing_l1 = core::slice::from_raw_parts(state_base.add(l1_off), l1_bytes);

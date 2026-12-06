@@ -441,16 +441,21 @@ class TestCreateSmoke(_CreateCommandHelpers, InstarTestBase):
         instar records the reference as typed, and chain discovery
         refuses such a reference when it reads one back, so writing one
         would author an image whose chain neither instar nor qemu-img
-        can walk (#980).
+        can walk (#980). `-o backing_file=` is the same reference by
+        another route, and is refused the same way.
         """
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / 'foo.qcow2'
-            for reference in (r'C:\images\base.qcow2',
-                              'C:/images/base.qcow2',
-                              r'\\server\share\base.qcow2'):
+            cases = [(reference, ('-b', reference, '-F', 'qcow2'))
+                     for reference in (r'C:\images\base.qcow2',
+                                       'C:/images/base.qcow2',
+                                       r'\\server\share\base.qcow2')]
+            cases.append((
+                'via -o',
+                ('-o', r'backing_file=C:\images\base.qcow2,backing_fmt=qcow2')))
+            for reference, backing_args in cases:
                 _, stderr, rc = self.run_instar_create(
-                    '-f', 'qcow2', '-b', reference, '-F', 'qcow2',
-                    str(path), '1M')
+                    '-f', 'qcow2', *backing_args, str(path), '1M')
                 self.assertNotEqual(
                     rc, 0, f'expected {reference!r} to be refused')
                 self.assertIn(

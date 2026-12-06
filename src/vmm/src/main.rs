@@ -2190,9 +2190,8 @@ mod input_length_tests {
     //! A character device is covered too -- it must measure zero
     //! rather than fail -- but zero is also what its stat says, so
     //! these cannot tell the seek from the stat for one. Only a block
-    //! device can, and no block device is reachable from the test
-    //! environment; `docs/quirks.md` records that the block-device
-    //! length is unverified rather than measured.
+    //! device can, and none is reachable from the test environment;
+    //! `tools/verify-block-device-parity.sh` covers one by hand.
     use super::*;
     use tempfile::TempDir;
 
@@ -3046,6 +3045,24 @@ fn file_disk_size(path: &Path, apparent: bool) -> Option<u64> {
     }
 }
 
+/// The protocol driver qemu-img names for an input's `/file` child.
+///
+/// qemu-img's `host_device` driver claims every block and character
+/// device, and `file` everything else (measured against qemu-img
+/// 10.0.13 on `/dev/null` and a loop device). A path that cannot be
+/// stat'd is called a file, the answer for every input this was printed
+/// for before device nodes could be opened at all (issue #1030).
+fn protocol_driver(path: &str) -> &'static str {
+    use std::os::unix::fs::FileTypeExt;
+
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.file_type().is_block_device() || meta.file_type().is_char_device() => {
+            "host_device"
+        }
+        _ => "file",
+    }
+}
+
 /// The per-file figures one `info` rendering needs.
 ///
 /// A VMDK descriptor that resolves to separate extent files is several
@@ -3595,7 +3612,7 @@ fn print_info_result(
             };
             println!("Child node '/file':");
             println!("    filename: {}", terminal_safe(&abs_path));
-            println!("    protocol type: file");
+            println!("    protocol type: {}", protocol_driver(&abs_path));
             println!(
                 "    file length: {} ({} bytes)",
                 format_size_human(effective_child_file_length, qemu_compat),
@@ -3734,7 +3751,10 @@ fn print_info_result_json(
             "                \"filename\": \"{}\",",
             json_escape(abs_path)
         );
-        println!("                \"format\": \"file\",");
+        println!(
+            "                \"format\": \"{}\",",
+            protocol_driver(abs_path)
+        );
         // Absent rather than zero when there is no allocation to report,
         // which is what qemu-img does for a remote protocol node: it emits
         // no "actual-size" key at all.
@@ -21178,9 +21198,12 @@ impl<'a, W: std::io::Write> MapRenderer<'a, W> {
     ///    "zero": false, "data": false, "compressed": false}]
     /// ```
     ///
-    /// measured on qemu-img 10.0.13 for `--start-offset 1M` on both an
-    /// empty raw file and a 1 MiB qcow2, and at `"start": 0` with no
-    /// offset given. The guest emits no extent for an empty window --
+    /// measured for `--start-offset 1M` on an empty raw file, `2M` on a
+    /// 1 MiB qcow2, and at `"start": 0` with no offset given, on
+    /// qemu-img 6.2.0, 7.2.22, 10.0.13 and 10.1.0 -- the oldest and
+    /// newest of the distro matrix among them. Every version prints the
+    /// seed, so it is not gated on the output profile; only its fields
+    /// are, as every extent's are. The guest emits no extent for an empty window --
     /// there is no byte to describe -- and in JSON mode it emits one
     /// for every byte of a window that has any, hole or not, so "no
     /// extent written" is exactly "the window was empty". Deciding
@@ -23902,54 +23925,19 @@ fn validate_vhdx_fixed_create_args(args: &CreateArgs) -> Result<(), Box<dyn std:
 }
 
 /// The length of an input image in bytes, for a path that may name a
-/// device node.
+/// device node: `backing::input_length` of the file the path opens.
 ///
-/// `metadata().len()` is zero for every device node, so a block device
-/// named as an input reached the guest with no capacity and nothing to
-/// read at all: `info`, `map` and `measure` each failed on one, where
-/// qemu-img answers for it (issue #1030). qemu-img takes a block
-/// device's length from `BLKGETSIZE64` and a character device's from
-/// `lseek`; a seek to the end answers both, which is how
-/// `BackingStore::device_capacity` already measures a conversion
-/// target.
-///
-/// Only those three operations call this. The guest `info` probe that
-/// chain discovery runs, `check` and `commit` still take an input's
+/// Only `info`, `map` and `measure` call this. The guest `info` probe
+/// that chain discovery runs, `check` and `commit` still take an input's
 /// length from the stat, so every other operation still sees a block
 /// device as a source with no bytes (issue #1045).
 ///
-/// A character device has no length of its own and measures zero --
-/// `/dev/null`, or one that cannot seek at all -- and zero is what
-/// qemu-img reports for those too (measured on `/dev/null` and
-/// `/dev/zero` against qemu-img 10.0.13: `virtual size: 0 B`). An
-/// empty regular file measures zero by the same answer, which is why
-/// the operations answer for a zero-length source now rather than
-/// refusing one. `BackingStore::seek_end_capacity` makes the same seek
-/// on a conversion target and reads zero as no length at all, because
-/// there it bounds what may be written.
-///
-/// A block device always has a length, so a seek that fails on one is
-/// an error and is returned as one, as qemu-img reports a failed
-/// `BLKGETSIZE64`. Mapping it to zero as well would turn a disk whose
-/// size could not be read into a valid answer of an empty image.
-///
 /// The measurement is of the path, like the stat it replaces, so it
-/// carries the same window as every other pre-open stat of an input.
+/// carries the same window as every other pre-open stat of an input. The
+/// store opened afterwards measures its own descriptor by the same rule,
+/// which is what bounds the bytes the guest can read.
 fn input_byte_length(path: &Path) -> std::io::Result<u64> {
-    use std::io::Seek;
-    use std::os::unix::fs::FileTypeExt;
-
-    let metadata = std::fs::metadata(path)?;
-    let file_type = metadata.file_type();
-    if !(file_type.is_block_device() || file_type.is_char_device()) {
-        return Ok(metadata.len());
-    }
-    let mut file = std::fs::File::open(path)?;
-    let end = file.seek(std::io::SeekFrom::End(0));
-    if file_type.is_block_device() {
-        return end;
-    }
-    Ok(end.unwrap_or(0))
+    backing::input_length(&std::fs::File::open(path)?)
 }
 
 /// Refuse a backing reference, given as an argument, that is written in

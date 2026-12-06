@@ -620,9 +620,10 @@ class TestMapWindowFilter(TestMapSmoke):
         qemu-img seeds its walk with a zero-length entry at the start
         offset and prints the entry it holds when the walk ends; past
         the end the walk never runs, so the seed is what it prints
-        (`[{ "start": 1099511627776, "length": 0, ...}]` on qemu-img
-        10.0.13), not an empty array. Cross-validated rather than
-        pinned, so the expectation is qemu-img's and not this file's.
+        (`[{ "start": 1099511627776, "length": 0, ...}]`), not an empty
+        array -- on every qemu-img from 6.2.0 to 10.1.0, which spans the
+        distro matrix. Cross-validated rather than pinned, so the
+        expectation is qemu-img's and not this file's.
         """
         self._require_fixture()
         # Use a huge offset that clearly exceeds the 1 MiB virtual

@@ -33,9 +33,9 @@
 2668 src/operations/info/src/main.rs
 2137 src/operations/rebase/src/main.rs
 2213 src/operations/snapshot/src/main.rs
-11029 src/shared/src/lib.rs
+11038 src/shared/src/lib.rs
 2979 src/vmm/src/chain.rs
-28117 src/vmm/src/main.rs
+28105 src/vmm/src/main.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
 2259 tests/test_bench.py
@@ -44,10 +44,10 @@
 2023 tests/test_commit.py
 1858 tests/test_compare.py
 8319 tests/test_convert.py
-3801 tests/test_create.py
+3806 tests/test_create.py
 2047 tests/test_dd.py
 5182 tests/test_differencing.py
 1715 tests/test_measure.py
 1688 tests/test_rebase.py
-2332 tests/test_resize.py
+2738 tests/test_resize.py
 3311 tools/mutate-differencing.sh

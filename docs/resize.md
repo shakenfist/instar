@@ -440,6 +440,15 @@ compat=0.10` is the way to get a v2 image out of instar today.
   The refusal prevents silent bitmap-data loss; remove the bitmaps
   first with `instar bitmap --remove` (see
   [docs/bitmap.md](bitmap.md)).
+- **The header rebuild drops every extension it is not handed**. It
+ writes the backing path and its format record, both byte for byte as
+ the image held them (a format name instar does not recognise
+ included), and nothing else: the feature name table qemu writes into
+ every qcow2 is gone after a resize, backed or not, and so is any
+ extension of a type instar does not know. `qemu-img resize` keeps
+ both. Losing the feature name table changes nothing a reader computes
+ (it names feature bits for error messages); losing a third-party
+ extension loses its data, and the resize still exits 0 (#1050).
 
 - **A backed qcow2 overlay resizes without its parent present**.
  The backing reference is read out of the overlay's own header and
@@ -470,6 +479,10 @@ The create-side carry-forwards are listed in
 - Copy-on-write the metadata a `--shrink` shares with an internal
  snapshot, lifting the refusal
  ([#1044](https://github.com/shakenfist/instar/issues/1044)).
+- Preserve the header extensions a resize does not interpret,
+ rather than rebuilding a header holding only the backing
+ reference (see the divergences above;
+ [#1050](https://github.com/shakenfist/instar/issues/1050)).
 - qcow2 `Preallocation::Metadata`: emit the populated
  L1/L2/refcount layout for the new range, mirroring create's
  metadata mode.

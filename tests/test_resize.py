@@ -1350,6 +1350,76 @@ class TestResizeBackedOverlay(TestResizeSmoke):
             self.assertEqual(before, self.sha256(overlay),
                              'a refused resize must leave the image untouched')
 
+    def _qemu_overlay(self, td, parent, name='child_instar.qcow2'):
+        """A v3 overlay on `parent` as qemu-img writes one."""
+        path = Path(td) / name
+        r = subprocess.run(
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', '-b', parent.name,
+             '-F', 'qcow2', str(path)],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, r.returncode, r.stderr)
+        return path
+
+    def _assert_refused_untouched(self, overlay, message):
+        """The resize fails naming `message`, and the file is unchanged."""
+        before = self.sha256(overlay)
+        _, stderr, rc = self.run_instar_resize(str(overlay), '32M')
+        self.assertNotEqual(rc, 0, f'resize succeeded: {stderr!r}')
+        self.assertIn(message, stderr)
+        self.assertEqual(before, self.sha256(overlay),
+                         'a refused resize must leave the image untouched')
+
+    def _assert_header_length_refused(self, header_length):
+        """An overlay declaring `header_length` is refused, untouched."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            overlay = self._qemu_overlay(td, parent)
+            with open(overlay, 'r+b') as f:
+                f.seek(100)
+                f.write(struct.pack('>I', header_length))
+            self._assert_refused_untouched(overlay, 'could not be parsed')
+
+    def test_a_header_length_past_the_cluster_is_refused(self):
+        """A v3 header_length longer than a cluster is refused.
+
+        qemu-img refuses to open one ("qcow2 header exceeds cluster
+        size"). The extension walk starts at header_length, so it would
+        find no format record past every staged byte and carry the path
+        without it.
+        """
+        self._assert_header_length_refused(65536 + 8)
+
+    def test_a_header_length_inside_the_fixed_header_is_refused(self):
+        """A v3 header_length shorter than 104 bytes is refused.
+
+        qemu-img refuses to open one ("qcow2 header too short"), and the
+        walk would read the fixed header fields as extensions.
+        """
+        self._assert_header_length_refused(80)
+
+    def test_a_backing_path_longer_than_a_cluster_is_refused_first(self):
+        """A path that cannot fit the header cluster is not staged.
+
+        The length is the image's own, so a header naming a 5 MiB path
+        inside a file long enough to hold one would otherwise be staged
+        before the planner refused it -- and past the staging limit it
+        was refused as a scratch-buffer overflow, not as the reference
+        that does not fit.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            overlay = self._qemu_overlay(td, parent)
+            path_length = 5 * 1024 * 1024
+            with open(overlay, 'r+b') as f:
+                path_offset = struct.unpack('>Q', f.read(16)[8:16])[0]
+                f.seek(16)
+                f.write(struct.pack('>I', path_length))
+                f.truncate(max(f.seek(0, 2), path_offset + path_length))
+            self._assert_refused_untouched(
+                overlay, "backing reference does not fit the header cluster")
+
     def test_an_overlay_with_no_recorded_format_gains_none(self):
         """No backing format recorded, none invented by the resize.
 

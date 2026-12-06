@@ -119,7 +119,10 @@ and twoGbMaxExtentFlat -- is reported clean, exit 0, which is what
 descriptor: its extent lines, each line's kind and declared span, and
 the bound on how many extents there may be, all of which are checked
 before the guest starts, so a descriptor that fails any of them is
-refused rather than reported on.
+refused rather than reported on. The verdict and the exit code are
+qemu-img's; the report is not, for this or any other VMDK, because
+instar prints allocation figures and an image end offset that qemu's
+vmdk driver does not compute (#1051).
 
 An extent whose declared span is longer than the file behind it is
 not a corruption. The bytes past the end of the file are served as
