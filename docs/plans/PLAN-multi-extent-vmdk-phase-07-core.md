@@ -442,9 +442,12 @@ both were confirmed as the plan proposes:
    that kills it, with `within` (512) well inside `reserved_length`
    (`u64::MAX`) so that only the addition can refuse it.
 2. **`tools/source-size-baseline` is bumped** for
-   `src/shared/src/lib.rs`, 9745 to 10163. The `source-size-ratchet`
-   pre-commit hook requires it and the plan did not mention it; phase
-   6 did the same.
+   `src/shared/src/lib.rs`, 9746 to 10169 in this step, and again in
+   the steps after it. The `source-size-ratchet` pre-commit hook
+   requires it and the plan did not mention it; phase 6 did the same.
+   (The figures first recorded here, 9745 to 10163, were neither the
+   branch's own: 9745 is what `develop` holds today, after the branch
+   was cut.)
 3. **A doc claim was corrected in review.** `locate_virtual`'s doc
    said a device-address overflow is something "only a table
    `extents_are_sound` refuses can bring about". That is false as
@@ -548,6 +551,24 @@ both were confirmed as the plan proposes:
     [#1036](https://github.com/shakenfist/instar/issues/1036) for the
     unrelated `virtual_span` and `reserved_length`. Both are recorded
     in the master plan's Future work.
+14. **The kind-dependence of a resolved address was made explicit in
+    the review round.** `OutputLocation::device_offset` was documented
+    as "what a write to the output device is issued at", with the
+    sparse qualification at the end of the same paragraph; and the
+    comment on the reserved-run refusal said `within` was an offset
+    into the run as well as into the span. Both read as licence to
+    treat `base + within` as a sparse extent's write address, which it
+    is not: only a `KIND_FLAT` file is its sectors byte for byte. The
+    device-address invariant the refusal protects holds for both
+    kinds; what does not is the claim about the byte's position in the
+    file. So the field doc, the refusal's comment and the format doc
+    now lead with the kind, and say that `locate_virtual` resolves a
+    flat output as it stands and for a sparse one names only the
+    extent, pointing at #1036. The same round corrected the format
+    doc's claim that `remaining_in_span` is *the* bound a write clamps
+    to -- the field's own doc already said it is not how much of the
+    run is left -- and the group count in `docs/testing.md`, which
+    still said nineteen after this phase added a twentieth.
 
 ### Measurements
 
@@ -560,11 +581,12 @@ both were confirmed as the plan proposes:
 | New `#[test]` functions in 7b | 9 |
 | `make test-rust`, after step 7c | 3307 passed, 0 failed, 3 ignored, 83 suites |
 | New `#[test]` functions in 7c | 1 |
+| `make test-rust`, branch head, re-measured in the review round | 3318 passed, 0 failed, 3 ignored, 83 suites |
 | Mutation cases in the repository | 208, of which 13 are this phase's |
 | Documented survivors | 3, of which 1 is this phase's |
 | core, phase 6 and this branch | `70KB / 128KB (55%, .bin=70728B)`, identical |
 | Largest operation, `convert` | `373KB / 768KB (48%, .bin=382272B)` |
-| `src/shared/src/lib.rs` | 10,965 lines (baseline raised from 9,745) |
+| `src/shared/src/lib.rs` | 11,016 lines (baseline raised from 9,746; 10,965 before the review round's doc corrections) |
 | `tools/mutate-differencing.sh` | 3,311 lines (baseline raised) |
 
 The develop baseline is **3291**, not the 3276 phase 6's execution
@@ -576,6 +598,18 @@ these. Step 7a's own contribution is the arithmetic difference, six
 tests, and the branch changes no other test file --
 `git diff --stat develop...HEAD` lists only plan documents besides
 `src/shared/src/lib.rs` and `tools/source-size-baseline`.
+
+The same trap caught this phase, which is why the measured head figure
+is recorded above as well. The branch's merge base is `717edf9e`, which
+is eleven tests *ahead* of the `2709e7e7` the baseline row names:
+`717edf9e` is #1031, which brought eleven of its own. So the branch's
+own tree runs 3318, not the 3307 the step rows add up to, and both
+figures are right about different trees in exactly the way phase 6's
+were. **Take the figure for `git merge-base HEAD origin/develop`, not
+for whatever a local `develop` points at while the measurement is being
+made** -- a local `develop` that has not been fetched is behind the
+branch's own base, which is how an arithmetic total came to disagree
+with a measurement of the same tree.
 
 ### Definition of done
 

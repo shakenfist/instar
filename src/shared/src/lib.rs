@@ -6295,17 +6295,32 @@ const _: () = assert!(
 /// [`Self::device_offset`] is arithmetic over the table's own rules
 /// and a caller left to do it itself is a caller that can do it
 /// wrongly: every writer would repeat the one addition that must not
-/// wrap, and every writer would need the straddle bound
+/// wrap, and every writer would need the span bound
 /// [`Self::remaining_in_span`] gives it. A grain written across an
 /// extent boundary lands half in one file and half in the next, and
 /// is reported as success.
+///
+/// That bound is not the whole of what a writer must clamp to. It
+/// stops a write at the extent's span boundary; where an extent's run
+/// is shorter than its span, the room left in
+/// [`OutputExtent::reserved_length`] runs out first, and a writer
+/// takes the smaller of the two. It computes the second itself from
+/// [`Self::within`], because no field here carries it.
 ///
 /// Three of the five fields are byte counts of the same width and
 /// they are not the same kind of quantity: [`Self::within`] and
 /// [`Self::remaining_in_span`] are in the virtual disk's terms, while
 /// [`Self::device_offset`] is an address on the output device. Each
 /// field's doc says which it is, because a writer that mixes them
-/// lands bytes in the wrong file.
+/// lands bytes in the wrong file. [`Self::device_offset`] carries a
+/// second condition on top of that: whether it is the located byte's
+/// own address depends on the extent's kind.
+///
+/// `Clone, Copy` like [`OutputExtent`] and [`OutputConfig`], so a
+/// caller can stash a location or pass it by value. No `Debug`: no
+/// structure in this file derives one, and adding it here would need
+/// it on [`OutputExtent`] too.
+#[derive(Clone, Copy)]
 pub struct OutputLocation<'a> {
     /// Which entry of [`OutputConfig::extents`] covers the offset,
     /// counted in table order, which is both device order and virtual
@@ -6329,27 +6344,42 @@ pub struct OutputLocation<'a> {
     /// file; see `docs/vmdk/vmdk-format.md` for span versus run.
     pub within: u64,
 
-    /// Where the byte lives in the output device's address space:
     /// [`OutputExtent::device_offset`] plus [`Self::within`], added
     /// once, here, by the code that owns the table's rules.
     ///
-    /// A device address, which is what a write to the output device
-    /// is issued at. It is not an offset into the extent's file; for a
-    /// flat extent subtracting the extent's own `device_offset` gives
-    /// one, and for a sparse extent the file's layout is the guest's
-    /// to decide and no subtraction yields it.
+    /// A device address, and whether it is the located byte's own
+    /// address depends on the extent's kind.
+    ///
+    /// For [`OutputExtent::KIND_FLAT`] it is: the file is its sectors
+    /// byte for byte, so the span offset is also the file offset, and
+    /// this is the address a write of that byte is issued at.
+    ///
+    /// For [`OutputExtent::KIND_SPARSE`] it is not. The file leads
+    /// with a header, a grain directory and grain tables, so a
+    /// virtual byte's position in it is the sparse geometry's to
+    /// decide and diverges from its span offset at the first byte; no
+    /// subtraction yields it. The value here is a device address
+    /// inside the extent's reserved run, but not where that virtual
+    /// byte's data belongs. A sparse writer uses this location to
+    /// name the extent and its base, and computes the file position
+    /// from its own geometry. Until that geometry exists this is a
+    /// resolver a flat writer can use as it stands and a sparse one
+    /// cannot; see `docs/vmdk/vmdk-format.md` and issue #1036.
     pub device_offset: u64,
 
     /// Bytes of this extent's span left from the located byte
     /// onwards, counting that byte, so never zero.
     ///
-    /// The bound a caller writing a run clamps to, so that the write
-    /// stops at the extent boundary instead of being divided between
-    /// two files. In span terms, like [`Self::within`]: not how much
-    /// of the reserved run is left, and not how much room the
-    /// extent's file has, neither of which this table states. For an
-    /// extent whose span is longer than its reserved run it is larger
-    /// than the room that remains.
+    /// One of the two bounds a caller writing a run clamps to, so
+    /// that the write stops at the extent boundary instead of being
+    /// divided between two files. In span terms, like
+    /// [`Self::within`]: not how much of the reserved run is left,
+    /// and not how much room the extent's file has, neither of which
+    /// this table states. For an extent whose span is longer than its
+    /// reserved run it is larger than the room that remains, so
+    /// clamping to this alone would write past the run's end into the
+    /// next extent's; the other bound, which the caller computes, is
+    /// `extent.reserved_length - within`.
     pub remaining_in_span: u64,
 }
 
@@ -6483,6 +6513,20 @@ impl OutputConfig {
     /// itself, not as a bad input. Why the lengths are different
     /// quantities, and why no rule relates them, is set out in
     /// `docs/vmdk/vmdk-format.md`, which is the one place that says so.
+    ///
+    /// What that refusal means depends on the extent's kind, because a
+    /// span offset is a file offset only for [`OutputExtent::KIND_FLAT`].
+    /// For a flat extent it is the short-run case the refusal exists
+    /// for: the host reserved less of the device than the extent's own
+    /// sectors need. For [`OutputExtent::KIND_SPARSE`] a run shorter
+    /// than its span is the ordinary shape, so most of such an
+    /// extent's span resolves to `None` here -- which is correct about
+    /// the device address this function computes and useless to a
+    /// sparse writer, whose byte does not live at that address anyway.
+    /// So as it stands this resolves a flat output; a sparse writer
+    /// gets the extent and its base from it and the rest from a sparse
+    /// geometry that does not exist yet. Issue #1036 is where that is
+    /// tracked.
     pub fn locate_virtual(&self, virtual_offset: u64) -> Option<OutputLocation<'_>> {
         let mut within = virtual_offset;
         for (extent_index, extent) in self.extents().iter().enumerate() {
@@ -6496,12 +6540,30 @@ impl OutputConfig {
             // Checked, so an address that would leave the device is a
             // refusal rather than a wrap: `?` here returns `None`.
             let device_offset = extent.device_offset.checked_add(within)?;
-            // `within` is the offset into the reserved run as well as
-            // into the span, because the run and the span both start
-            // where the extent does. So the end of the run is tested
-            // in span terms rather than by adding `reserved_length` to
-            // the base a second time, which is the same comparison
-            // with another chance to overflow.
+            // The end of the run is tested in span terms rather than
+            // by adding `reserved_length` to the base a second time,
+            // which is the same comparison -- the run and the span
+            // both start where the extent does -- with another chance
+            // to overflow. What is refused either way is a
+            // `device_offset` that has left the run this extent was
+            // given, which is the invariant that matters for both
+            // kinds: no extent's write may reach into its
+            // neighbour's.
+            //
+            // It is only for `KIND_FLAT` that it is also a statement
+            // about the byte's position in the file. That extent's
+            // file is its sectors byte for byte, so its span offset
+            // is its file offset. A `KIND_SPARSE` file leads with a
+            // header, a grain directory and grain tables, so a
+            // virtual byte's file position is the geometry's to
+            // decide and diverges from its span offset at the first
+            // byte; `device_offset` is then the extent's base plus a
+            // span offset and nothing more, and a span offset past
+            // the run says nothing about whether the run has room.
+            // Why no rule in `extents_are_sound` relates the two
+            // lengths is in `docs/vmdk/vmdk-format.md`; that this
+            // leaves a sparse writer without a usable bound is issue
+            // #1036.
             if within >= extent.reserved_length {
                 return None;
             }
