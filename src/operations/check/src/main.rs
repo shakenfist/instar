@@ -382,7 +382,10 @@ pub unsafe extern "C" fn _start() -> u64 {
                 let led_by_sparse = extents
                     .first()
                     .is_some_and(|e| e.kind == ChainExtent::KIND_SPARSE);
-                let sound = cc.extents_are_sound(cc.device_count as usize);
+                // A descriptor names at least one extent, so an empty
+                // table is the host and guest disagreeing, like any other
+                // unsound one -- not a descriptor with no flat lead.
+                let sound = !extents.is_empty() && cc.extents_are_sound(cc.device_count as usize);
                 (true, led_by_sparse, all_flat, sound)
             } else {
                 (false, false, false, true)

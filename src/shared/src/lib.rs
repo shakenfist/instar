@@ -4347,8 +4347,9 @@ impl ResizeResult {
     /// cluster the resize rebuilds: its path, plus the header
     /// extensions and their terminator, is longer than one
     /// cluster. Reachable only on a small-cluster image with a
-    /// long backing path, and refused before the planner so the
-    /// reason names the reference rather than the scratch buffer.
+    /// long backing path. Refused by the planner, which is what
+    /// lays the extensions and the path out, so the reason names
+    /// the reference rather than the guest's staging budget.
     pub const ERROR_BACKING_METADATA_TOO_LARGE: u32 = 19;
 
     /// True if magic matches.
@@ -7162,6 +7163,7 @@ mod tests {
         assert_eq!(ResizeResult::ERROR_SHRINK_DISCARDS_SNAPSHOT_DATA, 16);
         assert_eq!(ResizeResult::ERROR_SHRINK_DISCARDS_COMPRESSED, 17);
         assert_eq!(ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED, 18);
+        assert_eq!(ResizeResult::ERROR_BACKING_METADATA_TOO_LARGE, 19);
     }
 
     #[test]

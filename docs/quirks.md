@@ -1423,7 +1423,7 @@ it when the walk never runs, so a start offset at or past the end of
 any image prints `[{ "start": <offset>, "length": 0, ...}]` in JSON
 mode, from both tools, rather than an empty array.
 
-Three things to know about the answers:
+Four things to know about the answers:
 
 * `info` names a zero-length source `unknown` in secure mode and `raw`
   under `--unsafe-quirks`, which is the same rule it applies to every
@@ -1437,6 +1437,12 @@ Three things to know about the answers:
   A seek that *fails* on a block device is reported as an error rather
   than as a length of zero, since a block device always has one; only
   a character device answers zero when it cannot seek.
+* **the host half of the fix is those three operations only.** The
+  guest `info` probe that chain discovery runs, `check` and `commit`
+  still take an input's length from `stat`, so `convert`, `compare`,
+  `dd`, `bench`, `check` and `commit` still see a block device as a
+  source with no bytes, and the answers in the table below are what
+  they give for one too (#1045).
 * **the guest half of the fix reaches past those three operations**,
   because backing-chain discovery probes an image by running the guest
   `info` operation. Every operation that discovers a chain therefore

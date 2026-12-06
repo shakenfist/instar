@@ -20904,8 +20904,13 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // A window with no bytes in it -- a source with no bytes, or a
     // `--start-offset` at or past the end -- has no extent to
     // describe, and qemu-img still prints one zero-length entry for
-    // it in JSON mode, at the offset the window starts.
-    renderer.emit_empty_window_extent(start_offset)?;
+    // it in JSON mode, at the offset the window starts. The guest's
+    // own count has to agree the window was empty: a guest that
+    // reported extents the host never rendered is a protocol fault,
+    // and `[]` shows it where a seeded entry would hide it.
+    if result.extents_emitted == 0 {
+        renderer.emit_empty_window_extent(start_offset)?;
+    }
     renderer.finish()?;
     // Drop the BufWriter so its destructor flushes to stdout.
     drop(renderer);
@@ -23908,13 +23913,20 @@ fn validate_vhdx_fixed_create_args(args: &CreateArgs) -> Result<(), Box<dyn std:
 /// `BackingStore::device_capacity` already measures a conversion
 /// target.
 ///
+/// Only those three operations call this. The guest `info` probe that
+/// chain discovery runs, `check` and `commit` still take an input's
+/// length from the stat, so every other operation still sees a block
+/// device as a source with no bytes (issue #1045).
+///
 /// A character device has no length of its own and measures zero --
 /// `/dev/null`, or one that cannot seek at all -- and zero is what
 /// qemu-img reports for those too (measured on `/dev/null` and
 /// `/dev/zero` against qemu-img 10.0.13: `virtual size: 0 B`). An
 /// empty regular file measures zero by the same answer, which is why
 /// the operations answer for a zero-length source now rather than
-/// refusing one.
+/// refusing one. `BackingStore::seek_end_capacity` makes the same seek
+/// on a conversion target and reads zero as no length at all, because
+/// there it bounds what may be written.
 ///
 /// A block device always has a length, so a seek that fails on one is
 /// an error and is returned as one, as qemu-img reports a failed

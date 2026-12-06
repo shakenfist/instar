@@ -437,6 +437,11 @@ impl BackingStore {
     /// length rather than a length of zero, which is what `/dev/null`
     /// and every other device with no size of its own answers.
     ///
+    /// `input_byte_length` in `main.rs` makes the same seek on an input
+    /// and takes the opposite reading of zero, because there a source of
+    /// no bytes is a valid answer qemu-img gives too. A change to either
+    /// convention should be weighed against the other.
+    ///
     /// The seek leaves the file position at the end, which no caller can
     /// see: `read_at` and `write_at` both seek to an absolute offset
     /// before touching the file.

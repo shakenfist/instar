@@ -134,9 +134,14 @@ for monolithicSparse, exiting 0 when clean, as `qemu-img check` does.
 Only a descriptor that starts with a flat extent and names a sparse one
 later answers "does not support checks" and exits 63, now under the
 name `vmdk`: that later extent's grain metadata is not walked, which is
-part of the multi-extent VMDK work rather than of this. Under `--unsafe-quirks` a flat descriptor is answered for as
-the raw payload its device holds, which is what that mode means
-everywhere else.
+part of the multi-extent VMDK work rather than of this.
+
+Under `--unsafe-quirks` a flat descriptor is detected as the raw
+payload its device holds, which is what that mode means everywhere
+else, and so it is not checked: it exits 63 with `This image format
+(raw) does not support checks`. That is the one place the quirks mode
+is further from `qemu-img check` than the secure default, which exits
+0 for the same image.
 
 ## VHD validation
 

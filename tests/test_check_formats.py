@@ -94,6 +94,22 @@ class TestCheckFormatDetection(InstarTestBase):
             f'qemu stdout={qemu_stdout!r} stderr={qemu_stderr!r}')
         self.assertEqual(instar_rc, 0)
 
+    def test_check_flat_vmdk_descriptor_under_quirks_is_unchecked_raw(self):
+        """`--unsafe-quirks` answers a flat descriptor as unchecked raw.
+
+        The quirks mode detects the extent payload, not the descriptor,
+        so it exits 63 naming `raw` where the default and qemu-img exit
+        0. docs/check.md records this as the one place the quirks mode
+        is further from qemu-img; this keeps that sentence true.
+        """
+        image = self.get_image('vmdk-flat-1m')
+        stdout, stderr, rc = self.run_instar_check(
+            image.path, unsafe_quirks=True)
+        self.assertEqual(
+            rc, 63, f'stdout={stdout!r} stderr={stderr!r}')
+        self.assertIn('This image format (raw) does not support checks',
+                      stdout + stderr)
+
     def test_check_multi_extent_flat_vmdk_is_clean(self):
         """A twoGbMaxExtentFlat descriptor checks clean too.
 

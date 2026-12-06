@@ -341,16 +341,21 @@ fn err_result(config: &ResizeConfig, error: u32) -> ResizeResult {
 
 // --- QCOW2 ---
 
-/// QCOW2 pre-pass + planner dispatch + applicator.
-/// The backing-format record in an image's first sector, copied out
-/// of it.
+/// How much of the start of a backed qcow2 is staged to find its
+/// backing-format record: eight times what a qemu 10 overlay's
+/// extensions occupy.
+const EXT_AREA_LIMIT: usize = 4096;
+
+/// The backing-format record in the extension area of an image's
+/// header, copied out of it.
 ///
 /// The record is the `EXT_BACKING_FORMAT` header extension, and it
-/// sits between the header and the backing path: inside the first
-/// sector for every image qemu or instar writes, which is why `rebase`
-/// looks for it there too. It is copied rather than borrowed because
-/// `HEADER_BUF` is the bounce buffer every staging read goes through,
-/// so the first sector is gone by the time the planner runs.
+/// sits between the header and the backing path. `area` is the start
+/// of the image, read by [`EXT_AREA_LIMIT`]-sized staging rather than
+/// taken from the first sector: qemu writes its feature-name table
+/// after the record, and on a v3 overlay the end marker already lies
+/// past byte 512, so a sector holds the record only because qemu
+/// happens to write it first.
 ///
 /// Extensions start where the header ends: at the `header_length` a v3
 /// header states, and at `qcow2::V2_HEADER_EXTENSION_OFFSET` in a v2
@@ -362,26 +367,51 @@ fn err_result(config: &ResizeConfig, error: u32) -> ResizeResult {
 /// version-agnostic, bounds-checked one a caller rewriting a record
 /// is meant to use.
 ///
-/// A record longer than the buffer is reported as absent rather than
+/// The extension area ends at the backing path, as qemu reads it: an
+/// old v2 image puts the path straight after the header, with no
+/// extensions and no terminator, so the walk is bounded there. Where
+/// the path lies past what was staged, the area does too, and a walk
+/// that runs off the end without reaching the end marker has not seen
+/// all of it. That is `Err`: a record behind a long earlier extension
+/// would otherwise be reported absent, and the resize would carry the
+/// path while dropping the format it names.
+///
+/// A record longer than 16 bytes is reported as absent rather than
 /// truncated: the names qemu writes are at most `parallels` plus
 /// padding, and carrying half of a longer one would record a format
 /// no reader knows.
-fn backing_format_record(header: &[u8], parsed: &qcow2::QcowHeader) -> Option<([u8; 16], usize)> {
-    let (body, ext_len) = qcow2::find_header_extension(
-        header,
-        parsed.header_length as usize,
-        qcow2::EXT_BACKING_FORMAT,
-    )?;
+fn backing_format_record(
+    staged: &[u8],
+    parsed: &qcow2::QcowHeader,
+) -> Result<Option<([u8; 16], usize)>, ()> {
+    let start = parsed.header_length as usize;
+    let path_offset = parsed.backing_file_offset;
+    let path_in_staged = path_offset != 0 && path_offset <= staged.len() as u64;
+    let area = if path_in_staged {
+        staged.get(..path_offset as usize).unwrap_or(&[])
+    } else {
+        staged
+    };
+    let Some((body, ext_len)) =
+        qcow2::find_header_extension(area, start, qcow2::EXT_BACKING_FORMAT)
+    else {
+        let area_cut_short = path_offset != 0 && !path_in_staged;
+        if area_cut_short && qcow2::header_extension_area_end(area, start).is_none() {
+            return Err(());
+        }
+        return Ok(None);
+    };
     if ext_len == 0 || ext_len > 16 {
-        return None;
+        return Ok(None);
     }
     // find_header_extension has checked that body + ext_len lies
-    // inside `header`, so this slice cannot run past the sector.
+    // inside `area`, so this slice cannot run past it.
     let mut record = [0u8; 16];
-    record[..ext_len].copy_from_slice(header.get(body..body + ext_len)?);
-    Some((record, ext_len))
+    record[..ext_len].copy_from_slice(area.get(body..body + ext_len).ok_or(())?);
+    Ok(Some((record, ext_len)))
 }
 
+/// QCOW2 pre-pass + planner dispatch + applicator.
 unsafe fn run_qcow2(
     call_table: &CallTable,
     config: &ResizeConfig,
@@ -410,8 +440,8 @@ unsafe fn run_qcow2(
     // reach.
     let current_autoclear_features = qcow2::autoclear_features(header, &parsed);
 
-    // The backing-format record, captured from the same first sector
-    // and for the same reason: it is read now or not at all.
+    // The backing-format record. Its staging read goes through the
+    // same bounce buffer, so nothing reads `header` after this.
     //
     // `build_header` writes the header cluster from nothing, so a
     // field it is not handed is a field the resized image loses --
@@ -422,7 +452,19 @@ unsafe fn run_qcow2(
     // host refused a backed overlay outright rather than let a resize
     // orphan its parent. Carrying it here is what lets that refusal go
     // (issue #1009).
-    let backing_format_rec = backing_format_record(header, &parsed);
+    let backing_format_rec = if parsed.backing_file_size == 0 {
+        None
+    } else {
+        let mut staged = [0u8; EXT_AREA_LIMIT];
+        let staged_len = (file_size_before.min(EXT_AREA_LIMIT as u64)) as usize;
+        if !read_byte_range(call_table, sector_size, 0, staged.as_mut_ptr(), staged_len) {
+            return err_result(config, ResizeResult::ERROR_READ_FAILED);
+        }
+        match backing_format_record(&staged[..staged_len], &parsed) {
+            Ok(rec) => rec,
+            Err(()) => return err_result(config, ResizeResult::ERROR_PARSE_FAILED),
+        }
+    };
 
     let cluster_size = parsed.cluster_size as usize;
     if cluster_size == 0 || cluster_size > 2 * 1024 * 1024 {

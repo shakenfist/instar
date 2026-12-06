@@ -448,13 +448,14 @@ compat=0.10` is the way to get a v2 image out of instar today.
  resize overlay.qcow2 32M` succeeds with the parent moved away, where
  `qemu-img resize` opens the chain and fails with "Could not open
  backing file" unless given `-u`.
-- **Internal snapshots and LUKS encryption are not yet guarded**.
- The header rebuild writes `nb_snapshots = 0` and no `crypt_method`,
- and neither is an incompatible-feature bit the planner refuses, so a
- resize of an image carrying either is not refused the way a bitmap-
- bearing one is. Tracked as #1011 and #1044 (snapshots) and #1043
- (encryption); until they land, remove snapshots before resizing and
- do not resize an encrypted qcow2 with instar.
+- **A backed overlay whose extension area outruns 4 KiB is refused**.
+ The backing-format record is found by walking the header extensions
+ in the first 4 KiB of the image, bounded by the backing path. A
+ qemu 10 overlay's extensions end near byte 520, so no image qemu or
+ instar writes reaches the limit, but one whose chain runs past it
+ without the record or the end marker is refused (`the image header
+ could not be parsed`) rather than resized with its path and without
+ the format it names.
 
 The canonical resize-side divergence whitelist is
 `KNOWN_RESIZE_DIVERGENCES` at the top of `tests/test_resize.py`.
