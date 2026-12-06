@@ -388,11 +388,12 @@ fn fixed_header_end(parsed: &QcowHeader) -> u64 {
 /// rather than written at the wrong width, because a shifted
 /// chain is a corrupt header.
 ///
-/// The record is found with [`find_header_extension`], not
-/// [`qcow2::parse_header_extensions`], because the latter reads
-/// nothing from a v2 header and qemu does write this record into v2
-/// overlays (`-o compat=0.10 -F`): a v2 overlay would otherwise
-/// keep the stale record this function exists to replace.
+/// The record is found with [`find_header_extension`] rather than
+/// [`qcow2::parse_header_extensions`] because this function rewrites
+/// it in place, so it needs the record's position and length word,
+/// not its parsed contents. Both walks cover either version, and
+/// qemu does write this record into v2 overlays (`-o compat=0.10
+/// -F`), at offset 72.
 ///
 /// The search only sees `opts.overlay_header`, which both callers
 /// stage as the overlay's first sector. qemu writes this record

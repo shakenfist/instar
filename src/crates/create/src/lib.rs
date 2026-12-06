@@ -503,6 +503,12 @@ pub fn plan_qcow2<'a>(
     // Header.
     let header_opts = qcow2::create::BuildHeaderOptions {
         layout: &layout,
+        // A fresh image has no snapshot table.
+        snapshots: None,
+        // create writes v3 whatever `-o compat=` asked for, which
+        // `tests/test_create.py:KNOWN_WRITER_DIVERGENCES` records as
+        // a create-side divergence of its own.
+        version: qcow2::create::Qcow2Version::V3,
         backing_file: backing_path,
         backing_format: backing_format_bytes,
         lazy_refcounts: opts.lazy_refcounts,
@@ -585,6 +591,16 @@ fn map_qcow2_error(e: qcow2::create::Qcow2CreateError) -> CreateError {
         qcow2::create::Qcow2CreateError::PreallocationUnsupported => {
             CreateError::PreallocationUnsupported
         }
+        // Unreachable from create, which always asks for v3. Mapped
+        // rather than unwrapped so the combination stays a refusal if
+        // create ever honours `-o compat=0.10`. `InvalidSubformat` is
+        // the "known but not yet supported" variant, and is the only
+        // one that is not a false diagnostic: the refusal is about an
+        // option combination the target version cannot express and
+        // has nothing to do with preallocation modes, whose variant
+        // documents itself as being about those (see the
+        // ParentNameTooLong rationale above for the same reasoning).
+        qcow2::create::Qcow2CreateError::V2CannotExpressFeature => CreateError::InvalidSubformat,
     }
 }
 

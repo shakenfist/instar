@@ -149,6 +149,8 @@ pub const L2_OFFSET_MASK: u64 = 0x00fffffffffffe00;
 
 /// QCOW2 magic number (big-endian on disk: 0x51 0x46 0x49 0xfb)
 pub const QCOW2_MAGIC: u32 = 0x514649fb;
+/// QCOW2 version 2 (`compat=0.10`)
+pub const QCOW2_VERSION_2: u32 = 2;
 /// QCOW2 version 3
 pub const QCOW2_VERSION_3: u32 = 3;
 /// V3 header length in bytes
@@ -569,18 +571,70 @@ pub struct HeaderExtensionResults {
     pub bitmap_directory_offset: u64,
 }
 
+/// The image's `autoclear_features` word, or 0 for a v2 header,
+/// which does not have one.
+///
+/// Every gate built on an autoclear bit must ask through here rather
+/// than reading [`AUTOCLEAR_FEATURES_OFFSET`] itself. A v2 header
+/// ends at [`V2_HEADER_EXTENSION_OFFSET`] (72) and its extension
+/// chain starts there, so offset 88 is *inside* the chain: reading
+/// those eight bytes as a feature word reads whichever record
+/// happens to lie across them, and a v2 image whose chain puts a 1
+/// in the low bit at offset 95 is then refused for a feature the
+/// version cannot express. qemu reaches the same answer from the
+/// other side — the autoclear bits exist only from v3, so for a v2
+/// image every autoclear feature is simply absent.
+///
+/// `header` is the same buffer passed to [`QcowHeader::parse`], which
+/// refuses one shorter than 105 bytes, so the length guard is only
+/// reached by a caller that breaks that contract -- and it answers
+/// 0, "absent", which is the permissive direction for every gate.
+pub fn autoclear_features(header: &[u8], parsed: &QcowHeader) -> u64 {
+    if parsed.version < 3 || header.len() < AUTOCLEAR_FEATURES_OFFSET + 8 {
+        return 0;
+    }
+    be_u64(header, AUTOCLEAR_FEATURES_OFFSET)
+}
+
 /// Parse QCOW2 header extensions from a header buffer.
 ///
-/// Walks all v3+ header extensions and returns the backing format
-/// and external data file name location (if present). A v2 header
-/// returns nothing, although qemu does write extensions into v2
-/// headers from offset 72: the guest-side gates built on this
-/// (LUKS, external data file, bitmaps) read only v3 extensions, and
-/// widening that is its own change. A caller that must find a
-/// specific record in either version uses [`find_header_extension`].
+/// Walks the extension chain of either version and returns the
+/// backing format, external data file name location, LUKS header
+/// pointer and bitmaps summary found there. The walk starts at
+/// [`QcowHeader::header_length`], which `parse` sets to
+/// [`V2_HEADER_EXTENSION_OFFSET`] for a v2 header: qemu's
+/// `qcow2_read_extensions` is not version-gated either, and
+/// `qemu-img create -o compat=0.10 -F qcow2` records the backing
+/// format at offset 72.
+///
+/// Three records behave differently in a v2 header, each matching
+/// what qemu-img 10.0.13 was measured to do:
+///
+/// * **Bitmaps.** v2 has no autoclear word (offset 88 is inside a
+///   v2 header's extension area), so a bitmaps extension can never
+///   be consistent. qemu warns "This qcow2 v2 image contains
+///   bitmaps, but they may have been modified by a program without
+///   persistent bitmap support; so now they must all be considered
+///   inconsistent", and refuses to create them at all ("Cannot
+///   store dirty bitmaps in qcow2 v2 files"). Reported as
+///   `bitmaps_inconsistent`, without reading offset 88.
+/// * **External data file.** Honouring one needs the
+///   `INCOMPAT_EXTERNAL_DATA` bit, which lives in a word a v2
+///   header does not have, so qemu refuses to create such an image
+///   ("External data files are only supported with compatibility
+///   level 1.1 and above") and reports no data file for a crafted
+///   one. Not reported for v2.
+/// * **LUKS header pointer.** Parsed for v2 as for v3: `crypt_method`
+///   is at offset 32 in both, and `qemu-img create -o
+///   compat=0.10,encrypt.format=luks` writes the pointer extension
+///   at offset 72.
+///
+/// A caller that must find and *rewrite* one specific record uses
+/// [`find_header_extension`] instead.
 ///
 /// `header` is the same buffer passed to `QcowHeader::parse()`.
-/// `parsed` is the parsed header (needed for version check).
+/// `parsed` is the parsed header (its version and header length
+/// select the walk).
 pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExtensionResults {
     let mut result = HeaderExtensionResults {
         backing_format: BackingFormat::None,
@@ -597,17 +651,21 @@ pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExte
         bitmap_directory_offset: 0,
     };
 
-    if parsed.version < 3 {
-        return result;
-    }
-    if header.len() < HEADER_LENGTH_OFFSET + 4 {
-        return result;
-    }
+    // `parse` reads this from the header for v3 and sets it to
+    // V2_HEADER_EXTENSION_OFFSET for v2, so one source serves both.
+    let mut ext_offset = parsed.header_length as usize;
 
-    let header_length = be_u32(header, HEADER_LENGTH_OFFSET) as usize;
-    let mut ext_offset = header_length;
+    // The chain ends where the backing file name begins, as qemu's
+    // `qcow2_read_extensions` bounds it: a writer that puts the name
+    // straight after the fixed header, with no EXT_END, leaves path
+    // bytes that would otherwise decode as records and could forge a
+    // backing format or a LUKS header pointer.
+    let end = match usize::try_from(parsed.backing_file_offset) {
+        Ok(offset) if offset != 0 => offset.min(header.len()),
+        _ => header.len(),
+    };
 
-    while ext_offset + 8 <= header.len() {
+    while ext_offset + 8 <= end {
         let ext_type = be_u32(header, ext_offset);
         let ext_len = be_u32(header, ext_offset + 4) as usize;
 
@@ -615,7 +673,7 @@ pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExte
             break;
         }
 
-        if ext_offset + 8 + ext_len > header.len() {
+        if ext_offset + 8 + ext_len > end {
             break;
         }
 
@@ -624,7 +682,11 @@ pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExte
             result.backing_format = BackingFormat::from_bytes(format_bytes);
             result.backing_format_offset = ext_offset + 8;
             result.backing_format_len = ext_len;
-        } else if ext_type == EXT_EXTERNAL_DATA_FILE && ext_len > 0 {
+        } else if ext_type == EXT_EXTERNAL_DATA_FILE && ext_len > 0 && parsed.version >= 3 {
+            // v3 only: see this function's doc comment. A v2 header
+            // has no incompatible-features word to carry
+            // INCOMPAT_EXTERNAL_DATA, so qemu never honours or
+            // reports a data file for one.
             result.data_file_name_offset = ext_offset + 8;
             result.data_file_name_len = ext_len;
         } else if ext_type == EXT_ENCRYPT_HEADER && ext_len >= 16 {
@@ -641,13 +703,14 @@ pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExte
                 result.bitmap_directory_size = ext.bitmap_directory_size;
                 result.bitmap_directory_offset = ext.bitmap_directory_offset;
                 // The bitmaps extension is consistency-guarded by autoclear
-                // bit 0: it is usable only if that bit is set. Length-guard
-                // before reading the autoclear word.
-                let bit_set = if header.len() >= AUTOCLEAR_FEATURES_OFFSET + 8 {
-                    be_u64(header, AUTOCLEAR_FEATURES_OFFSET) & bitmap::AUTOCLEAR_BITMAPS_BIT != 0
-                } else {
-                    false
-                };
+                // bit 0: it is usable only if that bit is set. A v2 header
+                // has no autoclear word — offset 88 is inside its extension
+                // area — so the bit is never set and the bitmaps are always
+                // inconsistent, which is what qemu reports. `autoclear_features`
+                // owns both that version gate and the length guard, so a v2
+                // header's extension bytes are never read as a feature word.
+                let bit_set =
+                    autoclear_features(header, parsed) & bitmap::AUTOCLEAR_BITMAPS_BIT != 0;
                 if bit_set {
                     result.bitmaps_present = true;
                     result.bitmaps_inconsistent = false;
@@ -673,11 +736,13 @@ pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExte
 /// Walk the header-extension chain and return the offset just past
 /// the terminating `EXT_END` record.
 ///
-/// Unlike [`parse_header_extensions`], this is **version-agnostic**:
+/// Like [`parse_header_extensions`], the walk itself is version-agnostic:
 /// it walks `(type:u32 BE, len:u32 BE)` records from `start`,
 /// advancing by `8 + align8(len)` per record, and stops *after* the
 /// `EXT_END` (type == 0) record, returning the offset just past its
-/// 8-byte header. The amend planner uses this to size the
+/// 8-byte header. It reports a *position* rather than the records'
+/// contents, and applies none of the per-record version gating
+/// [`parse_header_extensions`] does. The amend planner uses this to size the
 /// "meaningful tail" (extension chain + backing string) that a
 /// version change must relocate, for either a v2 source (extensions
 /// at offset 72) or a v3 source (extensions at `header_length`).
@@ -715,9 +780,13 @@ pub fn header_extension_area_end(cluster: &[u8], start: usize) -> Option<usize> 
 /// [`QcowHeader::header_length`], which `parse` sets to
 /// [`V2_HEADER_EXTENSION_OFFSET`] for v2. qemu writes extensions
 /// into v2 headers too -- `qemu-img create -o compat=0.10 -F` records
-/// the backing format at offset 72 -- whereas
-/// [`parse_header_extensions`] returns nothing for v2, so a caller
-/// that must *rewrite* a record uses this.
+/// the backing format at offset 72.
+///
+/// [`parse_header_extensions`] walks the same chain in either
+/// version; the reasons to use this instead are that it reports the
+/// record's *position*, so a caller that must **rewrite** a record
+/// can find it, and that it applies no per-record version gating, so
+/// it finds a record that function deliberately does not report.
 ///
 /// Returns `(data_offset, data_len)` for the first record of type
 /// `wanted` whose body lies inside `header`. Returns `None` when
@@ -1610,6 +1679,15 @@ pub fn l2_entry_names_host_cluster(l2_entry: u64, extended_l2: bool, has_data_fi
         cluster_type(l2_entry, extended_l2, has_data_file),
         ClusterType::Normal | ClusterType::ZeroAlloc
     )
+}
+
+/// Whether an L2 entry is a compressed cluster, as qemu's cluster type
+/// decides it. Its offset field is a byte address with a sector count
+/// packed above it, and the range it names can share host clusters
+/// with other compressed clusters, so a caller that frees clusters has
+/// to treat it separately rather than as "names no cluster".
+pub fn l2_entry_is_compressed(l2_entry: u64, extended_l2: bool, has_data_file: bool) -> bool {
+    cluster_type(l2_entry, extended_l2, has_data_file) == ClusterType::Compressed
 }
 
 /// Subclusters in one cluster: 32 with extended L2, else 1.
@@ -4205,7 +4283,12 @@ mod tests {
     // ---- parse_header_extensions ----
 
     #[test]
-    fn header_extensions_v2_returns_none() {
+    fn header_extensions_v2_with_no_records_reports_nothing() {
+        // The None here is an empty chain, not a version gate: a bare
+        // v2 header reads EXT_END at offset 72, where `parse` puts the
+        // chain's start, so there is no backing-format record to find.
+        // `parse_header_extensions_reads_a_v2_backing_format` below is
+        // the same function on a v2 header that has one.
         let mut buf = make_qcow2_header();
         buf[VERSION_OFFSET..VERSION_OFFSET + 4].copy_from_slice(&2u32.to_be_bytes());
         let hdr = QcowHeader::parse(&buf).unwrap();
@@ -4264,28 +4347,197 @@ mod tests {
         buf[off..off + 8].fill(0);
     }
 
+    /// A v2 header carrying `records` at offset 72, as qemu writes
+    /// them (`qemu-img create -o compat=0.10 ...`).
+    fn make_v2_header_with(records: &[(u32, &[u8])]) -> [u8; 512] {
+        let mut buf = make_qcow2_header();
+        buf[VERSION_OFFSET..VERSION_OFFSET + 4].copy_from_slice(&2u32.to_be_bytes());
+        put_extensions(&mut buf, V2_HEADER_EXTENSION_OFFSET, records);
+        buf
+    }
+
     #[test]
     fn find_header_extension_reads_a_v2_header() {
         // What `qemu-img create -o compat=0.10 -F qcow2` writes: the
         // record at offset 72, where `parse` puts a v2 header's end.
-        // `parse_header_extensions` reports nothing for the same bytes.
-        let mut buf = make_qcow2_header();
-        buf[VERSION_OFFSET..VERSION_OFFSET + 4].copy_from_slice(&2u32.to_be_bytes());
-        put_extensions(
-            &mut buf,
-            V2_HEADER_EXTENSION_OFFSET,
-            &[(EXT_BACKING_FORMAT, b"qcow2")],
-        );
+        let buf = make_v2_header_with(&[(EXT_BACKING_FORMAT, b"qcow2")]);
         let hdr = QcowHeader::parse(&buf).unwrap();
         assert_eq!(hdr.header_length as usize, V2_HEADER_EXTENSION_OFFSET);
         assert_eq!(
             find_header_extension(&buf, hdr.header_length as usize, EXT_BACKING_FORMAT),
             Some((V2_HEADER_EXTENSION_OFFSET + 8, 5))
         );
+    }
+
+    #[test]
+    fn parse_header_extensions_reads_a_v2_backing_format() {
+        // The same bytes `find_header_extension` finds above. #987:
+        // this returned BackingFormat::None, so `instar info` on a
+        // `compat=0.10` overlay omitted the backing file format line
+        // that `qemu-img info` prints for it.
+        let buf = make_v2_header_with(&[(EXT_BACKING_FORMAT, b"qcow2")]);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert_eq!(exts.backing_format, BackingFormat::Qcow2);
+        assert_eq!(exts.backing_format_offset, V2_HEADER_EXTENSION_OFFSET + 8);
+        assert_eq!(exts.backing_format_len, 5);
+    }
+
+    fn set_backing_name(buf: &mut [u8], offset: u64, len: u32) {
+        buf[BACKING_FILE_OFFSET_OFFSET..BACKING_FILE_OFFSET_OFFSET + 8]
+            .copy_from_slice(&offset.to_be_bytes());
+        buf[BACKING_FILE_SIZE_OFFSET..BACKING_FILE_SIZE_OFFSET + 4]
+            .copy_from_slice(&len.to_be_bytes());
+    }
+
+    #[test]
+    fn parse_header_extensions_does_not_read_a_backing_name_as_records() {
+        // A writer that puts the backing name straight after the fixed
+        // header, with no extension chain: the name's bytes here spell
+        // a backing-format record, and qemu never reads them as one
+        // because its walk stops at backing_file_offset.
+        let mut buf = make_v2_header_with(&[(EXT_BACKING_FORMAT, b"qcow2")]);
+        set_backing_name(&mut buf, V2_HEADER_EXTENSION_OFFSET as u64, 16);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert_eq!(exts.backing_format, BackingFormat::None);
+        assert_eq!(exts.backing_format_offset, 0);
+    }
+
+    #[test]
+    fn parse_header_extensions_reads_a_chain_ending_before_the_backing_name() {
+        // What qemu writes: the chain, its EXT_END, then the name.
+        let mut buf = make_v2_header_with(&[(EXT_BACKING_FORMAT, b"qcow2")]);
+        set_backing_name(&mut buf, (V2_HEADER_EXTENSION_OFFSET + 24) as u64, 8);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert_eq!(exts.backing_format, BackingFormat::Qcow2);
+    }
+
+    #[test]
+    fn parse_header_extensions_walks_past_a_v2_record_it_does_not_know() {
+        // Padding and step arithmetic are the same in a v2 chain: a
+        // 5-byte unknown record pads to 8, so a walk that forgot the
+        // padding would land mid-record and miss what follows.
+        let buf = make_v2_header_with(&[(0x1234_5678, b"odd!!"), (EXT_BACKING_FORMAT, b"raw")]);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert_eq!(exts.backing_format, BackingFormat::Raw);
         assert_eq!(
-            parse_header_extensions(&buf, &hdr).backing_format,
-            BackingFormat::None
+            exts.backing_format_offset,
+            V2_HEADER_EXTENSION_OFFSET + (8 + 8) + 8
         );
+    }
+
+    #[test]
+    fn parse_header_extensions_reads_a_v2_luks_pointer() {
+        // qemu-img 10.0.13 creates a v2 LUKS image
+        // (`-o compat=0.10,encrypt.format=luks`) and writes the
+        // pointer extension at offset 72; crypt_method is at offset
+        // 32 in both versions.
+        let mut body = [0u8; 16];
+        body[..8].copy_from_slice(&0x4_0000u64.to_be_bytes());
+        body[8..].copy_from_slice(&0x1f_9000u64.to_be_bytes());
+        let buf = make_v2_header_with(&[(EXT_ENCRYPT_HEADER, &body)]);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert_eq!(exts.luks_header_offset, 0x4_0000);
+        assert_eq!(exts.luks_header_len, 0x1f_9000);
+    }
+
+    #[test]
+    fn parse_header_extensions_calls_v2_bitmaps_inconsistent() {
+        // A v2 header has no autoclear word — offset 88 is inside its
+        // extension area — so a bitmaps extension can never be
+        // consistent. qemu-img 10.0.13 refuses to create one ("Cannot
+        // store dirty bitmaps in qcow2 v2 files") and warns for a
+        // crafted one that the bitmaps "must all be considered
+        // inconsistent".
+        let mut body = [0u8; 24];
+        body[..4].copy_from_slice(&1u32.to_be_bytes()); // nb_bitmaps
+        body[8..16].copy_from_slice(&64u64.to_be_bytes()); // directory size
+        body[16..].copy_from_slice(&0x1_0000u64.to_be_bytes()); // directory offset
+        let buf = make_v2_header_with(&[(EXT_BITMAPS, &body)]);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert!(!exts.bitmaps_present);
+        assert!(exts.bitmaps_inconsistent);
+        assert_eq!(exts.bitmap_nb_bitmaps, 1);
+    }
+
+    #[test]
+    fn parse_header_extensions_bitmaps_ignore_a_v2_extension_area_word() {
+        // Offset 88 falls inside a v2 header's extension area, so the
+        // autoclear read must be version-gated and not satisfied by
+        // extension bytes that happen to have bit 0 set. The record
+        // below is 40 bytes of body, which spans offset 88 (72 + 8 +
+        // 40 = 120), with 0x…01 landing there.
+        let mut filler = [0u8; 40];
+        filler[8..16].copy_from_slice(&1u64.to_be_bytes()); // offset 88
+        let mut body = [0u8; 24];
+        body[..4].copy_from_slice(&1u32.to_be_bytes()); // nb_bitmaps
+        body[8..16].copy_from_slice(&64u64.to_be_bytes()); // directory size
+        body[16..].copy_from_slice(&0x1_0000u64.to_be_bytes()); // directory offset
+        let buf = make_v2_header_with(&[(0x1234_5678, &filler), (EXT_BITMAPS, &body)]);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        assert_eq!(u64::from_be_bytes(buf[88..96].try_into().unwrap()) & 1, 1);
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert!(!exts.bitmaps_present);
+        assert!(exts.bitmaps_inconsistent);
+    }
+
+    #[test]
+    fn autoclear_features_reads_a_v3_word() {
+        let mut buf = make_qcow2_header();
+        buf[AUTOCLEAR_FEATURES_OFFSET..AUTOCLEAR_FEATURES_OFFSET + 8]
+            .copy_from_slice(&0x8000_0000_0000_0001u64.to_be_bytes());
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        assert_eq!(autoclear_features(&buf, &hdr), 0x8000_0000_0000_0001);
+    }
+
+    #[test]
+    fn autoclear_features_is_zero_for_a_v2_header() {
+        // The same 40-byte filler record
+        // `parse_header_extensions_bitmaps_ignore_a_v2_extension_area_word`
+        // uses: extension-chain bytes with bit 0 set at offset 88. Every
+        // gate built on an autoclear bit asks through this function, so
+        // a v2 image is never refused for a feature its version cannot
+        // express.
+        let mut filler = [0u8; 40];
+        filler[8..16].copy_from_slice(&1u64.to_be_bytes()); // offset 88
+        let buf = make_v2_header_with(&[(0x1234_5678, &filler)]);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        assert_eq!(u64::from_be_bytes(buf[88..96].try_into().unwrap()) & 1, 1);
+        assert_eq!(autoclear_features(&buf, &hdr), 0);
+    }
+
+    #[test]
+    fn autoclear_features_is_zero_for_a_short_buffer() {
+        let mut buf = make_qcow2_header();
+        buf[AUTOCLEAR_FEATURES_OFFSET..AUTOCLEAR_FEATURES_OFFSET + 8]
+            .copy_from_slice(&1u64.to_be_bytes());
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        assert_eq!(autoclear_features(&buf[..95], &hdr), 0);
+        assert_eq!(autoclear_features(&buf[..96], &hdr), 1);
+    }
+
+    #[test]
+    fn parse_header_extensions_ignores_a_v2_data_file() {
+        // qemu-img 10.0.13 refuses to create one ("External data
+        // files are only supported with compatibility level 1.1 and
+        // above") and reports no data file for a crafted v2 image,
+        // because honouring one needs an incompatible-features bit a
+        // v2 header has nowhere to carry.
+        let buf = make_v2_header_with(&[(EXT_EXTERNAL_DATA_FILE, b"df.raw")]);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert_eq!(exts.data_file_name_len, 0);
+        assert_eq!(exts.data_file_name_offset, 0);
+        // The same record in a v3 header is reported.
+        let mut v3 = make_qcow2_header();
+        put_extensions(&mut v3, 112, &[(EXT_EXTERNAL_DATA_FILE, b"df.raw")]);
+        let v3_hdr = QcowHeader::parse(&v3).unwrap();
+        assert_eq!(parse_header_extensions(&v3, &v3_hdr).data_file_name_len, 6);
     }
 
     #[test]

@@ -4333,6 +4333,16 @@ impl ResizeResult {
     /// grow it into an image that is flagged fixed but has
     /// unallocated blocks.
     pub const ERROR_FIXED_VHDX: u32 = 15;
+    /// A qcow2 `--shrink` would free a cluster an internal snapshot
+    /// shares with the active image. resize refuses rather than
+    /// destroy the snapshot's copy (#1044).
+    pub const ERROR_SHRINK_DISCARDS_SNAPSHOT_DATA: u32 = 16;
+    /// A qcow2 `--shrink` would discard a compressed cluster, which
+    /// resize cannot free. resize refuses rather than leak it.
+    pub const ERROR_SHRINK_DISCARDS_COMPRESSED: u32 = 17;
+    /// The qcow2 is encrypted, and the header rebuild cannot yet
+    /// carry its `crypt_method` and LUKS header pointer (#1043).
+    pub const ERROR_ENCRYPTED_UNSUPPORTED: u32 = 18;
 
     /// True if magic matches.
     pub fn is_valid(&self) -> bool {
@@ -6816,6 +6826,9 @@ mod tests {
         assert_eq!(ResizeResult::ERROR_HEADER_MISMATCH, 13);
         assert_eq!(ResizeResult::ERROR_BITMAPS_UNSUPPORTED, 14);
         assert_eq!(ResizeResult::ERROR_FIXED_VHDX, 15);
+        assert_eq!(ResizeResult::ERROR_SHRINK_DISCARDS_SNAPSHOT_DATA, 16);
+        assert_eq!(ResizeResult::ERROR_SHRINK_DISCARDS_COMPRESSED, 17);
+        assert_eq!(ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED, 18);
     }
 
     #[test]

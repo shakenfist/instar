@@ -96,9 +96,8 @@
 use core::panic::PanicInfo;
 
 use qcow2::{
-    QcowHeader, AUTOCLEAR_FEATURES_OFFSET, INCOMPAT_COMPRESSION, INCOMPAT_CORRUPT, INCOMPAT_DIRTY,
-    INCOMPAT_EXTENDED_L2, INCOMPAT_EXTERNAL_DATA, L1_OFFSET_MASK, L2_OFFSET_MASK, OFLAG_COMPRESSED,
-    OFLAG_COPIED,
+    QcowHeader, INCOMPAT_COMPRESSION, INCOMPAT_CORRUPT, INCOMPAT_DIRTY, INCOMPAT_EXTENDED_L2,
+    INCOMPAT_EXTERNAL_DATA, L1_OFFSET_MASK, L2_OFFSET_MASK, OFLAG_COMPRESSED, OFLAG_COPIED,
 };
 use shared::{
     format_detection::detect_format_from_header, validate_call_table, CallTable, ImageFormat,
@@ -450,15 +449,16 @@ unsafe fn mutating_feature_gates(
         (call_table.verbose_print)(b"snapshot: dirty/corrupt image refused\n\0".as_ptr());
         return Some(SnapshotResult::ERROR_UNSUPPORTED_FEATURE);
     }
-    // Bitmaps extension: autoclear feature bit 0, raw header u64 at
-    // offset 88 (AUTOCLEAR_FEATURES_OFFSET). QcowHeader does not
-    // surface autoclear bits, so read them from the staged sector.
-    if header.len() >= AUTOCLEAR_FEATURES_OFFSET + 8 {
-        let autoclear = read_u64_be(header, AUTOCLEAR_FEATURES_OFFSET);
-        if (autoclear & 0x1) != 0 {
-            (call_table.verbose_print)(b"snapshot: bitmaps extension refused\n\0".as_ptr());
-            return Some(SnapshotResult::ERROR_UNSUPPORTED_FEATURE);
-        }
+    // Bitmaps extension: autoclear feature bit 0, header u64 at
+    // offset 88. QcowHeader does not surface autoclear bits, so they
+    // come from the qcow2 crate's reader, which answers 0 for a v2
+    // image: offset 88 is inside a v2 header's extension area, and
+    // reading it raw refused a v2 image whose extension chain
+    // happened to put a 1 at offset 95 for bitmaps the version
+    // cannot carry.
+    if (qcow2::autoclear_features(header, hdr) & 0x1) != 0 {
+        (call_table.verbose_print)(b"snapshot: bitmaps extension refused\n\0".as_ptr());
+        return Some(SnapshotResult::ERROR_UNSUPPORTED_FEATURE);
     }
     if hdr.refcount_bits != 16 {
         (call_table.verbose_print)(b"snapshot: refcount_bits != 16 refused\n\0".as_ptr());

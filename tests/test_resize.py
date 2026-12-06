@@ -21,7 +21,9 @@ Tests require `/dev/kvm` access for the non-raw paths.
 """
 
 import json
+import re
 import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -64,9 +66,12 @@ KNOWN_RESIZE_DIVERGENCES = {
     # forwards: instar's build_header hardcoded refcount_order=4 so the
     # post-resize info reported refcount_bits=16. Fixed — build_header now
     # derives the order and sub-byte packing is LSB-first — instar #365.)
-    # instar's qcow2 build_header hardcodes compat=1.1; the
-    # -o compat=0.10 flag is silently ignored.
-    ('qcow2', '1M-to-64M-compat-v2'): 'instar hardcodes compat=1.1',
+    # instar's *create* writer hardcodes compat=1.1, so the
+    # -o compat=0.10 this case passes is silently ignored and the
+    # image is already v3 before the resize runs. The resize itself
+    # no longer forces v3 (#1034, TestResizeQcow2Version below); this
+    # entry is the create-side carry-forward only.
+    ('qcow2', '1M-to-64M-compat-v2'): 'instar create hardcodes compat=1.1',
 
     # Resize-time planner gap (future work in docs/resize.md)
     # ----------------------------------------
@@ -1840,3 +1845,488 @@ class TestResizeQemuCreatedImages(TestResizeSmoke):
                 with self.subTest(cluster_size=cs, start=start,
                                   target=target):
                     self._grow_case(cs, start, target, target_bytes)
+
+
+class TestResizeSnapshotBearing(TestResizeSmoke):
+    """Resizing a snapshot-bearing qcow2 keeps its snapshots (#1011).
+
+    All three qcow2 resize paths rebuild the whole header cluster
+    through ``qcow2::create::build_header``, which zero-fills the
+    buffer before writing the fields it knows. ``nb_snapshots``
+    (offset 60) and ``snapshots_offset`` (offset 64) are fixed header
+    fields rather than a header extension, so nothing in the extension
+    machinery carried them: the rebuilt header said the image had no
+    snapshots, and the snapshot table was orphaned -- its clusters
+    still allocated and still refcounted, pointed at by nothing. Every
+    snapshot disappeared and ``qemu-img check`` reported the clusters
+    as leaked.
+
+    ``qemu-img resize`` keeps a snapshot-bearing image's snapshots on
+    both grow and shrink (measured against 10.0.13), which is why this
+    is carried rather than refused as a bitmap-bearing image is. The
+    twin comparison is against qemu-img's own result, so the claim is
+    parity rather than a reading of the spec.
+
+    Carriage of the table is as far as the parity goes for ``--shrink``
+    today. A snapshot shares every L2 table and data cluster with the
+    active image, and the shrink planner frees and rewrites them as
+    though it owned them: a shrink past a cluster a snapshot holds lost
+    the snapshot's copy silently when only a straddling L2 table was
+    rewritten, and left ``refcount=0 reference=1`` when a whole L2
+    table the snapshot still points at was freed. Until the planner
+    copies on write (#1044), such a shrink is refused, and the
+    ``test_shrink_past_shared_*`` cases pin that the refusal leaves
+    the image as it was. ``test_shrink_keeps_internal_snapshots``
+    seeds below the boundary, so it frees nothing and still proceeds.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # The fixtures are seeded with qemu-io and the twin is resized
+        # with qemu-img, so both are required; a host with only
+        # qemu-img skips rather than erroring out of subprocess.run.
+        self._require_qemu_tools()
+
+    def _qemu(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _qemu_io(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-io', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _snapshot_tags(self, path):
+        out, err, rc = self._qemu('snapshot', '-l', path)
+        self.assertEqual(rc, 0, 'qemu-img snapshot -l failed: {}'.format(err))
+        tags = []
+        for line in out.splitlines()[2:]:
+            parts = line.split()
+            if len(parts) >= 2:
+                tags.append(parts[1])
+        return tags
+
+    def _make_snapshot_image(self, path, virtual_size, tags):
+        _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', path,
+                                virtual_size)
+        self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+        _, err, rc = self._qemu_io('-c', 'write -P 0x11 0 64k', str(path))
+        self.assertEqual(rc, 0, 'seed write failed: {}'.format(err))
+        for tag in tags:
+            _, err, rc = self._qemu('snapshot', '-c', tag, path)
+            self.assertEqual(rc, 0, 'snapshot -c failed: {}'.format(err))
+
+    def _resize_case(self, start, target, tags, shrink=False):
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'snap.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            self._make_snapshot_image(img, start, tags)
+            shutil.copy(img, twin)
+            self.assertEqual(tags, self._snapshot_tags(img),
+                             'fixture does not carry its snapshots')
+
+            instar_args = ['--shrink', img, target] if shrink \
+                else [img, target]
+            _, err, rc = self.run_instar_resize(*instar_args)
+            self.assertEqual(rc, 0, 'instar resize failed: {}'.format(err))
+            qemu_cmd = ['resize']
+            if shrink:
+                qemu_cmd.append('--shrink')
+            _, err, rc = self._qemu(*qemu_cmd, '-f', 'qcow2', twin, target)
+            self.assertEqual(rc, 0, 'qemu-img resize failed: {}'.format(err))
+
+            # Same snapshots as qemu-img leaves, and the same ones the
+            # image started with.
+            self.assertEqual(tags, self._snapshot_tags(img),
+                             'instar lost the snapshot table')
+            self.assertEqual(self._snapshot_tags(twin),
+                             self._snapshot_tags(img),
+                             'instar and qemu-img disagree')
+
+            # No orphaned clusters: the pre-fix failure showed up here
+            # as "Leaked cluster N refcount=2 reference=1".
+            out, err, rc = self._qemu('check', img)
+            self.assertEqual(
+                rc, 0,
+                'instar result not check-clean: {}{}'.format(out, err))
+            self.assertNotIn('Leaked', out)
+
+            # The snapshot still resolves, and resolves to the same
+            # thing qemu-img's twin resolves to: applying it restores
+            # the virtual size the snapshot was taken at, which is the
+            # pre-resize size for both tools.
+            sizes = {}
+            for path, tool in ((img, 'instar'), (twin, 'qemu-img')):
+                _, err, rc = self._qemu('snapshot', '-a', tags[0], path)
+                self.assertEqual(
+                    rc, 0, '{}: snapshot -a failed: {}'.format(tool, err))
+                out, err, rc = self._qemu('info', '--output=json', path)
+                self.assertEqual(rc, 0,
+                                 '{}: info failed: {}'.format(tool, err))
+                sizes[tool] = json.loads(out)['virtual-size']
+            self.assertEqual(sizes['qemu-img'], sizes['instar'],
+                             'applied snapshot restores a different size')
+
+    def test_grow_keeps_internal_snapshots(self):
+        """The grow path's header rebuild carries the table."""
+        self._resize_case('16M', '32M', ['s1', 's2'])
+
+    def test_shrink_keeps_internal_snapshots(self):
+        """The shrink path builds its header at its own call site."""
+        self._resize_case('64M', '32M', ['s1'], shrink=True)
+
+    SNAPSHOT_SHRINK_REFUSAL = 'refusing to shrink past allocated data'
+
+    def _refused_shrink_case(self, create_opts, virtual_size, seed_at,
+                             target):
+        """Seed data at `seed_at`, snapshot it, and require a shrink to
+        `target` to be refused without touching the image."""
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'snap.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2',
+                                    *create_opts, img, virtual_size)
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            for offset in ('0', seed_at):
+                _, err, rc = self._qemu_io(
+                    '-c', 'write -P 0x11 {} 4k'.format(offset), str(img))
+                self.assertEqual(rc, 0, 'seed write failed: {}'.format(err))
+            _, err, rc = self._qemu('snapshot', '-c', 's1', img)
+            self.assertEqual(rc, 0, 'snapshot -c failed: {}'.format(err))
+            before = self.sha256(img)
+
+            _, err, rc = self.run_instar_resize('--shrink', img, target)
+            self.assertNotEqual(rc, 0, 'shrink was not refused')
+            self.assertIn(self.SNAPSHOT_SHRINK_REFUSAL, err)
+            self.assertEqual(self.sha256(img), before,
+                             'a refused shrink must not touch the image')
+            self.assertEqual(['s1'], self._snapshot_tags(img))
+
+    def test_shrink_past_shared_data_in_a_straddling_l2_is_refused(self):
+        """The case that used to lose the snapshot's data silently: one
+        L2 table covers the whole image, and is rewritten in place."""
+        self._refused_shrink_case([], '64M', '48M', '32M')
+
+    def test_shrink_past_shared_data_in_a_discarded_l2_is_refused(self):
+        """The case that used to leave ``refcount=0 reference=1``: at 4
+        KiB clusters one L2 table covers 2 MiB, so a shrink from 8 MiB
+        to 2 MiB frees whole tables the snapshot still points at."""
+        self._refused_shrink_case(['-o', 'cluster_size=4096'], '8M', '6M',
+                                  '2M')
+
+
+class TestResizeQcow2UnsafeShapes(TestResizeSmoke):
+    """qcow2 shapes resize cannot yet handle are refused, untouched.
+
+    Each was an exit-0 resize that damaged the image. An encrypted
+    qcow2 came out with ``crypt_method`` 0 and no LUKS header pointer,
+    so nothing could decrypt its payload (#1043). A shrink past a
+    compressed cluster skipped the entry, since a compressed descriptor
+    names a byte range rather than a cluster, and leaked the range --
+    and zlib compression sets no incompatible-features bit, so nothing
+    earlier refused the image.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self._require_qemu_tools()
+
+    def _qemu(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _assert_refused(self, img, expected, *args):
+        before = self.sha256(img)
+        _, err, rc = self.run_instar_resize(*args)
+        self.assertNotEqual(rc, 0, 'resize was not refused')
+        self.assertIn(expected, err)
+        self.assertEqual(self.sha256(img), before,
+                         'a refused resize must not touch the image')
+
+    def test_encrypted_qcow2_is_refused(self):
+        """Grow and shrink alike: the gate runs before the dispatch."""
+        image = self.get_image('qcow2-luks')
+        if not image.path.exists():
+            self.skipTest(f'Image not found: {image.path}')
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'enc.qcow2'
+            shutil.copy(image.path, img)
+            for args in ([img, '20M'], ['--shrink', img, '5M']):
+                with self.subTest(args=args):
+                    self._assert_refused(
+                        img, 'refusing to resize an encrypted qcow2', *args)
+
+    def test_shrink_past_a_compressed_cluster_is_refused(self):
+        """``qemu-img convert -c`` writes zlib clusters, which is the
+        common way a compressed qcow2 comes to exist."""
+        with tempfile.TemporaryDirectory() as td:
+            raw = Path(td) / 'src.raw'
+            img = Path(td) / 'c.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'raw', raw, '64M')
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            with open(raw, 'r+b') as f:
+                f.seek(48 << 20)
+                f.write(b'\x5a' * 65536)
+            _, err, rc = self._qemu('convert', '-c', '-O', 'qcow2', raw, img)
+            self.assertEqual(rc, 0, 'convert -c failed: {}'.format(err))
+            self._assert_refused(
+                img, 'refusing to shrink past compressed clusters',
+                '--shrink', img, '32M')
+            # Below the compressed data there is nothing to discard.
+            _, err, rc = self.run_instar_resize('--shrink', img, '56M')
+            self.assertEqual(rc, 0, 'shrink above the data failed: {}'.format(
+                err))
+            out, err, rc = self._qemu('check', img)
+            self.assertEqual(rc, 0, 'not check-clean: {}{}'.format(out, err))
+
+
+class TestResizeQcow2Version(TestResizeSmoke):
+    """A resize leaves the qcow2 version alone (#1034).
+
+    Every qcow2 resize path rebuilds the whole header cluster, and the
+    create writer it uses wrote ``QCOW2_VERSION_3`` unconditionally, so
+    a ``compat=0.10`` image came out ``compat=1.1``. ``qemu-img
+    resize`` leaves the version where it found it.
+
+    Nothing is lost by the upgrade -- qemu reads the result, and
+    ``instar amend -o compat=1.1`` is the supported way to ask for
+    exactly it -- but an operator keeping an image at v2 deliberately,
+    for a reader that predates v3, lost that by resizing it.
+
+    The fixtures come from qemu-img because ``instar create`` still
+    writes v3 whatever ``-o compat=`` says, which is a create-side
+    divergence of its own (recorded in ``KNOWN_RESIZE_DIVERGENCES``
+    and ``test_create.py``), and an instar-created fixture would
+    therefore never be v2 to begin with.
+
+    One case cannot be written here yet. A v2 header's extension
+    chain starts at offset 72, where v3 keeps its feature words, so a
+    v2 *overlay* is what proves the rebuild lays the backing-format
+    record out at the right place end to end -- and resize still
+    refuses any qcow2 with a backing file (#1009). That layout is
+    pinned at the crate level instead, by
+    ``qcow2::create::tests::v2_header_round_trips_through_parser``,
+    which asserts the record lands at 72 and walks back out of the
+    rebuilt header.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # `_version_case` seeds with qemu-io and compares against a
+        # qemu-img-resized twin, so both tools are required.
+        self._require_qemu_tools()
+
+    def _qemu(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _compat(self, path):
+        out, err, rc = self._qemu('info', '--output=json', path)
+        self.assertEqual(rc, 0, 'info failed: {}'.format(err))
+        return json.loads(out)['format-specific']['data']['compat']
+
+    def _version_case(self, compat, start, target, shrink=False):
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'v.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', '-o',
+                                    'compat={}'.format(compat), img, start)
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            r = subprocess.run(
+                ['qemu-io', '-c', 'write -P 0x11 0 64k', str(img)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, r.returncode,
+                             'seed write failed: {}'.format(r.stderr))
+            shutil.copy(img, twin)
+            self.assertEqual(compat, self._compat(img),
+                             'fixture is not the version under test')
+
+            instar_args = ['--shrink', img, target] if shrink \
+                else [img, target]
+            _, err, rc = self.run_instar_resize(*instar_args)
+            self.assertEqual(rc, 0, 'instar resize failed: {}'.format(err))
+            qemu_cmd = ['resize'] + (['--shrink'] if shrink else [])
+            _, err, rc = self._qemu(*qemu_cmd, '-f', 'qcow2', twin, target)
+            self.assertEqual(rc, 0, 'qemu-img resize failed: {}'.format(err))
+
+            # The version qemu-img leaves, which is the one it found.
+            self.assertEqual(compat, self._compat(twin),
+                             'qemu-img changed the version')
+            self.assertEqual(compat, self._compat(img),
+                             'instar changed the version')
+
+            # A v2 header is not a v3 one with the version word
+            # changed, so prove the result is actually readable and
+            # holds the same bytes qemu-img's twin does.
+            out, err, rc = self._qemu('check', img)
+            self.assertEqual(rc, 0,
+                             'not check-clean: {}{}'.format(out, err))
+            out, err, rc = self._qemu('compare', img, twin)
+            self.assertEqual(rc, 0,
+                             'content differs from qemu: {}'.format(out))
+
+    def test_grow_keeps_compat_v2(self):
+        self._version_case('0.10', '16M', '32M')
+
+    def test_shrink_keeps_compat_v2(self):
+        self._version_case('0.10', '64M', '32M', shrink=True)
+
+    def test_grow_keeps_compat_v3(self):
+        """The v3 path is unchanged by the version carriage."""
+        self._version_case('1.1', '16M', '32M')
+
+    @staticmethod
+    def _extension_types(path):
+        """The header extension types of a v2 image, in chain order."""
+        with open(path, 'rb') as f:
+            header = f.read(65536)
+        types, off = [], 72
+        while off + 8 <= len(header):
+            ext_type, ext_len = struct.unpack('>II', header[off:off + 8])
+            if ext_type == 0:
+                break
+            types.append(ext_type)
+            off += 8 + ((ext_len + 7) & ~7)
+        return types
+
+    def _leaks(self, path):
+        """qemu-img check's leaked clusters. It prints them on stderr,
+        the first run on from a warning with no newline, so they are
+        matched rather than split into lines."""
+        out, err, _ = self._qemu('check', path)
+        self.assertNotIn('ERROR', out + err)
+        return sorted(re.findall(r'Leaked cluster \d+', out + err))
+
+    def test_v2_bitmaps_record_is_dropped_as_qemu_drops_it(self):
+        """No autoclear word means a v2 bitmaps record is inconsistent,
+        so the bitmaps gate does not refuse it and the rebuild drops
+        it. qemu-img does the same, and its check reports the bitmap's
+        clusters leaked both before and after; instar's result must
+        report exactly those leaks, no more. qemu will not write
+        bitmaps into a v2 image, so the fixture is a v3 one with its
+        chain moved down to offset 72 and the version word set to 2.
+        """
+        bitmaps = 0x23852875
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'v2bm.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', '-o',
+                                    'compat=1.1', img, '4M')
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            _, err, rc = self._qemu('bitmap', '--add', img, 'b0')
+            self.assertEqual(rc, 0, 'bitmap add failed: {}'.format(err))
+            with open(img, 'r+b') as f:
+                header = bytearray(f.read(65536))
+                start = struct.unpack('>I', header[100:104])[0]
+                end = start
+                while struct.unpack('>I', header[end:end + 4])[0] != 0:
+                    ext_len = struct.unpack('>I', header[end + 4:end + 8])[0]
+                    end += 8 + ((ext_len + 7) & ~7)
+                chain = bytes(header[start:end + 8])
+                header[72:end + 8] = chain + bytes(end + 8 - 72 - len(chain))
+                header[4:8] = struct.pack('>I', 2)
+                f.seek(0)
+                f.write(header)
+            self.assertEqual('0.10', self._compat(img))
+            self.assertIn(bitmaps, self._extension_types(img))
+            leaks = self._leaks(img)
+            self.assertTrue(leaks, 'fixture has no leaked bitmap clusters')
+            shutil.copy(img, twin)
+
+            _, err, rc = self.run_instar_resize(img, '8M')
+            self.assertEqual(rc, 0, 'instar resize failed: {}'.format(err))
+            _, err, rc = self._qemu('resize', '-f', 'qcow2', twin, '8M')
+            self.assertEqual(rc, 0, 'qemu-img resize failed: {}'.format(err))
+
+            for path, who in ((twin, 'qemu-img'), (img, 'instar')):
+                self.assertNotIn(bitmaps, self._extension_types(path),
+                                 '{} kept the bitmaps record'.format(who))
+                self.assertEqual(leaks, self._leaks(path),
+                                 '{} changed the leaks'.format(who))
+            out, _, rc = self._qemu('compare', img, twin)
+            self.assertEqual(rc, 0, 'content differs from qemu: {}'.format(out))
+
+
+class TestResizeShrinkZeroClusters(TestResizeSmoke):
+    """`--shrink` past a zero-flag cluster does not corrupt the image.
+
+    A qcow2 v3 zero-plain entry -- the all-zeroes flag with no host
+    offset, which is what ``qemu-io -c 'write -z -u ...'`` leaves -- is
+    a *non-zero* L2 word whose masked host offset is 0. The shrink
+    planner read that offset and freed "its" cluster without
+    classifying the entry, so it decremented cluster 0: the image
+    header. instar reported a successful resize and left an image
+    whose header had refcount 0, where the next allocation that reuses
+    free clusters could place data (#794).
+
+    A zero-*alloc* entry -- the flag plus a real host offset -- does
+    name a cluster, and qemu frees it, so both halves are pinned here.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # The zero-flag fixtures only exist as qemu-io writes them
+        # (`write -z -u`), and the twin is shrunk with qemu-img.
+        self._require_qemu_tools()
+
+    def _qemu(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _qemu_io(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-io', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        self.assertEqual(0, r.returncode,
+                         'qemu-io failed: {}'.format(r.stderr))
+        return r.stdout
+
+    def _shrink_case(self, seed_commands):
+        """Seed an image, shrink it with instar and with qemu-img, and
+        require instar's result to be check-clean and byte-equivalent
+        to the twin."""
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'z.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', img, '4M')
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            for cmd in seed_commands:
+                self._qemu_io('-c', cmd, str(img))
+            shutil.copy(img, twin)
+
+            _, err, rc = self.run_instar_resize('--shrink', img, '2M')
+            self.assertEqual(rc, 0, 'instar resize failed: {}'.format(err))
+            _, err, rc = self._qemu('resize', '--shrink', '-f', 'qcow2',
+                                    twin, '2M')
+            self.assertEqual(rc, 0, 'qemu-img resize failed: {}'.format(err))
+
+            # The defect surfaced as a check error, not a wrong byte.
+            out, err, rc = self._qemu('check', img)
+            self.assertEqual(
+                rc, 0, 'instar result not check-clean: {}{}'.format(out, err))
+            self.assertNotIn('refcount=0', out)
+            out, err, rc = self._qemu('compare', img, twin)
+            self.assertEqual(rc, 0,
+                             'content differs from qemu: {}'.format(out))
+
+    def test_shrink_past_zero_plain_cluster(self):
+        """The issue's own case: one zeroed cluster above the target."""
+        self._shrink_case(['write -z -u 3M 64k'])
+
+    def test_shrink_past_zero_alloc_cluster(self):
+        """The flag over a cluster that was written first, so the entry
+        keeps its host offset and the cluster is still freed."""
+        self._shrink_case(['write -P 0x55 3M 64k', 'write -z 3M 64k'])
+
+    def test_shrink_past_mixed_zero_and_data_clusters(self):
+        """Zero-flag and ordinary entries in the same discarded range,
+        so the classification has to be per entry rather than per
+        range."""
+        self._shrink_case([
+            'write -z -u 2112k 64k',
+            'write -P 0x66 3M 64k',
+            'write -P 0x77 3200k 64k',
+            'write -z 3200k 64k',
+        ])

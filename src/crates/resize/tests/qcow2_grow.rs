@@ -147,6 +147,10 @@ fn opts_from_image<'a>(
         current_refcount_table_clusters: header.refcount_table_clusters,
         current_incompatible_features: header.incompatible_features,
         current_autoclear_features: 0,
+        current_crypt_method: 0,
+        current_nb_snapshots: header.nb_snapshots,
+        current_snapshots_offset: header.snapshots_offset,
+        current_version: header.version,
         backing_file: None,
         backing_format: None,
         lazy_refcounts: header.lazy_refcounts,
@@ -454,6 +458,118 @@ fn rejects_image_with_persistent_bitmaps() {
         plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
         ResizeError::BitmapsPresent
     );
+}
+
+#[test]
+fn rejects_an_encrypted_image_on_grow_and_shrink() {
+    // The rebuild writes crypt_method back as 0 and drops the LUKS
+    // header-pointer extension, leaving an image whose payload nothing
+    // can decrypt (#1043). The gate runs before the grow / shrink
+    // dispatch, so both directions are refused.
+    let (bytes, header) = build_starting_image(4 << 20, 65536);
+    for (new_size, allow_shrink) in [(8u64 << 20, false), (2u64 << 20, true)] {
+        let mut opts = opts_from_image(&bytes, &header, new_size, Preallocation::Off, allow_shrink);
+        opts.current_crypt_method = 2;
+        let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+        assert_eq!(
+            plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+            ResizeError::EncryptedUnsupported,
+            "resize to {new_size}"
+        );
+    }
+}
+
+/// Put a snapshot table in an image's header: `nb_snapshots` at
+/// offset 60 and `snapshots_offset` at 64, the two fixed fields that
+/// address it. The table itself is not built — the planner never
+/// reads it, and what is under test is whether the rebuild carries
+/// the pointer to it.
+fn with_snapshot_table(bytes: &mut [u8], count: u32, offset: u64) {
+    bytes[60..64].copy_from_slice(&count.to_be_bytes());
+    bytes[64..72].copy_from_slice(&offset.to_be_bytes());
+}
+
+#[test]
+fn grow_header_only_carries_the_snapshot_table() {
+    // #1011: the HeaderOnly path rebuilds the header cluster through
+    // qcow2::create::build_header, which zero-fills first. Without
+    // the two fields being carried, the rebuilt header says the image
+    // has no snapshots and the table is orphaned: its clusters stay
+    // allocated and refcounted with nothing pointing at them, so
+    // every snapshot disappears and qemu-img check reports the
+    // clusters as leaked.
+    let (mut bytes, _) = build_starting_image(1 << 20, 65536);
+    with_snapshot_table(&mut bytes, 3, 0x9_0000);
+    let header = QcowHeader::parse(&bytes).expect("parse starting");
+    assert_eq!(header.nb_snapshots, 3);
+
+    let opts = opts_from_image(&bytes, &header, 64 << 20, Preallocation::Off, false);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("resize plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    let parsed = QcowHeader::parse(&file).expect("re-parse after resize");
+    assert_eq!(parsed.virtual_size, 64 << 20);
+    assert_eq!(parsed.nb_snapshots, 3);
+    assert_eq!(parsed.snapshots_offset, 0x9_0000);
+}
+
+#[test]
+fn grow_l1_carries_the_snapshot_table() {
+    // The L1-grow path builds its header from a different layout and
+    // a different call site, so it needs its own proof.
+    let (mut bytes, _) = build_starting_image(1 << 30, 65536);
+    with_snapshot_table(&mut bytes, 1, 0x7_0000);
+    let header = QcowHeader::parse(&bytes).expect("parse starting");
+
+    let opts = opts_from_image(&bytes, &header, 16 << 30, Preallocation::Off, false);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("resize plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    let parsed = QcowHeader::parse(&file).expect("re-parse after resize");
+    assert_eq!(parsed.virtual_size, 16 << 30);
+    assert!(parsed.l1_size >= 32, "the L1-grow path really ran");
+    assert_eq!(parsed.nb_snapshots, 1);
+    assert_eq!(parsed.snapshots_offset, 0x7_0000);
+}
+
+#[test]
+fn grow_carries_the_source_qcow2_version() {
+    // #1034: the rebuild wrote v3 unconditionally. The planner reads
+    // the version from its opts rather than from the image bytes, so
+    // the carriage is provable here: ask for a v2 rebuild and the
+    // rebuilt header must parse as v2, with its extension chain and
+    // its backing reference where a v2 header keeps them.
+    let (bytes, header) = build_starting_image(1 << 20, 65536);
+    let mut opts = opts_from_image(&bytes, &header, 64 << 20, Preallocation::Off, false);
+    opts.current_version = 2;
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("resize plan");
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+
+    let parsed = QcowHeader::parse(&file).expect("re-parse after resize");
+    assert_eq!(parsed.version, 2);
+    assert_eq!(parsed.virtual_size, 64 << 20);
+    // A v3 rebuild of the same image stays v3.
+    let opts3 = opts_from_image(&bytes, &header, 64 << 20, Preallocation::Off, false);
+    let mut scratch3 = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan3 = plan_resize_qcow2(&opts3, &mut scratch3).expect("resize plan");
+    let mut file3 = bytes.clone();
+    apply_resize(&mut file3, &plan3);
+    assert_eq!(QcowHeader::parse(&file3).expect("re-parse").version, 3);
+}
+
+#[test]
+fn a_snapshotless_grow_still_writes_zeroes_there() {
+    // The carriage must not invent a table for an image that has
+    // none: a fresh image's two fields are zero and stay zero.
+    let (parsed, _, _) = round_trip(1 << 20, 64 << 20, 65536);
+    assert_eq!(parsed.nb_snapshots, 0);
+    assert_eq!(parsed.snapshots_offset, 0);
 }
 
 // ---------------------------------------------------------------------------

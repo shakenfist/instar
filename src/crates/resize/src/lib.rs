@@ -98,6 +98,31 @@ pub enum ResizeError {
     /// Refused for every request, grow, no-op and shrink alike, as
     /// `qemu-img resize` refuses every VHDX.
     FixedVhdx,
+    /// A `--shrink` of a qcow2 with internal snapshots would free a
+    /// cluster. A snapshot shares every L2 table and data cluster
+    /// with the active image, and the shrink planner frees by setting
+    /// a refcount to 0 and rewrites a straddling L2 table in place:
+    /// the snapshot loses its copy of the data above the new size,
+    /// and a discarded L2 table it still points at is left with
+    /// `refcount=0 reference=1`. qemu copies the shared metadata on
+    /// write instead; until instar does (#1044) such a shrink is
+    /// refused. A shrink that frees nothing is unaffected.
+    ShrinkDiscardsSnapshotData,
+    /// A `--shrink` would discard a compressed cluster. A compressed
+    /// L2 entry names a byte range that can share host clusters with
+    /// other compressed clusters, not a host cluster of its own, so
+    /// the planner has nothing it can safely free for it and would
+    /// otherwise leak the range. zlib-compressed clusters do not set
+    /// `INCOMPAT_COMPRESSION`, so the incompatible-features gate does
+    /// not see them.
+    ShrinkDiscardsCompressed,
+    /// The qcow2 is encrypted (`crypt_method` non-zero). The header
+    /// rebuild writes `crypt_method` back as 0 and drops the LUKS
+    /// header-pointer extension, which leaves a payload nothing can
+    /// decrypt, so resize refuses until it can carry both (#1043).
+    /// Not [`ResizeError::UnsupportedFormat`]: qcow2 resizes, and
+    /// that message would hide the encryption that is the cause.
+    EncryptedUnsupported,
 }
 
 /// What the resize will do to the file. Carried in [`ResizePlan`]
@@ -388,9 +413,46 @@ pub struct Qcow2ResizeOpts<'a> {
     /// rejects `INCOMPAT_DIRTY` / `INCOMPAT_CORRUPT` with
     /// [`ResizeError::RequiresCheckFirst`].
     pub current_incompatible_features: u64,
-    /// Raw `autoclear_features` word (header offset 88); used to
-    /// refuse images carrying persistent dirty bitmaps.
+    /// The image's `autoclear_features` word (header offset 88), as
+    /// [`qcow2::autoclear_features`] reads it; used to refuse images
+    /// carrying persistent dirty bitmaps. Zero for a v2 image, which
+    /// has no such word -- offset 88 is inside a v2 header's
+    /// extension area, so the caller must not read it raw.
     pub current_autoclear_features: u64,
+    /// `crypt_method` from the existing header (offset 32, both
+    /// versions). Any non-zero value is refused with
+    /// [`ResizeError::EncryptedUnsupported`]: the header rebuild writes
+    /// `crypt_method` back as 0 and drops the LUKS header-pointer
+    /// extension, which leaves an image whose payload nothing can
+    /// decrypt (#1043 tracks carrying them instead).
+    pub current_crypt_method: u32,
+    /// `nb_snapshots` from the existing header (offset 60).
+    ///
+    /// Every qcow2 resize path rebuilds the whole header cluster, and
+    /// an image's snapshot table is addressed by two fixed header
+    /// fields rather than by an extension, so the rebuild has to be
+    /// handed them or it writes zeros and orphans the table: the
+    /// clusters stay allocated and refcounted with nothing pointing
+    /// at them, and every snapshot disappears (#1011). `qemu-img
+    /// resize` keeps a snapshot-bearing image's snapshots, on grow
+    /// and on shrink alike (measured against 10.0.13), so instar
+    /// carries them rather than refusing the image the way it does
+    /// for dirty bitmaps.
+    pub current_nb_snapshots: u32,
+    /// `snapshots_offset` from the existing header (offset 64). See
+    /// [`Qcow2ResizeOpts::current_nb_snapshots`].
+    pub current_snapshots_offset: u64,
+    /// The existing image's qcow2 version (2 or 3).
+    ///
+    /// The header rebuild writes this version back. Writing v3
+    /// unconditionally turned every `compat=0.10` image into a
+    /// `compat=1.1` one, which `qemu-img resize` does not do: it
+    /// leaves the version alone (#1034). The two layouts differ in
+    /// more than the version word -- a v2 header has no feature
+    /// words, no `refcount_order` and no `header_length`, and its
+    /// extensions start at offset 72 -- so the rebuild needs the
+    /// version, not a flag applied afterwards.
+    pub current_version: u32,
     /// Optional backing-file path bytes (from the existing
     /// header). Copied verbatim into the new header so the
     /// backing-file reference survives the rewrite.
@@ -741,9 +803,14 @@ pub struct Qcow2ResizeGrowQuery<'a> {
     pub current_refcount_table_offset: u64,
     pub current_refcount_table_clusters: u32,
     pub current_incompatible_features: u64,
-    /// Raw `autoclear_features` word (header offset 88); used to
-    /// refuse images carrying persistent dirty bitmaps.
+    /// The image's `autoclear_features` word (header offset 88), as
+    /// [`qcow2::autoclear_features`] reads it: zero for a v2 image,
+    /// which has none. Used to refuse images carrying persistent
+    /// dirty bitmaps. See
+    /// [`Qcow2ResizeOpts::current_autoclear_features`].
     pub current_autoclear_features: u64,
+    /// See [`Qcow2ResizeOpts::current_crypt_method`].
+    pub current_crypt_method: u32,
     pub preallocation: Preallocation,
     pub allow_shrink: bool,
     pub existing_refcount_table_bytes: &'a [u8],

@@ -117,6 +117,11 @@ fn map_error(e: ResizeError) -> u32 {
         ResizeError::ParseFailed => ResizeResult::ERROR_PARSE_FAILED,
         ResizeError::BitmapsPresent => ResizeResult::ERROR_BITMAPS_UNSUPPORTED,
         ResizeError::FixedVhdx => ResizeResult::ERROR_FIXED_VHDX,
+        ResizeError::ShrinkDiscardsSnapshotData => {
+            ResizeResult::ERROR_SHRINK_DISCARDS_SNAPSHOT_DATA
+        }
+        ResizeError::ShrinkDiscardsCompressed => ResizeResult::ERROR_SHRINK_DISCARDS_COMPRESSED,
+        ResizeError::EncryptedUnsupported => ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED,
     }
 }
 
@@ -348,18 +353,21 @@ unsafe fn run_qcow2(
         None => return err_result(config, ResizeResult::ERROR_PARSE_FAILED),
     };
 
-    // Capture the raw autoclear_features word (header offset 88) NOW,
+    // Capture the autoclear_features word (header offset 88) NOW,
     // while `header` still holds the real first sector. `HEADER_BUF`
     // is reused as a bounce buffer by `read_byte_range` /
     // `write_byte_range` below, so re-reading `header` after any I/O
     // would return clobbered bytes. QcowHeader::parse does not expose
-    // this field, so we read it directly here. Used to refuse images
-    // carrying persistent dirty bitmaps.
-    let current_autoclear_features = if header.len() >= qcow2::AUTOCLEAR_FEATURES_OFFSET + 8 {
-        be_u64(header, qcow2::AUTOCLEAR_FEATURES_OFFSET)
-    } else {
-        0
-    };
+    // this field, so it comes from the qcow2 crate's reader. Used to
+    // refuse images carrying persistent dirty bitmaps.
+    //
+    // The reader answers 0 for a v2 image, which has no autoclear
+    // word: offset 88 is inside a v2 header's extension area, so
+    // reading it raw refuses an image whose extension chain happens
+    // to put a 1 at offset 95 for bitmaps it cannot carry. Now that
+    // a resize keeps a v2 image at v2 (#1034), that is a path users
+    // reach.
+    let current_autoclear_features = qcow2::autoclear_features(header, &parsed);
 
     let cluster_size = parsed.cluster_size as usize;
     if cluster_size == 0 || cluster_size > 2 * 1024 * 1024 {
@@ -438,6 +446,7 @@ unsafe fn run_qcow2(
             current_refcount_table_clusters: parsed.refcount_table_clusters,
             current_incompatible_features: parsed.incompatible_features,
             current_autoclear_features,
+            current_crypt_method: parsed.crypt_method,
             preallocation: map_prealloc(config.flags),
             allow_shrink: config.allow_shrink(),
             existing_refcount_table_bytes: rt_slice,
@@ -565,6 +574,14 @@ unsafe fn run_qcow2(
         current_refcount_table_clusters: parsed.refcount_table_clusters,
         current_incompatible_features: parsed.incompatible_features,
         current_autoclear_features,
+        current_crypt_method: parsed.crypt_method,
+        // Carried so the header rebuild can write them back: zeroing
+        // them orphans the snapshot table (#1011).
+        current_nb_snapshots: parsed.nb_snapshots,
+        current_snapshots_offset: parsed.snapshots_offset,
+        // The rebuild writes this version back rather than v3
+        // unconditionally (#1034).
+        current_version: parsed.version,
         backing_file: None,
         backing_format: None,
         lazy_refcounts: parsed.lazy_refcounts,

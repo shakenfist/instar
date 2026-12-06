@@ -23,7 +23,7 @@ use shared::{write_be_u32, write_be_u64};
 
 use crate::{
     EXT_BACKING_FORMAT, EXT_END, INCOMPAT_EXTENDED_L2, OFLAG_COPIED, QCOW2_HEADER_LENGTH_V3,
-    QCOW2_MAGIC, QCOW2_VERSION_3,
+    QCOW2_MAGIC, QCOW2_VERSION_2, QCOW2_VERSION_3, V2_HEADER_EXTENSION_OFFSET,
 };
 
 /// Preallocation mode for a qcow2 image being emitted.
@@ -103,6 +103,13 @@ pub enum Qcow2CreateError {
     /// subcluster bitmap layout adds complexity the preallocating
     /// emitter doesn't implement).
     PreallocationUnsupported,
+    /// A v2 header was asked for alongside a feature only a v3
+    /// header can express: extended L2 entries and lazy refcounts
+    /// live in feature words a v2 header does not have, and a
+    /// refcount width other than 16 bits needs `refcount_order`,
+    /// which it also does not have. qemu refuses the same
+    /// combinations at create time.
+    V2CannotExpressFeature,
 }
 
 /// Computed layout for a QCOW2 image being emitted.
@@ -309,11 +316,73 @@ pub fn compute_layout(
     })
 }
 
+/// Which qcow2 version a header is written as.
+///
+/// The two layouts differ in more than the version word: a v2 fixed
+/// header ends at [`V2_HEADER_EXTENSION_OFFSET`] (72) and has no
+/// feature words, no `refcount_order` and no `header_length`, so its
+/// extension chain starts where v3's feature words are. A caller
+/// rebuilding an existing image's header passes the version that
+/// image already had -- writing v3 unconditionally silently upgrades
+/// it, which `qemu-img resize` does not do (#1034).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Qcow2Version {
+    /// `compat=0.10`.
+    V2,
+    /// `compat=1.1`.
+    V3,
+}
+
+impl Qcow2Version {
+    /// The version as it is written to header offset 4.
+    fn word(self) -> u32 {
+        match self {
+            Qcow2Version::V2 => QCOW2_VERSION_2,
+            Qcow2Version::V3 => QCOW2_VERSION_3,
+        }
+    }
+
+    /// Where this version's extension chain starts, which is also
+    /// the length of its fixed header.
+    fn extension_start(self) -> usize {
+        match self {
+            Qcow2Version::V2 => V2_HEADER_EXTENSION_OFFSET,
+            Qcow2Version::V3 => QCOW2_HEADER_LENGTH_V3 as usize,
+        }
+    }
+}
+
+/// Where an existing image's internal snapshot table lives, for a
+/// caller that rebuilds the header cluster of an image it did not
+/// create.
+///
+/// `nb_snapshots` (offset 60) and `snapshots_offset` (offset 64) are
+/// fixed header fields rather than a header extension, so nothing in
+/// the extension machinery preserves them: a rebuild that does not
+/// carry them writes zeros, and the snapshot table is orphaned —
+/// still allocated, still refcounted, pointed at by nothing (#1011).
+/// `create` has no snapshots to carry and passes `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotTableRef {
+    /// Number of snapshots in the table (header offset 60).
+    pub count: u32,
+    /// Byte offset of the snapshot table (header offset 64).
+    pub offset: u64,
+}
+
 /// Options for [`build_header`].
 #[derive(Debug, Clone, Copy)]
 pub struct BuildHeaderOptions<'a> {
     /// Layout produced by [`compute_layout`].
     pub layout: &'a Qcow2Layout,
+    /// Which version to write. `create` writes
+    /// [`Qcow2Version::V3`]; a rebuild passes the version the image
+    /// already had.
+    pub version: Qcow2Version,
+    /// The existing image's snapshot table, for a header rebuild;
+    /// `None` when the image has no snapshots (and for `create`,
+    /// which writes a fresh image).
+    pub snapshots: Option<SnapshotTableRef>,
     /// Optional backing-file path bytes (written verbatim into the
     /// header cluster after the extensions block).
     pub backing_file: Option<&'a [u8]>,
@@ -330,8 +399,9 @@ pub struct BuildHeaderOptions<'a> {
     pub luks_header: Option<(u64, u64)>,
 }
 
-/// Populate `buf` with a v3 QCOW2 header (and any header extensions
-/// + backing-file path), returning the populated slice.
+/// Populate `buf` with a QCOW2 header of the requested version (and
+/// any header extensions + backing-file path), returning the
+/// populated slice.
 ///
 /// `buf` must be at least one cluster long (`layout.cluster_size`).
 /// The function zero-fills the buffer up to `cluster_size`, writes the
@@ -339,6 +409,13 @@ pub struct BuildHeaderOptions<'a> {
 /// pointer, if any), writes the backing-file path after the
 /// extensions, and fills in the header's `backing_file_offset` /
 /// `backing_file_size` fields.
+///
+/// Everything the buffer held is gone: the function zero-fills first
+/// and then writes only the fields it is given. A caller rebuilding
+/// an existing image's header must therefore hand over anything that
+/// image carried and this function does not model — see
+/// [`BuildHeaderOptions::snapshots`], and `ResizeError::BitmapsPresent`
+/// for a field that is refused instead.
 pub fn build_header<'a>(
     buf: &'a mut [u8],
     opts: &BuildHeaderOptions<'_>,
@@ -350,9 +427,10 @@ pub fn build_header<'a>(
     let hdr = &mut buf[..cluster_size];
     hdr.fill(0);
 
-    // Fixed v3 header.
+    // Fields common to both versions, which are every field up to
+    // the end of a v2 fixed header (offset 72).
     write_be_u32(hdr, 0, QCOW2_MAGIC);
-    write_be_u32(hdr, 4, QCOW2_VERSION_3);
+    write_be_u32(hdr, 4, opts.version.word());
     // backing_file_offset (8) and backing_file_size (16) filled in below.
     write_be_u32(hdr, 20, opts.layout.cluster_bits);
     write_be_u64(hdr, 24, opts.layout.virtual_size);
@@ -362,34 +440,51 @@ pub fn build_header<'a>(
     write_be_u64(hdr, 40, opts.layout.l1_offset);
     write_be_u64(hdr, 48, opts.layout.refcount_table_offset);
     write_be_u32(hdr, 56, opts.layout.refcount_table_clusters as u32);
-    // nb_snapshots (60) = 0, snapshots_offset (64) = 0.
-    let incompat: u64 = if opts.layout.extended_l2 {
-        INCOMPAT_EXTENDED_L2
+    // nb_snapshots (60) and snapshots_offset (64): zero for a fresh
+    // image, carried verbatim for a rebuild (see `SnapshotTableRef`).
+    if let Some(snapshots) = opts.snapshots {
+        write_be_u32(hdr, 60, snapshots.count);
+        write_be_u64(hdr, 64, snapshots.offset);
+    }
+    if opts.version == Qcow2Version::V3 {
+        let incompat: u64 = if opts.layout.extended_l2 {
+            INCOMPAT_EXTENDED_L2
+        } else {
+            0
+        };
+        write_be_u64(hdr, 72, incompat);
+        // compatible_features
+        let compat: u64 = if opts.lazy_refcounts {
+            crate::COMPAT_LAZY_REFCOUNTS
+        } else {
+            0
+        };
+        write_be_u64(hdr, 80, compat);
+        // autoclear_features (88) = 0
+        // refcount_order: log2(refcount_bits). refcount_bits is a validated
+        // power of two in {1,2,4,8,16,32,64} (compute_layout for create; 1 <<
+        // refcount_order from the parsed source header for resize/snapshot
+        // rebuilds), so trailing_zeros() yields the order directly. Deriving it
+        // here — rather than hardcoding the 16-bit default — keeps the header's
+        // declared width consistent with how the refcount blocks are actually
+        // packed; a mismatch made qemu read sub-byte refcounts as 16-bit and
+        // corrupted 1/2/4-bit images (instar #365).
+        write_be_u32(hdr, 96, opts.layout.refcount_bits.trailing_zeros());
+        write_be_u32(hdr, 100, QCOW2_HEADER_LENGTH_V3);
     } else {
-        0
-    };
-    write_be_u64(hdr, 72, incompat);
-    // compatible_features
-    let compat: u64 = if opts.lazy_refcounts {
-        crate::COMPAT_LAZY_REFCOUNTS
-    } else {
-        0
-    };
-    write_be_u64(hdr, 80, compat);
-    // autoclear_features (88) = 0
-    // refcount_order: log2(refcount_bits). refcount_bits is a validated
-    // power of two in {1,2,4,8,16,32,64} (compute_layout for create; 1 <<
-    // refcount_order from the parsed source header for resize/snapshot
-    // rebuilds), so trailing_zeros() yields the order directly. Deriving it
-    // here — rather than hardcoding the 16-bit default — keeps the header's
-    // declared width consistent with how the refcount blocks are actually
-    // packed; a mismatch made qemu read sub-byte refcounts as 16-bit and
-    // corrupted 1/2/4-bit images (instar #365).
-    write_be_u32(hdr, 96, opts.layout.refcount_bits.trailing_zeros());
-    write_be_u32(hdr, 100, QCOW2_HEADER_LENGTH_V3);
+        // A v2 header has none of the four words above. Everything
+        // they carry is a v3-only feature, and a v2 image declaring
+        // one would be unreadable: the bytes land in its extension
+        // chain. Refuse rather than write a header that claims a
+        // feature in a place nothing reads it from.
+        if opts.layout.extended_l2 || opts.lazy_refcounts || opts.layout.refcount_bits != 16 {
+            return Err(Qcow2CreateError::V2CannotExpressFeature);
+        }
+    }
 
-    // Lay out header extensions starting at offset 104.
-    let mut ext_off = QCOW2_HEADER_LENGTH_V3 as usize;
+    // Lay out header extensions after the fixed header: offset 104
+    // for v3, 72 for v2, which is where qemu puts them too.
+    let mut ext_off = opts.version.extension_start();
 
     if let Some(fmt) = opts.backing_format {
         let padded = (fmt.len() + 7) & !7;
@@ -790,6 +885,8 @@ mod tests {
             let cs = layout.cluster_size as usize;
             let mut buf = vec![0u8; cs];
             let opts = BuildHeaderOptions {
+                snapshots: None,
+                version: Qcow2Version::V3,
                 layout: &layout,
                 backing_file: None,
                 backing_format: None,
@@ -814,6 +911,8 @@ mod tests {
         let cluster_size = layout.cluster_size as usize;
         let mut buf = [0u8; 1 << 16]; // 64 KiB
         let opts = BuildHeaderOptions {
+            snapshots: None,
+            version: Qcow2Version::V3,
             layout: &layout,
             backing_file: None,
             backing_format: None,
@@ -842,11 +941,124 @@ mod tests {
     }
 
     #[test]
+    fn v2_header_round_trips_through_parser() {
+        // #1034: the rebuild wrote QCOW2_VERSION_3 unconditionally,
+        // so a compat=0.10 image came back as compat=1.1. A v2
+        // header is not a v3 one with the version word changed: its
+        // fixed header ends at 72, where v3 keeps its feature words,
+        // and its extension chain starts there.
+        let layout = compute_layout(1 << 30, 16, 16, false, Preallocation::Off).unwrap();
+        let cluster_size = layout.cluster_size as usize;
+        let mut buf = [0u8; 1 << 16];
+        let opts = BuildHeaderOptions {
+            snapshots: None,
+            version: Qcow2Version::V2,
+            layout: &layout,
+            backing_file: Some(b"base.qcow2"),
+            backing_format: Some(b"qcow2"),
+            lazy_refcounts: false,
+            luks_header: None,
+        };
+        let hdr = build_header(&mut buf[..cluster_size], &opts).unwrap();
+        let parsed = crate::QcowHeader::parse(hdr).expect("parse");
+        assert_eq!(parsed.version, 2);
+        assert_eq!(parsed.virtual_size, 1 << 30);
+        assert_eq!(parsed.l1_table_offset, layout.l1_offset);
+        // `parse` reports a v2 header's length as 72 and reads none
+        // of the v3 feature words, which are not there to read.
+        assert_eq!(
+            parsed.header_length as usize,
+            crate::V2_HEADER_EXTENSION_OFFSET
+        );
+        assert_eq!(parsed.incompatible_features, 0);
+        assert_eq!(parsed.compatible_features, 0);
+        // The v3-only words are genuinely absent: offset 72 is the
+        // first extension record, not a feature word.
+        assert_eq!(
+            u32::from_be_bytes(hdr[72..76].try_into().unwrap()),
+            crate::EXT_BACKING_FORMAT
+        );
+        // And the extension chain is still walkable from there.
+        let exts = crate::parse_header_extensions(hdr, &parsed);
+        assert_eq!(exts.backing_format, crate::BackingFormat::Qcow2);
+        assert_eq!(parsed.backing_file_size, 10);
+    }
+
+    #[test]
+    fn a_v2_header_refuses_a_v3_only_feature() {
+        // Each of the three lives in a word a v2 header does not
+        // have, so writing one would put it in the extension chain
+        // where nothing reads it as a feature.
+        let cluster_size = 1usize << 16;
+        let mut buf = [0u8; 1 << 16];
+        for (label, layout, lazy) in [
+            (
+                "extended_l2",
+                compute_layout(1 << 30, 16, 16, true, Preallocation::Off).unwrap(),
+                false,
+            ),
+            (
+                "lazy_refcounts",
+                compute_layout(1 << 30, 16, 16, false, Preallocation::Off).unwrap(),
+                true,
+            ),
+            (
+                "refcount_bits",
+                compute_layout(1 << 30, 16, 4, false, Preallocation::Off).unwrap(),
+                false,
+            ),
+        ] {
+            let opts = BuildHeaderOptions {
+                snapshots: None,
+                version: Qcow2Version::V2,
+                layout: &layout,
+                backing_file: None,
+                backing_format: None,
+                lazy_refcounts: lazy,
+                luks_header: None,
+            };
+            assert_eq!(
+                build_header(&mut buf[..cluster_size], &opts),
+                Err(Qcow2CreateError::V2CannotExpressFeature),
+                "v2 + {label} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_v2_header_carries_its_snapshot_table() {
+        // The two fixed snapshot fields are at the same offsets in
+        // both versions, so the v2 branch must write them too.
+        let layout = compute_layout(1 << 30, 16, 16, false, Preallocation::Off).unwrap();
+        let cluster_size = layout.cluster_size as usize;
+        let mut buf = [0u8; 1 << 16];
+        let opts = BuildHeaderOptions {
+            snapshots: Some(SnapshotTableRef {
+                count: 4,
+                offset: 0x9_0000,
+            }),
+            version: Qcow2Version::V2,
+            layout: &layout,
+            backing_file: None,
+            backing_format: None,
+            lazy_refcounts: false,
+            luks_header: None,
+        };
+        let hdr = build_header(&mut buf[..cluster_size], &opts).unwrap();
+        let parsed = crate::QcowHeader::parse(hdr).expect("parse");
+        assert_eq!(parsed.version, 2);
+        assert_eq!(parsed.nb_snapshots, 4);
+        assert_eq!(parsed.snapshots_offset, 0x9_0000);
+    }
+
+    #[test]
     fn header_with_extended_l2_sets_incompat_bit() {
         let layout = compute_layout(1 << 30, 16, 16, true, Preallocation::Off).unwrap();
         let cluster_size = layout.cluster_size as usize;
         let mut buf = [0u8; 1 << 16];
         let opts = BuildHeaderOptions {
+            snapshots: None,
+            version: Qcow2Version::V3,
             layout: &layout,
             backing_file: None,
             backing_format: None,
@@ -868,6 +1080,8 @@ mod tests {
         let cluster_size = layout.cluster_size as usize;
         let mut buf = [0u8; 1 << 16];
         let opts = BuildHeaderOptions {
+            snapshots: None,
+            version: Qcow2Version::V3,
             layout: &layout,
             backing_file: None,
             backing_format: None,
@@ -887,6 +1101,8 @@ mod tests {
         let path = b"backing.qcow2";
         let fmt = b"qcow2";
         let opts = BuildHeaderOptions {
+            snapshots: None,
+            version: Qcow2Version::V3,
             layout: &layout,
             backing_file: Some(path),
             backing_format: Some(fmt),
@@ -1011,6 +1227,8 @@ mod tests {
         let layout = compute_layout(1 << 20, 16, 16, false, Preallocation::Off).unwrap();
         let mut buf = [0u8; 32];
         let opts = BuildHeaderOptions {
+            snapshots: None,
+            version: Qcow2Version::V3,
             layout: &layout,
             backing_file: None,
             backing_format: None,

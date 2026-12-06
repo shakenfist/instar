@@ -1820,3 +1820,204 @@ class TestCommitBackingClassification(TestCommitSmoke):
                     tmp_path=str(a), expected_tmp_path=str(b),
                     msg=f'widened-capacity commit (cs=512, 16M, '
                         f'66 refblocks) {which}')
+
+
+class TestCommitZeroClusters(TestCommitSmoke):
+    """A zero-flag overlay cluster commits zeros into the base (#795).
+
+    ``QCOW_OFLAG_ZERO`` says "this range reads as zeros", whatever the
+    entry's host offset. commit decoded the overlay's L2 entries
+    itself and never tested the flag, so it got both shapes wrong:
+
+    * a zero-*plain* entry (flag, no host offset) looked unallocated,
+      was skipped, and the base kept the bytes the overlay had
+      already superseded;
+    * a zero-*alloc* entry (flag plus a host offset, which is what
+      writing a cluster and then zeroing it leaves) had its stale
+      host cluster copied into the base as if it were data.
+
+    Both exited 0, and ``qemu-img compare`` of instar's base against
+    qemu-img's reported "Content mismatch at offset 0!".
+
+    One divergence from qemu-img survives this fix and is deliberate.
+    qemu's commit *discards* the base cluster and records a zero-flag
+    entry, so the base reads as zeros with nothing allocated;
+    instar writes a cluster of zeros through the same write planner
+    data goes through, so the base reads as zeros with a cluster
+    allocated. The content is identical -- which is what these tests
+    assert, with qemu-img compare -- but ``qemu-img map`` reports
+    ``zero: true, data: false`` for qemu's result and ``data: true``
+    for instar's. Emitting a zero-flag entry means a
+    write-zeroes/discard planner that ``crates/qcow2-write`` does not
+    have, and commit's output is already documented as not matching
+    qemu's allocation placement (its COW writes do not either).
+    """
+
+    def setUp(self):
+        super().setUp()
+        # Every case here builds its fixtures with qemu-io and takes
+        # qemu-img's commit as the oracle. Without the guard a host
+        # with no qemu-io (the RPM legs of the distro matrix install
+        # only qemu-img) errors out of subprocess.run instead of
+        # skipping; see tests/base.py:_require_qemu_img.
+        self._require_qemu_tools()
+
+    def _qemu(self, *cmd, timeout=60):
+        r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _qemu_io(self, image, *commands, timeout=60):
+        cmd = ['qemu-io']
+        for c in commands:
+            cmd += ['-c', c]
+        cmd.append(str(image))
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=timeout)
+        self.assertEqual(0, r.returncode,
+                         'qemu-io failed: {}'.format(r.stderr))
+
+    def _commit_case(self, base_seed, overlay_seed):
+        """Build base+overlay twice, commit one with instar and one
+        with qemu-img, and require identical base content."""
+        with tempfile.TemporaryDirectory() as td:
+            results = {}
+            for tool in ('instar', 'qemu-img'):
+                base = Path(td) / '{}-base.qcow2'.format(tool)
+                overlay = Path(td) / '{}-top.qcow2'.format(tool)
+                _, err, rc = self._qemu('create', '-q', '-f', 'qcow2',
+                                        base, '1M')
+                self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+                if base_seed:
+                    self._qemu_io(base, *base_seed)
+                _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', '-b',
+                                        base, '-F', 'qcow2', overlay, '1M')
+                self.assertEqual(rc, 0, 'overlay create failed: {}'.format(err))
+                self._qemu_io(overlay, *overlay_seed)
+
+                if tool == 'instar':
+                    _, err, rc = self.run_instar_commit(overlay)
+                else:
+                    _, err, rc = self._qemu('commit', '-q', overlay)
+                self.assertEqual(rc, 0,
+                                 '{} commit failed: {}'.format(tool, err))
+                results[tool] = base
+
+            # Content parity, which is the defect's measure.
+            out, err, rc = self._qemu('compare', results['instar'],
+                                      results['qemu-img'])
+            self.assertEqual(
+                rc, 0,
+                'base content differs from qemu-img: {}{}'.format(out, err))
+
+            # And neither image is left inconsistent.
+            for tool, path in results.items():
+                out, err, rc = self._qemu('check', path)
+                self.assertEqual(
+                    rc, 0,
+                    '{} base not check-clean: {}{}'.format(tool, out, err))
+
+    def test_zero_plain_cluster_zeroes_the_base(self):
+        """The base's old bytes must not survive an overlay that says
+        the range reads as zeros."""
+        self._commit_case(['write -P 0x42 0 64k'], ['write -z -u 0 64k'])
+
+    def test_zero_alloc_cluster_zeroes_the_base(self):
+        """The overlay's stale host cluster must not be committed as
+        data when the entry carries the zero flag."""
+        self._commit_case(
+            ['write -P 0x42 0 64k'],
+            ['write -P 0x55 0 64k', 'write -z 0 64k'])
+
+    def test_issue_795_mixed_overlay(self):
+        """The issue's own fixture: zero-plain, zero-alloc and real
+        data in one overlay, over a base filled with 0x42."""
+        self._commit_case(
+            ['write -P 0x42 0 1M'],
+            ['write -z 0 64k',
+             'write -P 0x55 64k 64k', 'write -z 64k 64k',
+             'write -P 0x66 128k 4k'])
+
+    def test_zero_cluster_over_an_unallocated_base_cluster(self):
+        """Nothing to overwrite in the base, so the only risk is
+        allocating or refusing where qemu does neither."""
+        self._commit_case([], ['write -z -u 0 64k'])
+
+    def test_many_zero_clusters_plan_the_refcount_growth(self):
+        """The clusters a zero-flag entry will allocate in the base
+        have to be counted before the write starts.
+
+        commit pre-counts the overlay clusters it will commit and
+        hands twice that to ``plan_refcount_growth``, which decides
+        how many refblocks to add before any data is written. That
+        count was "has a host offset", so a zero-flag entry with none
+        was not counted -- yet committing it allocates a base cluster
+        just as data does. At 64 KiB clusters one refblock covers
+        2 GiB of file, so the shortfall is unreachable without a
+        multi-GB fixture; at 512-byte clusters one covers 128 KiB, so
+        a 1 MiB image needs real growth and the under-count bites.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            results = {}
+            for tool in ('instar', 'qemu-img'):
+                base = Path(td) / '{}-base.qcow2'.format(tool)
+                overlay = Path(td) / '{}-top.qcow2'.format(tool)
+                for args in (
+                        ('create', '-q', '-f', 'qcow2', '-o',
+                         'cluster_size=512', base, '1M'),
+                        ('create', '-q', '-f', 'qcow2', '-o',
+                         'cluster_size=512', '-b', base, '-F', 'qcow2',
+                         overlay, '1M')):
+                    _, err, rc = self._qemu(*args)
+                    self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+                # 768 KiB of zero-flag range = 1536 clusters of 512
+                # bytes, none of which names a host cluster.
+                self._qemu_io(overlay, 'write -z -u 0 768k')
+
+                if tool == 'instar':
+                    _, err, rc = self.run_instar_commit(overlay)
+                else:
+                    _, err, rc = self._qemu('commit', '-q', overlay)
+                self.assertEqual(rc, 0,
+                                 '{} commit failed: {}'.format(tool, err))
+                results[tool] = base
+
+            out, err, rc = self._qemu('compare', results['instar'],
+                                      results['qemu-img'])
+            self.assertEqual(
+                rc, 0, 'base content differs: {}{}'.format(out, err))
+            out, err, rc = self._qemu('check', results['instar'])
+            self.assertEqual(
+                rc, 0, 'base not check-clean: {}{}'.format(out, err))
+
+    def test_zero_cluster_commit_empties_the_overlay(self):
+        """commit's emptying pass must clear a committed zero-flag
+        entry, and must not touch the refcount of cluster 0 while
+        doing it -- a zero-plain entry's masked host offset is 0, so
+        the pass would otherwise decrement the overlay's own header
+        (the shape of #794, in this pass)."""
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / 'base.qcow2'
+            overlay = Path(td) / 'top.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', base, '1M')
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            self._qemu_io(base, 'write -P 0x42 0 64k')
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', '-b', base,
+                                    '-F', 'qcow2', overlay, '1M')
+            self.assertEqual(rc, 0, 'overlay create failed: {}'.format(err))
+            self._qemu_io(overlay, 'write -z -u 0 64k')
+
+            _, err, rc = self.run_instar_commit(overlay)
+            self.assertEqual(rc, 0, 'commit failed: {}'.format(err))
+
+            # The overlay is consistent and now resolves the range
+            # through the base, which reads as zeros.
+            out, err, rc = self._qemu('check', overlay)
+            self.assertEqual(
+                rc, 0, 'overlay not check-clean: {}{}'.format(out, err))
+            self.assertNotIn('refcount=0', out)
+            out, err, rc = self._qemu('map', '--output=json', overlay)
+            self.assertEqual(rc, 0, 'map failed: {}'.format(err))
+            first = json.loads(out)[0]
+            self.assertEqual(1, first['depth'],
+                             'the committed entry was not cleared')
