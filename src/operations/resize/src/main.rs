@@ -348,18 +348,21 @@ unsafe fn run_qcow2(
         None => return err_result(config, ResizeResult::ERROR_PARSE_FAILED),
     };
 
-    // Capture the raw autoclear_features word (header offset 88) NOW,
+    // Capture the autoclear_features word (header offset 88) NOW,
     // while `header` still holds the real first sector. `HEADER_BUF`
     // is reused as a bounce buffer by `read_byte_range` /
     // `write_byte_range` below, so re-reading `header` after any I/O
     // would return clobbered bytes. QcowHeader::parse does not expose
-    // this field, so we read it directly here. Used to refuse images
-    // carrying persistent dirty bitmaps.
-    let current_autoclear_features = if header.len() >= qcow2::AUTOCLEAR_FEATURES_OFFSET + 8 {
-        be_u64(header, qcow2::AUTOCLEAR_FEATURES_OFFSET)
-    } else {
-        0
-    };
+    // this field, so it comes from the qcow2 crate's reader. Used to
+    // refuse images carrying persistent dirty bitmaps.
+    //
+    // The reader answers 0 for a v2 image, which has no autoclear
+    // word: offset 88 is inside a v2 header's extension area, so
+    // reading it raw refuses an image whose extension chain happens
+    // to put a 1 at offset 95 for bitmaps it cannot carry. Now that
+    // a resize keeps a v2 image at v2 (#1034), that is a path users
+    // reach.
+    let current_autoclear_features = qcow2::autoclear_features(header, &parsed);
 
     let cluster_size = parsed.cluster_size as usize;
     if cluster_size == 0 || cluster_size > 2 * 1024 * 1024 {

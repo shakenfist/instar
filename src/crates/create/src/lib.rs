@@ -593,12 +593,14 @@ fn map_qcow2_error(e: qcow2::create::Qcow2CreateError) -> CreateError {
         }
         // Unreachable from create, which always asks for v3. Mapped
         // rather than unwrapped so the combination stays a refusal if
-        // create ever honours `-o compat=0.10`; the nearest existing
-        // variant is the generic unsupported-option one, since there
-        // is no v2 path here to give it a message of its own.
-        qcow2::create::Qcow2CreateError::V2CannotExpressFeature => {
-            CreateError::PreallocationUnsupported
-        }
+        // create ever honours `-o compat=0.10`. `InvalidSubformat` is
+        // the "known but not yet supported" variant, and is the only
+        // one that is not a false diagnostic: the refusal is about an
+        // option combination the target version cannot express and
+        // has nothing to do with preallocation modes, whose variant
+        // documents itself as being about those (see the
+        // ParentNameTooLong rationale above for the same reasoning).
+        qcow2::create::Qcow2CreateError::V2CannotExpressFeature => CreateError::InvalidSubformat,
     }
 }
 

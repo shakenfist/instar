@@ -388,8 +388,11 @@ pub struct Qcow2ResizeOpts<'a> {
     /// rejects `INCOMPAT_DIRTY` / `INCOMPAT_CORRUPT` with
     /// [`ResizeError::RequiresCheckFirst`].
     pub current_incompatible_features: u64,
-    /// Raw `autoclear_features` word (header offset 88); used to
-    /// refuse images carrying persistent dirty bitmaps.
+    /// The image's `autoclear_features` word (header offset 88), as
+    /// [`qcow2::autoclear_features`] reads it; used to refuse images
+    /// carrying persistent dirty bitmaps. Zero for a v2 image, which
+    /// has no such word -- offset 88 is inside a v2 header's
+    /// extension area, so the caller must not read it raw.
     pub current_autoclear_features: u64,
     /// `nb_snapshots` from the existing header (offset 60).
     ///
@@ -768,8 +771,11 @@ pub struct Qcow2ResizeGrowQuery<'a> {
     pub current_refcount_table_offset: u64,
     pub current_refcount_table_clusters: u32,
     pub current_incompatible_features: u64,
-    /// Raw `autoclear_features` word (header offset 88); used to
-    /// refuse images carrying persistent dirty bitmaps.
+    /// The image's `autoclear_features` word (header offset 88), as
+    /// [`qcow2::autoclear_features`] reads it: zero for a v2 image,
+    /// which has none. Used to refuse images carrying persistent
+    /// dirty bitmaps. See
+    /// [`Qcow2ResizeOpts::current_autoclear_features`].
     pub current_autoclear_features: u64,
     pub preallocation: Preallocation,
     pub allow_shrink: bool,

@@ -1853,6 +1853,15 @@ class TestCommitZeroClusters(TestCommitSmoke):
     qemu's allocation placement (its COW writes do not either).
     """
 
+    def setUp(self):
+        super().setUp()
+        # Every case here builds its fixtures with qemu-io and takes
+        # qemu-img's commit as the oracle. Without the guard a host
+        # with no qemu-io (the RPM legs of the distro matrix install
+        # only qemu-img) errors out of subprocess.run instead of
+        # skipping; see tests/base.py:_require_qemu_img.
+        self._require_qemu_tools()
+
     def _qemu(self, *cmd, timeout=60):
         r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
                            capture_output=True, text=True, timeout=timeout)

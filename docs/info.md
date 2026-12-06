@@ -133,6 +133,13 @@ no feature words. What `info` does with each matches what qemu-img
 [issue #987](https://github.com/shakenfist/instar/issues/987), so a v2
 overlay's "backing file format" line was missing.
 
+The table is about `info`. The decrypting read path the other
+operations share (`convert`, `dd`, `compare`) still scans for the
+LUKS extension only when the header is v3, so for a v2 encrypted
+image `info` can report the pointer while those cannot find it.
+Widening that scan is a change to the read path rather than to the
+header parser, and belongs with the operations that use it.
+
 ## VHDX sizes
 
 A VHDX's virtual size and block size (reported as the cluster size)

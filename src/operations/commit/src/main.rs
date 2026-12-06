@@ -535,6 +535,46 @@ fn find_staged_l2(staged: &[StagedL2; MAX_STAGED_L2], count: usize, l1_idx: u32)
     None
 }
 
+/// What one overlay L2 entry means, as qemu's cluster-type question.
+///
+/// The overlay is classic-L2 and has no external data file -- both
+/// are refused by the gate battery -- so one subcluster covers the
+/// cluster and the sub-range arguments are fixed. Asking the shared
+/// classifier rather than reading the host offset is what #794 and
+/// #795 were about.
+fn overlay_entry_kind(l2_entry: u64) -> qcow2::SubclusterType {
+    qcow2::subcluster_type(l2_entry, 0, 0, false, false)
+}
+
+/// Whether an entry of this kind commits something into the base.
+///
+/// Three passes must agree on this: the refcount-growth pre-count,
+/// the copy loop, and the pass that empties the overlay. A pre-count
+/// that disagrees under-counts the growth plan, and an emptying pass
+/// that disagrees clears an entry the copy loop never committed (or
+/// leaves one it did) -- which is the shape #795 had. One definition
+/// is how all three stay in step.
+fn commits_into_base(kind: qcow2::SubclusterType) -> bool {
+    matches!(
+        kind,
+        qcow2::SubclusterType::Normal
+            | qcow2::SubclusterType::ZeroPlain
+            | qcow2::SubclusterType::ZeroAlloc
+    )
+}
+
+/// Whether an entry of this kind commits *zeros* rather than the
+/// bytes of a host cluster: the zero flag says "this range reads as
+/// zeros", whatever the entry's host offset (#795). Only the copy
+/// loop needs the distinction, to choose between filling the buffer
+/// and reading the overlay's cluster.
+fn commits_zeros(kind: qcow2::SubclusterType) -> bool {
+    matches!(
+        kind,
+        qcow2::SubclusterType::ZeroPlain | qcow2::SubclusterType::ZeroAlloc
+    )
+}
+
 fn read_u64_be(buf: &[u8], off: usize) -> u64 {
     u64::from_be_bytes([
         buf[off],
@@ -1122,12 +1162,7 @@ unsafe fn run_qcow2(call_table: &CallTable, config: &CommitConfig) -> CommitResu
             // and a zero-flag entry is committed as zeros even when
             // it names no host cluster (#795), so count by what the
             // entry means rather than by whether it has an offset.
-            if matches!(
-                qcow2::subcluster_type(e, 0, 0, false, false),
-                qcow2::SubclusterType::Normal
-                    | qcow2::SubclusterType::ZeroPlain
-                    | qcow2::SubclusterType::ZeroAlloc
-            ) {
+            if commits_into_base(overlay_entry_kind(e)) {
                 allocated_overlay += 1;
             }
         }
@@ -1241,24 +1276,16 @@ unsafe fn run_qcow2(call_table: &CallTable, config: &CommitConfig) -> CommitResu
         if overlay_l2_entry & OFLAG_COMPRESSED != 0 {
             return err(config, CommitResult::ERROR_UNSUPPORTED_FORMAT);
         }
-        // What this entry means is qemu's cluster-type question, so
-        // ask the shared classifier rather than reading the host
-        // offset and guessing. The overlay is classic-L2 and has no
-        // external data file -- both are refused by the gate battery
-        // -- so one subcluster covers the cluster.
-        let overlay_kind = qcow2::subcluster_type(overlay_l2_entry, 0, 0, false, false);
-        let commits_zeros = matches!(
-            overlay_kind,
-            qcow2::SubclusterType::ZeroPlain | qcow2::SubclusterType::ZeroAlloc
-        );
-        if !commits_zeros && overlay_kind != qcow2::SubclusterType::Normal {
+        let overlay_kind = overlay_entry_kind(overlay_l2_entry);
+        let entry_commits_zeros = commits_zeros(overlay_kind);
+        if !commits_into_base(overlay_kind) {
             // UnallocatedPlain: reads through to the backing layer
             // already, so there is nothing to commit. (Compressed and
             // Invalid are refused above.)
             continue;
         }
 
-        if commits_zeros {
+        if entry_commits_zeros {
             // #795: a zero-flag entry means "this range reads as
             // zeros", whatever its host offset says. Committing it
             // means writing zeros into the base: skipping it left the
@@ -1418,13 +1445,7 @@ unsafe fn run_qcow2(call_table: &CallTable, config: &CommitConfig) -> CommitResu
         if overlay_l2_entry == 0 || overlay_l2_entry & OFLAG_COMPRESSED != 0 {
             continue;
         }
-        let overlay_kind = qcow2::subcluster_type(overlay_l2_entry, 0, 0, false, false);
-        if !matches!(
-            overlay_kind,
-            qcow2::SubclusterType::Normal
-                | qcow2::SubclusterType::ZeroPlain
-                | qcow2::SubclusterType::ZeroAlloc
-        ) {
+        if !commits_into_base(overlay_entry_kind(overlay_l2_entry)) {
             continue;
         }
         let overlay_host_offset = overlay_l2_entry & L2_OFFSET_MASK;

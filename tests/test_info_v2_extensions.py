@@ -26,6 +26,7 @@ fixture set carries, and the crafted ones are not shapes qemu-img will
 write at all.
 """
 
+import json
 import struct
 import subprocess
 import tempfile
@@ -122,7 +123,6 @@ class TestInfoV2HeaderExtensions(InstarTestBase):
         stdout, stderr, rc = self.run_instar_info(overlay,
                                                   output_format='json')
         self.assertEqual(0, rc, 'instar info failed: {}'.format(stderr))
-        import json
         self.assertEqual('qcow2',
                          json.loads(stdout).get('backing-filename-format'))
 

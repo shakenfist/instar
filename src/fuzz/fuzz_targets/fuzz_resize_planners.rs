@@ -227,6 +227,17 @@ fuzz_target!(|data: &[u8]| {
                     // free flag bit so the fuzzer exercises resize's
                     // refuse-bitmap-bearing-images gate.
                     current_autoclear_features: ((flags >> 6) & 1) as u64,
+                    // The header rebuild writes the version and the
+                    // snapshot-table pointer back rather than defaulting
+                    // them (#1034, #1011), so both arms want fuzzing:
+                    // a v2 rebuild has a different layout and refuses
+                    // the features v2 cannot express. `data[3]` bit 5 is
+                    // free (bits 0-2 pick the vmdk subformat, bit 4 the
+                    // vhd one) and `data[2]`'s bits above the low three
+                    // (which select refcount_bits) feed the count.
+                    current_version: if data[3] & 0b0010_0000 != 0 { 2 } else { 3 },
+                    current_nb_snapshots: (data[2] >> 3) as u32,
+                    current_snapshots_offset: current_file_size.wrapping_sub(16 * 1024),
                     backing_file,
                     backing_format: None,
                     lazy_refcounts,

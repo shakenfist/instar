@@ -1864,7 +1864,24 @@ class TestResizeSnapshotBearing(TestResizeSmoke):
     is carried rather than refused as a bitmap-bearing image is. The
     twin comparison is against qemu-img's own result, so the claim is
     parity rather than a reading of the spec.
+
+    Carriage of the table is as far as the parity goes for ``--shrink``
+    today. A snapshot shares every L2 table and data cluster with the
+    active image, and the shrink planner frees and rewrites them as
+    though it owned them, so a shrink past a cluster a snapshot holds
+    loses the snapshot's copy of it -- silently, since both
+    ``qemu-img check`` and ``qemu-img snapshot -l`` stay clean
+    (#1044). ``test_shrink_keeps_internal_snapshots`` seeds below the
+    boundary deliberately: it pins the carriage, and the case that
+    discards a shared cluster belongs with the fix.
     """
+
+    def setUp(self):
+        super().setUp()
+        # The fixtures are seeded with qemu-io and the twin is resized
+        # with qemu-img, so both are required; a host with only
+        # qemu-img skips rather than erroring out of subprocess.run.
+        self._require_qemu_tools()
 
     def _qemu(self, *cmd, timeout=60):
         r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
@@ -1986,6 +2003,12 @@ class TestResizeQcow2Version(TestResizeSmoke):
     rebuilt header.
     """
 
+    def setUp(self):
+        super().setUp()
+        # `_version_case` seeds with qemu-io and compares against a
+        # qemu-img-resized twin, so both tools are required.
+        self._require_qemu_tools()
+
     def _qemu(self, *cmd, timeout=60):
         r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],
                            capture_output=True, text=True, timeout=timeout)
@@ -2062,6 +2085,12 @@ class TestResizeShrinkZeroClusters(TestResizeSmoke):
     A zero-*alloc* entry -- the flag plus a real host offset -- does
     name a cluster, and qemu frees it, so both halves are pinned here.
     """
+
+    def setUp(self):
+        super().setUp()
+        # The zero-flag fixtures only exist as qemu-io writes them
+        # (`write -z -u`), and the twin is shrunk with qemu-img.
+        self._require_qemu_tools()
 
     def _qemu(self, *cmd, timeout=60):
         r = subprocess.run(['qemu-img', *[str(c) for c in cmd]],

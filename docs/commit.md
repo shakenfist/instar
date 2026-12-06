@@ -235,8 +235,19 @@ entry instead needs a write-zeroes (or discard) planner that
 already documented as not matching qemu's allocation placement, since
 its copy-on-write writes do not either.
 
+The cost is one allocated base cluster per zero-flag overlay
+cluster, against none for `qemu-img commit`, plus the write I/O to
+zero each one. An overlay whose guest wrote a large `write -z -u`
+range therefore commits as a fully-allocated base region: size the
+base for the zeroed range, not for the bytes it holds.
+
 ## Known divergences from `qemu-img commit`
 
+- **A zero-flag overlay cluster commits as an allocated cluster of
+ zeros**, where qemu records a zero-flag entry with nothing
+ allocated for it. Content-identical, visible in `qemu-img map` and
+ in the base's size; see "What a zero-flag overlay cluster commits"
+ above for why and what lifting it needs.
 - **`-d` (drop overlay after commit) not yet supported.**
  qemu-img deletes the overlay file after a successful
  commit when `-d` is set. instar leaves the overlay in

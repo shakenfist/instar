@@ -1832,9 +1832,13 @@ fn count_existing_refcount_blocks(refcount_table_bytes: &[u8]) -> u64 {
 /// already has.
 ///
 /// `QcowHeader::parse` admits only 2 and 3, and the guest plans from
-/// a parsed header, so anything else cannot reach here; it is mapped
-/// to v3 rather than given a refusal of its own, which keeps the
-/// pre-existing behaviour for a caller that does not set the field.
+/// a parsed header, so any other value cannot reach here: the field
+/// is a mandatory member of a struct every call site builds with a
+/// literal, so the case the fallback covers is a caller that sets a
+/// value `QcowHeader::parse` cannot produce, not one that leaves the
+/// field out. Such a value is mapped to v3 rather than given a
+/// refusal of its own, which is what the pre-#1034 code did for
+/// every version.
 fn header_version(opts: &Qcow2ResizeOpts<'_>) -> Qcow2Version {
     if opts.current_version == 2 {
         Qcow2Version::V2

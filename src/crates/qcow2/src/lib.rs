@@ -571,6 +571,31 @@ pub struct HeaderExtensionResults {
     pub bitmap_directory_offset: u64,
 }
 
+/// The image's `autoclear_features` word, or 0 for a v2 header,
+/// which does not have one.
+///
+/// Every gate built on an autoclear bit must ask through here rather
+/// than reading [`AUTOCLEAR_FEATURES_OFFSET`] itself. A v2 header
+/// ends at [`V2_HEADER_EXTENSION_OFFSET`] (72) and its extension
+/// chain starts there, so offset 88 is *inside* the chain: reading
+/// those eight bytes as a feature word reads whichever record
+/// happens to lie across them, and a v2 image whose chain puts a 1
+/// in the low bit at offset 95 is then refused for a feature the
+/// version cannot express. qemu reaches the same answer from the
+/// other side — the autoclear bits exist only from v3, so for a v2
+/// image every autoclear feature is simply absent.
+///
+/// `header` is the same buffer passed to [`QcowHeader::parse`]. A
+/// buffer too short to hold the word reads 0 as well: a caller
+/// holding less than the first 96 bytes is told the feature is
+/// absent rather than handed bytes it does not have.
+pub fn autoclear_features(header: &[u8], parsed: &QcowHeader) -> u64 {
+    if parsed.version < 3 || header.len() < AUTOCLEAR_FEATURES_OFFSET + 8 {
+        return 0;
+    }
+    be_u64(header, AUTOCLEAR_FEATURES_OFFSET)
+}
+
 /// Parse QCOW2 header extensions from a header buffer.
 ///
 /// Walks the extension chain of either version and returns the
@@ -671,13 +696,11 @@ pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExte
                 // bit 0: it is usable only if that bit is set. A v2 header
                 // has no autoclear word — offset 88 is inside its extension
                 // area — so the bit is never set and the bitmaps are always
-                // inconsistent, which is what qemu reports. Version-gate
-                // before the length guard so a v2 header's extension bytes
-                // are never read as a feature word.
-                let bit_set = parsed.version >= 3
-                    && header.len() >= AUTOCLEAR_FEATURES_OFFSET + 8
-                    && be_u64(header, AUTOCLEAR_FEATURES_OFFSET) & bitmap::AUTOCLEAR_BITMAPS_BIT
-                        != 0;
+                // inconsistent, which is what qemu reports. `autoclear_features`
+                // owns both that version gate and the length guard, so a v2
+                // header's extension bytes are never read as a feature word.
+                let bit_set =
+                    autoclear_features(header, parsed) & bitmap::AUTOCLEAR_BITMAPS_BIT != 0;
                 if bit_set {
                     result.bitmaps_present = true;
                     result.bitmaps_inconsistent = false;
@@ -703,11 +726,13 @@ pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExte
 /// Walk the header-extension chain and return the offset just past
 /// the terminating `EXT_END` record.
 ///
-/// Unlike [`parse_header_extensions`], this is **version-agnostic**:
+/// Like [`parse_header_extensions`], the walk itself is version-agnostic:
 /// it walks `(type:u32 BE, len:u32 BE)` records from `start`,
 /// advancing by `8 + align8(len)` per record, and stops *after* the
 /// `EXT_END` (type == 0) record, returning the offset just past its
-/// 8-byte header. The amend planner uses this to size the
+/// 8-byte header. It reports a *position* rather than the records'
+/// contents, and applies none of the per-record version gating
+/// [`parse_header_extensions`] does. The amend planner uses this to size the
 /// "meaningful tail" (extension chain + backing string) that a
 /// version change must relocate, for either a v2 source (extensions
 /// at offset 72) or a v3 source (extensions at `header_length`).
@@ -745,9 +770,13 @@ pub fn header_extension_area_end(cluster: &[u8], start: usize) -> Option<usize> 
 /// [`QcowHeader::header_length`], which `parse` sets to
 /// [`V2_HEADER_EXTENSION_OFFSET`] for v2. qemu writes extensions
 /// into v2 headers too -- `qemu-img create -o compat=0.10 -F` records
-/// the backing format at offset 72 -- whereas
-/// [`parse_header_extensions`] returns nothing for v2, so a caller
-/// that must *rewrite* a record uses this.
+/// the backing format at offset 72.
+///
+/// [`parse_header_extensions`] walks the same chain in either
+/// version; the reasons to use this instead are that it reports the
+/// record's *position*, so a caller that must **rewrite** a record
+/// can find it, and that it applies no per-record version gating, so
+/// it finds a record that function deliberately does not report.
 ///
 /// Returns `(data_offset, data_len)` for the first record of type
 /// `wanted` whose body lies inside `header`. Returns `None` when
@@ -4235,7 +4264,12 @@ mod tests {
     // ---- parse_header_extensions ----
 
     #[test]
-    fn header_extensions_v2_returns_none() {
+    fn header_extensions_v2_with_no_records_reports_nothing() {
+        // The None here is an empty chain, not a version gate: a bare
+        // v2 header reads EXT_END at offset 72, where `parse` puts the
+        // chain's start, so there is no backing-format record to find.
+        // `parse_header_extensions_reads_a_v2_backing_format` below is
+        // the same function on a v2 header that has one.
         let mut buf = make_qcow2_header();
         buf[VERSION_OFFSET..VERSION_OFFSET + 4].copy_from_slice(&2u32.to_be_bytes());
         let hdr = QcowHeader::parse(&buf).unwrap();
@@ -4400,6 +4434,41 @@ mod tests {
         let exts = parse_header_extensions(&buf, &hdr);
         assert!(!exts.bitmaps_present);
         assert!(exts.bitmaps_inconsistent);
+    }
+
+    #[test]
+    fn autoclear_features_reads_a_v3_word() {
+        let mut buf = make_qcow2_header();
+        buf[AUTOCLEAR_FEATURES_OFFSET..AUTOCLEAR_FEATURES_OFFSET + 8]
+            .copy_from_slice(&0x8000_0000_0000_0001u64.to_be_bytes());
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        assert_eq!(autoclear_features(&buf, &hdr), 0x8000_0000_0000_0001);
+    }
+
+    #[test]
+    fn autoclear_features_is_zero_for_a_v2_header() {
+        // The same 40-byte filler record
+        // `parse_header_extensions_bitmaps_ignore_a_v2_extension_area_word`
+        // uses: extension-chain bytes with bit 0 set at offset 88. Every
+        // gate built on an autoclear bit asks through this function, so
+        // a v2 image is never refused for a feature its version cannot
+        // express.
+        let mut filler = [0u8; 40];
+        filler[8..16].copy_from_slice(&1u64.to_be_bytes()); // offset 88
+        let buf = make_v2_header_with(&[(0x1234_5678, &filler)]);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        assert_eq!(u64::from_be_bytes(buf[88..96].try_into().unwrap()) & 1, 1);
+        assert_eq!(autoclear_features(&buf, &hdr), 0);
+    }
+
+    #[test]
+    fn autoclear_features_is_zero_for_a_short_buffer() {
+        let mut buf = make_qcow2_header();
+        buf[AUTOCLEAR_FEATURES_OFFSET..AUTOCLEAR_FEATURES_OFFSET + 8]
+            .copy_from_slice(&1u64.to_be_bytes());
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        assert_eq!(autoclear_features(&buf[..95], &hdr), 0);
+        assert_eq!(autoclear_features(&buf[..96], &hdr), 1);
     }
 
     #[test]
