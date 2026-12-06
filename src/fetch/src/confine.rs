@@ -30,6 +30,12 @@
 //! denied, so the only descriptors a send can ever name are the ones the
 //! parent passed.
 //!
+//! Which calls those are depends on what is being served, so there is a list
+//! for each kind of source rather than one list for the fetcher. A file is
+//! read with one call this process makes and a connection with others, and
+//! folding the two together would hand each backend the other's calls for
+//! nothing.
+//!
 //! The filter goes on last because it denies what the other steps need: the
 //! filesystem policy is built with syscalls no serving loop makes, and they
 //! are not on the list. After it, the only way to change this process's
@@ -234,6 +240,31 @@ struct SyscallPolicy {
     margin: &'static [u32],
 }
 
+/// What this process is serving, and so which syscall policy it gets.
+///
+/// Not part of the layer list the privileged side names: which layers to
+/// apply is that side's decision, while what is being served is already
+/// settled by the descriptors and flags on the command line. It is carried
+/// alongside the layers so that one value answers the whole of what this
+/// process is about to do to itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// A file the privileged side opened and passed.
+    File,
+    /// A source reached over a connection the privileged side made.
+    Remote,
+}
+
+impl Backend {
+    /// The syscalls this backend may make once it is serving.
+    fn policy(self) -> &'static SyscallPolicy {
+        match self {
+            Backend::File => &FILE_SOURCE_POLICY,
+            Backend::Remote => &HTTP_SOURCE_POLICY,
+        }
+    }
+}
+
 /// The policy for a fetcher serving an already-open file.
 const FILE_SOURCE_POLICY: SyscallPolicy = SyscallPolicy {
     measured: &FILE_SOURCE_MEASURED,
@@ -327,6 +358,128 @@ const FILE_SOURCE_MARGIN: [u32; 10] = [
     syscall(libc::SYS_rseq),
 ];
 
+/// The policy for a fetcher serving a source over a connection it was handed.
+const HTTP_SOURCE_POLICY: SyscallPolicy = SyscallPolicy {
+    measured: &HTTP_SOURCE_MEASURED,
+    margin: &HTTP_SOURCE_MARGIN,
+};
+
+/// What a fetcher serving a remote source was measured making, from the first
+/// datagram it receives to the end of the process.
+///
+/// Read off `strace -f` of the release binary against a server on the
+/// loopback address, split at the datagram that hands this process its
+/// connection, so that nothing the setup did before confining itself is
+/// counted here. Six runs: cleartext and TLS, a server that answers
+/// honestly, one that closes the connection after every reply so that every
+/// read asks for a replacement, one that hangs up mid-read so that a retry
+/// and its pause happen, and one whose refusal is reported into a stderr
+/// that has gone away.
+///
+/// What is not here is the point. There is no `pread64`, because this backend
+/// has no file; no `openat`, because nothing is read from a path, not a trust
+/// anchor and not a resolver's configuration; and no `socket`, `connect` or
+/// `bind`, because every connection this process speaks over was made by
+/// somebody else and arrived as a descriptor.
+const HTTP_SOURCE_MEASURED: [u32; 15] = [
+    // The serving loop. `recv` and `send` have no syscalls of their own on
+    // this architecture, so the C library issues these two for both the
+    // control socket and the connection to the source.
+    syscall(libc::SYS_recvfrom),
+    syscall(libc::SYS_sendto),
+    // How a connection arrives: the datagram that opens the source carries
+    // it, and so does each replacement for one that failed. This is the only
+    // way this process can come to hold a connection at all.
+    syscall(libc::SYS_recvmsg),
+    // The deadline for each request, pushed onto the connection before the
+    // request is written. It is what turns a server that has stopped talking
+    // into an answer rather than a silence somebody else has to time out.
+    syscall(libc::SYS_setsockopt),
+    // Every diagnostic, one piece of a line at a time, on stderr.
+    syscall(libc::SYS_write),
+    // A connection being given up before a replacement is asked for, and
+    // both descriptors on the way out of `serve`.
+    syscall(libc::SYS_close),
+    // How the process ends, whatever status it ends with.
+    syscall(libc::SYS_exit_group),
+    // The allocator. A reply, a request line and a response header block are
+    // all built on the heap, which grows and shrinks with `brk` and takes a
+    // mapping of its own for the larger buffers.
+    syscall(libc::SYS_brk),
+    syscall(libc::SYS_mmap),
+    syscall(libc::SYS_munmap),
+    // The handshake's randomness. The file backend never needed it and
+    // carries it as margin; here it is measured, several times per
+    // connection.
+    syscall(libc::SYS_getrandom),
+    // Beside the `getrandom` above rather than a call this code makes: the C
+    // library's fast path for it sets up a per-thread area in a droppable
+    // mapping and blocks signals around doing so. A library without that
+    // path issues a plain `getrandom` and neither of these, which is why the
+    // margin below has to stand on its own.
+    syscall(libc::SYS_rt_sigprocmask),
+    // The pause before a read is retried, which is the one thing this
+    // process does that is neither waiting on a descriptor nor working.
+    syscall(libc::SYS_clock_nanosleep),
+    // A panic, seen by taking stderr away under a diagnostic, exactly as the
+    // file backend's was: the runtime asks for its thread id to name the
+    // thread in its message and makes one futex wake on its way out. Without
+    // these a bug in this process would reach the privileged side as a
+    // violation of this policy rather than as a panic.
+    syscall(libc::SYS_gettid),
+    syscall(libc::SYS_futex),
+];
+
+/// What a fetcher serving a remote source was never seen making, and may make
+/// anyway.
+///
+/// Here for the reason the file backend's margin is: the binary runs against
+/// whatever C library the machine it is installed on has, and that is not the
+/// one it was measured with. Each entry is a call an allocator, a runtime,
+/// a TLS implementation or the kernel itself can reach for in the course of
+/// the same work, and none of them gives this process a descriptor, a path or
+/// a peer it did not already have.
+const HTTP_SOURCE_MARGIN: [u32; 10] = [
+    // Allocators other than the measured one: growing a mapping in place
+    // rather than replacing it, handing pages back without unmapping them,
+    // and changing a mapping's protection.
+    syscall(libc::SYS_mremap),
+    syscall(libc::SYS_madvise),
+    syscall(libc::SYS_mprotect),
+    // A diagnostic written in pieces by a runtime that gathers them into one
+    // vectored write rather than one `write` each.
+    syscall(libc::SYS_writev),
+    // The deadlines are arithmetic on a monotonic clock, and a machine whose
+    // kernel cannot answer that without a syscall makes one per request.
+    syscall(libc::SYS_clock_gettime),
+    // The pause before a retry, on a C library that reaches the older of the
+    // two sleeps rather than the measured one.
+    syscall(libc::SYS_nanosleep),
+    // Returning from a signal handler. Nothing here handles a signal and
+    // carries on, but a library the caller's environment preloads may, and a
+    // handler that cannot return is a process that cannot survive one.
+    syscall(libc::SYS_rt_sigreturn),
+    // Not a call any library chooses: the kernel substitutes it for an
+    // interrupted wait that had a timeout when a stopped process is
+    // continued. Every request here sets a timeout, so this backend is the
+    // one most likely to meet it. It can only resume a call that was allowed
+    // to begin with.
+    syscall(libc::SYS_restart_syscall),
+    // The runtime on its way out. The one measured goes straight to the
+    // exit. One that first took down the alternate stack its fault handler
+    // runs on would make the first of these, and a C library that
+    // unregistered the thread's restartable-sequence area the second.
+    syscall(libc::SYS_sigaltstack),
+    syscall(libc::SYS_rseq),
+];
+
+/// Every policy this file defines.
+///
+/// Named as a list so that the size check below, and the tests that run a
+/// filter over every number, cannot cover some of the policies and leave the
+/// newest one out.
+const EVERY_POLICY: [SyscallPolicy; 2] = [FILE_SOURCE_POLICY, HTTP_SOURCE_POLICY];
+
 /// How many instructions a filter spends before the first comparison: load
 /// the architecture, compare it, kill on a mismatch, load the number.
 const FILTER_PREAMBLE: usize = 4;
@@ -339,19 +492,40 @@ const FILTER_VERDICTS: usize = 2;
 ///
 /// A fixed size so that the filter lives on the stack: it is built in the
 /// one place a failure must still be reportable, and in the tests it is
-/// built in a forked child that must not allocate.
+/// built in a forked child that must not allocate. One array for every
+/// policy, sized for whichever of them is longest, since only one is ever
+/// built in a run; the check below is what says this number is still big
+/// enough for all of them.
 const FILTER_CAPACITY: usize = 48;
 
 // A jump is an 8-bit count of instructions to skip, so a policy that needed
 // a longer filter than this would not merely overflow the array.
 const _: () = assert!(FILTER_CAPACITY <= u8::MAX as usize);
-const _: () = assert!(
-    FILTER_PREAMBLE
-        + FILE_SOURCE_POLICY.measured.len()
-        + FILE_SOURCE_POLICY.margin.len()
-        + FILTER_VERDICTS
-        <= FILTER_CAPACITY
-);
+const _: () = assert!(longest_filter() <= FILTER_CAPACITY);
+
+/// How many instructions the filter for `policy` is.
+const fn filter_length(policy: &SyscallPolicy) -> usize {
+    FILTER_PREAMBLE + policy.measured.len() + policy.margin.len() + FILTER_VERDICTS
+}
+
+/// How many instructions the longest filter this file can be asked for is.
+///
+/// Over every policy rather than over the one that happened to be the longest
+/// when the check was written: the array is sized for whichever policy needs
+/// the most room, and a policy added without being measured against it would
+/// be a run-time refusal in the one place a refusal is hard to report.
+const fn longest_filter() -> usize {
+    let mut longest = 0;
+    let mut index = 0;
+    while index < EVERY_POLICY.len() {
+        let length = filter_length(&EVERY_POLICY[index]);
+        if length > longest {
+            longest = length;
+        }
+        index += 1;
+    }
+    longest
+}
 
 /// A syscall filter, as the kernel takes it.
 struct Filter {
@@ -375,7 +549,7 @@ impl Filter {
         let kill = instruction(BPF_RETURN, 0, 0, libc::SECCOMP_RET_KILL_PROCESS);
         let mut instructions = [kill; FILTER_CAPACITY];
         let allowed = policy.measured.len() + policy.margin.len();
-        let len = FILTER_PREAMBLE + allowed + FILTER_VERDICTS;
+        let len = filter_length(policy);
         if len > FILTER_CAPACITY {
             return Err(io::Error::other(format!(
                 "a {LAYER_SECCOMP} policy of {allowed} calls needs a longer filter than the \
@@ -430,29 +604,35 @@ pub struct Confinement {
     landlock: bool,
     /// Whether the syscall policy was asked for.
     seccomp: bool,
+    /// What is being served, which chooses the syscall policy.
+    backend: Backend,
 }
 
 impl Confinement {
-    /// Nothing was asked for.
+    /// Nothing was asked for, for a fetcher serving `backend`.
     ///
     /// What a command line without the flag means. The privileged side always
     /// sends the flag, and sends `none` where the kernel can provide nothing,
     /// so this is the shape of a fetcher run by hand rather than of anything
     /// instar spawns.
-    pub const NOTHING: Confinement = Confinement {
-        landlock: false,
-        seccomp: false,
-    };
+    pub const fn nothing(backend: Backend) -> Confinement {
+        Confinement {
+            landlock: false,
+            seccomp: false,
+            backend,
+        }
+    }
 
-    /// Read the comma-separated list the flag carries.
+    /// Read the comma-separated list the flag carries, for a fetcher serving
+    /// `backend`.
     ///
     /// An unknown token is refused by name rather than ignored. Ignoring one
     /// would mean a privileged side that asked for a layer this build does
     /// not have got a fetcher that was not confined by it and said nothing,
     /// which is precisely the silence this whole arrangement exists to make
     /// impossible.
-    pub fn parse(list: &str) -> Result<Self, String> {
-        let mut asked = Confinement::NOTHING;
+    pub fn parse(list: &str, backend: Backend) -> Result<Self, String> {
+        let mut asked = Confinement::nothing(backend);
         let mut nothing_asked = false;
         for token in list.split(',') {
             match token {
@@ -473,7 +653,7 @@ impl Confinement {
                 }
             }
         }
-        if nothing_asked && asked != Confinement::NOTHING {
+        if nothing_asked && asked != Confinement::nothing(backend) {
             return Err(format!(
                 "{CONFINE_FLAG} asks for {LAYER_NONE:?} and for a layer as well, in {list:?}, and \
                  those cannot both be what was meant"
@@ -484,10 +664,12 @@ impl Confinement {
 
     /// Apply every layer that was asked for.
     ///
-    /// `Err` is the whole point of the return type: the caller turns it into
+    /// `Err` is half the point of the return type: the caller turns it into
     /// a non-zero exit before the init exchange, so a layer that was asked
     /// for and could not be applied ends the run instead of weakening it.
-    pub fn apply(&self) -> io::Result<()> {
+    /// The other half is [`Confined`], which is what the code that goes on to
+    /// read from a peer has to be given.
+    pub fn apply(&self) -> io::Result<Confined> {
         if self.landlock {
             restrict_filesystem(landlock_abi())?;
         }
@@ -495,10 +677,39 @@ impl Confinement {
         // serving loop does, which is none of what the step above did, so
         // anything this function still had to do after it would be a call
         // the filter kills this process for.
+        //
+        // Which list that is depends on what is being served. One policy per
+        // backend is what keeps a backend that needs a call from handing it
+        // to every other backend as well.
         if self.seccomp {
-            restrict_syscalls(&FILE_SOURCE_POLICY, kill_process_available())?;
+            restrict_syscalls(self.backend.policy(), kill_process_available())?;
         }
-        Ok(())
+        Ok(Confined(()))
+    }
+}
+
+/// Proof that this process has applied the confinement it was asked for.
+///
+/// The only way to make one is [`Confinement::apply`] returning successfully,
+/// and the functions that take the first datagram from the peer, and the one
+/// that sends the first byte to a server, each require one. So "confined
+/// before anything hostile is read" is not an ordering somebody has to keep
+/// right while editing the serving code: a version of that code which read
+/// first would have no value of this type to pass, and would not compile.
+///
+/// It attests to what was asked for, not to how much that was. A run asked
+/// for no layers gets one too, because applying nothing is what it was told
+/// to do; which layers a run was given is the privileged side's to decide and
+/// to report.
+#[derive(Debug)]
+pub struct Confined(());
+
+#[cfg(test)]
+impl Confined {
+    /// A token for tests of the code that requires one, which run in the test
+    /// harness's own process and so cannot confine it.
+    pub fn for_tests() -> Self {
+        Self(())
     }
 }
 

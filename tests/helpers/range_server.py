@@ -1,0 +1,428 @@
+"""A ranged-GET server for one local file, and the ways it can misbehave.
+
+`instar info` over `http://` and `https://` reads an image with ranged GETs:
+one `Range: bytes=0-0` probe that sizes the source and pins it to a
+validator, then a conditional ranged GET per block. Proving that end to end
+needs a server on this machine, and proving the failure paths needs a server
+that can be told to answer wrongly -- to ignore the range, to change its
+validator part-way through, to offer no validator at all, to stop a body
+early, to redirect, to refuse, and to say nothing until a deadline has
+passed.
+
+Nothing here reaches the network. The server binds a loopback address on a
+port the kernel chooses, and the TLS chain is minted in the test's own
+temporary directory and trusted only by the one run that was given it.
+
+# Why the request counter is part of the server
+
+Several of the properties being proved are about requests that must never
+happen: a URL naming a loopback address without the opt-in, a URL naming the
+link-local metadata range, a URL carrying a user name and password. Each is
+refused by the privileged process before it resolves or connects, and the
+only way to show that from outside is a server that was listening and was
+never spoken to. So every handler increments a counter, and `requests` is
+read after the run.
+"""
+
+import datetime
+import hashlib
+import http.server
+import ipaddress
+import os
+import ssl
+import sys
+import threading
+
+
+# The behaviours a server can be built with. Each names what the server does
+# wrongly, and the default names doing it right.
+BEHAVIOUR_CORRECT = 'correct'
+# Answer every GET with 200 and the whole body, as a server with no range
+# support does.
+BEHAVIOUR_IGNORE_RANGE = 'ignore-range'
+# Serve the probe honestly, then change the entity tag, so that a later read's
+# `If-Range` no longer matches and the server answers 200 with a whole body.
+# The change happens once the one-byte probe has been answered, so the source
+# opens and it is the first block read that meets the new object.
+BEHAVIOUR_CHANGE_ETAG = 'change-etag'
+# Serve ranges correctly but offer neither an `ETag` nor a `Last-Modified`,
+# leaving nothing a conditional read could be pinned to.
+BEHAVIOUR_NO_VALIDATOR = 'no-validator'
+# Answer a block-sized range with a correct 206 header and then close the
+# connection part-way through the body. The probe is served whole, so the
+# source opens and a later read is what fails.
+BEHAVIOUR_SHORT_BODY = 'short-body'
+# Say nothing at all until well past the deadline one request is given.
+BEHAVIOUR_STALL = 'stall'
+# Answer every request with a 302 naming somewhere else.
+BEHAVIOUR_REDIRECT = 'redirect'
+# Answer every request with the named status and no body.
+BEHAVIOUR_NOT_FOUND = 'not-found'
+BEHAVIOUR_FORBIDDEN = 'forbidden'
+
+# How long a stalling server waits before answering. The fetcher gives one
+# request fifteen seconds, so this has to be comfortably past that while
+# staying short enough that a test waiting on it is not waiting for ever. The
+# server is a daemon thread, so an abandoned sleep costs nothing at teardown.
+STALL_SECONDS = 40
+
+# The path every server serves, whatever file is behind it. A URL's last
+# component is what `info` prints as the image's name, so a fixed one keeps
+# the reported name independent of where the fixture lives on this machine.
+SERVED_PATH = '/disk.img'
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    """One request against the file the server was built on."""
+
+    protocol_version = 'HTTP/1.1'
+    # Set per server subclass; see RangeServer._handler_class.
+    server_state = None
+
+    def log_message(self, fmt, *args):
+        """Keep the server's own chatter out of the test's output."""
+        self.server_state.log.append(fmt % args)
+
+    def _total(self):
+        return os.path.getsize(self.server_state.path)
+
+    def _requested_range(self, total):
+        """The byte range this request asks for, or None if it asks for none.
+
+        Only the one form the fetcher sends is understood -- a single
+        `bytes=first-last` with both ends present -- because a server that
+        understood more would be proving something about this helper rather
+        than about instar.
+        """
+        header = self.headers.get('Range')
+        if not header or not header.startswith('bytes='):
+            return None
+        spec = header[len('bytes='):]
+        if ',' in spec:
+            return None
+        first, _, last = spec.partition('-')
+        if not first or not last:
+            return None
+        start, end = int(first), int(last)
+        end = min(end, total - 1)
+        if start > end or start >= total:
+            return None
+        return start, end
+
+    def _send_validator(self):
+        """The headers a conditional read can pin this source to."""
+        if self.server_state.behaviour == BEHAVIOUR_NO_VALIDATOR:
+            return
+        self.send_header('ETag', self.server_state.etag())
+        self.send_header(
+            'Last-Modified',
+            datetime.datetime(2026, 1, 2, 3, 4, 5).strftime('%a, %d %b %Y %H:%M:%S GMT'))
+
+    def _send_whole_body(self, total):
+        """A 200 with the whole file, which is what ignoring a range means."""
+        self.send_response(200)
+        self.send_header('Content-Length', str(total))
+        self.send_header('Accept-Ranges', 'bytes')
+        self._send_validator()
+        self.end_headers()
+        with open(self.server_state.path, 'rb') as handle:
+            self.wfile.write(handle.read())
+
+    def _send_status_only(self, status, location=None):
+        self.send_response(status)
+        if location is not None:
+            self.send_header('Location', location)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def do_HEAD(self):
+        state = self.server_state
+        state.requests += 1
+        total = self._total()
+        self.send_response(200)
+        self.send_header('Content-Length', str(total))
+        self.send_header('Accept-Ranges', 'bytes')
+        self._send_validator()
+        self.end_headers()
+
+    def do_GET(self):
+        state = self.server_state
+        state.requests += 1
+        behaviour = state.behaviour
+
+        if behaviour == BEHAVIOUR_STALL:
+            # Nothing is sent, not even a status line: the request is left
+            # unanswered for longer than it is allowed to take.
+            threading.Event().wait(STALL_SECONDS)
+            return
+        if behaviour == BEHAVIOUR_NOT_FOUND:
+            self._send_status_only(404)
+            return
+        if behaviour == BEHAVIOUR_FORBIDDEN:
+            self._send_status_only(403)
+            return
+        if behaviour == BEHAVIOUR_REDIRECT:
+            self._send_status_only(302, location='http://127.0.0.1:1/elsewhere')
+            return
+
+        total = self._total()
+        if behaviour == BEHAVIOUR_IGNORE_RANGE:
+            self._send_whole_body(total)
+            return
+
+        wanted = self._requested_range(total)
+        if wanted is None:
+            self._send_whole_body(total)
+            return
+        start, end = wanted
+
+        # Every request's `If-Range` is recorded against the range it asked
+        # for, which is what lets a test assert that each read after the probe
+        # was conditional on the validator the probe pinned. Observing the
+        # wire is the only way to see that from outside: a read that dropped
+        # the header would be answered with the same bytes by any server that
+        # had not changed.
+        conditional = self.headers.get('If-Range')
+        state.conditions.append((start, end, conditional))
+
+        # RFC 9110: an `If-Range` that does not match the current validator
+        # turns the conditional ranged request into a request for the whole
+        # body. Serving that honestly is what makes a changed source visible
+        # to the fetcher as a reply that is not a 206.
+        if conditional is not None and conditional != state.etag():
+            self._send_whole_body(total)
+            return
+
+        with open(state.path, 'rb') as handle:
+            handle.seek(start)
+            chunk = handle.read(end - start + 1)
+
+        self.send_response(206)
+        self.send_header('Content-Length', str(len(chunk)))
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header(
+            'Content-Range', 'bytes {}-{}/{}'.format(start, start + len(chunk) - 1, total))
+        self._send_validator()
+        self.end_headers()
+
+        if behaviour == BEHAVIOUR_SHORT_BODY and len(chunk) > 1:
+            # A header promising more than the body delivers, and then the
+            # connection goes away. The one-byte probe is served whole, so the
+            # source opens and it is a later read that stops early.
+            self.wfile.write(chunk[:len(chunk) // 2])
+            self.close_connection = True
+            return
+        self.wfile.write(chunk)
+
+        # The validator changes once the one-byte probe has been answered --
+        # after its reply has gone, so that the probe pins the old value and
+        # the first block read asks for an object that is no longer there.
+        if behaviour == BEHAVIOUR_CHANGE_ETAG and (start, end) == (0, 0):
+            state.generation += 1
+
+
+class _Server(http.server.ThreadingHTTPServer):
+    """A threading server that does not print a traceback for a hang-up.
+
+    Several of the behaviours above end with instar closing a connection
+    part-way through a body it did not ask for, and the default handler prints
+    the resulting `BrokenPipeError` and its traceback to stderr. A test's
+    output is evidence, so a traceback from a connection the test caused on
+    purpose does not belong in it; the error goes into the server's own log,
+    which a failing test can print.
+    """
+
+    state = None
+
+    def handle_error(self, request, client_address):
+        self.state.log.append(
+            'connection from {} ended: {!r}'.format(client_address, sys.exc_info()[1]))
+
+
+class _State:
+    """What one server knows: its file, its behaviour and what it was asked."""
+
+    def __init__(self, path, behaviour):
+        self.path = str(path)
+        self.behaviour = behaviour
+        self.requests = 0
+        self.generation = 0
+        self.log = []
+        # One `(first, last, if_range)` per ranged GET, in the order they
+        # arrived.
+        self.conditions = []
+        with open(self.path, 'rb') as handle:
+            self._digest = hashlib.sha256(handle.read()).hexdigest()[:16]
+
+    def etag(self):
+        """A strong entity tag, which is the only kind `If-Range` can use."""
+        return '"{}-{}"'.format(self._digest, self.generation)
+
+
+class RangeServer:
+    """A loopback ranged-GET server over one file, as a context manager.
+
+    `url` is what to hand `instar info`. `requests` counts every request the
+    server answered, which is how a test shows that one was never made.
+    """
+
+    @classmethod
+    def over_tls(cls, path, directory, behaviour=BEHAVIOUR_CORRECT):
+        """A TLS server over `path`, carrying the anchor that trusts it.
+
+        The chain is minted into `directory`, which the caller owns and
+        removes. `anchor` is the DER file to name in
+        `INSTAR_FETCH_TRUST_ANCHOR`.
+        """
+        anchor, chain, key = mint_trust_chain(directory)
+        return cls(path, behaviour=behaviour, certificate=chain, key=key, anchor=anchor)
+
+    def __init__(self, path, behaviour=BEHAVIOUR_CORRECT, certificate=None, key=None,
+                 anchor=None):
+        self.anchor = anchor
+        self._state = _State(path, behaviour)
+        self._scheme = 'http' if certificate is None else 'https'
+        handler = type('_BoundHandler', (_Handler,), {'server_state': self._state})
+        self._server = _Server(('127.0.0.1', 0), handler)
+        self._server.state = self._state
+        if certificate is not None:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(str(certificate), str(key))
+            self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def port(self):
+        return self._server.socket.getsockname()[1]
+
+    @property
+    def authority(self):
+        return '127.0.0.1:{}'.format(self.port)
+
+    @property
+    def url(self):
+        """The URL of the file this server serves."""
+        return '{}://{}{}'.format(self._scheme, self.authority, SERVED_PATH)
+
+    def url_with(self, userinfo=None, host=None):
+        """The same URL spelled differently, for a refusal test."""
+        authority = '{}:{}'.format(host or '127.0.0.1', self.port)
+        if userinfo:
+            authority = '{}@{}'.format(userinfo, authority)
+        return '{}://{}{}'.format(self._scheme, authority, SERVED_PATH)
+
+    @property
+    def requests(self):
+        return self._state.requests
+
+    @property
+    def conditions(self):
+        """`(first, last, if_range)` for every ranged GET, in arrival order."""
+        return list(self._state.conditions)
+
+    @property
+    def etag(self):
+        """The entity tag the server offers now."""
+        return self._state.etag()
+
+    def close(self):
+        """Stop serving. Safe to call more than once."""
+        self._server.shutdown()
+        self._server.server_close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+        return False
+
+
+def mint_trust_chain(directory):
+    """Mint a throwaway CA and a leaf for 127.0.0.1, and return the paths.
+
+    Returns `(anchor_der, leaf_chain_pem, leaf_key_pem)`: the CA in DER for
+    `INSTAR_FETCH_TRUST_ANCHOR`, which the privileged process reads as bytes
+    and passes over the protocol rather than parsing, and the leaf plus its
+    key in PEM for the server.
+
+    Two levels rather than one self-signed certificate: rustls refuses a CA
+    certificate offered as the end entity, so a single `-x509` certificate
+    cannot be both the anchor and what the server presents.
+
+    Minted with `cryptography`, which tests/requirements.txt already declares,
+    rather than by running `openssl`: it needs no binary on the host and the
+    certificate's validity window is set here rather than inherited from a
+    command line.
+    """
+    # Imported here rather than at module scope so that a test module can
+    # import this helper's server on a host with no `cryptography`, and only
+    # the TLS tests fail to collect their certificate.
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    window = (now - datetime.timedelta(hours=1), now + datetime.timedelta(hours=24))
+
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'instar test ca')])
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(window[0])
+        .not_valid_after(window[1])
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=False, content_commitment=False, key_encipherment=False,
+                data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                crl_sign=True, encipher_only=False, decipher_only=False),
+            critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, '127.0.0.1')]))
+        .issuer_name(ca_name)
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(window[0])
+        .not_valid_after(window[1])
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectAlternativeName([
+                x509.IPAddress(ipaddress.ip_address('127.0.0.1')),
+                x509.DNSName('localhost'),
+            ]),
+            critical=False)
+        .add_extension(
+            x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    anchor_der = os.path.join(str(directory), 'anchor.der')
+    with open(anchor_der, 'wb') as handle:
+        handle.write(ca.public_bytes(serialization.Encoding.DER))
+
+    leaf_chain = os.path.join(str(directory), 'leaf-chain.pem')
+    with open(leaf_chain, 'wb') as handle:
+        handle.write(leaf.public_bytes(serialization.Encoding.PEM))
+        handle.write(ca.public_bytes(serialization.Encoding.PEM))
+
+    leaf_key_path = os.path.join(str(directory), 'leaf-key.pem')
+    with open(leaf_key_path, 'wb') as handle:
+        handle.write(leaf_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption()))
+
+    return anchor_der, leaf_chain, leaf_key_path

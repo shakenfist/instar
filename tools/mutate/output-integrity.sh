@@ -482,6 +482,23 @@ case_ 'no-create-holds-a-device-to-a-length' "${OUTPUT_FINISH}" \
 # What the unit tests do pin is that each file type gets the right
 # answer, which is what the stat is for.
 
+# --- The comma after the JSON report's "format" key --------------------
+
+# The comma printed whatever follows, which is the shape a remote source
+# of one of the four dirty-flag-omitting formats makes malformed: no
+# allocation, no dirty flag, no format-specific section and no backing
+# file, so "format" is the object's last member and its comma separates
+# it from the closing brace. Only a remote source reaches it, since a
+# local file always prints an allocation after the key.
+case_ 'the-format-key-always-takes-a-comma' "${VMM_MAIN}" \
+    '    let after_format = disk_sizes.total.is_some()
+        || should_emit_encrypted_line(info)
+        || has_format_specific
+        || has_backing_file
+        || emit_dirty_flag;' \
+    '    let after_format = true; // MUTATED' \
+    'test_info_http.TestInfoOverHttp.test_json_stays_well_formed_when_format_is_the_last_member'
+
 if [ "${CHECK_PATTERNS}" = 'yes' ]; then
     if [ "${#SURVIVORS[@]}" -ne 0 ]; then
         printf '\n%d of %d search literals have drifted:\n' \

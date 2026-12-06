@@ -39,6 +39,28 @@ The sandboxed conversion engine:
 - Runs inside a minimal KVM guest
 - Parses source format, writes destination format
 - Any exploit is contained within the sandbox
+
+### Reading an input over the network
+
+An `http://` or `https://` input adds a second confined process, `instar-fetch`,
+because reading one means speaking a protocol to a server somebody else
+controls. The privileged process keeps the two capabilities that make SSRF
+possible and the fetcher gets neither: it resolves the host name, screens
+*every* address the name resolves to against a deny list, pins one, connects,
+and passes the already-connected socket to the fetcher over `SCM_RIGHTS`. The
+fetcher's seccomp policy contains no `socket`, `connect` or `openat`, and its
+Landlock ruleset denies it every path, so DNS rebinding and
+redirect-to-a-private-address are not checks that could be bypassed but
+capabilities the fetcher does not hold. The same partition is why a TLS trust
+anchor arrives as bytes over the control socket rather than as a path.
+
+A `file://` input uses the same fetcher process and the same protocol, with a
+descriptor the privileged side opened; the network case is the one that moves
+the boundary, because it is the one where the bytes come from somewhere else.
+The protocol is [docs/crates/fetch-protocol.md](docs/crates/fetch-protocol.md),
+the address policy, the environment variables and what each failure says are
+in [docs/info.md](docs/info.md#an-http-or-https-input).
+
 ### Auditing the unsafe code
 
 All `unsafe` code in the codebase has been audited and classified. The

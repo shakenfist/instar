@@ -1,0 +1,694 @@
+//! A source reached over HTTP, through a socket somebody else connected.
+//!
+//! This process is handed a connected descriptor and three strings: the
+//! scheme, the `Host` value and the request target. It never resolves a
+//! name, never connects, and never opens a path; it has no call that could.
+//! What it does is speak HTTP/1.1, and TLS when the scheme says so, over the
+//! descriptor it was given, and turn everything that can happen there into
+//! one of the fetch protocol's statuses.
+//!
+//! # How the source is opened
+//!
+//! One ranged request for the first byte. A `206` with a `Content-Range`
+//! gives the size of the source, which is its total and not the length of
+//! the reply. The same reply must offer something to pin the source to -- a
+//! strong entity tag, or failing that a modification date -- and a source
+//! offering neither is refused with a status of its own, because there would
+//! be no way to notice it changing underneath a read that takes thousands of
+//! round trips. A `200`
+//! means the server ignored the range and is sending everything, which is
+//! refused rather than read.
+//!
+//! # How it is read
+//!
+//! Every later read is a ranged request carrying the pinned validator as
+//! `If-Range`. A server whose object has changed answers that with the whole
+//! new body instead of a part of it, so after a successful open any reply
+//! that is not a `206` means the source is no longer the one that was
+//! opened. So does a `206` whose total or validator differs from what was
+//! pinned.
+//!
+//! # What crosses the socket, and what does not
+//!
+//! A number. The status vocabulary is closed and the privileged side writes
+//! the sentence a user reads from it, so nothing here forwards a reason
+//! phrase, a header value, a response body or the HTTP client's rendering of
+//! an error. [`classify`] and the two functions that read a status are the
+//! whole of the mapping, and each produces a [`Failure`], which has nowhere
+//! to put text.
+//!
+//! # Connections
+//!
+//! There is one at a time. It is kept open between requests, and when it
+//! fails this process asks the privileged side for another over the control
+//! socket; the privileged side connects again to the address it pinned when
+//! the source was opened. Retrying is this process's business and is bounded
+//! twice, by a count and by the time one read may take; making the socket is
+//! never its business.
+//!
+//! Both bounds are on one read, and neither is on the source. A server that
+//! closes its connection after every reply, or after a hundred, or whenever
+//! it has sat idle, is a server working as configured, and an image is tens
+//! of thousands of reads: this process asks for as many connections over the
+//! life of a source as that takes. What it will not do is go on asking within
+//! one read that is getting no answer. The count is the protocol's
+//! [`MAX_UNANSWERED_CONNECTIONS`], which the privileged side enforces from
+//! its end with the same number, so the two cannot disagree about when to
+//! stop.
+
+use std::io::{self, Read};
+use std::os::fd::OwnedFd;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use fetch_protocol::{
+    expect_fd_count, negotiate_block_size, InitReply, InitRequest, OpenRequest, ReconnectReply,
+    ReconnectRequest, Scheme, SeqPacketSocket, Status, MAX_OPEN_REQUEST_LEN,
+    MAX_UNANSWERED_CONNECTIONS, OPEN_REQUEST_FD_COUNT, RECONNECT_REPLY_FD_COUNT,
+    RECONNECT_REPLY_LEN,
+};
+use ureq::config::Config;
+use ureq::http::header::{CONTENT_RANGE, HOST, IF_RANGE, RANGE};
+use ureq::http::Uri;
+use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
+use ureq::unversioned::transport::{Connector, RustlsConnector};
+use ureq::Agent;
+
+use crate::confine::Confined;
+use crate::report::{say, Class, Reporter};
+use crate::source::{Detail, Failure, Identity, Source};
+
+mod headers;
+mod link;
+
+use headers::{is_content_encoded, parse_content_range, single, Validator};
+use link::{Adopter, Link, NoResolver};
+
+/// How long this process will work on one request before answering it.
+///
+/// Chosen against two numbers that belong to the privileged side: it gives up
+/// on a reply after sixty seconds, and it spends at most ten on one
+/// connection attempt. A read here stops starting new work once
+/// `operation` has passed, and the longest thing it can then still be waiting
+/// for is one replacement connection, so the worst case is the sum of the two
+/// and stays under the minute. An answer of [`Status::Timeout`] or
+/// [`Status::Network`] that arrives is worth more than a silence the
+/// privileged side has to time.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The longest one request may take, start to last byte. A server that
+    /// has not finished answering by then has stalled.
+    pub attempt: Duration,
+    /// The longest one read may take over all its attempts, pauses and
+    /// replacement connections.
+    pub operation: Duration,
+    /// How many times one read may be retried after its connection failed.
+    /// The count starts again with every read: it bounds a read that is
+    /// getting nowhere, not a source that replaces its connections often.
+    pub retries: u32,
+    /// The pause before the first retry. Each later pause is four times the
+    /// one before.
+    pub backoff: Duration,
+}
+
+impl Limits {
+    /// The limits a real run uses.
+    ///
+    /// One attempt and then a retry for each further connection the protocol
+    /// allows a source that is answering nothing, which makes three. Every
+    /// attempt uses at most one new connection, so a read that keeps to this
+    /// never asks the privileged side for a connection it would refuse, and
+    /// the number is taken from the protocol rather than written again here
+    /// so that the two ends stop at the same place. Pauses of 0.1, 0.4 and
+    /// 1.6 seconds: long enough that a server restarting has a chance, short
+    /// enough to fit several times over in the time a read is given.
+    pub const PRODUCTION: Self = Self {
+        attempt: Duration::from_secs(15),
+        operation: Duration::from_secs(45),
+        retries: MAX_UNANSWERED_CONNECTIONS - 1,
+        backoff: Duration::from_millis(100),
+    };
+
+    /// The pause before retry number `retry`, counted from one.
+    fn pause(&self, retry: u32) -> Duration {
+        self.backoff
+            .saturating_mul(4u32.saturating_pow(retry.saturating_sub(1)))
+    }
+}
+
+/// Largest response header block this process will read.
+///
+/// A ranged reply's headers are a few hundred bytes. The bound is what stops
+/// a server making this process buffer headers without end.
+const MAX_RESPONSE_HEADERS: usize = 16 * 1024;
+
+/// Room for one request: a target of up to eight kilobytes, a `Host`, a
+/// validator and the fixed headers.
+const REQUEST_BUFFER: usize = 16 * 1024;
+
+/// How long an unused connection is kept for the next request.
+///
+/// Long, deliberately. A replacement costs a round trip to the privileged
+/// side and a new handshake with the source, so a connection is never given
+/// up for having sat idle; a server that has closed it says so when the next
+/// request fails, and that is when it is replaced.
+const KEEP_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What one request ended as, when it ended with a reply at all.
+enum Reply {
+    /// A `206` carrying exactly the range that was asked for.
+    Partial {
+        /// The size of the whole source, as this reply states it.
+        total: u64,
+        /// What this reply offers to pin the source to, if anything.
+        validator: Option<Validator>,
+        /// Whether this reply's validator headers disagree with `pinned`.
+        contradicts_pin: bool,
+    },
+    /// Any other status, which the caller decides the meaning of.
+    Other(u16),
+}
+
+/// Why one attempt did not produce a reply.
+enum Attempt {
+    /// Nothing more to try: the answer is this failure.
+    Final(Failure),
+    /// The connection failed, which a new connection may fix.
+    ConnectionLost(io::ErrorKind),
+}
+
+/// Turn the HTTP client's error into what this process does about it.
+///
+/// This is where the client's own error text stops. Only the variant is
+/// read, and an I/O error contributes its kind and nothing else: the
+/// rendering of a TLS error can quote the names a certificate presented, and
+/// those are the peer's words.
+fn classify(err: ureq::Error) -> Attempt {
+    match err {
+        ureq::Error::Timeout(_) => Attempt::Final(Failure::new(Status::Timeout, Class::Stalled)),
+        ureq::Error::Io(err) => match err.kind() {
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+                Attempt::Final(Failure::new(Status::Timeout, Class::Stalled))
+            }
+            // Not a kind a socket produces: it is how a TLS session reports
+            // that the handshake or a record was wrong, and a new connection
+            // to the same server would be wrong the same way.
+            io::ErrorKind::InvalidData => Attempt::Final(Failure::new(Status::Network, Class::Tls)),
+            kind => Attempt::ConnectionLost(kind),
+        },
+        ureq::Error::Rustls(_) | ureq::Error::Tls(_) | ureq::Error::TlsRequired => {
+            Attempt::Final(Failure::new(Status::Network, Class::Tls))
+        }
+        ureq::Error::Protocol(_)
+        | ureq::Error::LargeResponseHeader(_, _)
+        | ureq::Error::BodyStalled => {
+            Attempt::Final(Failure::new(Status::IoError, Class::UnusableReply))
+        }
+        _ => Attempt::Final(Failure::new(Status::IoError, Class::Internal)),
+    }
+}
+
+/// What a status other than `206` means when it answers the opening request.
+fn refusal_at_open(status: u16) -> Failure {
+    let (answer, class) = match status {
+        // The server ignored the range and is sending the whole body.
+        200 => (Status::RangeUnsupported, Class::RangeIgnored),
+        404 | 410 => (Status::NotFound, Class::NotFound),
+        401 | 403 => (Status::Forbidden, Class::Forbidden),
+        // Never followed. Following one would mean a request to a host the
+        // privileged side did not resolve, police or connect to. Its own
+        // status, so that the sentence the privileged side renders can name a
+        // redirect and say to pass the URL it leads to.
+        300..=399 => (Status::Redirected, Class::Redirected),
+        // The server, or a gateway in front of it, saying it gave up waiting.
+        408 | 504 => (Status::Timeout, Class::Stalled),
+        _ => (Status::IoError, Class::UnexpectedStatus),
+    };
+    Failure::with(answer, class, Detail::HttpStatus(status))
+}
+
+/// What a status other than `206` means once the source has been opened.
+///
+/// One answer for all of them. The request was conditional on the validator
+/// pinned at open, so a server still serving that object answers `206`; a
+/// `200` is the server sending a different object whole, and a `412`, a
+/// `404` or anything else is the object that was opened no longer being
+/// there to read.
+fn refusal_after_open(status: u16) -> Failure {
+    Failure::with(
+        Status::SourceChanged,
+        Class::SourceChanged,
+        Detail::HttpStatus(status),
+    )
+}
+
+/// The HTTP client, the one connection, and the way to ask for another.
+struct Wire<'a> {
+    agent: Agent,
+    link: Arc<Link>,
+    /// The absolute URL, assembled from the privileged side's strings.
+    url: String,
+    /// The `Host` value, sent exactly as the privileged side wrote it.
+    host: String,
+    /// The control socket, for asking the privileged side to reconnect.
+    control: &'a SeqPacketSocket,
+    reporter: &'a Reporter,
+    limits: Limits,
+    /// How many replacement connections have been asked for, over the life
+    /// of the source. It numbers the requests and bounds nothing.
+    replacements: u32,
+}
+
+impl<'a> Wire<'a> {
+    fn new(
+        control: &'a SeqPacketSocket,
+        request: &OpenRequest,
+        stream: OwnedFd,
+        reporter: &'a Reporter,
+        limits: Limits,
+    ) -> Result<Self, Failure> {
+        let scheme = match request.scheme() {
+            Scheme::Http => "http",
+            Scheme::Https => "https",
+        };
+        let url = format!("{scheme}://{}{}", request.host(), request.target());
+        // The strings are the privileged side's and are sent as they are.
+        // Parsing the URL they make is a check and not a normalisation: if
+        // the parts do not come back out exactly as they went in, something
+        // in them means more than it appears to -- userinfo, say, which the
+        // client would turn into credentials -- and the open is refused.
+        let unusable = || Failure::new(Status::BadRequest, Class::UnusableTarget);
+        let uri: Uri = url.parse().map_err(|_| unusable())?;
+        let authority = uri.authority().ok_or_else(unusable)?;
+        let target = uri.path_and_query().ok_or_else(unusable)?;
+        if authority.as_str() != request.host()
+            || authority.as_str().contains('@')
+            || target.as_str() != request.target()
+        {
+            return Err(unusable());
+        }
+
+        // With an anchor from the privileged side, that anchor is what is
+        // trusted; without one, the roots compiled into this binary are.
+        // Neither reads a file, which this process could not do.
+        let roots = match request.trust_anchor() {
+            Some(der) => RootCerts::new_with_certs(&[Certificate::from_der(der).to_owned()]),
+            None => RootCerts::WebPki,
+        };
+        let config = Config::builder()
+            // A status is something to read, not an error to unwrap.
+            .http_status_as_error(false)
+            // No redirect is ever followed; the reply comes back as it is.
+            .max_redirects(0)
+            // The environment's proxy settings are not this process's to
+            // obey: it has one socket and no way to reach a proxy.
+            .proxy(None)
+            .https_only(request.scheme() == Scheme::Https)
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::Rustls)
+                    .root_certs(roots)
+                    .build(),
+            )
+            .user_agent(concat!("instar-fetch/", env!("CARGO_PKG_VERSION")))
+            // A coding applied to a range would make it a range of something
+            // else.
+            .accept_encoding("identity")
+            .max_response_header_size(MAX_RESPONSE_HEADERS)
+            .output_buffer_size(REQUEST_BUFFER)
+            .max_idle_connections(1)
+            .max_idle_connections_per_host(1)
+            .max_idle_age(KEEP_IDLE)
+            .build();
+
+        let link = Link::new();
+        link.hand_over(stream);
+        let connector = Adopter(Arc::clone(&link)).chain(RustlsConnector::default());
+        Ok(Self {
+            agent: Agent::with_parts(config, connector, NoResolver),
+            link,
+            url,
+            host: request.host().to_string(),
+            control,
+            reporter,
+            limits,
+            replacements: 0,
+        })
+    }
+
+    /// Read `buf.len()` bytes starting at `first`, retrying over replacement
+    /// connections while the limits allow.
+    ///
+    /// `pinned` is the validator the request is made conditional on, and is
+    /// `None` only for the request that opens the source.
+    fn exchange(
+        &mut self,
+        first: u64,
+        buf: &mut [u8],
+        pinned: Option<&Validator>,
+    ) -> Result<Reply, Failure> {
+        let started = Instant::now();
+        let mut failures = 0u32;
+        loop {
+            if !self.link.has_connection() {
+                self.replace_connection()?;
+            }
+            let left = self.limits.operation.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(Failure::new(Status::Network, Class::RetriesExhausted));
+            }
+            let cut_short = left < self.limits.attempt;
+            match self.attempt(first, buf, pinned, left.min(self.limits.attempt)) {
+                Ok(reply) => return Ok(reply),
+                // An attempt that ran out of time because earlier failures
+                // had already used the time up did not find a stalled
+                // server; it found a read that ran out of retries.
+                Err(Attempt::Final(failure))
+                    if failure.status == Status::Timeout && cut_short && failures > 0 =>
+                {
+                    return Err(Failure::new(Status::Network, Class::RetriesExhausted));
+                }
+                Err(Attempt::Final(failure)) => return Err(failure),
+                Err(Attempt::ConnectionLost(kind)) => {
+                    self.reporter
+                        .once(Class::ConnectionLost, &Detail::Kind(kind));
+                    failures += 1;
+                    let pause = self.limits.pause(failures);
+                    if failures > self.limits.retries
+                        || started.elapsed().saturating_add(pause) >= self.limits.operation
+                    {
+                        return Err(Failure::with(
+                            Status::Network,
+                            Class::RetriesExhausted,
+                            Detail::Kind(kind),
+                        ));
+                    }
+                    std::thread::sleep(pause);
+                }
+            }
+        }
+    }
+
+    /// Make one request and read its reply, without retrying anything.
+    fn attempt(
+        &self,
+        first: u64,
+        buf: &mut [u8],
+        pinned: Option<&Validator>,
+        timeout: Duration,
+    ) -> Result<Reply, Attempt> {
+        let unusable = || Attempt::Final(Failure::new(Status::IoError, Class::UnusableReply));
+        let wanted = buf.len() as u64;
+        let last = wanted
+            .checked_sub(1)
+            .and_then(|span| first.checked_add(span))
+            .ok_or_else(|| Attempt::Final(Failure::new(Status::IoError, Class::Internal)))?;
+
+        let mut request = self
+            .agent
+            .get(&self.url)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header(HOST, &self.host)
+            .header(RANGE, format!("bytes={first}-{last}"));
+        if let Some(validator) = pinned {
+            request = request.header(IF_RANGE, validator.value());
+        }
+        let mut response = request.call().map_err(classify)?;
+
+        let status = response.status().as_u16();
+        if status != 206 {
+            return Ok(Reply::Other(status));
+        }
+        let headers = response.headers();
+        let range = single(headers, &CONTENT_RANGE)
+            .and_then(parse_content_range)
+            .ok_or_else(unusable)?;
+        let total = range.total.ok_or_else(unusable)?;
+        if range.first != first || range.last != last || is_content_encoded(headers) {
+            return Err(unusable());
+        }
+        let validator = Validator::choose(headers);
+        let contradicts_pin = pinned.is_some_and(|pinned| pinned.contradicted_by(headers));
+        if response
+            .body()
+            .content_length()
+            .is_some_and(|length| length != wanted)
+        {
+            return Err(unusable());
+        }
+
+        // Exactly the bytes asked for: fewer is a connection that ended
+        // early, and one more is a reply that is not the range it said it
+        // was. Reading to the end is also what lets the connection be kept
+        // for the next request.
+        let mut body = response.body_mut().as_reader();
+        let mut filled = 0;
+        while filled < buf.len() {
+            match body.read(&mut buf[filled..]) {
+                Ok(0) => return Err(Attempt::ConnectionLost(io::ErrorKind::UnexpectedEof)),
+                Ok(read) => filled += read,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(classify(ureq::Error::from(err))),
+            }
+        }
+        let mut excess = [0u8; 1];
+        loop {
+            match body.read(&mut excess) {
+                Ok(0) => break,
+                Ok(_) => return Err(unusable()),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(classify(ureq::Error::from(err))),
+            }
+        }
+        Ok(Reply::Partial {
+            total,
+            validator,
+            contradicts_pin,
+        })
+    }
+
+    /// Ask the privileged side for a new connection, and wait for it.
+    ///
+    /// The request names no address, because this process knows none: the
+    /// privileged side connects again to the address it pinned. Any answer
+    /// but a descriptor is the end of the read, and it is always
+    /// [`Status::Network`] -- why the privileged side declined is its own
+    /// business and stays on its side.
+    fn replace_connection(&mut self) -> Result<(), Failure> {
+        let refused = |detail| Failure::with(Status::Network, Class::ReplacementRefused, detail);
+        self.replacements = self.replacements.saturating_add(1);
+        let id = u64::from(self.replacements);
+        self.control
+            .send(&ReconnectRequest::new(id, self.replacements).encode())
+            .map_err(|err| refused(Detail::Kind(err.kind())))?;
+
+        // A little longer than a reply, so that a datagram that is not one
+        // is refused by its length rather than read as one.
+        let mut datagram = [0u8; RECONNECT_REPLY_LEN + 8];
+        let (len, mut descriptors) = self
+            .control
+            .recv_with_fds(&mut datagram, RECONNECT_REPLY_FD_COUNT)
+            .map_err(|err| refused(Detail::Kind(err.kind())))?;
+        let reply = ReconnectReply::decode(&datagram[..len]).map_err(|_| refused(Detail::None))?;
+        if reply.id != id
+            || expect_fd_count("reconnect reply", reply.expected_fds(), descriptors.len()).is_err()
+        {
+            return Err(refused(Detail::None));
+        }
+        match (reply.status, descriptors.pop()) {
+            (Status::Ok, Some(descriptor)) => {
+                self.link.hand_over(descriptor);
+                Ok(())
+            }
+            _ => Err(refused(Detail::None)),
+        }
+    }
+}
+
+/// A source read over HTTP, pinned to what it was when it was opened.
+pub struct HttpSource<'a> {
+    wire: Wire<'a>,
+    capacity: u64,
+    validator: Validator,
+}
+
+impl<'a> HttpSource<'a> {
+    /// Open the source: one ranged request, which sizes it and pins it.
+    ///
+    /// `_confined` is the proof that this process has already confined
+    /// itself. Nothing here uses it; it is required so that sending the first
+    /// byte to a server, and parsing the first byte from one, cannot be
+    /// written before the confinement is applied.
+    pub fn open(
+        _confined: &Confined,
+        control: &'a SeqPacketSocket,
+        request: &OpenRequest,
+        stream: OwnedFd,
+        reporter: &'a Reporter,
+        limits: Limits,
+    ) -> Result<Self, Failure> {
+        let mut wire = Wire::new(control, request, stream, reporter, limits)?;
+        let mut first_byte = [0u8; 1];
+        match wire.exchange(0, &mut first_byte, None)? {
+            Reply::Partial {
+                total, validator, ..
+            } => match validator {
+                Some(validator) => Ok(Self {
+                    wire,
+                    capacity: total,
+                    validator,
+                }),
+                // Its own status, and not the one a redirect gets: the
+                // privileged side writes one sentence per status, and this
+                // refusal has to be able to say what the source lacks.
+                None => Err(Failure::new(Status::NotPinnable, Class::NoValidator)),
+            },
+            Reply::Other(status) => Err(refusal_at_open(status)),
+        }
+    }
+}
+
+impl Source for HttpSource<'_> {
+    fn capacity(&self) -> u64 {
+        self.capacity
+    }
+
+    fn identity(&self) -> Identity {
+        self.validator.identity()
+    }
+
+    fn read_at(&mut self, buf: &mut [u8], offset: u64) -> Result<usize, Failure> {
+        // All of what is asked for inside the capacity, or a failure: a
+        // reply shorter than its range is a connection that broke, never a
+        // short read to hand on.
+        let available = self.capacity.saturating_sub(offset);
+        let want = usize::try_from(available)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        if want == 0 {
+            return Ok(0);
+        }
+        match self
+            .wire
+            .exchange(offset, &mut buf[..want], Some(&self.validator))?
+        {
+            Reply::Partial {
+                total,
+                contradicts_pin,
+                ..
+            } => {
+                if total != self.capacity || contradicts_pin {
+                    return Err(Failure::new(Status::SourceChanged, Class::SourceChanged));
+                }
+                Ok(want)
+            }
+            Reply::Other(status) => Err(refusal_after_open(status)),
+        }
+    }
+}
+
+/// Receive the open request and the init request, open the source, and
+/// answer the init with the size the source turned out to have.
+///
+/// Returns the source and the settled block size, or `None` if the peer
+/// closed the socket before asking for anything.
+///
+/// Both of the peer's datagrams are read before anything is sent to the
+/// server, and before any refusal is sent to the peer. The privileged side
+/// sends its open request and then its init request without waiting between
+/// them, and reads one reply; a refusal sent before the second datagram was
+/// taken could find this process gone by the time the privileged side sent
+/// it, and be lost behind a broken pipe.
+pub fn open<'a>(
+    confined: &Confined,
+    socket: &'a SeqPacketSocket,
+    max_datagram: u32,
+    reporter: &'a Reporter,
+    limits: Limits,
+) -> io::Result<Option<(HttpSource<'a>, u32)>> {
+    let mut opening = vec![0u8; MAX_OPEN_REQUEST_LEN];
+    let received = socket.recv_with_fds(&mut opening, OPEN_REQUEST_FD_COUNT);
+    if matches!(received, Ok((0, _))) {
+        say(&"the peer closed the socket before opening a source");
+        return Ok(None);
+    }
+    let mut init = [0u8; crate::REQUEST_BUFFER];
+    // A refusal here for the same reason the refused-open arm below carries
+    // one: every path out of this function that is not the peer closing its
+    // end owes the peer an answer. `recv` turns an overlong init datagram
+    // into `InvalidData`, and returning on it with nothing sent would leave
+    // the privileged side to infer a protocol error from a closed socket.
+    let init_len = match socket.recv(&mut init) {
+        Ok(init_len) => init_len,
+        Err(err) => {
+            refuse(socket, Status::BadRequest);
+            return Err(err);
+        }
+    };
+    if init_len == 0 {
+        say(&"the peer closed the socket before the init exchange");
+        return Ok(None);
+    }
+
+    let (len, mut descriptors) = match received {
+        Ok(received) => received,
+        // A datagram the socket layer itself refused: too long, too many
+        // descriptors, or a control message that is not descriptors. The
+        // peer is still owed an answer.
+        Err(err) => {
+            refuse(socket, Status::BadRequest);
+            return Err(err);
+        }
+    };
+    let request = match OpenRequest::decode(&opening[..len]) {
+        Ok(request) => request,
+        Err(err) => return Err(crate::refuse_init(socket, err)),
+    };
+    if let Err(err) = expect_fd_count("open request", OPEN_REQUEST_FD_COUNT, descriptors.len()) {
+        return Err(crate::refuse_init(socket, err));
+    }
+    let Some(stream) = descriptors.pop() else {
+        refuse(socket, Status::BadRequest);
+        return Err(io::Error::other("the open request carried no descriptor"));
+    };
+    let init_request = match InitRequest::decode(&init[..init_len]) {
+        Ok(init_request) => init_request,
+        Err(err) => return Err(crate::refuse_init(socket, err)),
+    };
+    let block_size = match negotiate_block_size(max_datagram, init_request.max_datagram) {
+        Ok(block_size) => block_size,
+        Err(err) => return Err(crate::refuse_init(socket, err)),
+    };
+
+    match HttpSource::open(confined, socket, &request, stream, reporter, limits) {
+        Ok(source) => {
+            socket.send(&InitReply::new(Status::Ok, block_size, source.capacity()).encode())?;
+            Ok(Some((source, block_size)))
+        }
+        Err(failure) => {
+            refuse(socket, failure.status);
+            // The sentence and the detail are this process's own: a class has
+            // fixed text and a detail cannot hold a string.
+            Err(io::Error::other(format!(
+                "the source could not be opened: {}{}",
+                failure.class.sentence(),
+                failure.detail
+            )))
+        }
+    }
+}
+
+/// Answer the init exchange with a refusal, which is the only reply an open
+/// that failed gets.
+fn refuse(socket: &SeqPacketSocket, status: Status) {
+    if let Err(err) = socket.send(&InitReply::new(status, 0, 0).encode()) {
+        say(&format_args!(
+            "could not report the refusal to the peer: {err}"
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests;

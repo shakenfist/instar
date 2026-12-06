@@ -299,6 +299,13 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/mutate/output-integrity.sh --check-patterns
 
+      # And for the address-policy harness, whose cases land in a screen
+      # made of one `if` per refused class -- the shape a later class
+      # gets added to, which is when a case stops landing.
+      - name: Check the address-policy mutation patterns still land
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/mutate/address-policy.sh --check-patterns
+
       - name: Test the literal replace helper
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-replace-once.sh

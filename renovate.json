@@ -51,6 +51,13 @@
         "xts-mode"
       ],
       "groupName": "rustcrypto-ciphers"
+    },
+    {
+      "description": "Hold ureq behind dashboard approval rather than letting a bump arrive as an ordinary automated pull request. src/fetch/Cargo.toml pins it exactly because the fetcher hands ureq a socket it did not open, which is only possible through ureq::unversioned -- documented as outside its semver promise. A compatible-looking release may therefore change the connector, transport and resolver traits src/fetch/src/remote/link.rs implements, and the two outcomes are a build that fails (fine) or one that compiles against a changed seam (not fine). Still managed, so an advisory is still visible on the dependency dashboard: what is withheld is the automatic PR, not the notice.",
+      "matchPackageNames": [
+        "ureq"
+      ],
+      "dependencyDashboardApproval": true
     }
   ],
   "customManagers": [
