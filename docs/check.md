@@ -127,10 +127,14 @@ zeros, which is what a flat extent means, and `qemu-img check` passes
 such an image too (measured on qemu-img 10.0.13 against a flat extent
 truncated to a quarter of its declared span).
 
-A descriptor naming a *sparse* extent still answers "does not support
-checks" and exits 63: each such extent carries grain metadata of its
-own, and walking it is part of the multi-extent VMDK work rather than
-of this. Under `--unsafe-quirks` a flat descriptor is answered for as
+A descriptor whose first extent is *sparse* -- twoGbMaxExtentSparse --
+is walked as before: its device starts with that extent's own VMDK4
+header, and the grain directory and tables behind it are validated as
+for monolithicSparse, exiting 0 when clean, as `qemu-img check` does.
+Only a descriptor that starts with a flat extent and names a sparse one
+later answers "does not support checks" and exits 63, now under the
+name `vmdk`: that later extent's grain metadata is not walked, which is
+part of the multi-extent VMDK work rather than of this. Under `--unsafe-quirks` a flat descriptor is answered for as
 the raw payload its device holds, which is what that mode means
 everywhere else.
 

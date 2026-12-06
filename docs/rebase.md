@@ -136,16 +136,22 @@ Avoid `-u` when:
   silently broken; reads through the rebased overlay would
   return stale or incorrect content.
 
-Neither chain has to be openable. `-u` reads no backing content,
-so it discovers neither the overlay's current parents nor a new
-backing that is not there yet, and both of the shapes that
-follow from that work, as they do under `qemu-img rebase -u`:
+Neither the overlay's current chain nor a new backing that is not
+there yet has to be openable. `-u` reads no backing content, so it
+discovers neither of those, and both of the shapes that follow from
+that work, as they do under `qemu-img rebase -u`:
 
 - the new backing does not exist yet (`instar rebase -u -F raw
   -b not-yet-there.raw overlay.qcow2`), which is what `-u` is
   for when an image is being staged;
 - the overlay's *current* backing has been moved away, which is
   the other reason to reach for it.
+
+A new backing that *does* exist is still discovered under `-u`,
+because the format it records is taken from that discovery (see
+below), so a new backing chain discovery refuses -- a format it does
+not read, or a chain it will not walk -- still refuses the run where
+`qemu-img rebase -u` would write the reference without opening it.
 
 Without `-u` the new backing must exist, and the error says to
 pass `-u` to skip that check.
@@ -241,6 +247,14 @@ not be composed
 
 ## Known divergences from `qemu-img rebase`
 
+- **A Windows-convention `-b` is refused.** `C:\images\base.qcow2`,
+ `C:/images/base.qcow2` and `\\server\share\base.qcow2` are refused
+ before the overlay is touched, where `qemu-img rebase` records them
+ and leaves the failure to whoever opens the image next. Deliberately
+ stricter: chain discovery refuses such a reference when it reads one
+ back, so recording it would author a chain neither tool can walk.
+ See "`-b` (new backing) semantics" above; `create -b` refuses the
+ same spellings.
 - **Long-path relocation is rejected.** Long new-backing paths
  that don't fit the overlay's existing header slot are
  refused with `ERROR_BACKING_PATH_TOO_LONG` (the planner's

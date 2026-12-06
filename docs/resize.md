@@ -441,6 +441,21 @@ compat=0.10` is the way to get a v2 image out of instar today.
   first with `instar bitmap --remove` (see
   [docs/bitmap.md](bitmap.md)).
 
+- **A backed qcow2 overlay resizes without its parent present**.
+ The backing reference is read out of the overlay's own header and
+ carried into the rebuilt one; the parent is never resolved or
+ opened, because a resize does not read through it. So `instar
+ resize overlay.qcow2 32M` succeeds with the parent moved away, where
+ `qemu-img resize` opens the chain and fails with "Could not open
+ backing file" unless given `-u`.
+- **Internal snapshots and LUKS encryption are not yet guarded**.
+ The header rebuild writes `nb_snapshots = 0` and no `crypt_method`,
+ and neither is an incompatible-feature bit the planner refuses, so a
+ resize of an image carrying either is not refused the way a bitmap-
+ bearing one is. Tracked as #1011 and #1044 (snapshots) and #1043
+ (encryption); until they land, remove snapshots before resizing and
+ do not resize an encrypted qcow2 with instar.
+
 The canonical resize-side divergence whitelist is
 `KNOWN_RESIZE_DIVERGENCES` at the top of `tests/test_resize.py`.
 The create-side carry-forwards are listed in

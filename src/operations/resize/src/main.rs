@@ -30,7 +30,7 @@ use resize::{
     VhdxResizeOpts, VmdkResizeOpts, VmdkSubformat, QCOW2_MAX_REQUIRED_BLOCKS,
 };
 use shared::{
-    be_u32, be_u64,
+    be_u64,
     format_detection::{detect_format_from_header, detect_vhd_footer},
     validate_call_table, CallTable, ImageFormat, ResizeConfig, ResizeResult, CALL_TABLE_ADDR,
     MAX_SECTOR_SIZE, OPERATION_CONFIG_ADDR, SCRATCH_MEM_BASE,
@@ -353,41 +353,33 @@ fn err_result(config: &ResizeConfig, error: u32) -> ResizeResult {
 /// so the first sector is gone by the time the planner runs.
 ///
 /// Extensions start where the header ends: at the `header_length` a v3
-/// header states, and at 72 in a v2 image, which has no such field.
-/// `qcow2::parse_header_extensions` answers for v3 only -- whether a
-/// v2 overlay's record should be read everywhere is issue #987 -- so
-/// the walk is done here, over the one record a resize has to carry.
+/// header states, and at `qcow2::V2_HEADER_EXTENSION_OFFSET` in a v2
+/// image, which has no such field -- `QcowHeader::parse` sets
+/// `header_length` to that offset for v2, so one start serves both.
+/// `qcow2::parse_header_extensions` answers for v3 only (whether a v2
+/// overlay's record should be read everywhere is issue #987), which
+/// is why the walk is `qcow2::find_header_extension`, the
+/// version-agnostic, bounds-checked one a caller rewriting a record
+/// is meant to use.
 ///
 /// A record longer than the buffer is reported as absent rather than
 /// truncated: the names qemu writes are at most `parallels` plus
 /// padding, and carrying half of a longer one would record a format
 /// no reader knows.
 fn backing_format_record(header: &[u8], parsed: &qcow2::QcowHeader) -> Option<([u8; 16], usize)> {
-    let mut off = if parsed.version >= 3 {
-        parsed.header_length as usize
-    } else {
-        72
-    };
-    while off + 8 <= header.len() {
-        let ext_type = be_u32(header, off);
-        let ext_len = be_u32(header, off + 4) as usize;
-        if ext_type == qcow2::EXT_END {
-            return None;
-        }
-        if off + 8 + ext_len > header.len() {
-            return None;
-        }
-        if ext_type == qcow2::EXT_BACKING_FORMAT {
-            if ext_len == 0 || ext_len > 16 {
-                return None;
-            }
-            let mut record = [0u8; 16];
-            record[..ext_len].copy_from_slice(&header[off + 8..off + 8 + ext_len]);
-            return Some((record, ext_len));
-        }
-        off += 8 + ((ext_len + 7) & !7);
+    let (body, ext_len) = qcow2::find_header_extension(
+        header,
+        parsed.header_length as usize,
+        qcow2::EXT_BACKING_FORMAT,
+    )?;
+    if ext_len == 0 || ext_len > 16 {
+        return None;
     }
-    None
+    // find_header_extension has checked that body + ext_len lies
+    // inside `header`, so this slice cannot run past the sector.
+    let mut record = [0u8; 16];
+    record[..ext_len].copy_from_slice(header.get(body..body + ext_len)?);
+    Some((record, ext_len))
 }
 
 unsafe fn run_qcow2(

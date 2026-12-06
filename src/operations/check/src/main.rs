@@ -343,15 +343,31 @@ pub unsafe extern "C" fn _start() -> u64 {
     // image made, so taking the descriptor case from it reads nothing
     // the image chose.
     //
-    // The table is checked as a whole as well. A device entry naming
-    // extents is a descriptor and nothing else is, and the host writes
-    // every field involved, so a table that breaks its own rule is the
-    // two sides disagreeing about the layout rather than a corruption
-    // in the image: refuse it, as the chain reader does.
-    let (descriptor_source, descriptor_all_flat, descriptor_table_sound) = {
+    // When device 0 is a descriptor, the table is checked as a whole
+    // as well, and in secure mode an unsound one is refused. A device
+    // entry naming extents is a descriptor and nothing else is, and the
+    // host writes every field involved, so a table that breaks its own
+    // rule is the two sides disagreeing about the layout rather than a
+    // corruption in the image: refuse it, as the chain reader does.
+    // A table whose device 0 is not a descriptor is not checked here:
+    // check reads only device 0, so extents on a later device are
+    // never read, and the override below is the only thing the table
+    // decides. Under `--unsafe-quirks` the table decides nothing --
+    // the payload is answered for as raw -- so it is not refused there
+    // either.
+    //
+    // A descriptor whose *first* extent is sparse is left to the
+    // detection, though. Its device starts with that extent's own
+    // VMDK4 header, which detects as vmdk, and `check_vmdk` walks the
+    // grain directory behind it -- the twoGbMaxExtentSparse validation
+    // check has always done, and `qemu-img check` passes such an image
+    // too. Overriding it would trade that walk for a not-supported
+    // answer, so only a descriptor led by a flat extent, whose first
+    // sector is payload, has its format taken from the table.
+    let (descriptor_source, descriptor_led_by_sparse, descriptor_all_flat, descriptor_table_sound) = {
         let chain_result = (call_table.get_chain_config)();
         if chain_result.ptr.is_null() || chain_result.len == 0 {
-            (false, false, true)
+            (false, false, false, true)
         } else {
             let cc = &*(chain_result.ptr as *const ChainConfig);
             let is_descriptor = cc.is_valid()
@@ -363,10 +379,13 @@ pub unsafe extern "C" fn _start() -> u64 {
                 let flat = |e: &ChainExtent| e.kind == ChainExtent::KIND_FLAT;
                 let extents = cc.device_extents(0);
                 let all_flat = !extents.is_empty() && extents.iter().all(flat);
+                let led_by_sparse = extents
+                    .first()
+                    .is_some_and(|e| e.kind == ChainExtent::KIND_SPARSE);
                 let sound = cc.extents_are_sound(cc.device_count as usize);
-                (true, all_flat, sound)
+                (true, led_by_sparse, all_flat, sound)
             } else {
-                (false, false, true)
+                (false, false, false, true)
             }
         }
     };
@@ -378,8 +397,10 @@ pub unsafe extern "C" fn _start() -> u64 {
             (call_table.send_error)(b"check\0".as_ptr(), b"input\0".as_ptr(), 0, 1);
             return 0;
         }
-        format = ImageFormat::VmdkDescriptor;
-        result.format = format as u32;
+        if !descriptor_led_by_sparse {
+            format = ImageFormat::VmdkDescriptor;
+            result.format = format as u32;
+        }
     }
 
     // Perform format-specific validation
@@ -475,11 +496,14 @@ pub unsafe extern "C" fn _start() -> u64 {
             // against qemu-img 10.0.13 on a flat extent truncated to a
             // quarter of its declared span).
             //
-            // A sparse extent named by a descriptor is a different
-            // question, because it carries grain metadata of its own,
-            // per extent. Walking that is not done here, so such a
-            // descriptor keeps the not-supported answer and gains only
-            // the right format name.
+            // A descriptor led by a sparse extent never reaches this
+            // arm: its first sector is that extent's VMDK4 header and
+            // `check_vmdk` walks it (see `led_by_sparse` above). What
+            // does reach it with a sparse extent is a descriptor led by
+            // a flat one and naming a sparse one later, whose sparse
+            // extent carries grain metadata check does not walk from
+            // here. Such a descriptor keeps the not-supported answer
+            // and gains only the right format name.
             if descriptor_all_flat {
                 (call_table.verbose_print)(
                     b"check: vmdk flat descriptor, extents hold no metadata\n\0".as_ptr(),

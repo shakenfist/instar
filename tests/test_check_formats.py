@@ -108,6 +108,44 @@ class TestCheckFormatDetection(InstarTestBase):
             f'stderr={stderr!r}')
         self.assertIn('No errors were found', stdout)
 
+    def test_check_sparse_vmdk_descriptor_is_walked(self):
+        """A twoGbMaxExtentSparse descriptor is walked, not refused.
+
+        Its device starts with the first extent's own VMDK4 header, so
+        detection names it vmdk and the grain directory behind it is
+        validated, exiting 0 as `qemu-img check` does. Taking the
+        format from the descriptor instead, as a flat-led one is, would
+        turn that walk into "does not support checks" and exit 63 --
+        which is what the flat-descriptor change briefly did to this
+        subformat. Built here rather than taken from the manifest so
+        the case needs no test data beyond qemu-img.
+        """
+        if shutil.which('qemu-img') is None:
+            self.skipTest('qemu-img not available')
+        with tempfile.TemporaryDirectory() as td:
+            image = Path(td) / 'split.vmdk'
+            r = subprocess.run(
+                ['qemu-img', 'create', '-q', '-f', 'vmdk',
+                 '-o', 'subformat=twoGbMaxExtentSparse', str(image),
+                 '2049M'],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, r.returncode, r.stderr)
+
+            stdout, stderr, rc = self.run_instar_check(
+                image, output_format='json')
+            qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_check(
+                image)
+            self.assertEqual(
+                rc, 0,
+                f'expected a walked, clean check: rc={rc} '
+                f'stdout={stdout!r} stderr={stderr!r}')
+            self.assertEqual(rc, qemu_rc, f'qemu said {qemu_stdout!r}')
+            result = json.loads(stdout)
+            self.assertEqual(result.get('format', '').lower(), 'vmdk')
+            self.assertEqual(result.get('check-errors', -1), 0)
+            # A walk counts clusters; a not-supported answer has none.
+            self.assertGreater(result.get('total-clusters', 0), 0, stdout)
+
     def test_check_vmdk_unsafe_quirks_raw(self):
         """With --unsafe-quirks, VMDK should be reported as raw."""
         testdata_root = self._testdata_root

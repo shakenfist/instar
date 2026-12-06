@@ -1413,8 +1413,15 @@ measures a device node by seeking to the end of it, which is what
 qemu-img gets from `BLKGETSIZE64` for a block device and from `lseek`
 for a character one, and the three operations answer for a source of
 no bytes rather than failing the sector-zero read: `info` reports a
-virtual size of `0 B`, `measure` answers `0`, and `map` emits the one
-zero-length extent qemu-img emits for such a source.
+virtual size of `0 B`, `measure -O raw` answers `0` (and `-O qcow2`
+answers 196608, the header, refcount and L1 clusters the target needs
+whatever it holds, as qemu-img does), and `map` emits the one
+zero-length extent qemu-img emits for such a source. That extent is
+qemu-img's answer for any empty window, not only an empty source: it
+seeds its walk with a zero-length entry at `--start-offset` and prints
+it when the walk never runs, so a start offset at or past the end of
+any image prints `[{ "start": <offset>, "length": 0, ...}]` in JSON
+mode, from both tools, rather than an empty array.
 
 Three things to know about the answers:
 
@@ -1427,6 +1434,9 @@ Three things to know about the answers:
   asserted on a character device (`/dev/null`, which measures zero, as
   qemu-img reports for it) and on regular files. If a block device
   ever reports the wrong size, this is the paragraph that was wrong.
+  A seek that *fails* on a block device is reported as an error rather
+  than as a length of zero, since a block device always has one; only
+  a character device answers zero when it cannot seek.
 * **the guest half of the fix reaches past those three operations**,
   because backing-chain discovery probes an image by running the guest
   `info` operation. Every operation that discovers a chain therefore

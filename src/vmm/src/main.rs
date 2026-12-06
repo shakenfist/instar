@@ -20106,10 +20106,10 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // capacity the guest would otherwise use is counted in input
     // sectors. Zero in `--size` mode, which has no input file and
     // never reads the device.
-    let input_byte_length: u64 = match args.input {
+    let source_length: u64 = match args.input {
         // A device node carries no length in its stat; see
         // `input_byte_length`.
-        Some(ref input_str) => self::input_byte_length(Path::new(input_str))?,
+        Some(ref input_str) => input_byte_length(Path::new(input_str))?,
         None => 0,
     };
 
@@ -20153,7 +20153,7 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // The source's own length, so the raw arm does not have to infer one
     // from the device geometry (#907). Zero in `--size` mode, which has
     // no input file and never reads the device.
-    guest_mem.write_obj(input_byte_length, GuestAddress(OPERATION_CONFIG_ADDR + 56))?;
+    guest_mem.write_obj(source_length, GuestAddress(OPERATION_CONFIG_ADDR + 56))?;
     debug!(
         "Wrote measure config at 0x{:x} (target={}, flags=0x{:x}, sector_size={}, \
          virtual_size_override={}, cluster_size={}, refcount_bits={}, \
@@ -20196,7 +20196,7 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         // so the device capacity and the guest's view of the file
         // cannot disagree.
         _size_mode_stub = None;
-        (p, input_byte_length)
+        (p, source_length)
     } else {
         // --size mode: create a 1-sector stub file as device 0. The guest's
         // measure binary short-circuits the scan path on
@@ -20548,10 +20548,11 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // for sparse qcow2 the on-disk file size is smaller than the
     // virtual size that start_offset is measured against. The
     // guest's clip_to_window silently emits nothing if
-    // start_offset >= virtual_size, matching qemu-img map's
-    // behaviour (verified against qemu-img 10.0.8: past-EOF
-    // start-offset returns rc=0 with just the header / empty
-    // JSON array).
+    // start_offset >= virtual_size, and the renderer then writes the
+    // one zero-length entry at start_offset that qemu-img map prints
+    // for an empty window (verified against qemu-img 10.0.13:
+    // past-EOF start-offset returns rc=0 with just the header in
+    // human mode, and that single entry in JSON).
     //
     // Not the stat's own length: a device node carries none, which is
     // what `input_byte_length` is for.
@@ -20900,11 +20901,11 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
         eprintln!("{}", msg);
         return Err(format!("map: guest reported error code {}", result.error).into());
     }
-    // A source with no bytes has no extent to describe, and qemu-img
-    // still prints one zero-length entry for it in JSON mode.
-    if input_size == 0 {
-        renderer.emit_empty_source_extent()?;
-    }
+    // A window with no bytes in it -- a source with no bytes, or a
+    // `--start-offset` at or past the end -- has no extent to
+    // describe, and qemu-img still prints one zero-length entry for
+    // it in JSON mode, at the offset the window starts.
+    renderer.emit_empty_window_extent(start_offset)?;
     renderer.finish()?;
     // Drop the BufWriter so its destructor flushes to stdout.
     drop(renderer);
@@ -21158,29 +21159,39 @@ impl<'a, W: std::io::Write> MapRenderer<'a, W> {
         }
     }
 
-    /// Emit the one extent qemu-img reports for a source with no
-    /// bytes, in JSON mode.
+    /// Emit the one extent qemu-img reports for a window with no
+    /// bytes in it, in JSON mode.
     ///
-    /// `qemu-img map --output=json` on a zero-length source prints a
-    /// single zero-length extent that is present in nothing:
+    /// `qemu-img map --output=json` seeds its walk with a zero-length
+    /// entry at `--start-offset` and prints whatever entry it holds
+    /// when the walk ends. When the window is empty -- a source with
+    /// no bytes, or a start offset at or past the virtual size -- the
+    /// walk never runs and that seed is what it prints:
     ///
     /// ```text
-    /// [{ "start": 0, "length": 0, "depth": 0, "present": false, "zero": false,
-    ///    "data": false, "compressed": false}]
+    /// [{ "start": 1048576, "length": 0, "depth": 0, "present": false,
+    ///    "zero": false, "data": false, "compressed": false}]
     /// ```
     ///
-    /// measured on qemu-img 10.0.13. The guest emits no extent for
-    /// such a source -- there is no byte to describe -- and an empty
-    /// array is what a past-EOF `--start-offset` window prints, so the
-    /// two cases cannot share one answer and this is written from the
-    /// source's own length instead of from the extent count. Human
-    /// mode prints only the header, which qemu-img does too, so there
-    /// is nothing to add there.
-    fn emit_empty_source_extent(&mut self) -> std::io::Result<()> {
-        if !matches!(self.output_format, MapOutputFormat::Json) {
+    /// measured on qemu-img 10.0.13 for `--start-offset 1M` on both an
+    /// empty raw file and a 1 MiB qcow2, and at `"start": 0` with no
+    /// offset given. The guest emits no extent for an empty window --
+    /// there is no byte to describe -- and in JSON mode it emits one
+    /// for every byte of a window that has any, hole or not, so "no
+    /// extent written" is exactly "the window was empty". Deciding
+    /// from the count rather than the source length is what makes the
+    /// two empty-window cases one answer: the host cannot tell a
+    /// past-the-end offset from the file size, because a sparse qcow2's
+    /// virtual size is not its length.
+    ///
+    /// A no-op once any extent has been written, so it can never add a
+    /// second object to a populated array. Human mode prints only the
+    /// header, which qemu-img does too -- it prints a row only for
+    /// data -- so there is nothing to add there.
+    fn emit_empty_window_extent(&mut self, start: u64) -> std::io::Result<()> {
+        if !matches!(self.output_format, MapOutputFormat::Json) || self.extents_written != 0 {
             return Ok(());
         }
-        debug_assert!(self.first_extent_json);
         self.first_extent_json = false;
         let present_field = if self.profile.include_map_present {
             " \"present\": false,"
@@ -21194,9 +21205,9 @@ impl<'a, W: std::io::Write> MapRenderer<'a, W> {
         };
         write!(
             self.writer,
-            "{{ \"start\": 0, \"length\": 0, \"depth\": 0,\
+            "{{ \"start\": {}, \"length\": 0, \"depth\": 0,\
              {} \"zero\": false, \"data\": false{}}}",
-            present_field, compressed_field
+            start, present_field, compressed_field
         )?;
         self.extents_written += 1;
         Ok(())
@@ -23897,13 +23908,18 @@ fn validate_vhdx_fixed_create_args(args: &CreateArgs) -> Result<(), Box<dyn std:
 /// `BackingStore::device_capacity` already measures a conversion
 /// target.
 ///
-/// A node with no length of its own measures zero -- a character
-/// device such as `/dev/null`, or anything that cannot seek -- and
-/// zero is what qemu-img reports for those too (measured on
-/// `/dev/null` and `/dev/zero` against qemu-img 10.0.13: `virtual
-/// size: 0 B`). An empty regular file measures zero by the same
-/// answer, which is why the operations answer for a zero-length
-/// source now rather than refusing one.
+/// A character device has no length of its own and measures zero --
+/// `/dev/null`, or one that cannot seek at all -- and zero is what
+/// qemu-img reports for those too (measured on `/dev/null` and
+/// `/dev/zero` against qemu-img 10.0.13: `virtual size: 0 B`). An
+/// empty regular file measures zero by the same answer, which is why
+/// the operations answer for a zero-length source now rather than
+/// refusing one.
+///
+/// A block device always has a length, so a seek that fails on one is
+/// an error and is returned as one, as qemu-img reports a failed
+/// `BLKGETSIZE64`. Mapping it to zero as well would turn a disk whose
+/// size could not be read into a valid answer of an empty image.
 ///
 /// The measurement is of the path, like the stat it replaces, so it
 /// carries the same window as every other pre-open stat of an input.
@@ -23917,7 +23933,11 @@ fn input_byte_length(path: &Path) -> std::io::Result<u64> {
         return Ok(metadata.len());
     }
     let mut file = std::fs::File::open(path)?;
-    Ok(file.seek(std::io::SeekFrom::End(0)).unwrap_or(0))
+    let end = file.seek(std::io::SeekFrom::End(0));
+    if file_type.is_block_device() {
+        return end;
+    }
+    Ok(end.unwrap_or(0))
 }
 
 /// Refuse a backing reference, given as an argument, that is written in
@@ -26678,6 +26698,57 @@ Offset          Length          Mapped to       File
     fn renderer_json_empty_extents_is_empty_array() {
         let out = render_json(&[]);
         assert_eq!(out, b"[]\n");
+    }
+
+    /// Render `extents`, then close the walk the way `run_map` does:
+    /// the empty-window seed at `start`, then the closing bracket.
+    fn render_json_closing_window(
+        extents: &[guest_::MapExtentMessage],
+        output_format: &str,
+        start: u64,
+    ) -> Vec<u8> {
+        let mut buf: Vec<u8> = Vec::new();
+        {
+            let mut r = MapRenderer::new(
+                &mut buf,
+                output_format,
+                "<unused>".to_string(),
+                &version::OutputProfile::newest(),
+            );
+            r.begin().unwrap();
+            for e in extents {
+                r.emit_extent(e).unwrap();
+            }
+            r.emit_empty_window_extent(start).unwrap();
+            r.finish().unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn json_empty_window_prints_the_seed_at_its_start() {
+        // qemu-img 10.0.13, `map --output json --start-offset 1M` on
+        // an empty raw file and on a 1 MiB qcow2 alike.
+        let out = render_json_closing_window(&[], "json", 0x100000);
+        let expected = b"[{ \"start\": 1048576, \"length\": 0, \"depth\": 0, \
+                          \"present\": false, \"zero\": false, \"data\": false, \
+                          \"compressed\": false}]\n";
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn json_populated_window_gains_no_seed() {
+        let populated = render_json_closing_window(&[ext(0, 0x10000, "hole", 0)], "json", 0);
+        assert_eq!(populated, render_json(&[ext(0, 0x10000, "hole", 0)]));
+    }
+
+    #[test]
+    fn human_empty_window_prints_only_the_header() {
+        let out = render_json_closing_window(&[], "human", 0x100000);
+        assert_eq!(
+            out,
+            b"Offset          Length          Mapped to       File\n"
+        );
     }
 
     #[test]

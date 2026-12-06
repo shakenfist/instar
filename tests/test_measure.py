@@ -936,6 +936,26 @@ class TestMeasureZeroLengthSource(TestMeasureRawVirtualSize):
                 'required size: 0\nfully allocated size: 0\n', stdout)
             self.assertEqual(self._qemu_measure('-O', 'raw', src), stdout)
 
+    def test_an_empty_raw_source_measures_a_qcow2_header(self):
+        """`-O qcow2` on no bytes still needs the qcow2 metadata.
+
+        Nothing is copied, but the target still has a header, a
+        refcount table and block, and an L1 table to write: qemu-img
+        10.0.13 answers 196608 (three 64 KiB clusters) for both
+        figures, and instar's arithmetic has to agree rather than
+        answer the raw target's 0.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'empty.raw'
+            src.write_bytes(b'')
+            stdout, stderr, rc = self.run_instar_measure('-O', 'qcow2', src)
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
+            self.assertEqual(
+                'required size: 196608\nfully allocated size: 196608\n',
+                stdout)
+            self.assertEqual(self._qemu_measure('-O', 'qcow2', src), stdout)
+
     def test_a_character_device_measures_like_an_empty_source(self):
         """`/dev/null` measures zero, which is qemu-img's answer too."""
         self._require_qemu_img()

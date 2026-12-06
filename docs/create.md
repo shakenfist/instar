@@ -644,6 +644,12 @@ no baseline to skip — qemu-img cannot produce the output at all.
   encoder when zstd is requested. The cluster data itself is empty in
   a fresh image so the field-only divergence has no functional
   impact, but `qemu-img info` reports the discrepancy.
+- **A Windows-convention `-b` is refused**: `C:\images\base.qcow2`,
+  `C:/images/base.qcow2` and `\\server\share\base.qcow2` are refused
+  before any output file is opened, where `qemu-img create` writes
+  them. Deliberately stricter, for the reason given under
+  "Backing-file semantics" above; `rebase -b` refuses the same
+  spellings. No baseline entry, because nothing is produced to compare.
 - **vpc / vhdx differencing children**: instar can create a
   differencing VHD or VHDX (`-b` with `-f vpc` / `-f vhdx`); qemu-img
   refuses to create either ("Backing file not supported for file

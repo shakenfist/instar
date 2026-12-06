@@ -613,13 +613,16 @@ class TestMapWindowFilter(TestMapSmoke):
         self.assertEqual(fractional, integral)
         self.assertEqual(1, fractional.count('"data": true'))
 
-    def test_start_offset_past_eof_emits_empty(self):
-        """--start-offset >= virtual_size silently emits empty
-        output and exits 0, matching qemu-img map's behaviour.
+    def test_start_offset_past_eof_emits_the_seed_entry(self):
+        """--start-offset >= virtual_size emits one zero-length entry
+        at the offset and exits 0, matching qemu-img map.
 
-        Verified against qemu-img 10.0.8: `qemu-img map
-        --start-offset=10G <tiny.qcow2>` returns rc=0 with just
-        the human header row (or `[]\\n` for JSON).
+        qemu-img seeds its walk with a zero-length entry at the start
+        offset and prints the entry it holds when the walk ends; past
+        the end the walk never runs, so the seed is what it prints
+        (`[{ "start": 1099511627776, "length": 0, ...}]` on qemu-img
+        10.0.13), not an empty array. Cross-validated rather than
+        pinned, so the expectation is qemu-img's and not this file's.
         """
         self._require_fixture()
         # Use a huge offset that clearly exceeds the 1 MiB virtual
@@ -629,11 +632,16 @@ class TestMapWindowFilter(TestMapSmoke):
             '--output', 'json',
         )
         self.assertEqual(rc, 0, f'stderr: {stderr}')
-        # Empty extent list (qemu-img matches this).
-        self.assertEqual(
-            stdout, '[]\n',
-            f'expected empty JSON array; got: {stdout!r}'
-        )
+        extents = json.loads(stdout)
+        self.assertEqual(1, len(extents), stdout)
+        self.assertEqual(1 << 40, extents[0]['start'], stdout)
+        self.assertEqual(0, extents[0]['length'], stdout)
+        qemu = subprocess.run(
+            ['qemu-img', 'map', '--output=json', '--start-offset', '1T',
+             self._fixture_path],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, qemu.returncode, qemu.stderr)
+        self.assertEqual(json.loads(qemu.stdout), extents)
 
     def test_max_length_past_eof_clips_silently(self):
         """--max-length larger than virtual_size silently clips at
@@ -816,9 +824,9 @@ class TestMapRawVirtualSize(InstarTestBase):
             return '', f'Timeout after {timeout}s', -1
 
     @staticmethod
-    def _qemu_map(path):
+    def _qemu_map(path, *flags):
         r = subprocess.run(
-            ['qemu-img', 'map', '--output=json', str(path)],
+            ['qemu-img', 'map', '--output=json', *flags, str(path)],
             capture_output=True, text=True, timeout=60,
         )
         assert r.returncode == 0, r.stderr
@@ -890,6 +898,26 @@ class TestMapZeroLengthSource(TestMapRawVirtualSize):
             self.assertFalse(extents[0]['data'], stdout)
             self.assertFalse(extents[0]['zero'], stdout)
             self.assertEqual(self._qemu_map(src), extents)
+
+    def test_an_empty_raw_source_with_a_start_offset_seeds_at_the_offset(self):
+        """`--start-offset 1M` on no bytes: the one entry starts at 1M.
+
+        qemu-img seeds its walk with a zero-length entry at the start
+        offset and prints it when the window holds nothing, so the
+        offset moves the entry rather than removing it.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            src = self._write_raw(td, 'empty.raw', 0)
+            stdout, stderr, rc = self.run_instar_map(
+                src, '--output', 'json', '--start-offset', '1M')
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
+            extents = json.loads(stdout)
+            self.assertEqual(1, len(extents), stdout)
+            self.assertEqual(1024 * 1024, extents[0]['start'], stdout)
+            self.assertEqual(0, extents[0]['length'], stdout)
+            self.assertEqual(
+                self._qemu_map(src, '--start-offset', '1M'), extents)
 
     def test_an_empty_raw_source_prints_only_the_header_in_human_mode(self):
         """Human mode has no row to print, which qemu-img agrees with."""

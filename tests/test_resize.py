@@ -1078,6 +1078,14 @@ class TestResizeBackedOverlay(TestResizeSmoke):
         self.assertEqual(0, r.returncode, r.stderr)
 
     def _assert_backing_survives(self, overlay, expect_format='qcow2'):
+        """The reference and the format record both survive the rebuild.
+
+        `instar info` answers for the reference, and for the format it
+        *detects* for the parent -- which it reports whether or not the
+        overlay records one -- so the record itself is asserted from
+        `qemu-img info`, which prints `backing file format` only when
+        the header carries the `EXT_BACKING_FORMAT` extension.
+        """
         stdout, stderr, rc = self.run_instar_info(
             overlay, output_format='json')
         self.assertEqual(rc, 0, f'info failed: {stderr!r}')
@@ -1085,6 +1093,11 @@ class TestResizeBackedOverlay(TestResizeSmoke):
         self.assertEqual(info.get('backing-filename'), 'parent.qcow2')
         self.assertEqual(
             info.get('backing-filename-format'), expect_format)
+
+        stdout, stderr, rc = self.run_qemu_img_info(overlay)
+        self.assertEqual(rc, 0, f'qemu-img info failed: {stderr!r}')
+        self.assertIn('backing file: parent.qcow2', stdout)
+        self.assertIn(f'backing file format: {expect_format}', stdout)
 
     def test_growing_a_backed_overlay_keeps_its_parent(self):
         """A grown overlay still reads through its backing file."""
@@ -1156,6 +1169,43 @@ class TestResizeBackedOverlay(TestResizeSmoke):
                 composed, self._composed_bytes(theirs),
                 'an overlay with its own clusters must compose exactly '
                 'as qemu-img resize leaves it',
+            )
+
+    def test_a_v2_overlay_keeps_its_parent_and_format_record(self):
+        """A `compat=0.10` overlay carries its record through a resize.
+
+        A v2 header has no `header_length` field and its extensions
+        start at offset 72, where `qemu-img create -o compat=0.10 -F`
+        writes the backing-format record. instar never writes a v2
+        overlay itself, so the pair is built by qemu-img; reading the
+        record from the wrong offset would drop it, or record a format
+        that makes a reader open the parent with the wrong driver.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            pair = []
+            for name in ('child_instar.qcow2', 'child_qemu.qcow2'):
+                path = Path(td) / name
+                r = subprocess.run(
+                    ['qemu-img', 'create', '-q', '-f', 'qcow2',
+                     '-o', 'compat=0.10', '-b', parent.name,
+                     '-F', 'qcow2', str(path)],
+                    capture_output=True, text=True, timeout=120)
+                self.assertEqual(0, r.returncode, r.stderr)
+                pair.append(path)
+            mine, theirs = pair
+
+            _, stderr, rc = self.run_instar_resize(str(mine), '32M')
+            self.assertEqual(
+                rc, 0, f'resize of a v2 backed overlay failed: {stderr!r}')
+            self._qemu_resize(theirs, '32M')
+
+            self._assert_backing_survives(mine)
+            self.assert_bytes_identical(
+                self._composed_bytes(mine), self._composed_bytes(theirs),
+                'a grown v2 overlay must compose exactly as qemu-img '
+                'resize leaves it',
             )
 
     def test_an_overlay_with_no_recorded_format_gains_none(self):
