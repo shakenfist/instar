@@ -227,7 +227,8 @@ fuzz_target!(|data: &[u8]| {
                     // free flag bit so the fuzzer exercises resize's
                     // refuse-bitmap-bearing-images gate.
                     current_autoclear_features: ((flags >> 6) & 1) as u64,
-                    // Flag bit 7 drives the encrypted-image refusal.
+                    // Flag bit 7 makes the image LUKS-encrypted, with the
+                    // matching `luks_header` below, so the carrying arm is fuzzed.
                     current_crypt_method: if flags & 0b1000_0000 != 0 { 2 } else { 0 },
                     // The header rebuild writes the version and the
                     // snapshot-table pointer back rather than defaulting
@@ -249,6 +250,11 @@ fuzz_target!(|data: &[u8]| {
                     backing_file,
                     backing_format: None,
                     lazy_refcounts,
+                    luks_header: if flags & 0b1000_0000 != 0 {
+                        Some((0x4_0000, 0x20_0000))
+                    } else {
+                        None
+                    },
                     existing_l2_bytes: slice(40 * 1024, 16 * 1024),
                     existing_l2_indices: &small_indices_u32,
                 };

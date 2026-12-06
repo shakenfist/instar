@@ -489,6 +489,42 @@ unsafe fn run_qcow2(
         return err_result(config, ResizeResult::ERROR_PARSE_FAILED);
     }
 
+    let state_base = EXISTING_STATE as *mut u8;
+    // Carry LUKS encryption metadata (`crypt_method = 2` + the
+    // `EXT_ENCRYPT_HEADER` pointer). Any other non-zero `crypt_method`
+    // (e.g. legacy AES `1`) is refused because `build_header` only
+    // emits `0` or `2` and would otherwise silently strip encryption.
+    let luks_header = match parsed.crypt_method {
+        0 => None,
+        2 => {
+            let header_cluster = if cluster_size > sector_size {
+                if !read_byte_range(call_table, sector_size, 0, state_base, cluster_size) {
+                    return err_result(config, ResizeResult::ERROR_READ_FAILED);
+                }
+                core::slice::from_raw_parts(state_base as *const u8, cluster_size)
+            } else {
+                header
+            };
+            let Some((off, len)) = qcow2::find_header_extension(
+                header_cluster,
+                parsed.header_length as usize,
+                qcow2::EXT_ENCRYPT_HEADER,
+            ) else {
+                return err_result(config, ResizeResult::ERROR_PARSE_FAILED);
+            };
+            if len < 16 {
+                return err_result(config, ResizeResult::ERROR_PARSE_FAILED);
+            }
+            let luks_off = be_u64(header_cluster, off);
+            let luks_len = be_u64(header_cluster, off + 8);
+            if luks_off == 0 || luks_len == 0 {
+                return err_result(config, ResizeResult::ERROR_PARSE_FAILED);
+            }
+            Some((luks_off, luks_len))
+        }
+        _ => return err_result(config, ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED),
+    };
+
     // Stage layout: L1 region + refcount table + N refcount blocks.
     let l1_bytes = (parsed.l1_size as usize) * 8;
     let rt_bytes = (parsed.refcount_table_clusters as usize) * cluster_size;
@@ -501,7 +537,6 @@ unsafe fn run_qcow2(
         return err_result(config, ResizeResult::ERROR_SCRATCH_TOO_SMALL);
     }
 
-    let state_base = EXISTING_STATE as *mut u8;
     if !read_byte_range(
         call_table,
         sector_size,
@@ -759,6 +794,7 @@ unsafe fn run_qcow2(
             None
         },
         lazy_refcounts: parsed.lazy_refcounts,
+        luks_header,
     };
 
     let scratch =

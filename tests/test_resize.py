@@ -2424,9 +2424,11 @@ class TestResizeSnapshotBearing(TestResizeSmoke):
 class TestResizeQcow2UnsafeShapes(TestResizeSmoke):
     """qcow2 shapes resize cannot yet handle are refused, untouched.
 
-    Each was an exit-0 resize that damaged the image. An encrypted
-    qcow2 came out with ``crypt_method`` 0 and no LUKS header pointer,
-    so nothing could decrypt its payload (#1043). A shrink past a
+    Each was an exit-0 resize that damaged the image. A legacy AES
+    qcow2 would come out with ``crypt_method`` 0, since the header
+    rebuild can only write 0 or 2 (LUKS, which is carried -- see
+    ``TestResizeLuksQcow2``), so nothing could decrypt its payload
+    (#1043). A shrink past a
     compressed cluster skipped the entry, since a compressed descriptor
     names a byte range rather than a cluster, and leaked the range --
     and zlib compression sets no incompatible-features bit, so nothing
@@ -2450,9 +2452,9 @@ class TestResizeQcow2UnsafeShapes(TestResizeSmoke):
         self.assertEqual(self.sha256(img), before,
                          'a refused resize must not touch the image')
 
-    def test_encrypted_qcow2_is_refused(self):
+    def test_aes_encrypted_qcow2_is_refused(self):
         """Grow and shrink alike: the gate runs before the dispatch."""
-        image = self.get_image('qcow2-luks')
+        image = self.get_image('qcow2-encrypted-aes')
         if not image.path.exists():
             self.skipTest(f'Image not found: {image.path}')
         with tempfile.TemporaryDirectory() as td:
@@ -2461,7 +2463,8 @@ class TestResizeQcow2UnsafeShapes(TestResizeSmoke):
             for args in ([img, '20M'], ['--shrink', img, '5M']):
                 with self.subTest(args=args):
                     self._assert_refused(
-                        img, 'refusing to resize an encrypted qcow2', *args)
+                        img, 'refusing to resize a qcow2 with legacy AES '
+                        'encryption', *args)
 
     def test_shrink_past_a_compressed_cluster_is_refused(self):
         """``qemu-img convert -c`` writes zlib clusters, which is the
@@ -2736,3 +2739,116 @@ class TestResizeShrinkZeroClusters(TestResizeSmoke):
             'write -P 0x77 3200k 64k',
             'write -z 3200k 64k',
         ])
+
+
+class TestResizeLuksQcow2(TestResizeSmoke):
+    """Preserve LUKS encryption metadata across qcow2 resize (#1043).
+
+    Resizing a LUKS-encrypted qcow2 only mutates qcow2 metadata (L1,
+    refcounts, header) and never decrypts guest clusters, so it works
+    without a passphrase as long as `crypt_method = 2` and the
+    `EXT_ENCRYPT_HEADER` pointer survive the header rebuild. Uses the
+    prebuilt `qcow2-luks` and `qcow2-encrypted-aes` fixtures rather
+    than creating LUKS images at runtime.
+    """
+
+    _LUKS_PASS = 'test-passphrase'
+    _SECRET_OBJ = f'secret,id=sec0,data={_LUKS_PASS}'
+
+    def _image_opts(self, path):
+        return f'driver=qcow2,file.filename={path},encrypt.key-secret=sec0'
+
+    def _run(self, *cmd, timeout=60):
+        r = subprocess.run([str(c) for c in cmd],
+                           capture_output=True, text=True, timeout=timeout)
+        return r.stdout, r.stderr, r.returncode
+
+    def _copy_fixture(self, fixture_id, dst):
+        image = self.get_image(fixture_id)
+        if not image.path.exists():
+            self.skipTest(f'Image not found: {image.path}')
+        shutil.copy2(image.path, dst)
+
+    def _assert_luks_healthy(self, path, expected_vsize):
+        out, err, rc = self._run('qemu-img', 'info', '--output=json', path)
+        self.assertEqual(rc, 0, f'qemu-img info failed: {err}')
+        qinfo = json.loads(out)
+        self.assertEqual(qinfo['virtual-size'], expected_vsize)
+        self.assertTrue(qinfo.get('encrypted'), f'lost encrypted flag: {qinfo}')
+        enc = qinfo.get('format-specific', {}).get('data', {}).get('encrypt', {})
+        self.assertEqual(enc.get('format'), 'luks', f'lost luks format: {qinfo}')
+
+        i_out, i_err, i_rc = self.run_instar_info(path, output_format='json')
+        self.assertEqual(i_rc, 0, f'instar info failed: {i_err}')
+        iinfo = json.loads(i_out)
+        self.assertEqual(iinfo['virtual-size'], expected_vsize)
+        self.assertTrue(iinfo.get('encrypted'), f'instar info lost encrypted: {iinfo}')
+
+        _, c_err, c_rc = self._run(
+            'qemu-img', 'check', '--object', self._SECRET_OBJ,
+            '--image-opts', self._image_opts(path))
+        self.assertEqual(c_rc, 0, f'qemu-img check failed: {c_err}')
+
+    def _assert_decrypted_matches_twin(self, img, twin, tmp_dir):
+        img_raw = Path(tmp_dir) / 'img.raw'
+        twin_raw = Path(tmp_dir) / 'twin.raw'
+        for src, raw, label in ((img, img_raw, 'instar'), (twin, twin_raw, 'qemu-img')):
+            _, err, rc = self._run(
+                'qemu-img', 'convert', '--object', self._SECRET_OBJ,
+                '--image-opts', self._image_opts(src), '-O', 'raw', raw)
+            self.assertEqual(rc, 0, f'decrypt convert of {label} failed: {err}')
+        self.assertEqual(img_raw.read_bytes(), twin_raw.read_bytes(),
+                         'decrypted content diverges from qemu-img resize twin')
+
+    def test_grow_luks_qcow2_preserves_encryption_and_payload(self):
+        """Grow 10M -> 64M keeps crypt_method=2, LUKS pointer, and data."""
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'enc.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            self._copy_fixture('qcow2-luks', img)
+            shutil.copy2(img, twin)
+
+            _, r_err, r_rc = self.run_instar_resize(img, '64M')
+            self.assertEqual(r_rc, 0, f'instar resize grow failed: {r_err}')
+            _, q_err, q_rc = self._run(
+                'qemu-img', 'resize', '-q', '--object', self._SECRET_OBJ,
+                '--image-opts', self._image_opts(twin), '64M')
+            self.assertEqual(q_rc, 0, f'qemu-img resize grow failed: {q_err}')
+
+            self._assert_luks_healthy(img, 64 * 1024 * 1024)
+            self._assert_decrypted_matches_twin(img, twin, td)
+
+    def test_shrink_luks_qcow2_preserves_encryption_and_payload(self):
+        """Shrink 10M -> 4M keeps crypt_method=2, LUKS pointer, and kept data."""
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'enc.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            self._copy_fixture('qcow2-luks', img)
+            shutil.copy2(img, twin)
+
+            _, r_err, r_rc = self.run_instar_resize('--shrink', img, '4M')
+            self.assertEqual(r_rc, 0, f'instar resize shrink failed: {r_err}')
+            _, q_err, q_rc = self._run(
+                'qemu-img', 'resize', '-q', '--shrink',
+                '--object', self._SECRET_OBJ,
+                '--image-opts', self._image_opts(twin), '4M')
+            self.assertEqual(q_rc, 0, f'qemu-img resize shrink failed: {q_err}')
+
+            self._assert_luks_healthy(img, 4 * 1024 * 1024)
+            self._assert_decrypted_matches_twin(img, twin, td)
+
+    def test_refuses_missing_luks_extension(self):
+        """crypt_method=2 without its header pointer fails closed rather
+        than being rebuilt unencrypted. Legacy AES is refused in
+        TestResizeQcow2UnsafeShapes."""
+        with tempfile.TemporaryDirectory() as td:
+            corrupt = Path(td) / 'missing_ext.qcow2'
+            self._copy_fixture('qcow2-luks', corrupt)
+            data = bytearray(corrupt.read_bytes())
+            ext_idx = data.find(b'\x05\x37\xbe\x77')
+            self.assertGreaterEqual(ext_idx, 104)
+            data[ext_idx:ext_idx + 8] = b'\x00' * 8
+            corrupt.write_bytes(data)
+            _, _, c_rc = self.run_instar_resize(corrupt, '64M')
+            self.assertNotEqual(c_rc, 0, 'crypt_method=2 without extension must fail')
+            self.assertEqual(int.from_bytes(corrupt.read_bytes()[32:36], 'big'), 2)

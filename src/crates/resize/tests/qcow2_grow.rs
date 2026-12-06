@@ -154,6 +154,7 @@ fn opts_from_image<'a>(
         backing_file: None,
         backing_format: None,
         lazy_refcounts: header.lazy_refcounts,
+        luks_header: None,
         existing_l2_bytes: &[],
         existing_l2_indices: &[],
     }
@@ -461,20 +462,41 @@ fn rejects_image_with_persistent_bitmaps() {
 }
 
 #[test]
-fn rejects_an_encrypted_image_on_grow_and_shrink() {
-    // The rebuild writes crypt_method back as 0 and drops the LUKS
-    // header-pointer extension, leaving an image whose payload nothing
-    // can decrypt (#1043). The gate runs before the grow / shrink
-    // dispatch, so both directions are refused.
+fn rejects_encryption_it_cannot_carry_on_grow_and_shrink() {
+    // The rebuild writes crypt_method as 0 or 2 only, so legacy AES
+    // (1) or an undefined value would come out unencrypted (#1043).
+    // The gate runs before the grow / shrink dispatch, so both
+    // directions are refused.
     let (bytes, header) = build_starting_image(4 << 20, 65536);
-    for (new_size, allow_shrink) in [(8u64 << 20, false), (2u64 << 20, true)] {
-        let mut opts = opts_from_image(&bytes, &header, new_size, Preallocation::Off, allow_shrink);
-        opts.current_crypt_method = 2;
+    for crypt_method in [1u32, 7] {
+        for (new_size, allow_shrink) in [(8u64 << 20, false), (2u64 << 20, true)] {
+            let mut opts =
+                opts_from_image(&bytes, &header, new_size, Preallocation::Off, allow_shrink);
+            opts.current_crypt_method = crypt_method;
+            let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+            assert_eq!(
+                plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+                ResizeError::EncryptedUnsupported,
+                "crypt_method {crypt_method}, resize to {new_size}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_a_luks_pointer_that_disagrees_with_crypt_method() {
+    // A LUKS image without its pointer would be rebuilt unencrypted,
+    // and a pointer on an unencrypted image would be rebuilt as LUKS.
+    let (bytes, header) = build_starting_image(4 << 20, 65536);
+    for (crypt_method, luks_header) in [(2u32, None), (0u32, Some((0x4_0000u64, 0x20_0000u64)))] {
+        let mut opts = opts_from_image(&bytes, &header, 8 << 20, Preallocation::Off, false);
+        opts.current_crypt_method = crypt_method;
+        opts.luks_header = luks_header;
         let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
         assert_eq!(
             plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
-            ResizeError::EncryptedUnsupported,
-            "resize to {new_size}"
+            ResizeError::ParseFailed,
+            "crypt_method {crypt_method}, luks_header {luks_header:?}"
         );
     }
 }
@@ -731,4 +753,72 @@ fn a_backing_reference_too_long_for_the_cluster_is_refused() {
     let err = plan_resize_qcow2(&opts, &mut scratch)
         .expect_err("a path that cannot fit the header cluster must be refused");
     assert_eq!(err, ResizeError::BackingMetadataTooLarge);
+}
+
+#[test]
+fn grow_preserves_luks_header_across_all_grow_flavours() {
+    // Issue #1043: every qcow2 grow path (HeaderOnly, L1Grow,
+    // L1AndRefcountGrow) must preserve crypt_method = 2 and the
+    // EXT_ENCRYPT_HEADER pointer when luks_header is Some.
+    // 1M -> 4M at cs=64K is HeaderOnly (0 appends);
+    // 1M -> 64M at cs=4K is L1Grow (1 append);
+    // 1M -> 512M at cs=512 needs >256 clusters so it hits L1AndRefcountGrow (>=2 appends).
+    let cases: [(u64, u64, u32, usize); 3] = [
+        (1 << 20, 4 << 20, 65536, 0),
+        (1 << 20, 64 << 20, 4096, 1),
+        (1 << 20, 512 << 20, 512, 2),
+    ];
+    let luks_ptr = (0x4_0000u64, 0x20_0000u64);
+    for &(start, target, cs, min_appends) in &cases {
+        let (mut bytes, header) = build_starting_image(start, cs);
+        let mut opts = opts_from_image(&bytes, &header, target, Preallocation::Off, false);
+        opts.current_crypt_method = 2;
+        opts.luks_header = Some(luks_ptr);
+        let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+        let plan = plan_resize_qcow2(&opts, &mut scratch)
+            .unwrap_or_else(|e| panic!("{}->{} cs={}: {:?}", start, target, cs, e));
+        assert_eq!(plan.action, ResizeAction::Grow);
+        let appends = plan
+            .patches()
+            .iter()
+            .filter(|p| matches!(p, ResizePatch::Append { .. }))
+            .count();
+        if min_appends < 2 {
+            assert_eq!(
+                appends, min_appends,
+                "unexpected append count for cs={}",
+                cs
+            );
+        } else {
+            assert!(
+                appends >= min_appends,
+                "expected L1AndRefcountGrow for cs={}",
+                cs
+            );
+        }
+        apply_resize(&mut bytes, &plan);
+        let parsed = QcowHeader::parse(&bytes).expect("re-parse");
+        assert_eq!(parsed.virtual_size, target);
+        assert_eq!(parsed.crypt_method, 2, "crypt_method lost on cs={}", cs);
+        let exts = qcow2::parse_header_extensions(&bytes, &parsed);
+        assert_eq!(exts.luks_header_offset, luks_ptr.0, "offset cs={}", cs);
+        assert_eq!(exts.luks_header_len, luks_ptr.1, "len cs={}", cs);
+    }
+}
+
+#[test]
+fn grow_rejects_zero_luks_header_pointer() {
+    let (bytes, header) = build_starting_image(1 << 20, 65536);
+    for bad in [(0u64, 4096u64), (4096u64, 0u64)] {
+        let mut opts = opts_from_image(&bytes, &header, 4 << 20, Preallocation::Off, false);
+        opts.current_crypt_method = 2;
+        opts.luks_header = Some(bad);
+        let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+        assert_eq!(
+            plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+            ResizeError::ParseFailed,
+            "bad luks_header {:?} must fail",
+            bad
+        );
+    }
 }
