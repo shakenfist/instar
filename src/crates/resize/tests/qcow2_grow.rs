@@ -473,7 +473,7 @@ fn rejects_an_encrypted_image_on_grow_and_shrink() {
         let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
         assert_eq!(
             plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
-            ResizeError::UnsupportedFormat,
+            ResizeError::EncryptedUnsupported,
             "resize to {new_size}"
         );
     }

@@ -121,6 +121,7 @@ fn map_error(e: ResizeError) -> u32 {
             ResizeResult::ERROR_SHRINK_DISCARDS_SNAPSHOT_DATA
         }
         ResizeError::ShrinkDiscardsCompressed => ResizeResult::ERROR_SHRINK_DISCARDS_COMPRESSED,
+        ResizeError::EncryptedUnsupported => ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED,
     }
 }
 

@@ -1577,6 +1577,17 @@ fn plan_shrink<'a>(
                 }
                 straddle_emit = true;
             }
+            // A snapshot shares this table too, and it is rewritten in
+            // place, so any change reaches the snapshot's view. Clearing
+            // a zero-plain entry frees no cluster for `decrement_cluster`
+            // to refuse, yet turns the snapshot's zeros into reads from
+            // the backing layer. Rewriting it unchanged is harmless, so
+            // only a change is refused (#1044).
+            if opts.current_nb_snapshots > 0
+                && scratch[straddle_l2_off..straddle_l2_end] != *l2_bytes
+            {
+                return Err(ResizeError::ShrinkDiscardsSnapshotData);
+            }
         }
     }
 
@@ -1805,7 +1816,7 @@ fn validate_no_bitmaps(autoclear_features: u64) -> Result<(), ResizeError> {
 /// `validate_incompat` cannot see it.
 fn validate_unencrypted(crypt_method: u32) -> Result<(), ResizeError> {
     if crypt_method != 0 {
-        return Err(ResizeError::UnsupportedFormat);
+        return Err(ResizeError::EncryptedUnsupported);
     }
     Ok(())
 }
@@ -2284,7 +2295,7 @@ mod tests {
             q.current_crypt_method = crypt_method;
             assert_eq!(
                 compute_grow_query(&q).unwrap_err(),
-                ResizeError::UnsupportedFormat,
+                ResizeError::EncryptedUnsupported,
                 "crypt_method {crypt_method}"
             );
         }

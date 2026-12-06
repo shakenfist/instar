@@ -116,6 +116,13 @@ pub enum ResizeError {
     /// `INCOMPAT_COMPRESSION`, so the incompatible-features gate does
     /// not see them.
     ShrinkDiscardsCompressed,
+    /// The qcow2 is encrypted (`crypt_method` non-zero). The header
+    /// rebuild writes `crypt_method` back as 0 and drops the LUKS
+    /// header-pointer extension, which leaves a payload nothing can
+    /// decrypt, so resize refuses until it can carry both (#1043).
+    /// Not [`ResizeError::UnsupportedFormat`]: qcow2 resizes, and
+    /// that message would hide the encryption that is the cause.
+    EncryptedUnsupported,
 }
 
 /// What the resize will do to the file. Carried in [`ResizePlan`]
@@ -414,7 +421,7 @@ pub struct Qcow2ResizeOpts<'a> {
     pub current_autoclear_features: u64,
     /// `crypt_method` from the existing header (offset 32, both
     /// versions). Any non-zero value is refused with
-    /// [`ResizeError::UnsupportedFormat`]: the header rebuild writes
+    /// [`ResizeError::EncryptedUnsupported`]: the header rebuild writes
     /// `crypt_method` back as 0 and drops the LUKS header-pointer
     /// extension, which leaves an image whose payload nothing can
     /// decrypt (#1043 tracks carrying them instead).

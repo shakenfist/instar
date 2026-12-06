@@ -585,10 +585,10 @@ pub struct HeaderExtensionResults {
 /// other side — the autoclear bits exist only from v3, so for a v2
 /// image every autoclear feature is simply absent.
 ///
-/// `header` is the same buffer passed to [`QcowHeader::parse`]. A
-/// buffer too short to hold the word reads 0 as well: a caller
-/// holding less than the first 96 bytes is told the feature is
-/// absent rather than handed bytes it does not have.
+/// `header` is the same buffer passed to [`QcowHeader::parse`], which
+/// refuses one shorter than 105 bytes, so the length guard is only
+/// reached by a caller that breaks that contract -- and it answers
+/// 0, "absent", which is the permissive direction for every gate.
 pub fn autoclear_features(header: &[u8], parsed: &QcowHeader) -> u64 {
     if parsed.version < 3 || header.len() < AUTOCLEAR_FEATURES_OFFSET + 8 {
         return 0;
@@ -655,7 +655,17 @@ pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExte
     // V2_HEADER_EXTENSION_OFFSET for v2, so one source serves both.
     let mut ext_offset = parsed.header_length as usize;
 
-    while ext_offset + 8 <= header.len() {
+    // The chain ends where the backing file name begins, as qemu's
+    // `qcow2_read_extensions` bounds it: a writer that puts the name
+    // straight after the fixed header, with no EXT_END, leaves path
+    // bytes that would otherwise decode as records and could forge a
+    // backing format or a LUKS header pointer.
+    let end = match usize::try_from(parsed.backing_file_offset) {
+        Ok(offset) if offset != 0 => offset.min(header.len()),
+        _ => header.len(),
+    };
+
+    while ext_offset + 8 <= end {
         let ext_type = be_u32(header, ext_offset);
         let ext_len = be_u32(header, ext_offset + 4) as usize;
 
@@ -663,7 +673,7 @@ pub fn parse_header_extensions(header: &[u8], parsed: &QcowHeader) -> HeaderExte
             break;
         }
 
-        if ext_offset + 8 + ext_len > header.len() {
+        if ext_offset + 8 + ext_len > end {
             break;
         }
 
@@ -4371,6 +4381,37 @@ mod tests {
         assert_eq!(exts.backing_format, BackingFormat::Qcow2);
         assert_eq!(exts.backing_format_offset, V2_HEADER_EXTENSION_OFFSET + 8);
         assert_eq!(exts.backing_format_len, 5);
+    }
+
+    fn set_backing_name(buf: &mut [u8], offset: u64, len: u32) {
+        buf[BACKING_FILE_OFFSET_OFFSET..BACKING_FILE_OFFSET_OFFSET + 8]
+            .copy_from_slice(&offset.to_be_bytes());
+        buf[BACKING_FILE_SIZE_OFFSET..BACKING_FILE_SIZE_OFFSET + 4]
+            .copy_from_slice(&len.to_be_bytes());
+    }
+
+    #[test]
+    fn parse_header_extensions_does_not_read_a_backing_name_as_records() {
+        // A writer that puts the backing name straight after the fixed
+        // header, with no extension chain: the name's bytes here spell
+        // a backing-format record, and qemu never reads them as one
+        // because its walk stops at backing_file_offset.
+        let mut buf = make_v2_header_with(&[(EXT_BACKING_FORMAT, b"qcow2")]);
+        set_backing_name(&mut buf, V2_HEADER_EXTENSION_OFFSET as u64, 16);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert_eq!(exts.backing_format, BackingFormat::None);
+        assert_eq!(exts.backing_format_offset, 0);
+    }
+
+    #[test]
+    fn parse_header_extensions_reads_a_chain_ending_before_the_backing_name() {
+        // What qemu writes: the chain, its EXT_END, then the name.
+        let mut buf = make_v2_header_with(&[(EXT_BACKING_FORMAT, b"qcow2")]);
+        set_backing_name(&mut buf, (V2_HEADER_EXTENSION_OFFSET + 24) as u64, 8);
+        let hdr = QcowHeader::parse(&buf).unwrap();
+        let exts = parse_header_extensions(&buf, &hdr);
+        assert_eq!(exts.backing_format, BackingFormat::Qcow2);
     }
 
     #[test]

@@ -1279,9 +1279,9 @@ unsafe fn run_qcow2(call_table: &CallTable, config: &CommitConfig) -> CommitResu
         let overlay_kind = overlay_entry_kind(overlay_l2_entry);
         let entry_commits_zeros = commits_zeros(overlay_kind);
         if !commits_into_base(overlay_kind) {
-            // UnallocatedPlain: reads through to the backing layer
-            // already, so there is nothing to commit. (Compressed and
-            // Invalid are refused above.)
+            // UnallocatedPlain reads through to the backing layer, so
+            // there is nothing to commit. Compressed is refused above;
+            // Invalid needs extended L2, which the gate battery refuses.
             continue;
         }
 

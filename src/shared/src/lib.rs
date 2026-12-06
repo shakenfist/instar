@@ -4340,6 +4340,9 @@ impl ResizeResult {
     /// A qcow2 `--shrink` would discard a compressed cluster, which
     /// resize cannot free. resize refuses rather than leak it.
     pub const ERROR_SHRINK_DISCARDS_COMPRESSED: u32 = 17;
+    /// The qcow2 is encrypted, and the header rebuild cannot yet
+    /// carry its `crypt_method` and LUKS header pointer (#1043).
+    pub const ERROR_ENCRYPTED_UNSUPPORTED: u32 = 18;
 
     /// True if magic matches.
     pub fn is_valid(&self) -> bool {
@@ -6825,6 +6828,7 @@ mod tests {
         assert_eq!(ResizeResult::ERROR_FIXED_VHDX, 15);
         assert_eq!(ResizeResult::ERROR_SHRINK_DISCARDS_SNAPSHOT_DATA, 16);
         assert_eq!(ResizeResult::ERROR_SHRINK_DISCARDS_COMPRESSED, 17);
+        assert_eq!(ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED, 18);
     }
 
     #[test]

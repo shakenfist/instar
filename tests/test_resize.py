@@ -21,7 +21,9 @@ Tests require `/dev/kvm` access for the non-raw paths.
 """
 
 import json
+import re
 import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -2053,7 +2055,7 @@ class TestResizeQcow2UnsafeShapes(TestResizeSmoke):
             for args in ([img, '20M'], ['--shrink', img, '5M']):
                 with self.subTest(args=args):
                     self._assert_refused(
-                        img, 'format does not support resize', *args)
+                        img, 'refusing to resize an encrypted qcow2', *args)
 
     def test_shrink_past_a_compressed_cluster_is_refused(self):
         """``qemu-img convert -c`` writes zlib clusters, which is the
@@ -2174,6 +2176,77 @@ class TestResizeQcow2Version(TestResizeSmoke):
     def test_grow_keeps_compat_v3(self):
         """The v3 path is unchanged by the version carriage."""
         self._version_case('1.1', '16M', '32M')
+
+    @staticmethod
+    def _extension_types(path):
+        """The header extension types of a v2 image, in chain order."""
+        with open(path, 'rb') as f:
+            header = f.read(65536)
+        types, off = [], 72
+        while off + 8 <= len(header):
+            ext_type, ext_len = struct.unpack('>II', header[off:off + 8])
+            if ext_type == 0:
+                break
+            types.append(ext_type)
+            off += 8 + ((ext_len + 7) & ~7)
+        return types
+
+    def _leaks(self, path):
+        """qemu-img check's leaked clusters. It prints them on stderr,
+        the first run on from a warning with no newline, so they are
+        matched rather than split into lines."""
+        out, err, _ = self._qemu('check', path)
+        self.assertNotIn('ERROR', out + err)
+        return sorted(re.findall(r'Leaked cluster \d+', out + err))
+
+    def test_v2_bitmaps_record_is_dropped_as_qemu_drops_it(self):
+        """No autoclear word means a v2 bitmaps record is inconsistent,
+        so the bitmaps gate does not refuse it and the rebuild drops
+        it. qemu-img does the same, and its check reports the bitmap's
+        clusters leaked both before and after; instar's result must
+        report exactly those leaks, no more. qemu will not write
+        bitmaps into a v2 image, so the fixture is a v3 one with its
+        chain moved down to offset 72 and the version word set to 2.
+        """
+        bitmaps = 0x23852875
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / 'v2bm.qcow2'
+            twin = Path(td) / 'twin.qcow2'
+            _, err, rc = self._qemu('create', '-q', '-f', 'qcow2', '-o',
+                                    'compat=1.1', img, '4M')
+            self.assertEqual(rc, 0, 'create failed: {}'.format(err))
+            _, err, rc = self._qemu('bitmap', '--add', img, 'b0')
+            self.assertEqual(rc, 0, 'bitmap add failed: {}'.format(err))
+            with open(img, 'r+b') as f:
+                header = bytearray(f.read(65536))
+                start = struct.unpack('>I', header[100:104])[0]
+                end = start
+                while struct.unpack('>I', header[end:end + 4])[0] != 0:
+                    ext_len = struct.unpack('>I', header[end + 4:end + 8])[0]
+                    end += 8 + ((ext_len + 7) & ~7)
+                chain = bytes(header[start:end + 8])
+                header[72:end + 8] = chain + bytes(end + 8 - 72 - len(chain))
+                header[4:8] = struct.pack('>I', 2)
+                f.seek(0)
+                f.write(header)
+            self.assertEqual('0.10', self._compat(img))
+            self.assertIn(bitmaps, self._extension_types(img))
+            leaks = self._leaks(img)
+            self.assertTrue(leaks, 'fixture has no leaked bitmap clusters')
+            shutil.copy(img, twin)
+
+            _, err, rc = self.run_instar_resize(img, '8M')
+            self.assertEqual(rc, 0, 'instar resize failed: {}'.format(err))
+            _, err, rc = self._qemu('resize', '-f', 'qcow2', twin, '8M')
+            self.assertEqual(rc, 0, 'qemu-img resize failed: {}'.format(err))
+
+            for path, who in ((twin, 'qemu-img'), (img, 'instar')):
+                self.assertNotIn(bitmaps, self._extension_types(path),
+                                 '{} kept the bitmaps record'.format(who))
+                self.assertEqual(leaks, self._leaks(path),
+                                 '{} changed the leaks'.format(who))
+            out, _, rc = self._qemu('compare', img, twin)
+            self.assertEqual(rc, 0, 'content differs from qemu: {}'.format(out))
 
 
 class TestResizeShrinkZeroClusters(TestResizeSmoke):

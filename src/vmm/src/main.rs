@@ -328,6 +328,7 @@ const RESIZE_RESULT_ERROR_BITMAPS_UNSUPPORTED: u32 = 14;
 const RESIZE_RESULT_ERROR_FIXED_VHDX: u32 = 15;
 const RESIZE_RESULT_ERROR_SHRINK_DISCARDS_SNAPSHOT_DATA: u32 = 16;
 const RESIZE_RESULT_ERROR_SHRINK_DISCARDS_COMPRESSED: u32 = 17;
+const RESIZE_RESULT_ERROR_ENCRYPTED_UNSUPPORTED: u32 = 18;
 
 // CheckResult flag constants (must match shared crate)
 const CHECK_RESULT_FLAG_VALID: u32 = 1 << 0;
@@ -11385,6 +11386,12 @@ fn map_resize_error(code: u32) -> String {
         RESIZE_RESULT_ERROR_SHRINK_DISCARDS_COMPRESSED => {
             "refusing to shrink past compressed clusters, which resize \
              cannot free; convert the image without compression first"
+                .into()
+        }
+        RESIZE_RESULT_ERROR_ENCRYPTED_UNSUPPORTED => {
+            "refusing to resize an encrypted qcow2: resize cannot yet \
+             keep its encryption header, and the image would be left \
+             unreadable"
                 .into()
         }
         _ => format!("unknown resize error code {code}"),
@@ -25696,7 +25703,7 @@ mod resize_size_parser_tests {
         // map_resize_error, the fallback returns "unknown
         // resize error code N" — we want every known code to
         // hit a specific message instead.
-        for code in 0..=RESIZE_RESULT_ERROR_SHRINK_DISCARDS_COMPRESSED {
+        for code in 0..=RESIZE_RESULT_ERROR_ENCRYPTED_UNSUPPORTED {
             let msg = map_resize_error(code);
             assert!(!msg.is_empty(), "code {code} has empty message");
             assert!(

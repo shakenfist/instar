@@ -797,13 +797,35 @@ fn shrink_refuses_to_free_a_snapshot_l2_table_with_no_data() {
 }
 
 #[test]
+fn shrink_refuses_to_rewrite_a_snapshot_l2_table_in_place() {
+    // A zero-plain entry above the new size frees no cluster, so the
+    // refusal in `decrement_cluster` never sees it -- but clearing it
+    // rewrites the straddling table, which the snapshot shares, and
+    // the snapshot's zeros would read from the backing layer instead.
+    let (mut bytes, header) = build_starting_image(4 << 20, 65536);
+    forge_zero_plain_entry(&mut bytes, &header, 0, 48); // guest 3 MiB
+    let header = with_snapshot_fields(&mut bytes, 1, 0x9_0000);
+
+    let opts = opts_from_image(&bytes, &header, 2 << 20, true, &[0]);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    assert_eq!(
+        plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+        ResizeError::ShrinkDiscardsSnapshotData
+    );
+}
+
+#[test]
 fn shrink_with_snapshots_still_proceeds_below_the_data() {
-    // The refusal is about freeing a cluster, not about snapshots: a
-    // snapshot-bearing image whose allocated data all sits below the
-    // new size still shrinks, and keeps its table.
+    // The refusal is about changing what the snapshot shares, not
+    // about snapshots: a snapshot-bearing image whose allocated data
+    // all sits below the new size still shrinks, keeps its table, and
+    // leaves the straddling L2 table the snapshot shares as it was.
     let (mut bytes, header) = build_starting_image(4 << 20, 65536);
     let data_host = forge_allocated_cluster(&mut bytes, &header, 0, 16); // guest 1 MiB
     let header = with_snapshot_fields(&mut bytes, 1, 0x9_0000);
+    let l1_entry = be_u64(&bytes, header.l1_table_offset as usize);
+    let l2_host = (l1_entry & qcow2::L2_OFFSET_MASK) as usize;
+    let l2_before = bytes[l2_host..l2_host + 65536].to_vec();
 
     let opts = opts_from_image(&bytes, &header, 2 << 20, true, &[0]);
     let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
@@ -815,6 +837,11 @@ fn shrink_with_snapshots_still_proceeds_below_the_data() {
     assert_eq!(parsed.virtual_size, 2 << 20);
     assert_eq!(parsed.nb_snapshots, 1);
     assert_eq!(refcount_of(&file, &header, data_host), 1);
+    assert_eq!(
+        file[l2_host..l2_host + 65536],
+        l2_before[..],
+        "the shared straddling L2 table must be unchanged"
+    );
 }
 
 #[test]

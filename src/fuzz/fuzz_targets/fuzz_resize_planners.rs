@@ -236,12 +236,15 @@ fuzz_target!(|data: &[u8]| {
                     // the features v2 cannot express. `data[3]` is
                     // otherwise read only by the vmdk and vhd arms, each
                     // in its own way and never alongside this one, so
-                    // bit 5 can pick the version here. `data[2]`'s bits
-                    // above the low three (which select refcount_bits)
-                    // feed the count; a non-zero count makes any shrink
-                    // that frees a cluster a refusal (#1044).
+                    // bit 5 can pick the version here. Bit 7 of
+                    // `data[2]` (the low three select refcount_bits)
+                    // picks one snapshot or none. It has to be a single
+                    // bit: any non-zero count makes every shrink that
+                    // frees a cluster a refusal (#1044), so a count drawn
+                    // from the whole byte would hide the freeing paths
+                    // from all but 1 input in 32.
                     current_version: if data[3] & 0b0010_0000 != 0 { 2 } else { 3 },
-                    current_nb_snapshots: (data[2] >> 3) as u32,
+                    current_nb_snapshots: if data[2] & 0b1000_0000 != 0 { 1 } else { 0 },
                     current_snapshots_offset: current_file_size.wrapping_sub(16 * 1024),
                     backing_file,
                     backing_format: None,
