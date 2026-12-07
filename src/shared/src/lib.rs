@@ -6286,6 +6286,103 @@ const _: () = assert!(
     "OutputConfig does not fit the page reserved for it at OUTPUT_CONFIG_ADDR"
 );
 
+/// Where an offset into the virtual disk a multi-extent output
+/// represents lands: the extent that covers it, and the address its
+/// byte is to be written at on the output device.
+///
+/// [`OutputConfig::locate_virtual`] is what produces one. A structure
+/// rather than the tuple the read side's extent walk returns, because
+/// [`Self::device_offset`] is arithmetic over the table's own rules
+/// and a caller left to do it itself is a caller that can do it
+/// wrongly: every writer would repeat the one addition that must not
+/// wrap, and every writer would need the span bound
+/// [`Self::remaining_in_span`] gives it. A grain written across an
+/// extent boundary lands half in one file and half in the next, and
+/// is reported as success.
+///
+/// That bound is not the whole of what a writer must clamp to. It
+/// stops a write at the extent's span boundary; where an extent's run
+/// is shorter than its span, the room left in
+/// [`OutputExtent::reserved_length`] runs out first, and a writer
+/// takes the smaller of the two. It computes the second itself from
+/// [`Self::within`], because no field here carries it.
+///
+/// Three of the five fields are byte counts of the same width and
+/// they are not the same kind of quantity: [`Self::within`] and
+/// [`Self::remaining_in_span`] are in the virtual disk's terms, while
+/// [`Self::device_offset`] is an address on the output device. Each
+/// field's doc says which it is, because a writer that mixes them
+/// lands bytes in the wrong file. [`Self::device_offset`] carries a
+/// second condition on top of that: whether it is the located byte's
+/// own address depends on the extent's kind.
+///
+/// `Clone, Copy` like [`OutputExtent`] and [`OutputConfig`], so a
+/// caller can stash a location or pass it by value. No `Debug`: no
+/// structure in this file derives one, and adding it here would need
+/// it on [`OutputExtent`] too.
+#[derive(Clone, Copy)]
+pub struct OutputLocation<'a> {
+    /// Which entry of [`OutputConfig::extents`] covers the offset,
+    /// counted in table order, which is both device order and virtual
+    /// order.
+    ///
+    /// An index into the table as the config declares it, so it is
+    /// usable against [`OutputConfig::extents`]. It is not a
+    /// descriptor line number and not an index into anything the host
+    /// has opened: at the time the guest reads this table none of the
+    /// extent files exist.
+    pub extent_index: usize,
+
+    /// The covering entry itself, borrowed from the table.
+    pub extent: &'a OutputExtent,
+
+    /// How far into this extent's [`OutputExtent::virtual_span`] the
+    /// offset falls.
+    ///
+    /// In span terms: bytes of the virtual disk, counted from where
+    /// this extent's span begins. Not an offset into the extent's
+    /// file; see `docs/vmdk/vmdk-format.md` for span versus run.
+    pub within: u64,
+
+    /// [`OutputExtent::device_offset`] plus [`Self::within`], added
+    /// once, here, by the code that owns the table's rules.
+    ///
+    /// A device address, and whether it is the located byte's own
+    /// address depends on the extent's kind.
+    ///
+    /// For [`OutputExtent::KIND_FLAT`] it is: the file is its sectors
+    /// byte for byte, so the span offset is also the file offset, and
+    /// this is the address a write of that byte is issued at.
+    ///
+    /// For [`OutputExtent::KIND_SPARSE`] it is not. The file leads
+    /// with a header, a grain directory and grain tables, so a
+    /// virtual byte's position in it is the sparse geometry's to
+    /// decide and diverges from its span offset at the first byte; no
+    /// subtraction yields it. The value here is a device address
+    /// inside the extent's reserved run, but not where that virtual
+    /// byte's data belongs. A sparse writer uses this location to
+    /// name the extent and its base, and computes the file position
+    /// from its own geometry. Until that geometry exists this is a
+    /// resolver a flat writer can use as it stands and a sparse one
+    /// cannot; see `docs/vmdk/vmdk-format.md` and issue #1036.
+    pub device_offset: u64,
+
+    /// Bytes of this extent's span left from the located byte
+    /// onwards, counting that byte, so never zero.
+    ///
+    /// One of the two bounds a caller writing a run clamps to, so
+    /// that the write stops at the extent boundary instead of being
+    /// divided between two files. In span terms, like
+    /// [`Self::within`]: not how much of the reserved run is left,
+    /// and not how much room the extent's file has, neither of which
+    /// this table states. For an extent whose span is longer than its
+    /// reserved run it is larger than the room that remains, so
+    /// clamping to this alone would write past the run's end into the
+    /// next extent's; the other bound, which the caller computes, is
+    /// `extent.reserved_length - within`.
+    pub remaining_in_span: u64,
+}
+
 impl OutputConfig {
     /// Magic value for output config
     pub const MAGIC: u32 = 0x4F455854; // "OEXT"
@@ -6372,6 +6469,117 @@ impl OutputConfig {
             if device_offset >= extent.device_offset && device_offset < end {
                 return Some((idx, extent));
             }
+        }
+        None
+    }
+
+    /// The extent whose virtual span covers `virtual_offset`, where in
+    /// that span the offset falls, and where its byte lives on the
+    /// output device.
+    ///
+    /// The sibling of [`Self::extent_of`], keyed the other way round.
+    /// That one is handed a device address and finds the reserved run
+    /// containing it; this one is handed an offset into the virtual
+    /// disk the output represents and finds the extent covering it.
+    /// The spans lie end to end in table order -- the first extent's
+    /// span starts at virtual offset zero and each later one starts
+    /// where its predecessor ended -- which is the order the reserved
+    /// runs tile the device in, so for any byte the two resolvers name
+    /// the same extent. `output_location_agrees_with_extent_of` is
+    /// what holds them to that.
+    ///
+    /// `None` when the offset is past the last extent's span: an
+    /// offset off the end of the virtual disk belongs to no extent
+    /// rather than to the last one, exactly as an address off the end
+    /// of the device does in [`Self::extent_of`]. Also `None` when the
+    /// device address would overflow, which is refused rather than
+    /// wrapped round to the start of the device, where it would name
+    /// the first extent's file. That addition cannot overflow for a
+    /// byte inside an extent's reserved run on a table
+    /// [`Self::extents_are_sound`] accepts, because such a table's run
+    /// ends do not overflow either. It is checked rather than assumed
+    /// for two reasons: nothing stops a caller walking a table that
+    /// was never checked, and even an accepted table may declare a
+    /// span reaching past its own run, which the next section is
+    /// about.
+    ///
+    /// # A byte outside the extent's reserved run is refused
+    ///
+    /// A byte inside the extent's span but past the end of its reserved
+    /// run is `None` too, rather than an address in the next extent's
+    /// file. No rule in [`Self::extents_are_sound`] relates the two
+    /// lengths, so an accepted table can describe such an extent; a
+    /// caller reports the refusal as the host's layout disagreeing with
+    /// itself, not as a bad input. Why the lengths are different
+    /// quantities, and why no rule relates them, is set out in
+    /// `docs/vmdk/vmdk-format.md`, which is the one place that says so.
+    ///
+    /// What that refusal means depends on the extent's kind, because a
+    /// span offset is a file offset only for [`OutputExtent::KIND_FLAT`].
+    /// For a flat extent it is the short-run case the refusal exists
+    /// for: the host reserved less of the device than the extent's own
+    /// sectors need. For [`OutputExtent::KIND_SPARSE`] a run shorter
+    /// than its span is the ordinary shape, so most of such an
+    /// extent's span resolves to `None` here -- which is correct about
+    /// the device address this function computes and useless to a
+    /// sparse writer, whose byte does not live at that address anyway.
+    /// So as it stands this resolves a flat output; a sparse writer
+    /// gets the extent and its base from it and the rest from a sparse
+    /// geometry that does not exist yet. Issue #1036 is where that is
+    /// tracked.
+    pub fn locate_virtual(&self, virtual_offset: u64) -> Option<OutputLocation<'_>> {
+        let mut within = virtual_offset;
+        for (extent_index, extent) in self.extents().iter().enumerate() {
+            if within >= extent.virtual_span {
+                // Past this extent, so what is left of the offset
+                // carries into the next one. The subtraction cannot
+                // underflow under the condition just tested.
+                within -= extent.virtual_span;
+                continue;
+            }
+            // Checked, so an address that would leave the device is a
+            // refusal rather than a wrap: `?` here returns `None`.
+            let device_offset = extent.device_offset.checked_add(within)?;
+            // The end of the run is tested in span terms rather than
+            // by adding `reserved_length` to the base a second time,
+            // which is the same comparison -- the run and the span
+            // both start where the extent does -- with another chance
+            // to overflow. What is refused either way is a
+            // `device_offset` that has left the run this extent was
+            // given, which is the invariant that matters for both
+            // kinds: no extent's write may reach into its
+            // neighbour's.
+            //
+            // It is only for `KIND_FLAT` that it is also a statement
+            // about the byte's position in the file. That extent's
+            // file is its sectors byte for byte, so its span offset
+            // is its file offset. A `KIND_SPARSE` file leads with a
+            // header, a grain directory and grain tables, so a
+            // virtual byte's file position is the geometry's to
+            // decide and diverges from its span offset at the first
+            // byte; `device_offset` is then the extent's base plus a
+            // span offset and nothing more, and a span offset past
+            // the run says nothing about whether the run has room.
+            // Why no rule in `extents_are_sound` relates the two
+            // lengths is in `docs/vmdk/vmdk-format.md`; that this
+            // leaves a sparse writer without a usable bound is issue
+            // #1036.
+            if within >= extent.reserved_length {
+                return None;
+            }
+            // Cannot underflow: the walk only reaches here with
+            // `within` inside the span. `saturating_sub` would turn a
+            // walk that had stopped at the wrong extent into a zero
+            // bound, which a caller would clamp every write to and
+            // read as a full output device.
+            let remaining_in_span = extent.virtual_span - within;
+            return Some(OutputLocation {
+                extent_index,
+                extent,
+                within,
+                device_offset,
+                remaining_in_span,
+            });
         }
         None
     }
@@ -6531,6 +6739,123 @@ pub unsafe fn verify_sector_sizes(call_table: &CallTable, device_count: usize) -
     Some(sector_size)
 }
 
+/// Read the output config the host published and refuse it unless the
+/// guest can act on it.
+///
+/// `Some(config)` is a page this build can read, describing a layout
+/// whose rules hold and that the output device has room for; the
+/// reference is to the page itself rather than a copy, so the table it
+/// borrows is the one the host wrote. A guest writing a multi-extent
+/// output calls this once, before reading any field of the table, and
+/// treats `None` as its own failure: the reason has already been
+/// printed by then, so the caller reports a failure rather than a
+/// cause.
+///
+/// The refusals, in the order they are made, each naming itself:
+///
+/// 1. **No page at all.** Core's thunk returns a null result when the
+///    page's magic does not match, which is how "the host published no
+///    output config" arrives. It is told apart from the page being
+///    unreadable below, because the two mean different things to
+///    whoever is reading the output: nothing was published, against
+///    something was published that this build cannot read.
+/// 2. **A page shorter than the structure.** The result the thunk
+///    returns describes the whole page rather than the structure, so a
+///    length short of the structure means the publisher and this build
+///    disagree about the structure's size, and reading the table would
+///    run off the end of what was published.
+/// 3. **A page this build does not read**, by
+///    [`OutputConfig::is_valid`]: the magic, the version, or an extent
+///    count of zero.
+/// 4. **A table that is not the layout the host lays out**, by
+///    [`OutputConfig::extents_are_sound`].
+/// 5. **A table the output device has no room for.** The reserved runs
+///    tile the device from zero, so their total is the device address
+///    the last extent's run ends at, and a device shorter than that
+///    has extents whose bytes have nowhere to go.
+///    [`OutputConfig::extents_are_sound`] is a function on the
+///    structure alone and has no way to ask how large the device is,
+///    which is why nothing checks this until here.
+///
+/// Every one of them is instar disagreeing with itself rather than
+/// anything about the image the user asked for: the host computes this
+/// layout and publishes it, so a page the guest declines is a host
+/// error, and a caller reports it as such and not as a bad input.
+///
+/// # Safety
+///
+/// Caller must ensure `call_table` points to a valid, initialized
+/// [`CallTable`]. The page `get_output_config` names must be aligned
+/// for an [`OutputConfig`] and must outlive the guest, which is what
+/// makes the returned reference `'static`: core's thunk returns the
+/// fixed page at [`OUTPUT_CONFIG_ADDR`], which does.
+// `debug_print` takes a `*const u8`, so a NUL-terminated byte string is
+// the exact type it takes. A `c"..."` literal yields `*const c_char` and
+// would need an `as *const u8` cast at every call site, which is why
+// every guest refusal passes `b"...\n\0".as_ptr()`.
+#[allow(clippy::manual_c_str_literals)]
+pub unsafe fn verify_output_config(call_table: &CallTable) -> Option<&'static OutputConfig> {
+    let result = (call_table.get_output_config)();
+    if result.ptr.is_null() || result.len == 0 {
+        (call_table.debug_print)(b"verify_output_config: no output config page\n\0".as_ptr());
+        return None;
+    }
+    // `len` is the page, not the structure, so this is only the floor
+    // below which the structure is not all there; the table's own
+    // bound is `extent_count`, which `extents()` applies.
+    if result.len < core::mem::size_of::<OutputConfig>() {
+        (call_table.debug_print)(
+            b"verify_output_config: output config page is shorter than the structure\n\0".as_ptr(),
+        );
+        return None;
+    }
+    let config = &*(result.ptr as *const OutputConfig);
+    if !config.is_valid() {
+        (call_table.debug_print)(
+            b"verify_output_config: output config magic, version or extent count is not one this build reads\n\0"
+                .as_ptr(),
+        );
+        return None;
+    }
+    if !config.extents_are_sound() {
+        (call_table.debug_print)(
+            b"verify_output_config: output config extent table is not what the host lays out\n\0"
+                .as_ptr(),
+        );
+        return None;
+    }
+    // The device's capacity is a sector count, as every other reader
+    // of it treats it, so the comparison is made in bytes: a reserved
+    // total held against a sector count would accept a table whose
+    // runs are the sector size over the device.
+    //
+    // Saturating, because a device whose byte count does not fit a u64
+    // is larger than any total that does, and that is the answer the
+    // comparison wants rather than a refusal.
+    let device_bytes = (call_table.get_output_capacity)()
+        .saturating_mul((call_table.get_output_sector_size)() as u64);
+    let fits = match config.extents().iter().try_fold(0u64, |total, extent| {
+        total.checked_add(extent.reserved_length)
+    }) {
+        Some(reserved_total) => reserved_total <= device_bytes,
+        // Unreachable for a table that got this far: its runs tile
+        // exactly from zero and no run end overflows, so their total
+        // is the last run's end. Summed with `checked_add` rather than
+        // taken on trust all the same, because a wrapped total
+        // compares small and would let through the one table nothing
+        // before this refuses.
+        None => false,
+    };
+    if !fits {
+        (call_table.debug_print)(
+            b"verify_output_config: output config reserves more than the output device holds\n\0"
+                .as_ptr(),
+        );
+        return None;
+    }
+    Some(config)
+}
+
 /// Operation entry point signature.
 ///
 /// Operations must export a function with this signature at the start
@@ -6542,6 +6867,7 @@ pub type OperationEntry = unsafe extern "C" fn() -> u64;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::sync::atomic::{AtomicU8, Ordering};
 
     #[test]
     fn every_identified_format_has_a_qemu_driver_name() {
@@ -9262,6 +9588,42 @@ mod tests {
         config
     }
 
+    /// Three extents of differing kinds and differing spans, each
+    /// extent's span inside its own reserved run, which is what lets
+    /// every virtual offset in the table resolve: the sparse one
+    /// reserves far more room than it covers, the way one whose
+    /// metadata has to fit somewhere does, and the flat ones reserve
+    /// exactly their spans. `mixed_output_config` is deliberately not
+    /// this shape -- its first extent covers two gigabytes in a
+    /// megabyte of reserved run -- so the two fixtures exercise the
+    /// resolver's two answers.
+    fn locatable_output_config() -> OutputConfig {
+        let mut config = OutputConfig::new();
+        config.extents[0] = OutputExtent {
+            device_offset: 0,
+            reserved_length: 8192,
+            virtual_span: 8192,
+            kind: OutputExtent::KIND_FLAT,
+            _reserved: 0,
+        };
+        config.extents[1] = OutputExtent {
+            device_offset: 8192,
+            reserved_length: 32768,
+            virtual_span: 4096,
+            kind: OutputExtent::KIND_SPARSE,
+            _reserved: 0,
+        };
+        config.extents[2] = OutputExtent {
+            device_offset: 40960,
+            reserved_length: 2048,
+            virtual_span: 2048,
+            kind: OutputExtent::KIND_FLAT,
+            _reserved: 0,
+        };
+        config.extent_count = 3;
+        config
+    }
+
     #[test]
     fn output_extent_layout_is_what_the_host_writes_by_hand() {
         // The host writes these offsets one field at a time into guest
@@ -9608,6 +9970,914 @@ mod tests {
                 "one past the end of extent {idx}"
             );
         }
+    }
+
+    #[test]
+    fn output_location_resolves_every_boundary_of_every_extent() {
+        let config = locatable_output_config();
+        assert!(config.extents_are_sound(), "the fixture is a sound table");
+
+        // Each extent's index, the virtual offset its span starts at,
+        // and the span itself. The virtual bases are written out
+        // rather than accumulated from the table, so a walk that
+        // summed the spans wrongly cannot agree with an expectation
+        // that summed them the same wrong way.
+        for (idx, base, span) in [(0usize, 0u64, 8192u64), (1, 8192, 4096), (2, 12288, 2048)] {
+            let extent = &config.extents()[idx];
+            assert_eq!(extent.virtual_span, span, "extent {idx}'s span");
+
+            let first = config
+                .locate_virtual(base)
+                .expect("the first byte of a span");
+            assert_eq!(first.extent_index, idx, "the first byte of extent {idx}");
+            assert_eq!(first.within, 0, "nothing into extent {idx}'s span");
+            assert_eq!(
+                first.device_offset, extent.device_offset,
+                "extent {idx} starts where the table says"
+            );
+            assert_eq!(
+                first.remaining_in_span, span,
+                "the whole of extent {idx}'s span is still ahead"
+            );
+            assert_eq!(first.extent.kind, extent.kind, "extent {idx}'s kind");
+
+            let last = config
+                .locate_virtual(base + span - 1)
+                .expect("the last byte of a span");
+            assert_eq!(last.extent_index, idx, "the last byte of extent {idx}");
+            assert_eq!(last.within, span - 1, "the end of extent {idx}'s span");
+            assert_eq!(
+                last.device_offset,
+                extent.device_offset + span - 1,
+                "the last byte of extent {idx} on the device"
+            );
+            assert_eq!(
+                last.remaining_in_span, 1,
+                "one byte of extent {idx}'s span left, the byte itself"
+            );
+
+            // One past the end of a span is the next extent's first
+            // byte, and past the last span it is no extent's byte: an
+            // offset off the end of the virtual disk is not clamped
+            // into the last extent.
+            let past = config.locate_virtual(base + span);
+            let next = (idx + 1 < 3).then_some(idx + 1);
+            assert_eq!(
+                past.as_ref().map(|loc| loc.extent_index),
+                next,
+                "one past the end of extent {idx}"
+            );
+            if let Some(loc) = past {
+                assert_eq!(loc.within, 0, "the next extent's span starts over");
+            }
+        }
+    }
+
+    #[test]
+    fn output_location_agrees_with_extent_of() {
+        // The two resolvers are keyed differently, and a writer of a
+        // multi-extent output leans on them naming the same extent for
+        // a byte and for that byte's address without knowing that it
+        // does. Every byte of every span is walked rather than only
+        // the boundaries: at this size that is cheap, and it includes
+        // them.
+        let config = locatable_output_config();
+        let span_total: u64 = config.extents().iter().map(|e| e.virtual_span).sum();
+        assert_eq!(span_total, 8192 + 4096 + 2048);
+
+        for virtual_offset in 0..span_total {
+            let located = config
+                .locate_virtual(virtual_offset)
+                .expect("every byte of a span resolves in this table");
+            let (idx, extent) = config
+                .extent_of(located.device_offset)
+                .expect("a located byte lies in some extent's reserved run");
+            assert_eq!(
+                idx, located.extent_index,
+                "virtual offset {virtual_offset} resolved to extent {} but its device offset {} to extent {idx}",
+                located.extent_index, located.device_offset
+            );
+            assert_eq!(
+                extent.device_offset, located.extent.device_offset,
+                "the two resolvers returned different entries for virtual offset {virtual_offset}"
+            );
+            assert_eq!(
+                located.device_offset,
+                located.extent.device_offset + located.within,
+                "the device offset is the extent's base plus the offset into its span"
+            );
+            assert_eq!(
+                located.remaining_in_span,
+                located.extent.virtual_span - located.within,
+                "what is left of the span and what has been consumed sum to it"
+            );
+        }
+
+        // Neither resolver takes the byte after the last span or the
+        // byte after the last run.
+        assert!(config.locate_virtual(span_total).is_none());
+        let device_total: u64 = config.extents().iter().map(|e| e.reserved_length).sum();
+        assert!(config.extent_of(device_total).is_none());
+    }
+
+    #[test]
+    fn locate_virtual_refuses_an_offset_past_the_last_span() {
+        let config = locatable_output_config();
+        let span_total = 8192 + 4096 + 2048;
+        assert!(
+            config.locate_virtual(span_total).is_none(),
+            "one past the last span"
+        );
+        assert!(
+            config.locate_virtual(u64::MAX).is_none(),
+            "far past the last span"
+        );
+
+        // A single-extent table is the case where the last span is
+        // also the first, so there is no earlier span for a wrong walk
+        // to absorb the offset into.
+        assert!(output_config(1).locate_virtual(4096).is_none());
+    }
+
+    #[test]
+    fn locate_virtual_refuses_a_device_offset_that_overflows() {
+        // Only an unsound table can bring this about -- the run here
+        // leaves the device, which `extents_are_sound` refuses -- and
+        // nothing weaker can: inside a sound table the run end does
+        // not overflow and the byte is inside the run, so the base
+        // plus the offset into the span cannot overflow either. What
+        // is pinned is that such an entry is refused rather than
+        // having its device address wrapped round to the start of the
+        // device, where it would name the first extent's file.
+        let mut config = output_config(1);
+        config.extents[0].device_offset = u64::MAX - 511;
+        config.extents[0].reserved_length = u64::MAX;
+        config.extents[0].virtual_span = u64::MAX;
+        assert!(
+            !config.extents_are_sound(),
+            "the table this walks is not a sound one"
+        );
+        assert!(
+            config.locate_virtual(512).is_none(),
+            "an offset whose device address wraps"
+        );
+
+        // The bytes before the wrap still resolve, so what is refused
+        // is the addition and not the entry.
+        let located = config
+            .locate_virtual(511)
+            .expect("the last byte before the wrap");
+        assert_eq!(located.device_offset, u64::MAX);
+    }
+
+    #[test]
+    fn locate_virtual_refuses_a_byte_outside_the_reserved_run() {
+        // A flat extent covering twice what it reserves. The table is
+        // sound -- no rule relates a span to its run, because for a
+        // sparse extent the relationship is the geometry's -- so the
+        // refusal has to come from the resolver, at the first byte the
+        // extent has no room for.
+        let mut config = output_config(2);
+        config.extents[0].virtual_span = 8192;
+        assert!(
+            config.extents_are_sound(),
+            "a run shorter than a span is not an unsound table"
+        );
+        assert_eq!(
+            config.locate_virtual(4095).map(|loc| loc.extent_index),
+            Some(0),
+            "the last byte of the run"
+        );
+        assert!(
+            config.locate_virtual(4096).is_none(),
+            "the first byte past the run"
+        );
+        assert!(
+            config.locate_virtual(8191).is_none(),
+            "the last byte of the span"
+        );
+
+        // The extent after it still resolves: the refusal is this
+        // entry's, not the end of the walk, and the byte past the
+        // short extent's span is the next extent's first byte as it
+        // would have been anyway.
+        let next = config
+            .locate_virtual(8192)
+            .expect("the extent after the short one");
+        assert_eq!(next.extent_index, 1);
+        assert_eq!(next.within, 0);
+
+        // The shipped mixed fixture is the sparse version of the same
+        // shape: a megabyte of reserved run under a two-gigabyte span.
+        let config = mixed_output_config();
+        assert!(config.extents_are_sound());
+        assert_eq!(
+            config.locate_virtual((1 << 20) - 1).map(|loc| loc.within),
+            Some((1 << 20) - 1),
+            "the last byte of the reserved run"
+        );
+        assert!(
+            config.locate_virtual(1 << 20).is_none(),
+            "a byte of the span the run has no room for"
+        );
+    }
+
+    #[test]
+    fn locate_virtual_never_leaves_the_table() {
+        // Whatever a config that was never checked claims, the walk is
+        // over the clamped slice, so a count past the table is not a
+        // read past it.
+        let mut config = output_config(2);
+        config.extent_count = u32::MAX;
+        assert_eq!(
+            config.locate_virtual(0).map(|loc| loc.extent_index),
+            Some(0)
+        );
+
+        // The entries the count claims past the two the host filled in
+        // cover no span at all, so the walk runs out of spans rather
+        // than resolving an offset into a zeroed entry -- which would
+        // hand back a device offset of zero, the first extent's base.
+        assert!(config.locate_virtual(8192).is_none());
+        assert!(config.locate_virtual(u64::MAX).is_none());
+    }
+
+    /// An output config laid out the way the host lays one out, built
+    /// in a const context so that a test can put it in a `static` and
+    /// hand the gate a page that outlives the call: `count` flat
+    /// extents of `reserved_length` bytes each, covering as much of
+    /// the virtual disk as they reserve, tiling the device from zero.
+    ///
+    /// `output_config` builds the same shape at run time and is what
+    /// the pure-function tests use. This exists because
+    /// [`verify_output_config`] hands back a `'static` reference, so a
+    /// config on a test's stack cannot stand in for the page at
+    /// [`OUTPUT_CONFIG_ADDR`].
+    const fn flat_output_page(count: u32, reserved_length: u64) -> OutputConfig {
+        let mut config = OutputConfig::new();
+        let mut idx = 0;
+        while idx < count as usize {
+            config.extents[idx] = OutputExtent {
+                device_offset: idx as u64 * reserved_length,
+                reserved_length,
+                virtual_span: reserved_length,
+                kind: OutputExtent::KIND_FLAT,
+                _reserved: 0,
+            };
+            idx += 1;
+        }
+        config.extent_count = count;
+        config
+    }
+
+    /// The page every gate test that is not about a broken page uses.
+    /// Shared rather than one per test because nothing writes it.
+    static SOUND_OUTPUT_PAGE: OutputConfig = flat_output_page(3, 4096);
+
+    /// Bytes `SOUND_OUTPUT_PAGE`'s three runs reserve between them,
+    /// written out rather than summed from the table so that a gate
+    /// that summed wrongly cannot agree with an expectation that
+    /// summed it the same wrong way.
+    const SOUND_OUTPUT_RESERVED: u64 = 12288;
+
+    unsafe extern "C" fn s_sound_output_page() -> ConfigResult {
+        ConfigResult {
+            ptr: &SOUND_OUTPUT_PAGE as *const OutputConfig as *const u8,
+            len: OUTPUT_CONFIG_MAX_SIZE,
+        }
+    }
+
+    unsafe extern "C" fn s_out_secsz_512() -> usize {
+        512
+    }
+
+    unsafe extern "C" fn s_out_secsz_4096() -> usize {
+        4096
+    }
+
+    /// A `debug_print` for the tests that are about what the gate
+    /// returns rather than what it said.
+    unsafe extern "C" fn s_dbg_nowhere(_: *const u8) {}
+
+    /// A `debug_print` stub's record of the message it was last handed,
+    /// so a refusal test can prove *which* refusal fired rather than
+    /// only that one did. Five refusals behind one message is a
+    /// debugging session, and nothing else would notice two of them
+    /// drifting into the same string.
+    ///
+    /// `debug_print` is an `extern "C" fn` and closes over nothing, so
+    /// the record has to be a static the stub can reach. Each test
+    /// declares its own log and its own stub beside it, so two tests
+    /// running at once cannot overwrite each other's; atomics rather
+    /// than a `static mut` for the same reason.
+    struct MessageLog {
+        bytes: [AtomicU8; Self::LIMIT],
+    }
+
+    impl MessageLog {
+        /// Longer than the longest message the gate prints, so a
+        /// comparison is over the whole of it including its
+        /// terminator.
+        const LIMIT: usize = 160;
+
+        const fn new() -> Self {
+            Self {
+                bytes: [const { AtomicU8::new(0) }; Self::LIMIT],
+            }
+        }
+
+        /// Copy a null-terminated message in, keeping the terminator
+        /// and stopping at it or at the end of the buffer.
+        ///
+        /// # Safety
+        ///
+        /// `message` must point to a null-terminated string.
+        unsafe fn record(&self, message: *const u8) {
+            for idx in 0..Self::LIMIT {
+                let byte = *message.add(idx);
+                self.bytes[idx].store(byte, Ordering::Relaxed);
+                if byte == 0 {
+                    break;
+                }
+            }
+        }
+
+        /// Whether the recorded message is exactly `expected`,
+        /// terminator and all.
+        fn says(&self, expected: &[u8]) -> bool {
+            if expected.len() > Self::LIMIT {
+                return false;
+            }
+            expected
+                .iter()
+                .enumerate()
+                .all(|(idx, &byte)| self.bytes[idx].load(Ordering::Relaxed) == byte)
+        }
+    }
+
+    /// A call table whose output-side entries are the three a test
+    /// varies and whose other entries do nothing.
+    ///
+    /// The gate reads the config page, the device's capacity, its
+    /// sector size and `debug_print`, and nothing else; the rest are
+    /// here because the structure has the fields. The three varying
+    /// ones have different signatures, so a call that passed them in
+    /// the wrong order would not compile.
+    fn stub_call_table(
+        get_output_config: unsafe extern "C" fn() -> ConfigResult,
+        get_output_capacity: unsafe extern "C" fn() -> u64,
+        get_output_sector_size: unsafe extern "C" fn() -> usize,
+        debug_print: unsafe extern "C" fn(*const u8),
+    ) -> CallTable {
+        unsafe extern "C" fn s_dev_count() -> u32 {
+            1
+        }
+        unsafe extern "C" fn s_read_in(_: u32, _: u64, _: *mut u8, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn s_in_cap(_: u32) -> u64 {
+            0
+        }
+        unsafe extern "C" fn s_in_secsz(_: u32) -> usize {
+            512
+        }
+        unsafe extern "C" fn s_write_out(_: u64, _: *const u8, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn s_prog_int() -> u32 {
+            100
+        }
+        unsafe extern "C" fn s_send_prog(_: *const u8, _: u64, _: u64, _: u32) {}
+        unsafe extern "C" fn s_send_err(_: *const u8, _: *const u8, _: u64, _: u32) {}
+        unsafe extern "C" fn s_send_complete(_: *const u8, _: u64, _: bool) {}
+        unsafe extern "C" fn s_verb(_: *const u8) {}
+        unsafe extern "C" fn s_get_op_cfg() -> ConfigResult {
+            ConfigResult {
+                ptr: core::ptr::null(),
+                len: 0,
+            }
+        }
+        unsafe extern "C" fn s_get_chain_cfg() -> ConfigResult {
+            ConfigResult {
+                ptr: core::ptr::null(),
+                len: 0,
+            }
+        }
+        unsafe extern "C" fn s_send_info(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+        ) {
+        }
+        unsafe extern "C" fn s_send_info_q(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+            _: *const Qcow2Info,
+        ) {
+        }
+        unsafe extern "C" fn s_send_info_v(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+            _: *const VmdkInfo,
+        ) {
+        }
+        unsafe extern "C" fn s_send_info_vdi(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+            _: *const VdiInfo,
+        ) {
+        }
+        unsafe extern "C" fn s_send_info_l(
+            _: *const u8,
+            _: u32,
+            _: u64,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: *const u8,
+            _: *const LuksInfo,
+        ) {
+        }
+        unsafe extern "C" fn s_send_check(_: *const CheckResult) {}
+        unsafe extern "C" fn s_send_compare(_: *const CompareResult) {}
+        unsafe extern "C" fn s_send_measure(_: *const MeasureResult) {}
+        unsafe extern "C" fn s_send_create(_: *const CreateResult) {}
+        unsafe extern "C" fn s_read_out(_: u64, _: *mut u8, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn s_send_resize(_: *const ResizeResult) {}
+        unsafe extern "C" fn s_send_rebase(_: *const RebaseResult) {}
+        unsafe extern "C" fn s_send_commit(_: *const CommitResult) {}
+        unsafe extern "C" fn s_write_in(_: u32, _: u64, _: *const u8, _: usize) -> bool {
+            false
+        }
+        unsafe extern "C" fn s_send_map_ex(_: *const MapExtentRecord) {}
+        unsafe extern "C" fn s_send_map_res(_: *const MapResult) {}
+        unsafe extern "C" fn s_send_snap_ent(_: *const SnapshotEntryRecord) {}
+        unsafe extern "C" fn s_send_snap_res(_: *const SnapshotResult) {}
+        unsafe extern "C" fn s_fsync_in(_: u32) -> bool {
+            true
+        }
+        unsafe extern "C" fn s_send_amend(_: *const AmendResult) {}
+        unsafe extern "C" fn s_send_bitmap(_: *const BitmapResult) {}
+        unsafe extern "C" fn s_send_bench_start() {}
+        unsafe extern "C" fn s_send_bench_result(_: *const BenchResult) {}
+        CallTable {
+            magic: CallTable::MAGIC,
+            version: CallTable::VERSION,
+            get_input_device_count: s_dev_count,
+            read_input_sector: s_read_in,
+            get_input_capacity: s_in_cap,
+            get_input_sector_size: s_in_secsz,
+            write_output_sector: s_write_out,
+            get_output_capacity,
+            get_output_sector_size,
+            get_progress_interval: s_prog_int,
+            send_progress: s_send_prog,
+            send_error: s_send_err,
+            send_complete: s_send_complete,
+            debug_print,
+            verbose_print: s_verb,
+            get_operation_config: s_get_op_cfg,
+            get_chain_config: s_get_chain_cfg,
+            get_output_config,
+            send_info_result: s_send_info,
+            send_info_result_qcow2: s_send_info_q,
+            send_info_result_vmdk: s_send_info_v,
+            send_info_result_vdi: s_send_info_vdi,
+            send_info_result_luks: s_send_info_l,
+            send_check_result: s_send_check,
+            send_compare_result: s_send_compare,
+            send_measure_result: s_send_measure,
+            send_create_result: s_send_create,
+            read_output_sector: s_read_out,
+            send_resize_result: s_send_resize,
+            send_rebase_result: s_send_rebase,
+            send_commit_result: s_send_commit,
+            write_input_sector: s_write_in,
+            send_map_extent: s_send_map_ex,
+            send_map_result: s_send_map_res,
+            send_snapshot_entry: s_send_snap_ent,
+            send_snapshot_result: s_send_snap_res,
+            fsync_input: s_fsync_in,
+            send_amend_result: s_send_amend,
+            send_bitmap_result: s_send_bitmap,
+            send_bench_start: s_send_bench_start,
+            send_bench_result: s_send_bench_result,
+        }
+    }
+
+    #[test]
+    fn verify_output_config_accepts_the_layout_the_host_publishes() {
+        // Capacity far more than the runs reserve, so the only thing
+        // under test is that a good page is accepted and handed back
+        // as the page itself rather than a copy: a guest that was given
+        // a copy would read a table that had stopped tracking the one
+        // the host wrote.
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+        let call_table =
+            stub_call_table(s_sound_output_page, roomy, s_out_secsz_512, s_dbg_nowhere);
+        let config =
+            unsafe { verify_output_config(&call_table) }.expect("a sound page is accepted");
+        assert_eq!(config.extent_count, 3);
+        assert!(core::ptr::eq(config, &SOUND_OUTPUT_PAGE), "the page itself");
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_page_that_is_not_there() {
+        // Core's thunk returns a null result when the page's magic does
+        // not match, which is the "the host published nothing" case,
+        // and it must not be reported as a page this build cannot
+        // read: the two mean different things to whoever is debugging.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn absent() -> ConfigResult {
+            ConfigResult {
+                ptr: core::ptr::null(),
+                len: 0,
+            }
+        }
+        // A pointer with nothing behind it is the same absence, and
+        // dereferencing it would be reading whatever the length
+        // describes rather than a table.
+        unsafe extern "C" fn empty() -> ConfigResult {
+            ConfigResult {
+                ptr: &SOUND_OUTPUT_PAGE as *const OutputConfig as *const u8,
+                len: 0,
+            }
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        for page in [
+            absent as unsafe extern "C" fn() -> ConfigResult,
+            empty as unsafe extern "C" fn() -> ConfigResult,
+        ] {
+            let call_table = stub_call_table(page, roomy, s_out_secsz_512, record);
+            assert!(unsafe { verify_output_config(&call_table) }.is_none());
+            assert!(
+                SEEN.says(b"verify_output_config: no output config page\n\0"),
+                "the absent page has its own message"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_null_page_of_any_length() {
+        // A null pointer is absence whatever length accompanies it, and
+        // reading through it would be a fault in a guest where a fault
+        // is a halt. The length alone cannot be what decides. The
+        // length here is short of the structure on purpose: a check
+        // that let the null through would then be told apart by its
+        // message rather than by the test binary dying on the
+        // dereference, which no harness can score.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn null_with_a_length() -> ConfigResult {
+            ConfigResult {
+                ptr: core::ptr::null(),
+                len: 1,
+            }
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        let call_table = stub_call_table(null_with_a_length, roomy, s_out_secsz_512, record);
+        assert!(unsafe { verify_output_config(&call_table) }.is_none());
+        assert!(
+            SEEN.says(b"verify_output_config: no output config page\n\0"),
+            "a null page is the absent page whatever its length"
+        );
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_page_shorter_than_the_structure() {
+        // The result's length describes the page, not the structure, so
+        // a length short of the structure is a publisher that does not
+        // agree with this build about the structure's size. Reading the
+        // table then runs off the end of what was published.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn short_page() -> ConfigResult {
+            ConfigResult {
+                ptr: &SOUND_OUTPUT_PAGE as *const OutputConfig as *const u8,
+                len: core::mem::size_of::<OutputConfig>() - 1,
+            }
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        let call_table = stub_call_table(short_page, roomy, s_out_secsz_512, record);
+        assert!(unsafe { verify_output_config(&call_table) }.is_none());
+        assert!(
+            SEEN.says(
+                b"verify_output_config: output config page is shorter than the structure\n\0"
+            ),
+            "the short page has its own message"
+        );
+
+        // One byte more is the structure entire, and the same page is
+        // then accepted: what was refused is the length and nothing
+        // else about it.
+        unsafe extern "C" fn exact_page() -> ConfigResult {
+            ConfigResult {
+                ptr: &SOUND_OUTPUT_PAGE as *const OutputConfig as *const u8,
+                len: core::mem::size_of::<OutputConfig>(),
+            }
+        }
+        let call_table = stub_call_table(exact_page, roomy, s_out_secsz_512, record);
+        assert!(unsafe { verify_output_config(&call_table) }.is_some());
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_page_this_build_does_not_read() {
+        // Magic, version and a zero count are one refusal with one
+        // message, because they are one question: whether this build
+        // reads the page at all. The null case above is the separate
+        // one.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        const fn without_the_magic() -> OutputConfig {
+            let mut config = flat_output_page(1, 4096);
+            config.magic = 0;
+            config
+        }
+        const fn of_another_vintage() -> OutputConfig {
+            let mut config = flat_output_page(1, 4096);
+            config.version = OutputConfig::VERSION + 1;
+            config
+        }
+        const fn naming_no_extents() -> OutputConfig {
+            let mut config = flat_output_page(1, 4096);
+            config.extent_count = 0;
+            config
+        }
+        static NO_MAGIC: OutputConfig = without_the_magic();
+        static WRONG_VERSION: OutputConfig = of_another_vintage();
+        static NO_EXTENTS: OutputConfig = naming_no_extents();
+
+        unsafe extern "C" fn no_magic() -> ConfigResult {
+            ConfigResult {
+                ptr: &NO_MAGIC as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+        unsafe extern "C" fn wrong_version() -> ConfigResult {
+            ConfigResult {
+                ptr: &WRONG_VERSION as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+        unsafe extern "C" fn no_extents() -> ConfigResult {
+            ConfigResult {
+                ptr: &NO_EXTENTS as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+
+        for page in [
+            no_magic as unsafe extern "C" fn() -> ConfigResult,
+            wrong_version as unsafe extern "C" fn() -> ConfigResult,
+            no_extents as unsafe extern "C" fn() -> ConfigResult,
+        ] {
+            let call_table = stub_call_table(page, roomy, s_out_secsz_512, record);
+            assert!(unsafe { verify_output_config(&call_table) }.is_none());
+            assert!(
+                SEEN.says(
+                    b"verify_output_config: output config magic, version or extent count is not one this build reads\n\0"
+                ),
+                "a page this build does not read has its own message"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_table_that_is_not_what_the_host_lays_out() {
+        // A gap between two runs: the host and the guest would disagree
+        // about where the second extent's file begins, which is what
+        // `extents_are_sound` is for. The gate's part is that the
+        // refusal is reported as the table's rather than as the
+        // device's, the refusal after it.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+        const fn with_a_gap() -> OutputConfig {
+            let mut config = flat_output_page(2, 4096);
+            config.extents[1].device_offset = 8192;
+            config
+        }
+        static GAPPED: OutputConfig = with_a_gap();
+        unsafe extern "C" fn gapped() -> ConfigResult {
+            ConfigResult {
+                ptr: &GAPPED as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+
+        assert!(
+            !GAPPED.extents_are_sound(),
+            "the fixture is the unsound table"
+        );
+        let call_table = stub_call_table(gapped, roomy, s_out_secsz_512, record);
+        assert!(unsafe { verify_output_config(&call_table) }.is_none());
+        assert!(
+            SEEN.says(
+                b"verify_output_config: output config extent table is not what the host lays out\n\0"
+            ),
+            "an unsound table has its own message"
+        );
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_table_the_device_has_no_room_for() {
+        // The check no predicate can make: `extents_are_sound` is a
+        // function on the structure and cannot ask how large the device
+        // is, so a table reserving more than the device holds passes
+        // every rule and is refused only here.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        // One sector short of the reserved total, which with
+        // sector-aligned runs is the smallest shortfall there is.
+        unsafe extern "C" fn one_sector_short() -> u64 {
+            SOUND_OUTPUT_RESERVED / 512 - 1
+        }
+        unsafe extern "C" fn no_device_at_all() -> u64 {
+            0
+        }
+
+        assert!(
+            SOUND_OUTPUT_PAGE.extents_are_sound(),
+            "the table itself is sound; only the device is too small"
+        );
+        for capacity in [
+            one_sector_short as unsafe extern "C" fn() -> u64,
+            no_device_at_all as unsafe extern "C" fn() -> u64,
+        ] {
+            let call_table =
+                stub_call_table(s_sound_output_page, capacity, s_out_secsz_512, record);
+            assert!(unsafe { verify_output_config(&call_table) }.is_none());
+            assert!(
+                SEEN.says(
+                    b"verify_output_config: output config reserves more than the output device holds\n\0"
+                ),
+                "a device with no room has its own message"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_output_config_accepts_a_table_that_exactly_fills_the_device() {
+        // The boundary of the capacity check from both sides. The step
+        // between the two cases is one sector rather than one byte,
+        // because a capacity is a sector count and every reserved
+        // length is a whole number of sectors by rule 8, so one sector
+        // is the smallest difference either quantity can express.
+        unsafe extern "C" fn exactly() -> u64 {
+            SOUND_OUTPUT_RESERVED / 512
+        }
+        unsafe extern "C" fn a_sector_less() -> u64 {
+            SOUND_OUTPUT_RESERVED / 512 - 1
+        }
+
+        let call_table =
+            stub_call_table(s_sound_output_page, exactly, s_out_secsz_512, s_dbg_nowhere);
+        let config = unsafe { verify_output_config(&call_table) }
+            .expect("a table that exactly fills the device fits it");
+        assert_eq!(
+            config
+                .extents()
+                .iter()
+                .map(|e| e.reserved_length)
+                .sum::<u64>(),
+            SOUND_OUTPUT_RESERVED
+        );
+
+        let call_table = stub_call_table(
+            s_sound_output_page,
+            a_sector_less,
+            s_out_secsz_512,
+            s_dbg_nowhere,
+        );
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_none(),
+            "the smallest excess there is must still be refused"
+        );
+    }
+
+    #[test]
+    fn verify_output_config_measures_the_device_in_bytes_not_sectors() {
+        // The capacity is a sector count, as `write_plan` and the
+        // convert writers read it, and the reserved lengths are bytes.
+        // Three sectors of 4096 hold the reserved total exactly; three
+        // bytes, or three sectors taken as 512 each, do not.
+        unsafe extern "C" fn three_sectors() -> u64 {
+            SOUND_OUTPUT_RESERVED / 4096
+        }
+
+        let call_table = stub_call_table(
+            s_sound_output_page,
+            three_sectors,
+            s_out_secsz_4096,
+            s_dbg_nowhere,
+        );
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_some(),
+            "three 4096-byte sectors hold three 4096-byte runs"
+        );
+
+        let call_table = stub_call_table(
+            s_sound_output_page,
+            three_sectors,
+            s_out_secsz_512,
+            s_dbg_nowhere,
+        );
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_none(),
+            "the same count of 512-byte sectors does not"
+        );
+    }
+
+    #[test]
+    fn verify_output_config_counts_only_the_extents_the_table_declares() {
+        // `ConfigResult.len` is the whole page and the array is the
+        // whole table, so what bounds the sum is `extent_count`. A
+        // page whose later entries were left filled in by an earlier
+        // writer -- or never cleared -- reserves nothing as far as this
+        // is concerned, and a gate that summed the array instead would
+        // refuse a device sixty-four times larger than it needs.
+        const fn one_declared_entry_in_a_full_table() -> OutputConfig {
+            let mut config = flat_output_page(MAX_OUTPUT_EXTENTS as u32, 4096);
+            config.extent_count = 1;
+            config
+        }
+        static MOSTLY_UNDECLARED: OutputConfig = one_declared_entry_in_a_full_table();
+        unsafe extern "C" fn mostly_undeclared() -> ConfigResult {
+            ConfigResult {
+                ptr: &MOSTLY_UNDECLARED as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+        // Room for the one declared run and nothing more.
+        unsafe extern "C" fn eight_sectors() -> u64 {
+            8
+        }
+
+        let call_table = stub_call_table(
+            mostly_undeclared,
+            eight_sectors,
+            s_out_secsz_512,
+            s_dbg_nowhere,
+        );
+        let config = unsafe { verify_output_config(&call_table) }
+            .expect("only the declared entry is reserved");
+        assert_eq!(config.extents().len(), 1);
     }
 
     #[test]
