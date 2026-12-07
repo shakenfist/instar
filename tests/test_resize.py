@@ -758,36 +758,6 @@ class TestResizeErrorPaths(TestResizeSmoke):
             self.assertNotEqual(rc, 0)
             self.assertIn('image-opts', stderr.lower())
 
-    def test_qcow2_with_backing_file_rejected(self):
-        """Resize must reject qcow2 overlays to prevent the planner
-        from silently dropping the backing reference.
-
-        The qcow2 grow / shrink planners do not currently thread the
-        existing backing bytes + format through `build_header`, so
-        without this guard the resize would rewrite the header with
-        `backing_file_offset = 0` and orphan the chain. Lifting the
-        rejection requires plumbing the backing reference through
-        `ResizeConfig` (tracked as shakenfist/instar#1009).
-        """
-        with tempfile.TemporaryDirectory() as td:
-            parent = Path(td) / 'parent.qcow2'
-            child = Path(td) / 'child.qcow2'
-            _, _, c_rc = self.run_instar_create(
-                '-f', 'qcow2', str(parent), '16M')
-            self.assertEqual(c_rc, 0)
-            _, _, c_rc = self.run_instar_create(
-                '-f', 'qcow2', '-b', 'parent.qcow2', '-F', 'qcow2',
-                str(child))
-            self.assertEqual(c_rc, 0)
-            _, stderr, rc = self.run_instar_resize(
-                '-f', 'qcow2', str(child), '64M')
-            self.assertNotEqual(
-                rc, 0,
-                'resize must reject qcow2 overlays to prevent '
-                'silent backing-chain orphaning'
-            )
-            self.assertIn('backing', stderr.lower())
-
     def _assert_differencing_vhdx_refused(self, child):
         """Resize `child` and assert it is refused and left untouched."""
         before = child.read_bytes()
@@ -1044,6 +1014,442 @@ RESIZE_CROSS_VALIDATION_CASES = [
     ('raw',   ('64M-to-1M-shrink',     '64M', '1M',   [],     None)),
     ('raw',   ('1M-to-4M-prealloc-full','1M', '4M',   [],     'full')),
 ]
+
+
+class TestResizeBackedOverlay(TestResizeSmoke):
+    """resize carries a qcow2 overlay's backing reference.
+
+    A backed overlay used to be refused outright. The guest handed the
+    planner `backing_file: None` while the planner rebuilds the whole
+    header cluster, so a resize would have written
+    `backing_file_offset = 0` and orphaned the parent: every
+    unallocated cluster would then read as zeros instead of through
+    the backing. The reference is now read out of the image and
+    carried into the rebuild, and `qemu-img resize` has always allowed
+    this -- growing an overlay without touching a shared base is one
+    of the commonest resize shapes (#1009).
+
+    Each case compares the composed read of instar's output against a
+    twin resized by `qemu-img`, byte for byte, rather than asserting
+    that a header field looks plausible.
+    """
+
+    def _parent_with_pattern(self, td, fill=0xAA, size=16 * 1024 * 1024):
+        """A qcow2 parent whose every byte is `fill`."""
+        raw = Path(td) / 'parent.raw'
+        raw.write_bytes(bytes([fill]) * size)
+        parent = Path(td) / 'parent.qcow2'
+        r = subprocess.run(
+            ['qemu-img', 'convert', '-f', 'raw', '-O', 'qcow2',
+             str(raw), str(parent)],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, r.returncode, r.stderr)
+        raw.unlink()
+        return parent
+
+    def _overlay_pair(self, td, parent):
+        """Two identical empty overlays on `parent`: instar's and qemu's."""
+        paths = []
+        for name in ('child_instar.qcow2', 'child_qemu.qcow2'):
+            path = Path(td) / name
+            _, stderr, rc = self.run_instar_create(
+                '-f', 'qcow2', '-b', parent.name, '-F', 'qcow2', str(path))
+            self.assertEqual(rc, 0, f'create {name} failed: {stderr!r}')
+            paths.append(path)
+        return paths
+
+    def _composed_bytes(self, image):
+        """The whole image as `qemu-img convert -O raw` renders it."""
+        out = image.with_suffix('.composed')
+        r = subprocess.run(
+            ['qemu-img', 'convert', '-f', 'qcow2', '-O', 'raw',
+             str(image), str(out)],
+            capture_output=True, text=True, timeout=180)
+        self.assertEqual(0, r.returncode, r.stderr)
+        data = out.read_bytes()
+        out.unlink()
+        return data
+
+    def _qemu_resize(self, image, size, *flags):
+        """`qemu-img resize [flags] FILE SIZE`, which takes the size last."""
+        r = subprocess.run(
+            ['qemu-img', 'resize', *flags, str(image), size],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, r.returncode, r.stderr)
+
+    def _assert_backing_survives(self, overlay, expect_format='qcow2'):
+        """The reference and the format record both survive the rebuild.
+
+        `instar info` answers for the reference, and for the format it
+        *detects* for the parent -- which it reports whether or not the
+        overlay records one -- so the record itself is asserted from
+        `qemu-img info`, which prints `backing file format` only when
+        the header carries the `EXT_BACKING_FORMAT` extension.
+        """
+        stdout, stderr, rc = self.run_instar_info(
+            overlay, output_format='json')
+        self.assertEqual(rc, 0, f'info failed: {stderr!r}')
+        info = json.loads(stdout)
+        self.assertEqual(info.get('backing-filename'), 'parent.qcow2')
+        self.assertEqual(
+            info.get('backing-filename-format'), expect_format)
+
+        stdout, stderr, rc = self.run_qemu_img_info(overlay)
+        self.assertEqual(rc, 0, f'qemu-img info failed: {stderr!r}')
+        self.assertIn('backing file: parent.qcow2', stdout)
+        self.assertIn(f'backing file format: {expect_format}', stdout)
+
+    def test_growing_a_backed_overlay_keeps_its_parent(self):
+        """A grown overlay still reads through its backing file."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            mine, theirs = self._overlay_pair(td, parent)
+
+            _, stderr, rc = self.run_instar_resize(str(mine), '32M')
+            self.assertEqual(
+                rc, 0, f'resize of a backed overlay failed: {stderr!r}')
+            self._qemu_resize(theirs, '32M')
+
+            self._assert_backing_survives(mine)
+            self.assert_bytes_identical(
+                self._composed_bytes(mine), self._composed_bytes(theirs),
+                'a grown overlay must compose exactly as qemu-img resize '
+                'leaves it',
+            )
+
+    def test_shrinking_a_backed_overlay_keeps_its_parent(self):
+        """`--shrink` on a backed overlay keeps the reference too."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            mine, theirs = self._overlay_pair(td, parent)
+
+            _, stderr, rc = self.run_instar_resize(
+                '--shrink', str(mine), '8M')
+            self.assertEqual(rc, 0, f'shrink failed: {stderr!r}')
+            self._qemu_resize(theirs, '8M', '--shrink')
+
+            self._assert_backing_survives(mine)
+            self.assert_bytes_identical(
+                self._composed_bytes(mine), self._composed_bytes(theirs),
+                'a shrunk overlay must compose exactly as qemu-img '
+                'resize leaves it',
+            )
+
+    def test_an_overlays_own_clusters_survive_the_grow(self):
+        """Clusters the overlay owns are still its own afterwards.
+
+        The parent is 0xAA throughout and the overlay owns 128 KiB of
+        0x5A at 1 MiB, so the composed read distinguishes three
+        things: the overlay's own data, the parent's data behind it,
+        and the zeros above the old virtual size.
+        """
+        self._require_qemu_tools()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            mine, theirs = self._overlay_pair(td, parent)
+            for overlay in (mine, theirs):
+                r = subprocess.run(
+                    ['qemu-io', '-f', 'qcow2', '-c',
+                     'write -P 0x5a 1M 128k', str(overlay)],
+                    capture_output=True, text=True, timeout=120)
+                self.assertEqual(0, r.returncode, r.stderr)
+
+            _, stderr, rc = self.run_instar_resize(str(mine), '32M')
+            self.assertEqual(rc, 0, f'resize failed: {stderr!r}')
+            self._qemu_resize(theirs, '32M')
+
+            composed = self._composed_bytes(mine)
+            self.assertEqual(32 * 1024 * 1024, len(composed))
+            self.assertEqual(0xAA, composed[0])
+            self.assertEqual(0x5A, composed[1024 * 1024])
+            self.assertEqual(0x00, composed[20 * 1024 * 1024])
+            self.assert_bytes_identical(
+                composed, self._composed_bytes(theirs),
+                'an overlay with its own clusters must compose exactly '
+                'as qemu-img resize leaves it',
+            )
+
+    def test_a_v2_overlay_keeps_its_parent_and_format_record(self):
+        """A `compat=0.10` overlay carries its record through a resize.
+
+        A v2 header has no `header_length` field and its extensions
+        start at offset 72, where `qemu-img create -o compat=0.10 -F`
+        writes the backing-format record. instar never writes a v2
+        overlay itself, so the pair is built by qemu-img; reading the
+        record from the wrong offset would drop it, or record a format
+        that makes a reader open the parent with the wrong driver.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            pair = []
+            for name in ('child_instar.qcow2', 'child_qemu.qcow2'):
+                path = Path(td) / name
+                r = subprocess.run(
+                    ['qemu-img', 'create', '-q', '-f', 'qcow2',
+                     '-o', 'compat=0.10', '-b', parent.name,
+                     '-F', 'qcow2', str(path)],
+                    capture_output=True, text=True, timeout=120)
+                self.assertEqual(0, r.returncode, r.stderr)
+                pair.append(path)
+            mine, theirs = pair
+
+            _, stderr, rc = self.run_instar_resize(str(mine), '32M')
+            self.assertEqual(
+                rc, 0, f'resize of a v2 backed overlay failed: {stderr!r}')
+            self._qemu_resize(theirs, '32M')
+
+            self._assert_backing_survives(mine)
+            self.assert_bytes_identical(
+                self._composed_bytes(mine), self._composed_bytes(theirs),
+                'a grown v2 overlay must compose exactly as qemu-img '
+                'resize leaves it',
+            )
+
+            # The composed bytes are version-blind, so the version the
+            # header rebuild writes back (#1034) is pinned here.
+            for path, compat in ((mine, '0.10'), (theirs, '0.10')):
+                stdout, stderr, rc = self.run_qemu_img_info(path)
+                self.assertEqual(rc, 0, f'qemu-img info failed: {stderr!r}')
+                self.assertIn(f'compat: {compat}', stdout)
+
+    def _overlay_with_padded_extensions(self, td, parent, name, pad):
+        """A v3 overlay whose format record sits behind `pad` bytes.
+
+        qemu writes the backing-format record first, inside the first
+        sector, so this rewrites a qemu-built overlay's extension area
+        as an unknown extension of `pad` bytes, then the record, then
+        the end marker, then the path. The format allows any order, and
+        qemu skips an extension type it does not know.
+        """
+        path = Path(td) / name
+        r = subprocess.run(
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', '-b', parent.name,
+             '-F', 'qcow2', str(path)],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, r.returncode, r.stderr)
+
+        with open(path, 'r+b') as f:
+            head = bytearray(f.read(65536))
+            header_length = struct.unpack('>I', head[100:104])[0]
+            padded = (pad + 7) & ~7
+            fmt = b'qcow2'
+            area = (struct.pack('>II', 0x7a7a7a7a, pad) + b'\0' * padded
+                    + struct.pack('>II', 0xE2792ACA, len(fmt)) + fmt + b'\0' * 3
+                    + struct.pack('>II', 0, 0))
+            path_offset = header_length + len(area)
+            backing = parent.name.encode()
+            head[8:16] = struct.pack('>Q', path_offset)
+            head[16:20] = struct.pack('>I', len(backing))
+            head[header_length:] = b'\0' * (len(head) - header_length)
+            head[header_length:path_offset] = area
+            head[path_offset:path_offset + len(backing)] = backing
+            f.seek(0)
+            f.write(head)
+        return path
+
+    def test_a_format_record_past_the_first_sector_survives(self):
+        """A record behind a long earlier extension is still carried.
+
+        The record is read from a staged extension area rather than
+        from the first sector alone, so one at byte ~730 is found and
+        written into the rebuilt header, not dropped while the path is
+        kept.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            mine = self._overlay_with_padded_extensions(
+                td, parent, 'child_instar.qcow2', 600)
+            theirs = self._overlay_with_padded_extensions(
+                td, parent, 'child_qemu.qcow2', 600)
+            self._assert_backing_survives(mine)
+
+            _, stderr, rc = self.run_instar_resize(str(mine), '32M')
+            self.assertEqual(rc, 0, f'resize failed: {stderr!r}')
+            self._qemu_resize(theirs, '32M')
+
+            self._assert_backing_survives(mine)
+            self.assert_bytes_identical(
+                self._composed_bytes(mine), self._composed_bytes(theirs),
+                'an overlay with a late format record must compose '
+                'exactly as qemu-img resize leaves it',
+            )
+
+    def test_an_old_v2_overlay_with_its_path_after_the_header(self):
+        """A v2 overlay with no extensions, its path at byte 72, resizes.
+
+        Early qemu wrote the backing path straight after the v2 header,
+        with no extensions and no end marker. The extension walk is
+        bounded at the path, as qemu bounds it, so the path's own bytes
+        are never read as an extension header and the overlay resizes
+        with its reference and no invented format record.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            pair = []
+            for name in ('child_instar.qcow2', 'child_qemu.qcow2'):
+                path = Path(td) / name
+                r = subprocess.run(
+                    ['qemu-img', 'create', '-q', '-f', 'qcow2',
+                     '-o', 'compat=0.10', '-b', parent.name,
+                     '-F', 'qcow2', str(path)],
+                    capture_output=True, text=True, timeout=120)
+                self.assertEqual(0, r.returncode, r.stderr)
+                backing = parent.name.encode()
+                with open(path, 'r+b') as f:
+                    head = bytearray(f.read(65536))
+                    head[8:16] = struct.pack('>Q', 72)
+                    head[16:20] = struct.pack('>I', len(backing))
+                    head[72:] = b'\0' * (len(head) - 72)
+                    head[72:72 + len(backing)] = backing
+                    f.seek(0)
+                    f.write(head)
+                pair.append(path)
+            mine, theirs = pair
+
+            _, stderr, rc = self.run_instar_resize(str(mine), '32M')
+            self.assertEqual(
+                rc, 0, f'resize of an old v2 overlay failed: {stderr!r}')
+            self._qemu_resize(theirs, '32M')
+
+            stdout, stderr, rc = self.run_qemu_img_info(mine)
+            self.assertEqual(rc, 0, f'qemu-img info failed: {stderr!r}')
+            self.assertIn('backing file: parent.qcow2', stdout)
+            self.assertNotIn('backing file format', stdout)
+            self.assert_bytes_identical(
+                self._composed_bytes(mine), self._composed_bytes(theirs),
+                'an old v2 overlay must compose exactly as qemu-img '
+                'resize leaves it',
+            )
+
+    def test_an_extension_area_past_the_staged_bytes_is_refused(self):
+        """An extension chain that outruns what is staged is refused.
+
+        With the record behind 5000 bytes of another extension, the walk
+        runs off the staged area before reaching it or the end marker,
+        so whether the image records a format cannot be told. Carrying
+        the path without the record would make a reader probe the
+        parent rather than trust the overlay, so the resize refuses and
+        leaves the file alone.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            overlay = self._overlay_with_padded_extensions(
+                td, parent, 'child_instar.qcow2', 5000)
+            before = self.sha256(overlay)
+
+            _, stderr, rc = self.run_instar_resize(str(overlay), '32M')
+            self.assertNotEqual(
+                rc, 0, f'resize of an unreadable extension area succeeded: {stderr!r}')
+            self.assertIn('could not be parsed', stderr)
+            self.assertEqual(before, self.sha256(overlay),
+                             'a refused resize must leave the image untouched')
+
+    def _qemu_overlay(self, td, parent, name='child_instar.qcow2'):
+        """A v3 overlay on `parent` as qemu-img writes one."""
+        path = Path(td) / name
+        r = subprocess.run(
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', '-b', parent.name,
+             '-F', 'qcow2', str(path)],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, r.returncode, r.stderr)
+        return path
+
+    def _assert_refused_untouched(self, overlay, message):
+        """The resize fails naming `message`, and the file is unchanged."""
+        before = self.sha256(overlay)
+        _, stderr, rc = self.run_instar_resize(str(overlay), '32M')
+        self.assertNotEqual(rc, 0, f'resize succeeded: {stderr!r}')
+        self.assertIn(message, stderr)
+        self.assertEqual(before, self.sha256(overlay),
+                         'a refused resize must leave the image untouched')
+
+    def _assert_header_length_refused(self, header_length):
+        """An overlay declaring `header_length` is refused, untouched."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            overlay = self._qemu_overlay(td, parent)
+            with open(overlay, 'r+b') as f:
+                f.seek(100)
+                f.write(struct.pack('>I', header_length))
+            self._assert_refused_untouched(overlay, 'could not be parsed')
+
+    def test_a_header_length_past_the_cluster_is_refused(self):
+        """A v3 header_length longer than a cluster is refused.
+
+        qemu-img refuses to open one ("qcow2 header exceeds cluster
+        size"). The extension walk starts at header_length, so it would
+        find no format record past every staged byte and carry the path
+        without it.
+        """
+        self._assert_header_length_refused(65536 + 8)
+
+    def test_a_header_length_inside_the_fixed_header_is_refused(self):
+        """A v3 header_length shorter than 104 bytes is refused.
+
+        qemu-img refuses to open one ("qcow2 header too short"), and the
+        walk would read the fixed header fields as extensions.
+        """
+        self._assert_header_length_refused(80)
+
+    def test_a_backing_path_longer_than_a_cluster_is_refused_first(self):
+        """A path that cannot fit the header cluster is not staged.
+
+        The length is the image's own, so a header naming a 5 MiB path
+        inside a file long enough to hold one would otherwise be staged
+        before the planner refused it -- and past the staging limit it
+        was refused as a scratch-buffer overflow, not as the reference
+        that does not fit.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            overlay = self._qemu_overlay(td, parent)
+            path_length = 5 * 1024 * 1024
+            with open(overlay, 'r+b') as f:
+                path_offset = struct.unpack('>Q', f.read(16)[8:16])[0]
+                f.seek(16)
+                f.write(struct.pack('>I', path_length))
+                f.truncate(max(f.seek(0, 2), path_offset + path_length))
+            self._assert_refused_untouched(
+                overlay, "backing reference does not fit the header cluster")
+
+    def test_an_overlay_with_no_recorded_format_gains_none(self):
+        """No backing format recorded, none invented by the resize.
+
+        `create -b -u` without `-F` writes the reference and no format
+        record, which is what `rebase -u` onto an absent file writes
+        too. A reader with no record probes the backing; one with a
+        wrong record opens it with the wrong driver and refuses the
+        overlay, so inventing one here would be worse than leaving it
+        out.
+
+        Asserted against `qemu-img info`, because the question is what
+        the header records: `instar info` reports the format it
+        *detected* for the parent whether or not the overlay names
+        one.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            parent = self._parent_with_pattern(td)
+            overlay = Path(td) / 'child_instar.qcow2'
+            _, stderr, rc = self.run_instar_create(
+                '-f', 'qcow2', '-b', parent.name, '-u', str(overlay))
+            self.assertEqual(rc, 0, f'create failed: {stderr!r}')
+
+            _, stderr, rc = self.run_instar_resize(str(overlay), '32M')
+            self.assertEqual(rc, 0, f'resize failed: {stderr!r}')
+
+            stdout, stderr, rc = self.run_qemu_img_info(overlay)
+            self.assertEqual(rc, 0, f'qemu-img info failed: {stderr!r}')
+            self.assertIn('backing file: parent.qcow2', stdout)
+            self.assertNotIn('backing file format', stdout)
 
 
 class TestResizeShrinkExactSize(TestResizeSmoke):

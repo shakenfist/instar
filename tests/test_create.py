@@ -435,6 +435,36 @@ class TestCreateSmoke(_CreateCommandHelpers, InstarTestBase):
             self.assertNotEqual(rc, 0)
             self.assertIn('raw', stderr.lower())
 
+    def test_create_refuses_a_windows_convention_backing_reference(self):
+        """`-b` in Windows convention is refused rather than recorded.
+
+        instar records the reference as typed, and chain discovery
+        refuses such a reference when it reads one back, so writing one
+        would author an image whose chain neither instar nor qemu-img
+        can walk (#980). `-o backing_file=` is the same reference by
+        another route, and is refused the same way.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'foo.qcow2'
+            cases = [(reference, ('-b', reference, '-F', 'qcow2'))
+                     for reference in (r'C:\images\base.qcow2',
+                                       'C:/images/base.qcow2',
+                                       r'\\server\share\base.qcow2')]
+            cases.append((
+                'via -o',
+                ('-o', r'backing_file=C:\images\base.qcow2,backing_fmt=qcow2')))
+            for reference, backing_args in cases:
+                _, stderr, rc = self.run_instar_create(
+                    '-f', 'qcow2', *backing_args, str(path), '1M')
+                self.assertNotEqual(
+                    rc, 0, f'expected {reference!r} to be refused')
+                self.assertIn(
+                    'Windows convention', stderr,
+                    f'unexpected stderr for {reference!r}: {stderr}')
+                self.assertFalse(
+                    path.exists(),
+                    'a refused create must leave no output file behind')
+
     def _copy_diff_parent(self, name, dest_dir):
         """Copy a third-party differencing parent fixture into dest_dir.
 

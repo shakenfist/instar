@@ -37,8 +37,8 @@ use core::panic::PanicInfo;
 use shared::{
     bitmap::{BitmapContext, BitmapSetResult},
     format_detection::{detect_format_from_header, detect_vhd_footer, QCOW2_MAGIC},
-    validate_call_table, CallTable, ChainConfig, CheckConfig, CheckResult, DifferencingRefusal,
-    ImageFormat, CALL_TABLE_ADDR, MAX_SECTOR_SIZE,
+    validate_call_table, CallTable, ChainConfig, ChainExtent, CheckConfig, CheckResult,
+    DifferencingRefusal, ImageFormat, CALL_TABLE_ADDR, MAX_SECTOR_SIZE,
 };
 
 /// Record that the source is a differencing image, and mark the check
@@ -328,6 +328,84 @@ pub unsafe extern "C" fn _start() -> u64 {
         }
     };
 
+    // Whether device 0 is a VMDK descriptor, and whether every extent
+    // it names is flat.
+    //
+    // This comes from the chain config rather than from the bytes,
+    // because a descriptor's device is its extent files laid end to end
+    // and its own text is not in the device at all. The header read
+    // above is therefore the first extent's first sector, which for a
+    // flat extent of zeros detects as raw -- and check reported that
+    // detection, answering "This image format (raw) does not support
+    // checks" for an image `info` calls vmdk and `qemu-img check`
+    // passes (issue #822). The format a device entry carries is the
+    // host's statement about which file it opened, not a claim the
+    // image made, so taking the descriptor case from it reads nothing
+    // the image chose.
+    //
+    // When device 0 is a descriptor, the table is checked as a whole
+    // as well, and in secure mode an unsound one is refused. A device
+    // entry naming extents is a descriptor and nothing else is, and the
+    // host writes every field involved, so a table that breaks its own
+    // rule is the two sides disagreeing about the layout rather than a
+    // corruption in the image: refuse it, as the chain reader does.
+    // A table whose device 0 is not a descriptor is not checked here:
+    // check reads only device 0, so extents on a later device are
+    // never read, and the override below is the only thing the table
+    // decides. Under `--unsafe-quirks` the table decides nothing --
+    // the payload is answered for as raw -- so it is not refused there
+    // either.
+    //
+    // A descriptor whose *first* extent is sparse is left to the
+    // detection, though. Its device starts with that extent's own
+    // VMDK4 header, which detects as vmdk, and `check_vmdk` walks the
+    // grain directory behind it -- the twoGbMaxExtentSparse validation
+    // check has always done, and `qemu-img check` passes such an image
+    // too. Overriding it would trade that walk for a not-supported
+    // answer, so only a descriptor led by a flat extent, whose first
+    // sector is payload, has its format taken from the table.
+    let (descriptor_source, descriptor_led_by_sparse, descriptor_all_flat, descriptor_table_sound) = {
+        let chain_result = (call_table.get_chain_config)();
+        if chain_result.ptr.is_null() || chain_result.len == 0 {
+            (false, false, false, true)
+        } else {
+            let cc = &*(chain_result.ptr as *const ChainConfig);
+            let is_descriptor = cc.is_valid()
+                && matches!(
+                    cc.get(0).map(|dev| dev.detected_format()),
+                    Some(ImageFormat::VmdkDescriptor)
+                );
+            if is_descriptor {
+                let flat = |e: &ChainExtent| e.kind == ChainExtent::KIND_FLAT;
+                let extents = cc.device_extents(0);
+                let all_flat = !extents.is_empty() && extents.iter().all(flat);
+                let led_by_sparse = extents
+                    .first()
+                    .is_some_and(|e| e.kind == ChainExtent::KIND_SPARSE);
+                // A descriptor names at least one extent, so an empty
+                // table is the host and guest disagreeing, like any other
+                // unsound one -- not a descriptor with no flat lead.
+                let sound = !extents.is_empty() && cc.extents_are_sound(cc.device_count as usize);
+                (true, led_by_sparse, all_flat, sound)
+            } else {
+                (false, false, false, true)
+            }
+        }
+    };
+
+    // `--unsafe-quirks` is the "accept any file as raw" compatibility
+    // mode, so it goes on answering for the extent payload it detected.
+    if descriptor_source && !unsafe_quirks {
+        if !descriptor_table_sound {
+            (call_table.send_error)(b"check\0".as_ptr(), b"input\0".as_ptr(), 0, 1);
+            return 0;
+        }
+        if !descriptor_led_by_sparse {
+            format = ImageFormat::VmdkDescriptor;
+            result.format = format as u32;
+        }
+    }
+
     // Perform format-specific validation
     match format {
         ImageFormat::Qcow2 => {
@@ -404,15 +482,41 @@ pub unsafe extern "C" fn _start() -> u64 {
             result.image_end_offset = actual_size;
         }
         ImageFormat::VmdkDescriptor => {
-            // VMDK monolithicFlat descriptor: content lives in a
-            // separate flat extent file (already opened as the data
-            // device by the VMM). There is no metadata to validate
-            // at this layer — match qemu-img check which reports
-            // "No errors were found" on flat images.
-            (call_table.verbose_print)(
-                b"check: vmdk monolithicFlat descriptor, no metadata\n\0".as_ptr(),
-            );
-            result.flags |= CheckResult::FLAG_NOT_SUPPORTED;
+            // A flat extent is its sectors byte for byte, so there is
+            // no grain directory, no grain table and no overlap to
+            // find: reporting clean is the whole of the answer, and it
+            // is what `qemu-img check` answers for such an image. The
+            // descriptor's own structure -- its extent lines, each
+            // line's kind and declared span, and the bound on how many
+            // of them there may be -- was parsed on the host before
+            // this guest started, and a descriptor that failed any of
+            // it never reached here.
+            //
+            // A span declared longer than the file behind it is not a
+            // corruption: the bytes past the file's end are served as
+            // zeros, which is what the extent's kind means, and
+            // `qemu-img check` passes such an image too (measured
+            // against qemu-img 10.0.13 on a flat extent truncated to a
+            // quarter of its declared span).
+            //
+            // A descriptor led by a sparse extent never reaches this
+            // arm: its first sector is that extent's VMDK4 header and
+            // `check_vmdk` walks it (see `led_by_sparse` above). What
+            // does reach it with a sparse extent is a descriptor led by
+            // a flat one and naming a sparse one later, whose sparse
+            // extent carries grain metadata check does not walk from
+            // here. Such a descriptor keeps the not-supported answer
+            // and gains only the right format name.
+            if descriptor_all_flat {
+                (call_table.verbose_print)(
+                    b"check: vmdk flat descriptor, extents hold no metadata\n\0".as_ptr(),
+                );
+            } else {
+                (call_table.verbose_print)(
+                    b"check: vmdk descriptor names a sparse extent, not checked\n\0".as_ptr(),
+                );
+                result.flags |= CheckResult::FLAG_NOT_SUPPORTED;
+            }
             result.image_end_offset = actual_size;
         }
         _ => {

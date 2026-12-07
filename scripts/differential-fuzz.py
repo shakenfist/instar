@@ -3627,8 +3627,10 @@ def _bench_option_picker(rng):
       * ``cache-modes-refused`` / ``aio-refused`` / ``native-aio-refused`` /
         ``image-opts-refused``: never emits -t/-i/-n/--image-opts (nor
         -U/-q).
-      * ``help-hint-names-instar`` / ``zero-byte-early-failure``: exactly one
-        (non-empty) filename per invocation.
+      * ``help-hint-names-instar``: exactly one filename per invocation.
+        (The fixtures are non-empty because the recipes build real images,
+        not to steer around anything: a zero-byte source benches the same
+        way on both tools since #1030.)
     """
     fmt = rng.choices(
         ['qcow2', 'raw', 'vmdk', 'vpc'], weights=[4, 4, 1, 1], k=1)[0]

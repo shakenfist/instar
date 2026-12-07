@@ -55,6 +55,113 @@ class TestCheckFormatDetection(InstarTestBase):
             'VMDK should be detected as vmdk, not raw'
         )
 
+    def test_check_flat_vmdk_descriptor_is_clean(self):
+        """A monolithicFlat VMDK checks clean, and is named vmdk.
+
+        A flat extent is its sectors byte for byte: no grain directory,
+        no grain table, nothing to walk. `qemu-img check` reports "No
+        errors were found" and exits 0 for one. instar used to exit 63
+        with "This image format (raw) does not support checks" -- raw,
+        because the descriptor's device is its extent files laid end to
+        end and the header read lands in the first extent's payload
+        (#822).
+        """
+        image = self.get_image('vmdk-flat-1m')
+        stdout, stderr, rc = self.run_instar_check(image.path)
+        self.assertEqual(
+            rc, 0,
+            f'expected a clean check: rc={rc} stdout={stdout!r} '
+            f'stderr={stderr!r}')
+        self.assertIn('No errors were found', stdout)
+
+        stdout, stderr, rc = self.run_instar_check(
+            image.path, output_format='json')
+        self.assertEqual(rc, 0, f'json check failed: stderr={stderr!r}')
+        result = json.loads(stdout)
+        self.assertEqual(result.get('format', '').lower(), 'vmdk')
+        self.assertEqual(result.get('check-errors', -1), 0)
+        self.assertEqual(result.get('corruptions', -1), 0)
+
+    def test_check_flat_vmdk_descriptor_matches_qemu_img(self):
+        """instar and qemu-img agree on a flat descriptor's verdict."""
+        image = self.get_image('vmdk-flat-10m')
+        _, _, instar_rc = self.run_instar_check(image.path)
+        qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_check(
+            image.path)
+        self.assertEqual(
+            instar_rc, qemu_rc,
+            f'instar rc={instar_rc} qemu rc={qemu_rc} '
+            f'qemu stdout={qemu_stdout!r} stderr={qemu_stderr!r}')
+        self.assertEqual(instar_rc, 0)
+
+    def test_check_flat_vmdk_descriptor_under_quirks_is_unchecked_raw(self):
+        """`--unsafe-quirks` answers a flat descriptor as unchecked raw.
+
+        The quirks mode detects the extent payload, not the descriptor,
+        so it exits 63 naming `raw` where the default and qemu-img exit
+        0. docs/check.md records this as the one place the quirks mode
+        is further from qemu-img; this keeps that sentence true.
+        """
+        image = self.get_image('vmdk-flat-1m')
+        stdout, stderr, rc = self.run_instar_check(
+            image.path, unsafe_quirks=True)
+        self.assertEqual(
+            rc, 63, f'stdout={stdout!r} stderr={stderr!r}')
+        self.assertIn('This image format (raw) does not support checks',
+                      stdout + stderr)
+
+    def test_check_multi_extent_flat_vmdk_is_clean(self):
+        """A twoGbMaxExtentFlat descriptor checks clean too.
+
+        Several flat extents are still only flat extents, which is what
+        `docs/check.md` has always claimed for this subformat.
+        """
+        image = self.get_image('vmdk-multi-flat')
+        stdout, stderr, rc = self.run_instar_check(image.path)
+        self.assertEqual(
+            rc, 0,
+            f'expected a clean check: rc={rc} stdout={stdout!r} '
+            f'stderr={stderr!r}')
+        self.assertIn('No errors were found', stdout)
+
+    def test_check_sparse_vmdk_descriptor_is_walked(self):
+        """A twoGbMaxExtentSparse descriptor is walked, not refused.
+
+        Its device starts with the first extent's own VMDK4 header, so
+        detection names it vmdk and the grain directory behind it is
+        validated, exiting 0 as `qemu-img check` does. Taking the
+        format from the descriptor instead, as a flat-led one is, would
+        turn that walk into "does not support checks" and exit 63 --
+        which is what the flat-descriptor change briefly did to this
+        subformat. Built here rather than taken from the manifest so
+        the case needs no test data beyond qemu-img.
+        """
+        if shutil.which('qemu-img') is None:
+            self.skipTest('qemu-img not available')
+        with tempfile.TemporaryDirectory() as td:
+            image = Path(td) / 'split.vmdk'
+            r = subprocess.run(
+                ['qemu-img', 'create', '-q', '-f', 'vmdk',
+                 '-o', 'subformat=twoGbMaxExtentSparse', str(image),
+                 '2049M'],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, r.returncode, r.stderr)
+
+            stdout, stderr, rc = self.run_instar_check(
+                image, output_format='json')
+            qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_check(
+                image)
+            self.assertEqual(
+                rc, 0,
+                f'expected a walked, clean check: rc={rc} '
+                f'stdout={stdout!r} stderr={stderr!r}')
+            self.assertEqual(rc, qemu_rc, f'qemu said {qemu_stdout!r}')
+            result = json.loads(stdout)
+            self.assertEqual(result.get('format', '').lower(), 'vmdk')
+            self.assertEqual(result.get('check-errors', -1), 0)
+            # A walk counts clusters; a not-supported answer has none.
+            self.assertGreater(result.get('total-clusters', 0), 0, stdout)
+
     def test_check_vmdk_unsafe_quirks_raw(self):
         """With --unsafe-quirks, VMDK should be reported as raw."""
         testdata_root = self._testdata_root

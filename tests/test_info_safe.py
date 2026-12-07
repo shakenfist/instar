@@ -717,6 +717,92 @@ FILE_URL_FIXTURES = (
 # the suite look up a public name.
 REFUSED_SCHEMES = ('s3', 'nbd', 'ftp')
 
+class TestInfoZeroLengthSource(InstarTestBase):
+    """`instar info` answers for a source with no bytes.
+
+    A zero-length file and a character device both reach the guest as a
+    device with no capacity, and the sector-zero read every operation
+    starts with failed on them, so `info` exited 1 with "No info result
+    received from guest" where `qemu-img info` prints a virtual size of
+    0 and exits 0 (#1030). There is no sector to read and nothing to
+    fail at.
+
+    The format name stays `unknown` in secure mode, as it does for
+    every source whose format instar does not recognise -- a 1 MiB file
+    of plain bytes included -- and becomes `raw` under
+    `--unsafe-quirks`, which is where instar matches qemu-img's naming.
+    That is the existing rule, applied to a source that has no header
+    to recognise.
+    """
+
+    def test_an_empty_file_reports_a_zero_virtual_size(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'empty.raw'
+            src.write_bytes(b'')
+            stdout, stderr, rc = self.run_instar_info(src)
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
+            self.assertIn('file format: unknown', stdout)
+            self.assertIn('virtual size: 0 B (0 bytes)', stdout)
+            self.assertIn('disk size: 0 B', stdout)
+
+    def test_an_empty_file_is_named_raw_under_unsafe_quirks(self):
+        """With the quirks flag, the name matches qemu-img's."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'empty.raw'
+            src.write_bytes(b'')
+            stdout, stderr, rc = self.run_instar_info(
+                src, unsafe_quirks=True)
+            self.assertEqual(rc, 0, f'stderr: {stderr}')
+            self.assertIn('file format: raw', stdout)
+            self.assertIn('virtual size: 0 B (0 bytes)', stdout)
+            qemu_stdout, _, qemu_rc = self.run_qemu_img_info(src)
+            self.assertEqual(0, qemu_rc)
+            self.assertIn('virtual size: 0 B (0 bytes)', qemu_stdout)
+
+    def test_a_character_device_reads_as_qemu_img_reads_it(self):
+        """`/dev/null` has no length of its own, as qemu-img reports.
+
+        A character device seeks to zero, which is what qemu-img's own
+        `lseek` answers for one. Its stat allocates nothing, so the disk
+        size is `0 B` from both tools, and its protocol child is
+        qemu-img's `host_device` driver rather than `file`. A block
+        device is outside the test environment's reach;
+        `tools/verify-block-device-parity.sh` covers it by hand.
+        """
+        if not Path('/dev/null').exists():
+            self.skipTest('/dev/null is not present')
+        self._require_qemu_img()
+        stdout, stderr, rc = self.run_instar_info('/dev/null')
+        self.assertEqual(rc, 0, f'stderr: {stderr}')
+        qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_info('/dev/null')
+        self.assertEqual(0, qemu_rc, f'qemu-img stderr: {qemu_stderr}')
+        for line in ('virtual size: 0 B (0 bytes)', 'disk size: 0 B'):
+            self.assertIn(line, stdout)
+            self.assertIn(line, qemu_stdout)
+
+        # Compared rather than asserted: qemu-img before 8.0 prints no
+        # child node, and instar follows the installed version's layout.
+        def protocol_lines(text):
+            return [line.strip() for line in text.splitlines() if 'protocol type:' in line]
+        self.assertEqual(protocol_lines(qemu_stdout), protocol_lines(stdout))
+        if protocol_lines(stdout):
+            self.assertEqual(['protocol type: host_device'], protocol_lines(stdout))
+
+        stdout, stderr, rc = self.run_instar_info('/dev/null', output_format='json')
+        self.assertEqual(rc, 0, f'stderr: {stderr}')
+        qemu = subprocess.run(
+            ['qemu-img', 'info', '--output=json', '/dev/null'],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, qemu.returncode, f'qemu-img stderr: {qemu.stderr}')
+
+        def device_facts(text):
+            info = json.loads(text)
+            children = [child['info']['format'] for child in info.get('children', [])]
+            return info['actual-size'], children
+        self.assertEqual(device_facts(qemu.stdout), device_facts(stdout))
+
+
 class TestInfoFileUrl(InstarTestBase):
     """`instar info` over a `file://` URL rather than a path.
 
