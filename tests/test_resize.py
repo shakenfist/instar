@@ -2428,11 +2428,10 @@ class TestResizeQcow2UnsafeShapes(TestResizeSmoke):
     qcow2 would come out with ``crypt_method`` 0, since the header
     rebuild can only write 0 or 2 (LUKS, which is carried -- see
     ``TestResizeLuksQcow2``), so nothing could decrypt its payload
-    (#1043). A shrink past a
-    compressed cluster skipped the entry, since a compressed descriptor
-    names a byte range rather than a cluster, and leaked the range --
-    and zlib compression sets no incompatible-features bit, so nothing
-    earlier refused the image.
+    (#1043). A shrink past a compressed cluster skipped the entry,
+    since a compressed descriptor names a byte range rather than a
+    cluster, and leaked the range -- and zlib compression sets no
+    incompatible-features bit, so nothing earlier refused the image.
     """
 
     def setUp(self):
@@ -2453,18 +2452,19 @@ class TestResizeQcow2UnsafeShapes(TestResizeSmoke):
                          'a refused resize must not touch the image')
 
     def test_aes_encrypted_qcow2_is_refused(self):
-        """Grow and shrink alike: the gate runs before the dispatch."""
+        """Grow and shrink alike: the gate runs before the dispatch.
+        The fixture is 1 MiB, so 512k is a real shrink."""
         image = self.get_image('qcow2-encrypted-aes')
         if not image.path.exists():
             self.skipTest(f'Image not found: {image.path}')
         with tempfile.TemporaryDirectory() as td:
             img = Path(td) / 'enc.qcow2'
             shutil.copy(image.path, img)
-            for args in ([img, '20M'], ['--shrink', img, '5M']):
+            for args in ([img, '20M'], ['--shrink', img, '512k']):
                 with self.subTest(args=args):
                     self._assert_refused(
-                        img, 'refusing to resize a qcow2 with legacy AES '
-                        'encryption', *args)
+                        img, 'refusing to resize a qcow2 encrypted other '
+                        'than with LUKS', *args)
 
     def test_shrink_past_a_compressed_cluster_is_refused(self):
         """``qemu-img convert -c`` writes zlib clusters, which is the
@@ -2852,3 +2852,30 @@ class TestResizeLuksQcow2(TestResizeSmoke):
             _, _, c_rc = self.run_instar_resize(corrupt, '64M')
             self.assertNotEqual(c_rc, 0, 'crypt_method=2 without extension must fail')
             self.assertEqual(int.from_bytes(corrupt.read_bytes()[32:36], 'big'), 2)
+
+    def test_refuses_luks_header_length_out_of_range(self):
+        """A header_length inside the fixed fields or past the cluster
+        puts the extension walk where it can match a record that is not
+        one, so the LUKS pointer is not read from there.
+
+        96 is the one start inside the fixed fields that does not read
+        as EXT_END: it decodes refcount_order (4) as a record type and
+        header_length itself (96) as its length, so the next record is
+        at 200. A copy of the real LUKS record is planted there, which a
+        walk without the range check would accept."""
+        for header_length in (96, 65536 + 8):
+            with self.subTest(header_length=header_length), \
+                    tempfile.TemporaryDirectory() as td:
+                corrupt = Path(td) / 'bad_header_length.qcow2'
+                self._copy_fixture('qcow2-luks', corrupt)
+                data = bytearray(corrupt.read_bytes())
+                ext_idx = data.find(b'\x05\x37\xbe\x77')
+                self.assertGreaterEqual(ext_idx, 104)
+                data[200:224] = data[ext_idx:ext_idx + 24]
+                data[224:232] = b'\x00' * 8
+                data[100:104] = struct.pack('>I', header_length)
+                corrupt.write_bytes(data)
+                _, _, c_rc = self.run_instar_resize(corrupt, '64M')
+                self.assertNotEqual(c_rc, 0, f'header_length {header_length} must be refused')
+                self.assertEqual(corrupt.read_bytes(), bytes(data),
+                                 'a refused resize must not touch the image')

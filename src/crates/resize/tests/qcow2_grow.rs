@@ -10,8 +10,9 @@
 use create::{plan_qcow2, MetadataPlan, Qcow2CreateOpts};
 use qcow2::QcowHeader;
 use resize::{
-    plan_resize_qcow2, Preallocation, Qcow2ResizeOpts, ResizeAction, ResizeError, ResizePatch,
-    ResizePlan, QCOW2_MAX_RESIZE_SCRATCH,
+    compute_qcow2_grow_query, plan_resize_qcow2, Preallocation, Qcow2GrowAction,
+    Qcow2ResizeGrowQuery, Qcow2ResizeOpts, ResizeAction, ResizeError, ResizePatch, ResizePlan,
+    QCOW2_MAX_RESIZE_SCRATCH,
 };
 use shared::be_u64;
 
@@ -757,52 +758,59 @@ fn a_backing_reference_too_long_for_the_cluster_is_refused() {
 
 #[test]
 fn grow_preserves_luks_header_across_all_grow_flavours() {
-    // Issue #1043: every qcow2 grow path (HeaderOnly, L1Grow,
-    // L1AndRefcountGrow) must preserve crypt_method = 2 and the
-    // EXT_ENCRYPT_HEADER pointer when luks_header is Some.
-    // 1M -> 4M at cs=64K is HeaderOnly (0 appends);
-    // 1M -> 64M at cs=4K is L1Grow (1 append);
-    // 1M -> 512M at cs=512 needs >256 clusters so it hits L1AndRefcountGrow (>=2 appends).
-    let cases: [(u64, u64, u32, usize); 3] = [
-        (1 << 20, 4 << 20, 65536, 0),
-        (1 << 20, 64 << 20, 4096, 1),
-        (1 << 20, 512 << 20, 512, 2),
+    // Issue #1043: every qcow2 grow path must keep crypt_method = 2
+    // and the EXT_ENCRYPT_HEADER pointer. Each case names the flavour
+    // it is meant to reach, and the grow query confirms it, so a
+    // planner change that moves a case to another flavour fails here
+    // rather than quietly leaving that flavour uncovered.
+    let cases: [(u64, u64, u32, Qcow2GrowAction); 3] = [
+        (1 << 20, 4 << 20, 65536, Qcow2GrowAction::HeaderOnly),
+        (1 << 20, 64 << 20, 4096, Qcow2GrowAction::L1Grow),
+        (1 << 20, 512 << 20, 512, Qcow2GrowAction::L1AndRefcountGrow),
     ];
     let luks_ptr = (0x4_0000u64, 0x20_0000u64);
-    for &(start, target, cs, min_appends) in &cases {
+    for &(start, target, cs, flavour) in &cases {
         let (mut bytes, header) = build_starting_image(start, cs);
         let mut opts = opts_from_image(&bytes, &header, target, Preallocation::Off, false);
         opts.current_crypt_method = 2;
         opts.luks_header = Some(luks_ptr);
+        let query = Qcow2ResizeGrowQuery {
+            cluster_size: opts.cluster_size,
+            refcount_bits: opts.refcount_bits,
+            extended_l2: opts.extended_l2,
+            current_virtual_size: opts.current_virtual_size,
+            new_virtual_size: opts.new_virtual_size,
+            current_file_size: opts.current_file_size,
+            current_l1_entries: opts.current_l1_entries,
+            current_l1_table_offset: opts.current_l1_table_offset,
+            current_refcount_table_offset: opts.current_refcount_table_offset,
+            current_refcount_table_clusters: opts.current_refcount_table_clusters,
+            current_incompatible_features: opts.current_incompatible_features,
+            current_autoclear_features: opts.current_autoclear_features,
+            current_crypt_method: opts.current_crypt_method,
+            preallocation: opts.preallocation,
+            allow_shrink: opts.allow_shrink,
+            existing_refcount_table_bytes: opts.existing_refcount_table_bytes,
+        };
+        let classified = compute_qcow2_grow_query(&query)
+            .unwrap_or_else(|e| panic!("query {}->{} cs={}: {:?}", start, target, cs, e))
+            .action;
+        assert_eq!(classified, flavour, "cs={} reached the wrong flavour", cs);
         let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
         let plan = plan_resize_qcow2(&opts, &mut scratch)
             .unwrap_or_else(|e| panic!("{}->{} cs={}: {:?}", start, target, cs, e));
         assert_eq!(plan.action, ResizeAction::Grow);
-        let appends = plan
-            .patches()
-            .iter()
-            .filter(|p| matches!(p, ResizePatch::Append { .. }))
-            .count();
-        if min_appends < 2 {
-            assert_eq!(
-                appends, min_appends,
-                "unexpected append count for cs={}",
-                cs
-            );
-        } else {
-            assert!(
-                appends >= min_appends,
-                "expected L1AndRefcountGrow for cs={}",
-                cs
-            );
-        }
         apply_resize(&mut bytes, &plan);
         let parsed = QcowHeader::parse(&bytes).expect("re-parse");
         assert_eq!(parsed.virtual_size, target);
-        assert_eq!(parsed.crypt_method, 2, "crypt_method lost on cs={}", cs);
+        assert_eq!(parsed.crypt_method, 2, "crypt_method lost on {:?}", flavour);
         let exts = qcow2::parse_header_extensions(&bytes, &parsed);
-        assert_eq!(exts.luks_header_offset, luks_ptr.0, "offset cs={}", cs);
-        assert_eq!(exts.luks_header_len, luks_ptr.1, "len cs={}", cs);
+        assert_eq!(
+            exts.luks_header_offset, luks_ptr.0,
+            "offset on {:?}",
+            flavour
+        );
+        assert_eq!(exts.luks_header_len, luks_ptr.1, "len on {:?}", flavour);
     }
 }
 

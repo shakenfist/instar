@@ -4340,8 +4340,8 @@ impl ResizeResult {
     /// A qcow2 `--shrink` would discard a compressed cluster, which
     /// resize cannot free. resize refuses rather than leak it.
     pub const ERROR_SHRINK_DISCARDS_COMPRESSED: u32 = 17;
-    /// The qcow2 is encrypted, and the header rebuild cannot yet
-    /// carry its `crypt_method` and LUKS header pointer (#1043).
+    /// The qcow2 uses encryption the header rebuild cannot carry: legacy
+    /// AES (`crypt_method` 1) or an undefined value. LUKS (2) is carried.
     pub const ERROR_ENCRYPTED_UNSUPPORTED: u32 = 18;
     /// The image's backing reference does not fit the header
     /// cluster the resize rebuilds: its path, plus the header

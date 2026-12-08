@@ -37,7 +37,8 @@ pub enum ResizeError {
     /// shrink unconditionally with `UnsupportedShrink`).
     ShrinkBelowAllocated,
     /// The source format is not supported by this version of
-    /// `instar resize` (QED, LUKS, encrypted qcow2, ...).
+    /// `instar resize` (QED, LUKS, ...). A qcow2 whose encryption
+    /// cannot be carried is [`ResizeError::EncryptedUnsupported`].
     UnsupportedFormat,
     /// The format is supported but the subformat isn't (multi-
     /// file VMDK, differencing VHD / VHDX, ...).
