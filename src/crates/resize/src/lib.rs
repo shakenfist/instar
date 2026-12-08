@@ -37,7 +37,8 @@ pub enum ResizeError {
     /// shrink unconditionally with `UnsupportedShrink`).
     ShrinkBelowAllocated,
     /// The source format is not supported by this version of
-    /// `instar resize` (QED, LUKS, encrypted qcow2, ...).
+    /// `instar resize` (QED, LUKS, ...). A qcow2 whose encryption
+    /// cannot be carried is [`ResizeError::EncryptedUnsupported`].
     UnsupportedFormat,
     /// The format is supported but the subformat isn't (multi-
     /// file VMDK, differencing VHD / VHDX, ...).
@@ -116,11 +117,10 @@ pub enum ResizeError {
     /// `INCOMPAT_COMPRESSION`, so the incompatible-features gate does
     /// not see them.
     ShrinkDiscardsCompressed,
-    /// The qcow2 is encrypted (`crypt_method` non-zero). The header
-    /// rebuild writes `crypt_method` back as 0 and drops the LUKS
-    /// header-pointer extension, which leaves a payload nothing can
-    /// decrypt, so resize refuses until it can carry both (#1043).
-    /// Not [`ResizeError::UnsupportedFormat`]: qcow2 resizes, and
+    /// The qcow2 uses encryption other than LUKS (`crypt_method` 1,
+    /// legacy AES, or an undefined value). The header rebuild can only
+    /// write `crypt_method` 0 or 2, so it would leave a payload nothing
+    /// can decrypt. Not [`ResizeError::UnsupportedFormat`]: qcow2 resizes, and
     /// that message would hide the encryption that is the cause.
     EncryptedUnsupported,
     /// The image's backing reference does not fit the header cluster
@@ -436,11 +436,11 @@ pub struct Qcow2ResizeOpts<'a> {
     /// extension area, so the caller must not read it raw.
     pub current_autoclear_features: u64,
     /// `crypt_method` from the existing header (offset 32, both
-    /// versions). Any non-zero value is refused with
-    /// [`ResizeError::EncryptedUnsupported`]: the header rebuild writes
-    /// `crypt_method` back as 0 and drops the LUKS header-pointer
-    /// extension, which leaves an image whose payload nothing can
-    /// decrypt (#1043 tracks carrying them instead).
+    /// versions). LUKS (2) is carried, and requires
+    /// [`Self::luks_header`]; any other non-zero value is refused with
+    /// [`ResizeError::EncryptedUnsupported`], because the header
+    /// rebuild can only write 0 or 2 and would leave the payload
+    /// undecryptable.
     pub current_crypt_method: u32,
     /// `nb_snapshots` from the existing header (offset 60).
     ///
@@ -479,6 +479,13 @@ pub struct Qcow2ResizeOpts<'a> {
     /// Whether the existing header has the `lazy_refcounts`
     /// compatible feature bit set.
     pub lazy_refcounts: bool,
+    /// `(offset, len)` LUKS encryption header pointer from the existing
+    /// header's `EXT_ENCRYPT_HEADER` (`0x0537BE77`) extension. Required,
+    /// non-zero, when [`Self::current_crypt_method`] is 2 and absent
+    /// otherwise, or the plan fails with [`ResizeError::ParseFailed`].
+    /// Passed through to `BuildHeaderOptions::luks_header`, which is
+    /// what makes the rebuilt header keep `crypt_method = 2`.
+    pub luks_header: Option<(u64, u64)>,
     /// Read-only snapshots of L2 tables the shrink planner
     /// needs to walk. The guest's pre-pass identifies which
     /// L2 tables cover virtual addresses in

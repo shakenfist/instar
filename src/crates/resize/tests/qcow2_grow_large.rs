@@ -173,6 +173,7 @@ fn opts_with_targeted_blocks<'a>(
         backing_file: None,
         backing_format: None,
         lazy_refcounts: header.lazy_refcounts,
+        luks_header: None,
         existing_l2_bytes: &[],
         existing_l2_indices: &[],
     }

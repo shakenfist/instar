@@ -119,7 +119,7 @@ pub(crate) fn compute_grow_query(
     }
     validate_incompat(q.current_incompatible_features)?;
     validate_no_bitmaps(q.current_autoclear_features)?;
-    validate_unencrypted(q.current_crypt_method)?;
+    validate_crypt_method(q.current_crypt_method)?;
     if q.new_virtual_size < q.current_virtual_size {
         if !q.allow_shrink {
             return Err(ResizeError::ShrinkWithoutFlag);
@@ -408,7 +408,8 @@ pub(crate) fn plan_grow<'a>(
     }
     validate_incompat(opts.current_incompatible_features)?;
     validate_no_bitmaps(opts.current_autoclear_features)?;
-    validate_unencrypted(opts.current_crypt_method)?;
+    validate_crypt_method(opts.current_crypt_method)?;
+    validate_luks_header(opts.current_crypt_method, opts.luks_header)?;
     if opts.new_virtual_size < opts.current_virtual_size {
         if !opts.allow_shrink {
             return Err(ResizeError::ShrinkWithoutFlag);
@@ -535,7 +536,7 @@ fn plan_header_only<'a>(
             backing_file: opts.backing_file,
             backing_format: opts.backing_format,
             lazy_refcounts: opts.lazy_refcounts,
-            luks_header: None,
+            luks_header: opts.luks_header,
         },
     )
     .map_err(map_qcow2_create_err)?;
@@ -676,7 +677,7 @@ fn plan_l1_grow<'a>(
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
-                luks_header: None,
+                luks_header: opts.luks_header,
             },
         )
         .map_err(map_qcow2_create_err)?
@@ -1134,7 +1135,7 @@ fn plan_l1_and_refcount_grow<'a>(
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
-                luks_header: None,
+                luks_header: opts.luks_header,
             },
         )
         .map_err(map_qcow2_create_err)?
@@ -1625,7 +1626,7 @@ fn plan_shrink<'a>(
                 backing_file: opts.backing_file,
                 backing_format: opts.backing_format,
                 lazy_refcounts: opts.lazy_refcounts,
-                luks_header: None,
+                luks_header: opts.luks_header,
             },
         )
         .map_err(map_qcow2_create_err)?
@@ -1808,17 +1809,32 @@ fn validate_no_bitmaps(autoclear_features: u64) -> Result<(), ResizeError> {
     Ok(())
 }
 
-/// Reject encrypted images. The header rebuild writes `crypt_method`
-/// back as 0 and drops the LUKS header-pointer extension, so a resized
-/// image would no longer be encrypted as far as any reader knows and
-/// its payload would be unreadable (#1043). qcow2 encryption is
+/// Reject encryption the header rebuild cannot carry. `build_header`
+/// writes `crypt_method` as 0, or as 2 when handed a LUKS header
+/// pointer, so legacy AES (1) or an undefined value would come out
+/// unencrypted with a payload nothing can read. qcow2 encryption is
 /// signalled by `crypt_method`, not an incompatible-features bit, so
 /// `validate_incompat` cannot see it.
-fn validate_unencrypted(crypt_method: u32) -> Result<(), ResizeError> {
-    if crypt_method != 0 {
-        return Err(ResizeError::EncryptedUnsupported);
+fn validate_crypt_method(crypt_method: u32) -> Result<(), ResizeError> {
+    match crypt_method {
+        0 | 2 => Ok(()),
+        _ => Err(ResizeError::EncryptedUnsupported),
     }
-    Ok(())
+}
+
+/// Require the LUKS header pointer to agree with `crypt_method`.
+/// Without a pointer a LUKS image would be rebuilt unencrypted, and a
+/// pointer on an unencrypted image would be rebuilt as LUKS; a zero
+/// offset or length is not a header at all.
+fn validate_luks_header(
+    crypt_method: u32,
+    luks_header: Option<(u64, u64)>,
+) -> Result<(), ResizeError> {
+    match (crypt_method, luks_header) {
+        (0, None) => Ok(()),
+        (2, Some((off, len))) if off != 0 && len != 0 => Ok(()),
+        _ => Err(ResizeError::ParseFailed),
+    }
 }
 
 /// Compute `cluster_bits` from `cluster_size`, validating that
@@ -2285,11 +2301,11 @@ mod tests {
     }
 
     #[test]
-    fn compute_grow_query_refuses_an_encrypted_image() {
-        // The rebuild would write crypt_method back as 0 and drop the
-        // LUKS pointer extension (#1043). Both values qemu defines
-        // (1 = AES, 2 = LUKS) are refused, as is any other.
-        for crypt_method in [1, 2, 7] {
+    fn compute_grow_query_refuses_encryption_it_cannot_carry() {
+        // The rebuild writes crypt_method as 0 or 2 only, so legacy
+        // AES (1) or an undefined value would come out unencrypted
+        // (#1043). LUKS (2) is carried and passes the query.
+        for crypt_method in [1, 7] {
             let mut rt = [0u8; 8192];
             let mut q = make_query(&mut rt, 65536, 1 << 20, 4 << 20);
             q.current_crypt_method = crypt_method;
@@ -2299,6 +2315,10 @@ mod tests {
                 "crypt_method {crypt_method}"
             );
         }
+        let mut rt = [0u8; 8192];
+        let mut q = make_query(&mut rt, 65536, 1 << 20, 4 << 20);
+        q.current_crypt_method = 2;
+        assert!(compute_grow_query(&q).is_ok());
     }
 
     #[test]

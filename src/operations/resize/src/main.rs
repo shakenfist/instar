@@ -346,6 +346,68 @@ fn err_result(config: &ResizeConfig, error: u32) -> ResizeResult {
 /// extensions occupy.
 const EXT_AREA_LIMIT: usize = 4096;
 
+/// Where an image's header extensions start: the `header_length` a v3
+/// header states, or `qcow2::V2_HEADER_EXTENSION_OFFSET` for a v2
+/// image, which `QcowHeader::parse` puts in the same field.
+///
+/// A v3 `header_length` is the image's own claim, so it is checked
+/// against the range qemu opens: no shorter than the fixed v3 header,
+/// no longer than a cluster. Below it a walk starts inside the fixed
+/// fields and can match a record that is not one; above it the walk
+/// is past everything staged and reports any record absent. Both are
+/// `Err`.
+fn extension_chain_start(parsed: &qcow2::QcowHeader) -> Result<usize, ()> {
+    let start = parsed.header_length as usize;
+    let shortest = if parsed.version >= 3 {
+        qcow2::QCOW2_HEADER_LENGTH_V3 as usize
+    } else {
+        qcow2::V2_HEADER_EXTENSION_OFFSET
+    };
+    if start < shortest || start as u64 > parsed.cluster_size {
+        return Err(());
+    }
+    Ok(start)
+}
+
+/// The `(offset, length)` LUKS header pointer of a `crypt_method = 2`
+/// image, from its `EXT_ENCRYPT_HEADER` record, or the
+/// `ResizeResult` error code to fail with.
+///
+/// The walk reads a staged copy of cluster 0, never the first-sector
+/// `header`: that is a sector long, so past a cluster smaller than a
+/// sector it holds bytes qemu never reads as records, and it is the
+/// bounce buffer an earlier staging read may already have overwritten.
+/// `qcow2::parse_header_extensions` ends the walk where the backing
+/// path begins, as qemu does, and applies the record-length rule the
+/// readers use. A missing, short or zero pointer is refused: rebuilt
+/// without one the image would come out unencrypted.
+///
+/// # Safety
+///
+/// `state_base` must have room for `cluster_size` bytes, and nothing
+/// staged there may be needed afterwards: the pointer is copied out
+/// before the caller stages the L1 and refcount tables over it.
+unsafe fn luks_header_pointer(
+    call_table: &CallTable,
+    sector_size: usize,
+    file_size_before: u64,
+    parsed: &qcow2::QcowHeader,
+    state_base: *mut u8,
+    cluster_size: usize,
+) -> Result<(u64, u64), u32> {
+    extension_chain_start(parsed).map_err(|()| ResizeResult::ERROR_PARSE_FAILED)?;
+    let staged_len = file_size_before.min(cluster_size as u64) as usize;
+    if !read_byte_range(call_table, sector_size, 0, state_base, staged_len) {
+        return Err(ResizeResult::ERROR_READ_FAILED);
+    }
+    let cluster = core::slice::from_raw_parts(state_base as *const u8, staged_len);
+    let exts = qcow2::parse_header_extensions(cluster, parsed);
+    if exts.luks_header_offset == 0 || exts.luks_header_len == 0 {
+        return Err(ResizeResult::ERROR_PARSE_FAILED);
+    }
+    Ok((exts.luks_header_offset, exts.luks_header_len))
+}
+
 /// The backing-format record in the extension area of an image's
 /// header, copied out of it.
 ///
@@ -361,11 +423,8 @@ const EXT_AREA_LIMIT: usize = 4096;
 /// header states, and at `qcow2::V2_HEADER_EXTENSION_OFFSET` in a v2
 /// image, which has no such field -- `QcowHeader::parse` sets
 /// `header_length` to that offset for v2, so one start serves both.
-/// `qcow2::parse_header_extensions` answers for v3 only (whether a v2
-/// overlay's record should be read everywhere is issue #987), which
-/// is why the walk is `qcow2::find_header_extension`, the
-/// version-agnostic, bounds-checked one a caller rewriting a record
-/// is meant to use.
+/// The walk is `qcow2::find_header_extension`, which reports where the
+/// record lies so its bytes can be copied out as they are.
 ///
 /// The extension area ends at the backing path, as qemu reads it: an
 /// old v2 image puts the path straight after the header, with no
@@ -376,12 +435,9 @@ const EXT_AREA_LIMIT: usize = 4096;
 /// would otherwise be reported absent, and the resize would carry the
 /// path while dropping the format it names.
 ///
-/// A v3 `header_length` is the image's own claim and is checked
-/// against the range qemu opens: no shorter than the fixed v3 header,
-/// no longer than a cluster. Outside it the walk would start inside
-/// the fixed fields, or past everything staged and report the record
-/// absent, and either way the path would be carried without its
-/// format, so it is `Err`.
+/// Where the walk starts is checked by [`extension_chain_start`]: from
+/// outside the range qemu opens the path would be carried without its
+/// format.
 ///
 /// A record longer than 16 bytes is reported as absent rather than
 /// truncated: the names qemu writes are at most `parallels` plus
@@ -394,15 +450,7 @@ fn backing_format_record(
     staged: &[u8],
     parsed: &qcow2::QcowHeader,
 ) -> Result<Option<([u8; 16], usize)>, ()> {
-    let start = parsed.header_length as usize;
-    let shortest = if parsed.version >= 3 {
-        qcow2::QCOW2_HEADER_LENGTH_V3 as usize
-    } else {
-        qcow2::V2_HEADER_EXTENSION_OFFSET
-    };
-    if start < shortest || start as u64 > parsed.cluster_size {
-        return Err(());
-    }
+    let start = extension_chain_start(parsed)?;
     let path_offset = parsed.backing_file_offset;
     let path_in_staged = path_offset != 0 && path_offset <= staged.len() as u64;
     let area = if path_in_staged {
@@ -489,6 +537,28 @@ unsafe fn run_qcow2(
         return err_result(config, ResizeResult::ERROR_PARSE_FAILED);
     }
 
+    let state_base = EXISTING_STATE as *mut u8;
+    // `build_header` writes `crypt_method` as 0, or as 2 when handed a
+    // LUKS header pointer, so any other value (legacy AES is 1) would
+    // come out unencrypted and is refused. Staging the header cluster
+    // here needs no `EXISTING_STATE_LIMIT` check of its own: the
+    // refusal above holds `cluster_size` to 2 MiB, inside its 4 MiB.
+    let luks_header = match parsed.crypt_method {
+        0 => None,
+        2 => match luks_header_pointer(
+            call_table,
+            sector_size,
+            file_size_before,
+            &parsed,
+            state_base,
+            cluster_size,
+        ) {
+            Ok(pointer) => Some(pointer),
+            Err(code) => return err_result(config, code),
+        },
+        _ => return err_result(config, ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED),
+    };
+
     // Stage layout: L1 region + refcount table + N refcount blocks.
     let l1_bytes = (parsed.l1_size as usize) * 8;
     let rt_bytes = (parsed.refcount_table_clusters as usize) * cluster_size;
@@ -501,7 +571,6 @@ unsafe fn run_qcow2(
         return err_result(config, ResizeResult::ERROR_SCRATCH_TOO_SMALL);
     }
 
-    let state_base = EXISTING_STATE as *mut u8;
     if !read_byte_range(
         call_table,
         sector_size,
@@ -759,6 +828,7 @@ unsafe fn run_qcow2(
             None
         },
         lazy_refcounts: parsed.lazy_refcounts,
+        luks_header,
     };
 
     let scratch =

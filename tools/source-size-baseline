@@ -20,7 +20,7 @@
 4426 src/crates/qcow2-write/src/lib.rs
 1711 src/crates/qcow2-write/tests/ordering.rs
 21584 src/crates/qcow2/src/lib.rs
-2422 src/crates/resize/src/qcow2.rs
+2442 src/crates/resize/src/qcow2.rs
 3280 src/crates/snapshot/src/qcow2.rs
 5545 src/crates/vhd/src/lib.rs
 9411 src/crates/vhdx/src/lib.rs
@@ -49,5 +49,5 @@
 5182 tests/test_differencing.py
 1715 tests/test_measure.py
 1688 tests/test_rebase.py
-2738 tests/test_resize.py
+2881 tests/test_resize.py
 3311 tools/mutate-differencing.sh

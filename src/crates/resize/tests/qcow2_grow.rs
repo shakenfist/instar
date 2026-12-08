@@ -10,8 +10,9 @@
 use create::{plan_qcow2, MetadataPlan, Qcow2CreateOpts};
 use qcow2::QcowHeader;
 use resize::{
-    plan_resize_qcow2, Preallocation, Qcow2ResizeOpts, ResizeAction, ResizeError, ResizePatch,
-    ResizePlan, QCOW2_MAX_RESIZE_SCRATCH,
+    compute_qcow2_grow_query, plan_resize_qcow2, Preallocation, Qcow2GrowAction,
+    Qcow2ResizeGrowQuery, Qcow2ResizeOpts, ResizeAction, ResizeError, ResizePatch, ResizePlan,
+    QCOW2_MAX_RESIZE_SCRATCH,
 };
 use shared::be_u64;
 
@@ -154,6 +155,7 @@ fn opts_from_image<'a>(
         backing_file: None,
         backing_format: None,
         lazy_refcounts: header.lazy_refcounts,
+        luks_header: None,
         existing_l2_bytes: &[],
         existing_l2_indices: &[],
     }
@@ -461,20 +463,41 @@ fn rejects_image_with_persistent_bitmaps() {
 }
 
 #[test]
-fn rejects_an_encrypted_image_on_grow_and_shrink() {
-    // The rebuild writes crypt_method back as 0 and drops the LUKS
-    // header-pointer extension, leaving an image whose payload nothing
-    // can decrypt (#1043). The gate runs before the grow / shrink
-    // dispatch, so both directions are refused.
+fn rejects_encryption_it_cannot_carry_on_grow_and_shrink() {
+    // The rebuild writes crypt_method as 0 or 2 only, so legacy AES
+    // (1) or an undefined value would come out unencrypted (#1043).
+    // The gate runs before the grow / shrink dispatch, so both
+    // directions are refused.
     let (bytes, header) = build_starting_image(4 << 20, 65536);
-    for (new_size, allow_shrink) in [(8u64 << 20, false), (2u64 << 20, true)] {
-        let mut opts = opts_from_image(&bytes, &header, new_size, Preallocation::Off, allow_shrink);
-        opts.current_crypt_method = 2;
+    for crypt_method in [1u32, 7] {
+        for (new_size, allow_shrink) in [(8u64 << 20, false), (2u64 << 20, true)] {
+            let mut opts =
+                opts_from_image(&bytes, &header, new_size, Preallocation::Off, allow_shrink);
+            opts.current_crypt_method = crypt_method;
+            let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+            assert_eq!(
+                plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+                ResizeError::EncryptedUnsupported,
+                "crypt_method {crypt_method}, resize to {new_size}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_a_luks_pointer_that_disagrees_with_crypt_method() {
+    // A LUKS image without its pointer would be rebuilt unencrypted,
+    // and a pointer on an unencrypted image would be rebuilt as LUKS.
+    let (bytes, header) = build_starting_image(4 << 20, 65536);
+    for (crypt_method, luks_header) in [(2u32, None), (0u32, Some((0x4_0000u64, 0x20_0000u64)))] {
+        let mut opts = opts_from_image(&bytes, &header, 8 << 20, Preallocation::Off, false);
+        opts.current_crypt_method = crypt_method;
+        opts.luks_header = luks_header;
         let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
         assert_eq!(
             plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
-            ResizeError::EncryptedUnsupported,
-            "resize to {new_size}"
+            ResizeError::ParseFailed,
+            "crypt_method {crypt_method}, luks_header {luks_header:?}"
         );
     }
 }
@@ -731,4 +754,79 @@ fn a_backing_reference_too_long_for_the_cluster_is_refused() {
     let err = plan_resize_qcow2(&opts, &mut scratch)
         .expect_err("a path that cannot fit the header cluster must be refused");
     assert_eq!(err, ResizeError::BackingMetadataTooLarge);
+}
+
+#[test]
+fn grow_preserves_luks_header_across_all_grow_flavours() {
+    // Issue #1043: every qcow2 grow path must keep crypt_method = 2
+    // and the EXT_ENCRYPT_HEADER pointer. Each case names the flavour
+    // it is meant to reach, and the grow query confirms it, so a
+    // planner change that moves a case to another flavour fails here
+    // rather than quietly leaving that flavour uncovered.
+    let cases: [(u64, u64, u32, Qcow2GrowAction); 3] = [
+        (1 << 20, 4 << 20, 65536, Qcow2GrowAction::HeaderOnly),
+        (1 << 20, 64 << 20, 4096, Qcow2GrowAction::L1Grow),
+        (1 << 20, 512 << 20, 512, Qcow2GrowAction::L1AndRefcountGrow),
+    ];
+    let luks_ptr = (0x4_0000u64, 0x20_0000u64);
+    for &(start, target, cs, flavour) in &cases {
+        let (mut bytes, header) = build_starting_image(start, cs);
+        let mut opts = opts_from_image(&bytes, &header, target, Preallocation::Off, false);
+        opts.current_crypt_method = 2;
+        opts.luks_header = Some(luks_ptr);
+        let query = Qcow2ResizeGrowQuery {
+            cluster_size: opts.cluster_size,
+            refcount_bits: opts.refcount_bits,
+            extended_l2: opts.extended_l2,
+            current_virtual_size: opts.current_virtual_size,
+            new_virtual_size: opts.new_virtual_size,
+            current_file_size: opts.current_file_size,
+            current_l1_entries: opts.current_l1_entries,
+            current_l1_table_offset: opts.current_l1_table_offset,
+            current_refcount_table_offset: opts.current_refcount_table_offset,
+            current_refcount_table_clusters: opts.current_refcount_table_clusters,
+            current_incompatible_features: opts.current_incompatible_features,
+            current_autoclear_features: opts.current_autoclear_features,
+            current_crypt_method: opts.current_crypt_method,
+            preallocation: opts.preallocation,
+            allow_shrink: opts.allow_shrink,
+            existing_refcount_table_bytes: opts.existing_refcount_table_bytes,
+        };
+        let classified = compute_qcow2_grow_query(&query)
+            .unwrap_or_else(|e| panic!("query {}->{} cs={}: {:?}", start, target, cs, e))
+            .action;
+        assert_eq!(classified, flavour, "cs={} reached the wrong flavour", cs);
+        let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+        let plan = plan_resize_qcow2(&opts, &mut scratch)
+            .unwrap_or_else(|e| panic!("{}->{} cs={}: {:?}", start, target, cs, e));
+        assert_eq!(plan.action, ResizeAction::Grow);
+        apply_resize(&mut bytes, &plan);
+        let parsed = QcowHeader::parse(&bytes).expect("re-parse");
+        assert_eq!(parsed.virtual_size, target);
+        assert_eq!(parsed.crypt_method, 2, "crypt_method lost on {:?}", flavour);
+        let exts = qcow2::parse_header_extensions(&bytes, &parsed);
+        assert_eq!(
+            exts.luks_header_offset, luks_ptr.0,
+            "offset on {:?}",
+            flavour
+        );
+        assert_eq!(exts.luks_header_len, luks_ptr.1, "len on {:?}", flavour);
+    }
+}
+
+#[test]
+fn grow_rejects_zero_luks_header_pointer() {
+    let (bytes, header) = build_starting_image(1 << 20, 65536);
+    for bad in [(0u64, 4096u64), (4096u64, 0u64)] {
+        let mut opts = opts_from_image(&bytes, &header, 4 << 20, Preallocation::Off, false);
+        opts.current_crypt_method = 2;
+        opts.luks_header = Some(bad);
+        let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+        assert_eq!(
+            plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+            ResizeError::ParseFailed,
+            "bad luks_header {:?} must fail",
+            bad
+        );
+    }
 }

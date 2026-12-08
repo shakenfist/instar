@@ -261,6 +261,7 @@ fn opts_from_image<'a>(
         backing_file: None,
         backing_format: None,
         lazy_refcounts: header.lazy_refcounts,
+        luks_header: None,
         existing_l2_bytes: l2_bytes,
         existing_l2_indices: l2_indices,
     }
@@ -956,4 +957,26 @@ fn shrink_patches_have_no_cleanup_phase() {
             "shrink shouldn't emit Append patches"
         );
     }
+}
+
+#[test]
+fn shrink_preserves_luks_header() {
+    // Issue #1043: shrink rebuilds cluster 0 via build_header and
+    // must keep crypt_method = 2 and the EXT_ENCRYPT_HEADER pointer.
+    let (mut bytes, header) = build_starting_image(64 << 20, 65536);
+    let luks_ptr = (0x4_0000u64, 0x20_0000u64);
+    let mut opts = opts_from_image(&bytes, &header, 32 << 20, true, &[]);
+    opts.current_crypt_method = 2;
+    opts.luks_header = Some(luks_ptr);
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    let plan = plan_resize_qcow2(&opts, &mut scratch).expect("shrink plan");
+    assert_eq!(plan.action, ResizeAction::Shrink);
+
+    apply_resize(&mut bytes, &plan);
+    let parsed = QcowHeader::parse(&bytes).expect("re-parse");
+    assert_eq!(parsed.virtual_size, 32 << 20);
+    assert_eq!(parsed.crypt_method, 2);
+    let exts = qcow2::parse_header_extensions(&bytes, &parsed);
+    assert_eq!(exts.luks_header_offset, luks_ptr.0);
+    assert_eq!(exts.luks_header_len, luks_ptr.1);
 }

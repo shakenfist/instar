@@ -11546,9 +11546,9 @@ fn map_resize_error(code: u32) -> String {
                 .into()
         }
         RESIZE_RESULT_ERROR_ENCRYPTED_UNSUPPORTED => {
-            "refusing to resize an encrypted qcow2: resize cannot yet \
-             keep its encryption header, and the image would be left \
-             unreadable"
+            "refusing to resize a qcow2 encrypted other than with LUKS \
+             (legacy AES, or an undefined crypt_method): resize can only \
+             keep LUKS encryption, and the image would be left unreadable"
                 .into()
         }
         _ => format!("unknown resize error code {code}"),
