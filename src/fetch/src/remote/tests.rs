@@ -21,6 +21,7 @@ use std::thread;
 use fetch_protocol::INIT_REPLY_LEN;
 
 use super::*;
+use crate::cache::CachingSource;
 
 /// Size of the image the honest server serves.
 const IMAGE_LEN: usize = 8192;
@@ -565,6 +566,47 @@ fn a_partial_reply_from_a_different_object_is_a_changed_source() {
     let mut source = rig.open().expect("opens");
     let failure = source.read_at(&mut buf, 0).expect_err("refused");
     assert_eq!(failure.status, Status::SourceChanged);
+}
+
+/// A block the cache is holding is not served once the server has answered
+/// with a different object.
+///
+/// Every fetch is conditional on the validator the open pinned, so a cached
+/// block was fetched under the same pin as a fresh one and a changed source
+/// fails the read it is noticed on. That makes the cache safe by
+/// construction -- and this is the test of the claim, against the real
+/// source and a real server rather than against a stand-in.
+#[test]
+fn the_cache_serves_no_block_after_the_source_changed() {
+    let rig = Rig::new(0, |request, before| {
+        if before < 2 {
+            honest(request, before)
+        } else {
+            // What a server that ignores `If-Range` does once its object has
+            // been replaced: a partial reply, with the new object's tag.
+            Act::Reply(partial(request, &[("ETag", "\"instar-test-v2\"")]))
+        }
+    });
+    let mut source = CachingSource::new(rig.open().expect("opens"), 1024);
+
+    // One fetch fills the first block, and a read inside it is served
+    // without asking the server anything -- so the change the server is
+    // about to report has not been seen when the block is cached.
+    let mut buf = vec![0u8; 512];
+    assert_eq!(source.read_at(&mut buf, 0).expect("the first read"), 512);
+    assert_eq!(source.read_at(&mut buf, 256).expect("a cached read"), 512);
+    assert_eq!(rig.server.requests().len(), 2, "the open and one fetch");
+
+    // The next block is a fetch, and it is the one that notices.
+    let failure = source.read_at(&mut buf, 1024).expect_err("refused");
+    assert_eq!(failure.status, Status::SourceChanged);
+
+    // And the block cached before it is not handed out afterwards, nor
+    // fetched again: the refusal is the cache's own.
+    let failure = source.read_at(&mut buf, 0).expect_err("refused");
+    assert_eq!(failure.status, Status::SourceChanged);
+    assert_eq!(rig.server.requests().len(), 3);
+    assert!(rig.asked().is_empty());
 }
 
 /// A `206` that is not the range that was asked for, or does not say what it

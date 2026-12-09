@@ -32,6 +32,18 @@
 //! not say as much in their own assertions rather than leaving it to prose:
 //! a block cache with no readahead can only help a trace that returns to a
 //! block, so which traces do is the measurement that says what it is worth.
+//!
+//! # Before and after
+//!
+//! Every trace is measured twice, once straight through the HTTP source and
+//! once through the block cache, by one function over both. So the pair of
+//! numbers for a trace differs by the cache and by nothing else -- not by a
+//! second instrument, and not by a different idea of what a block is. The
+//! two things each pair is read for are the request count, which only a
+//! revisit can lower, and the bytes the requests asked for, which must not
+//! rise anywhere: transferring nothing that is not read is half of why a
+//! remote input exists at all, and a cache that quietly broke it would look
+//! like a win on every round-trip number.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -41,6 +53,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use super::*;
+use crate::cache::CachingSource;
 
 /// The size of one protocol block, and so of one guest read in every trace.
 ///
@@ -388,7 +401,27 @@ fn reads_of_an_already_read_block(trace: &[(u64, usize)]) -> usize {
 /// for.
 fn replay(capacity: u64, trace: &[(u64, usize)]) -> Measured {
     let rig = Rig::new(capacity);
-    let mut source = rig.open();
+    let source = rig.open();
+    measure(&rig, source, capacity, trace)
+}
+
+/// The same replay, with the block cache between the trace and the source.
+///
+/// The cache's unit is the block size the protocol would have settled on,
+/// which is the size of every read in every trace: the before and after
+/// numbers then differ only by the cache, and not by what a block is.
+fn replay_through_the_cache(capacity: u64, trace: &[(u64, usize)]) -> Measured {
+    let rig = Rig::new(capacity);
+    let source = CachingSource::new(rig.open(), READ_LEN as u32);
+    measure(&rig, source, capacity, trace)
+}
+
+/// Play `trace` through `source` and report what the server saw.
+///
+/// Generic over the source so that one instrument measures the cached and
+/// un-cached paths: a difference in these numbers is then a difference in
+/// the fetcher and not in how it was measured.
+fn measure<S: Source>(rig: &Rig, mut source: S, capacity: u64, trace: &[(u64, usize)]) -> Measured {
     assert_eq!(source.capacity(), capacity);
     let probe_requests = rig.server.asked().len();
 
@@ -695,6 +728,85 @@ fn a_qcow2_whose_clusters_are_smaller_than_a_read_rereads_blocks() {
     assert_eq!(measured.distinct_blocks, 7);
     assert_eq!(measured.floor_bytes(), L2_REVISIT_CAPACITY);
     assert_eq!(measured.revisits, 86);
+}
+
+/// What the cache is worth, on the one trace that can show it: ninety-three
+/// requests become seven, which is one per distinct block and the fewest any
+/// fetcher could make.
+///
+/// It is also the trace with the ragged tail, so the bytes are the file
+/// itself and not seven whole blocks: a cache that rounded the last fetch up
+/// to a block would ask the server for bytes that do not exist, and this
+/// number is where that shows.
+#[test]
+fn the_cache_turns_a_revisiting_trace_into_one_request_a_block() {
+    let trace = small_cluster_revisit_trace();
+    let measured = replay_through_the_cache(L2_REVISIT_CAPACITY, &trace);
+    measured.report("small-cluster revisit, cached");
+
+    assert_eq!(measured.reads, 93);
+    assert_eq!(measured.probe_requests, 1);
+    assert_eq!(measured.replacements, 0);
+    assert_eq!(measured.connections, 1);
+    assert_eq!(measured.requests, 7);
+    assert_eq!(measured.bytes, L2_REVISIT_CAPACITY);
+    assert_eq!(measured.bytes, measured.floor_bytes());
+}
+
+/// The fragmented trace, which never returns to a block: the same thirteen
+/// requests, and -- the number that matters -- exactly the same bytes.
+///
+/// Equal and not merely close. The baseline is measured again here rather
+/// than quoted, so the comparison is between two runs of one instrument.
+#[test]
+fn the_cache_asks_for_no_more_bytes_on_a_fragmented_trace() {
+    let trace = fragmented_trace();
+    let baseline = replay(FRAGMENTED_CAPACITY, &trace);
+    let measured = replay_through_the_cache(FRAGMENTED_CAPACITY, &trace);
+    measured.report("fragmented, cached");
+
+    assert_eq!(measured.reads, 13);
+    assert_eq!(measured.probe_requests, 1);
+    assert_eq!(measured.replacements, 0);
+    assert_eq!(measured.requests, 13);
+    assert_eq!(measured.bytes, 851_968);
+    assert_eq!(measured.bytes, baseline.bytes);
+    assert_eq!(measured.requests, baseline.requests);
+}
+
+/// The two sequential traces, which have no revisit for a cache to serve: a
+/// one-block fetch window leaves their request counts and their bytes
+/// exactly where the baseline left them.
+///
+/// That is the expected result and not a failure. A trace that reads each
+/// block once can only be improved by fetching more than was asked for,
+/// which this cache deliberately does not do.
+#[test]
+fn the_cache_changes_nothing_on_a_trace_that_reads_each_block_once() {
+    let ascending = ascending_trace();
+    let capacity = 131 * READ_LEN as u64;
+    let measured = replay_through_the_cache(capacity, &ascending);
+    measured.report("ascending (reconstructed shape), cached");
+    assert_eq!(measured.reads, 131);
+    assert_eq!(measured.requests, 131);
+    assert_eq!(measured.bytes, 131 * READ_LEN as u64);
+    assert_eq!(measured.bytes, measured.floor_bytes());
+    assert_eq!(measured.probe_requests, 1);
+    assert_eq!(measured.replacements, 0);
+
+    // And the long one, which is also the one that evicts: 256 MiB through a
+    // 32 MiB cache drops blocks many times over, and because no block is
+    // read twice no eviction costs a request.
+    let long = long_sequential_trace();
+    let capacity = 256 * 1024 * 1024;
+    let measured = replay_through_the_cache(capacity, &long);
+    measured.report("long sequential (synthetic), cached");
+    assert_eq!(measured.reads, 4096);
+    assert_eq!(measured.requests, 4096);
+    assert_eq!(measured.bytes, capacity);
+    assert_eq!(measured.bytes, measured.floor_bytes());
+    assert_eq!(measured.probe_requests, 1);
+    assert_eq!(measured.replacements, 0);
 }
 
 /// Ask `server` for one byte range over a connection of this test's own, and

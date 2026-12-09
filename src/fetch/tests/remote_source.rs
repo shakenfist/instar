@@ -42,7 +42,7 @@ use fetch_protocol::{
 };
 
 /// Size of the image served. Not a multiple of any block size.
-const IMAGE_LEN: usize = 300_007;
+const IMAGE_LEN: usize = 1_300_007;
 
 /// Descriptor number the child finds its control socket on.
 const CHILD_SOCKET_FD: RawFd = 10;
@@ -455,10 +455,11 @@ fn a_remote_fetcher_serves_every_byte_over_the_socket_it_was_handed() -> io::Res
 /// the crate is a number about what a user's run does.
 ///
 /// It records that each protocol block of a read costs exactly one ranged
-/// request, including a block the fetcher has already fetched. The second of
-/// those is the line a block cache moves: when one is installed for a remote
-/// source, a read inside a block already fetched must cost the server
-/// nothing, and this is the test that says whether it does.
+/// request **the first time it is read, and nothing after that**. The second
+/// half is the block cache: a read inside a block already fetched costs the
+/// server nothing, and a read of three blocks whose first is already held
+/// costs two requests rather than three. Before the cache this test recorded
+/// a request for every one of those, which is the line the cache moved.
 #[test]
 fn each_protocol_block_of_a_remote_read_costs_one_ranged_request() -> io::Result<()> {
     let server = Server::start(|_| Act::Serve, || None)?;
@@ -472,27 +473,35 @@ fn each_protocol_block_of_a_remote_read_costs_one_ranged_request() -> io::Result
     assert_eq!(server.observed().len(), 1);
 
     let image = image();
-    let block = 65_536usize;
+    let block = client.block_size() as usize;
+    assert_eq!(block, 65_536);
     let mut buf = vec![0u8; 4096];
     client.read_at(0, &mut buf)?;
     assert_eq!(buf, image[..4096]);
+    // One request, and it asked for the whole block the read fell in rather
+    // than the 4096 bytes of the read: the unit the cache holds is the
+    // protocol block, which is what makes the next read free.
     assert_eq!(server.observed().len(), 2);
 
-    // A second read inside the same 64 KiB block of the source: another
-    // request, because nothing between the protocol and the server
-    // remembers the first.
+    // A second read inside the same block of the source costs the server
+    // nothing at all.
     client.read_at(4096, &mut buf)?;
     assert_eq!(buf, image[4096..8192]);
-    assert_eq!(server.observed().len(), 3);
+    assert_eq!(server.observed().len(), 2);
 
     // A read longer than one protocol block is divided into blocks by the
-    // client and each block is fetched on its own, over the same
-    // connection.
+    // client, and each block the fetcher does not already hold is fetched on
+    // its own, over the same connection: two requests here, not three.
     let mut long = vec![0u8; 3 * block];
     client.read_at(0, &mut long)?;
     assert_eq!(long, image[..3 * block]);
-    assert_eq!(server.observed().len(), 6);
+    assert_eq!(server.observed().len(), 4);
     assert_eq!(server.connections(), 1);
+
+    // And reading those same three blocks again costs nothing more.
+    client.read_at(0, &mut long)?;
+    assert_eq!(long, image[..3 * block]);
+    assert_eq!(server.observed().len(), 4);
 
     drop(client);
     let status = fetcher.wait()?;
@@ -636,9 +645,12 @@ impl Reconnector for ConnectsToServer {
 /// The real fetcher, read through the privileged side's own client, against
 /// a server that closes the connection after every reply. That is a server
 /// behaving correctly, and reading an image from it takes a connection per
-/// read: hundreds here, against a bound of a handful. The whole image comes
-/// back, a read at a time, and nothing is exhausted, because the bound is on
-/// connections that got no answer and every one of these got one.
+/// HTTP fetch -- which, now that a remote source holds the block it fetched,
+/// is one per block of the image and not one per read. The whole image comes
+/// back, three hundred reads at a time, over a connection per block; and
+/// nothing is exhausted, because the bound is on connections that got no
+/// answer, every one of these got one, and the fetcher asks for more of them
+/// over the life of the source than the bound allows in one read.
 #[test]
 fn a_server_that_closes_after_every_reply_is_read_to_the_end() -> io::Result<()> {
     const STEP: usize = 1000;
@@ -669,13 +681,23 @@ fn a_server_that_closes_after_every_reply_is_read_to_the_end() -> io::Result<()>
         reads += 1;
     }
     assert!(reads > 50 * MAX_UNANSWERED_CONNECTIONS as usize, "{reads}");
-    // Every read found the last connection finished and asked for another;
+    // Every fetch found the last connection finished and asked for another;
     // the opening request used the connection the source was opened with.
-    assert_eq!(asked.load(Ordering::SeqCst), reads);
-    assert_eq!(server.connections(), reads + 1);
-    // And the client saw each of them answered, which is what the privileged
-    // side's bound is measured against: the init, and every read.
+    // One fetch per block of the image and no more, because the reads that
+    // landed in a block already fetched asked the server for nothing and so
+    // cost no connection either.
+    let blocks = IMAGE_LEN.div_ceil(client.block_size() as usize);
+    assert_eq!(asked.load(Ordering::SeqCst), blocks);
+    assert_eq!(server.connections(), blocks + 1);
+    // And the client saw progress on every reply it got, which is what the
+    // privileged side's bound is measured against: the init, and every read,
+    // whether the fetcher answered it from the server or from a block it was
+    // already holding.
     assert_eq!(progressed.load(Ordering::SeqCst), reads + 1);
+    // More connections asked for than the bound allows in one read, so a
+    // bound that was a budget for the source rather than for one read would
+    // have ended this one.
+    assert!(blocks > MAX_UNANSWERED_CONNECTIONS as usize, "{blocks}");
 
     drop(client);
     let status = fetcher.wait()?;
