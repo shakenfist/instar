@@ -446,6 +446,85 @@ tracked `Cargo.lock` the TLS stack floats between builds.
 | 6i | medium | sonnet | none | File the issues and record the phase. One issue for decision 10's guest busy poll, carrying the quote from `src/core/src/virtio.rs:303-337`, both mechanisms the master plan's Future work bullet names, and its pairing with the queue-depth entry; reference it from that bullet so the bullet points at the issue instead of at a phase that declined it. Then write this plan's `## Execution notes`, in the style of phase 5's: departures from the plan, and what later phases need. Phase 7 in particular inherits decision 9's harness and the fact that it is the phase that makes the cache measurable through a real operation. Commit subject: "Record phase 6's findings." |
 | 6j | high | opus | none | Mutation-check the tests this phase added, using the `mutation-check` skill. The mutations that matter are the ones decision 5 turns on: break the window reset so a fragmented pattern grows the window, break the `capacity()` clamp so a tail fetch overruns, break the eviction bound, break the `SourceChanged` interlock, and break the cache-hit path so every read refetches. Each must fail a named test, and the right one. Record the results under `## Mutation results`. Commit subject: "Prove phase 6's tests bite." |
 
+## Measurements
+
+### Baseline: the un-cached fetcher
+
+Measured 2026-12-09 at `db86bf29`, before any cache existed.
+
+| Trace | Reads | HTTP requests | Bytes the ranges asked for | Distinct 64 KiB blocks | Floor, in bytes |
+|---|---|---|---|---|---|
+| Ascending, 131 x 64 KiB (shape reconstructed) | 131 | 131 | 8,585,216 (8.19 MiB) | 131 | 8,585,216 |
+| Fragmented, 13 x 64 KiB (offsets as recorded) | 13 | 13 | 851,968 (832 KiB) | 13 | 851,968 |
+| Long sequential, 4096 x 64 KiB over 256 MiB (synthetic) | 4096 | 4096 | 268,435,456 (256 MiB) | 4096 | 268,435,456 |
+
+One request per read on every trace, with each request's range exactly the
+read's: the fetcher asks for what it was asked for and nothing besides. So
+the bytes asked for already equal the floor everywhere, and on these three
+traces a cache can only reduce the *request* count -- there is no over-fetch
+to remove, and decision 5's criterion for the fragmented trace is that
+851,968 stays 851,968. None of the three re-reads a block, so none of them
+can be improved by the block cache alone; that is a property of the traces
+and is what step 6d has to answer honestly.
+
+Two costs sit beside the table rather than in it. Opening a source costs one
+further request, a one-byte `bytes=0-0` probe that learns the total, on every
+trace. And every trace ran over the single connection the fetcher was handed,
+asking for no replacement, so no request in the counts above is a retry.
+
+### What produced the numbers, and how far they can be trusted
+
+The instrument is a test-only Rust harness, `src/fetch/src/remote/replay.rs`,
+which replays a list of `(offset, length)` reads through a real `HttpSource`
+against a `TcpListener` on the loopback address that serves any byte range of
+a generated image and records every range it was asked for. It opens the
+source the way the fetcher does, under `Limits::PRODUCTION`, and plays the
+privileged side over a real `SOCK_SEQPACKET` pair. Nothing in it reaches a
+network.
+
+Its server answers only the bytes that exist, as a real one does: a range
+that reaches past the end comes back short and one entirely past it is
+refused with a `416`, while the range the client asked for is what gets
+recorded. That matters for the steps that add a fetch window, because it is
+what makes a fetch that overran the capacity visible instead of being handed
+bytes that are not there -- and since nothing the fetcher does today asks
+past the end, that behaviour of the harness has a test of its own rather than
+riding on the measurement.
+
+It is Rust in the fetcher's own crate rather than the Python harness step
+6b's row asked for, and that was decided before the step ran. It measures at
+the `Source` layer rather than around the process because the two quantities
+being measured are decided entirely by `HttpSource::read_at`: the protocol
+above it carries
+whole blocks and the serving loop carries whole datagrams, so neither can add
+a request or widen a range. Measuring there also avoids reimplementing the
+wire protocol in a second language inside the instrument the phase intends to
+trust. The tie to the shipping path is a separate test,
+`each_protocol_block_of_a_remote_read_costs_one_ranged_request` in
+`src/fetch/tests/remote_source.rs`, which drives the real binary through the
+real protocol client and counts the server's requests: today it records one
+ranged request per protocol block, including for a block already fetched,
+which is the assertion the cache has to move.
+
+**The ascending trace is a reconstruction, not a replay.** What was recorded
+of it was its count and shape -- 131 strictly ascending reads of 64 KiB --
+and not its offsets. The offsets cannot be recovered from the count, because
+131 distinct 64 KiB blocks do not fit in the 8 MiB image it was measured on,
+which holds 128: the original either re-read blocks or read beyond what the
+recorded total describes, and nothing left says which. The harness therefore
+reproduces the property the measurement is about, 131 ascending reads of
+blocks none of which it has read before, over a source sized to hold them,
+and no claim is made about individual offsets. Any number in the ascending
+row is a number about that shape. The fragmented row, by contrast, is the
+recorded offsets replayed exactly, backward jumps included, and the long
+sequential row is synthetic and so is exactly what it says.
+
+One consequence for later steps: because the reconstruction reads each block
+once, it cannot show a re-read win even if the original trace had one. If a
+re-read win matters to the case for the cache, it has to be measured on a
+trace that is known to re-read -- qcow2 L2 table reads are the real case --
+and not inferred from this row.
+
 ## Risks and mitigations
 
 | Risk | Mitigation |

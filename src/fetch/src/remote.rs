@@ -691,4 +691,6 @@ fn refuse(socket: &SeqPacketSocket, status: Status) {
 }
 
 #[cfg(test)]
+mod replay;
+#[cfg(test)]
 mod tests;

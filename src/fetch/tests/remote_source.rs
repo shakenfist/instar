@@ -443,6 +443,63 @@ fn a_remote_fetcher_serves_every_byte_over_the_socket_it_was_handed() -> io::Res
     Ok(())
 }
 
+/// What a remote read costs the server, counted outside the fetcher.
+///
+/// The measurement that sizes the fetcher's block cache is taken inside the
+/// crate, against the HTTP source directly, because that is the only layer
+/// that decides how many ranged requests a read pattern costs: the protocol
+/// above it carries whole blocks and the serving loop carries whole
+/// datagrams, and neither can add a request or widen a range. This test is
+/// what ties those numbers to the shipping path -- the real binary, the real
+/// protocol client, and a server that counts -- so that a number measured in
+/// the crate is a number about what a user's run does.
+///
+/// It records that each protocol block of a read costs exactly one ranged
+/// request, including a block the fetcher has already fetched. The second of
+/// those is the line a block cache moves: when one is installed for a remote
+/// source, a read inside a block already fetched must cost the server
+/// nothing, and this is the test that says whether it does.
+#[test]
+fn each_protocol_block_of_a_remote_read_costs_one_ranged_request() -> io::Result<()> {
+    let server = Server::start(|_| Act::Serve, || None)?;
+    let (parent, theirs) = SeqPacketSocket::pair()?;
+    let mut fetcher = spawn_remote_fetcher(theirs, None)?;
+    send_open(&parent, &server)?;
+    let mut client = FetchClient::new(parent)?;
+    assert_eq!(client.capacity(), IMAGE_LEN as u64);
+    // Opening asks for one byte to learn the size, and nothing more has been
+    // asked for yet.
+    assert_eq!(server.observed().len(), 1);
+
+    let image = image();
+    let block = 65_536usize;
+    let mut buf = vec![0u8; 4096];
+    client.read_at(0, &mut buf)?;
+    assert_eq!(buf, image[..4096]);
+    assert_eq!(server.observed().len(), 2);
+
+    // A second read inside the same 64 KiB block of the source: another
+    // request, because nothing between the protocol and the server
+    // remembers the first.
+    client.read_at(4096, &mut buf)?;
+    assert_eq!(buf, image[4096..8192]);
+    assert_eq!(server.observed().len(), 3);
+
+    // A read longer than one protocol block is divided into blocks by the
+    // client and each block is fetched on its own, over the same
+    // connection.
+    let mut long = vec![0u8; 3 * block];
+    client.read_at(0, &mut long)?;
+    assert_eq!(long, image[..3 * block]);
+    assert_eq!(server.observed().len(), 6);
+    assert_eq!(server.connections(), 1);
+
+    drop(client);
+    let status = fetcher.wait()?;
+    assert_eq!(status.code(), Some(0), "{status}");
+    Ok(())
+}
+
 /// A source the server refuses is refused to the privileged side as a status
 /// on the init reply, and the fetcher then exits saying it failed.
 #[test]
