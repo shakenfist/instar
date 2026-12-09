@@ -1,0 +1,531 @@
+# HTTP input phase 6: the cache and readahead
+
+## Status: In progress
+
+## Planning effort
+
+**High.** The master plan's "In this project" note puts security
+boundary changes and protocol changes at high effort, and this phase
+decides a concurrency model against a sandbox two earlier phases
+deliberately narrowed. The decision it turns on -- whether readahead
+is allowed to be concurrent -- is not recoverable cheaply once code
+is written against it, because the alternative costs new syscalls on
+an allowlist whose whole value is that it was measured rather than
+guessed.
+
+The implementation, by contrast, is mostly ordinary: a decorator over
+a two-method trait. The effort is in the decisions and in the
+measurement, not in the code.
+
+## Scope
+
+**In scope.**
+
+* A block cache inside `instar-fetch`, as a `Source` decorator over
+  the HTTP source.
+* Readahead: fetching more over HTTP than the protocol block being
+  answered, on detected-sequential access.
+* Coalescing of sub-block and repeated reads, which the cache gives
+  for free.
+* The measurement that says what the fetch granularity should be, on
+  both a sequential and a fragmented access pattern.
+* Correcting, at source, the master plan claims the survey found
+  false -- including one in a `wire.rs` doc comment.
+
+**Out of scope, each for a stated reason.**
+
+* **Any protocol or client change.** Decision 1 makes readahead
+  fetcher-internal, so `VERSION` stays 2 and no privileged code
+  changes. This is a scope boundary, not an accident: see decision 1.
+* **Widening either syscall policy, or raising `RLIMIT_NPROC`.**
+  Decision 1 again.
+* **The guest's yield-free busy poll.** Decision 10, with an issue
+  filed rather than a Future work line.
+* **Turning any further operation on for URLs.** Phase 7's, and
+  decision 9 explains why this phase does not need it in order to
+  measure.
+* **A user-facing cache control.** Decision 8.
+* **Caching across invocations**, which stays in Future work.
+
+## What the survey found
+
+A sub-agent verified the master plan's phase 6 section and the
+claims elsewhere in the plan that bear on it, against `develop` at
+`65e614df`. Paths below are relative to the repository root;
+`F` is `src/fetch/src/`, `P` is `src/crates/fetch-protocol/src/`,
+`M` is `docs/plans/PLAN-http-input.md`.
+
+It did not find nothing. Seven findings reshaped the phase, and
+three of them changed what the phase is for.
+
+**(a) Nothing of this phase exists yet, and the seam for it is
+good.** A grep for `cache`, `coalesc`, `readahead` and `prefetch`
+over `F`, `P` and `V/fetch` finds nothing but a prose comment about
+the kernel page cache at `src/vmm/src/backing.rs:3`. The serve loop
+(`F/main.rs:427-459`) is one datagram in, one datagram out;
+`read_source` (`F/main.rs:616-655`) drives `source.read_at` through
+`&mut dyn Source`; and `HttpSource::read_at` (`F/remote.rs:562-587`)
+makes exactly one conditional ranged GET per call. The `Source`
+trait (`F/source.rs:34-52`) is three methods -- `capacity`,
+`identity`, `read_at` -- so a cache is a decorator over it and
+touches neither the serve loop nor the reply path. No earlier phase
+shipped any part of this phase's scope.
+
+**(b) "Several requests outstanding" is not reachable, and the
+reason is three independent walls.** This is the finding that
+decides the phase.
+
+* *No thread.* `RLIMIT_NPROC` 0 is set in `pre_exec`
+  (`src/vmm/src/fetch/spawn.rs:352`) and neither `clone`, `clone3`,
+  `fork` nor `vfork` is on either syscall policy.
+* *No multiplexing.* Neither policy allows `epoll_*`, `poll`,
+  `ppoll`, `select`, `pselect6` or `fcntl`. The HTTP policy
+  (`F/confine.rs:384-471`) is fifteen measured calls --
+  `recvfrom`, `sendto`, `recvmsg`, `setsockopt`, `write`, `close`,
+  `exit_group`, `brk`, `mmap`, `munmap`, `getrandom`,
+  `rt_sigprocmask`, `clock_nanosleep`, `gettid`, `futex` -- plus a
+  ten-call margin. So even single-threaded non-blocking I/O is not
+  available without widening it.
+* *No second connection.* The fetcher never opens a socket: it
+  adopts a descriptor the privileged side connects and hands over
+  (`F/remote/link.rs:112-118`, `Adopter::connect`, which returns
+  `NotConnected` rather than dialling). `MAX_PASSED_FDS` is 1
+  (`P/socket.rs:57`) and `RLIMIT_NOFILE` is 8
+  (`src/vmm/src/fetch/confine.rs:75`).
+
+**(c) The VMM client forbids two requests in flight, and the wire
+does not.** The request id is in the header (`P/wire.rs:838`) and
+the client allocates ids monotonically, but `read_block`
+(`P/client.rs:398-480`) sets `self.failed = true` before the send,
+sends exactly one request, then blocks; a reply whose id differs is
+`InvalidData`, "fetch reply is for request {} but request {id} is
+the one in flight" (`P/client.rs:455-461`, read directly and
+confirmed). `fetch` splits a long read into blocks served strictly
+sequentially (`P/client.rs:369-380`). So phase 2's claim that
+"phase 6 needs no protocol change" and "changes only how many are
+in flight" (`PLAN-http-input-phase-02-protocol.md:72-75` and
+decision 11 at `:318-323`) is true only on the reading where
+readahead stays inside the fetcher. On the other reading it is a
+client change, a failure-model change, and a protocol change.
+
+**(d) The master plan conflated three different sizes.** This is
+the second finding that changed the phase, and the correction is
+not only in the plan.
+
+* The guest's virtio request size: 64 KiB, from `--sector-size`,
+  whose default is 65536 for `info` (`src/vmm/src/main.rs:7575`) as
+  for `convert`.
+* The protocol block size: `DEFAULT_BLOCK_SIZE` 65536
+  (`P/wire.rs:114`), with `MAX_BLOCK_SIZE` 262144 (`:122`) as the
+  ceiling the wire format and socket buffers are built to reach.
+  `negotiate_block_size` caps the settled value at the *default*
+  rather than the maximum (`P/wire.rs:571`, read directly).
+* The HTTP fetch granularity, which does not exist: today it is
+  exactly the protocol block, one ranged GET per read.
+
+Only the third is this phase's business, and `negotiate_block_size`'s
+own doc comment says so in its first half and then gets its last
+sentence wrong (`P/wire.rs:558-566`):
+
+> A block above 64 KiB buys nothing while the guest's own request is
+> at most that size [...] Reading ahead is a matter of having several
+> requests in flight rather than of making one request bigger.
+
+The first clause is right and this phase keeps it: the protocol block
+stays 64 KiB. The last sentence was written in phase 2, before phase
+4 set `RLIMIT_NPROC` 0 and phase 5 declined a second connection, and
+finding (b) is what makes it false. With one connection, no thread
+and no `poll`, reading ahead is *precisely* a matter of making one
+request bigger -- an HTTP request, below the protocol, not a
+protocol request. The doc comment is corrected as part of this
+phase, because it is the sentence an implementer would read first.
+
+**(e) `#860` cannot do what the master plan says it does.** The plan
+states twice that phase 6 "must coalesce around" issue #860, "the
+512-byte-per-request `create` path", and that "it makes the remote
+case pathological" (`M:91-93`, `M:1340-1342`, `M:1603-1605`). #860 is
+open, and it is `create` writing its *output* one 512-byte sector per
+virtio request. `create` accepts no URL -- `run_info` holds the only
+`InputSource::Path` gate in the tree (`src/vmm/src/main.rs:14637`) --
+and outputs are out of scope by open question 9. So #860 cannot
+produce a sub-block read of a remote input, and it is not a driver
+for this phase. Sub-block reads of an input are reachable only
+through an explicit `--sector-size 512`, which no default path uses.
+Coalescing is still worth having, and the cache gives it for free;
+it is just not the reason.
+
+**(f) A reconnect hazard that the synchronous design avoids and a
+concurrent one would create.** `replace_connection`
+(`F/remote.rs:479-513`) sends a `ReconnectRequest` and then blocks on
+`recv_with_fds` expecting the next datagram to be the
+`ReconnectReply`; the client answers reconnect requests only from
+inside `recv_reply` (`P/client.rs:503`). If the fetcher ever does
+work while no read is outstanding, its reconnect request arrives
+while the client is not listening, and if the client has since sent a
+`ReadRequest` the fetcher decodes that as a `ReconnectReply` and
+fails. The survey flagged this as inference from the code rather than
+something it ran, and it is recorded here as a *reason for* decision
+1 and as an invariant any future concurrent readahead must settle
+first.
+
+**(g) The guest's wait is still a yield-free spin.**
+`src/core/src/virtio.rs:303-337`, inside `do_request`, loops on
+`read_volatile` of the used index and `core::hint::spin_loop()` with
+no `hlt` and no MMIO exit. Phase 1 made it unbounded; the Future work
+bullet addressed to "phase 3 or phase 6" (`M:1308-1320`) was not
+taken by phase 3. Decision 10 declines it here and files it.
+
+**Two further stale things, neither this phase's work.** Phase 10's
+section lists `CHANGELOG.md` as a documentation target (`M:886-890`);
+the file was removed in `17a6818b` and a `no-changelog` pre-commit
+hook now forbids it. And the plan calls phase 4's policy an
+"eleven-syscall allowlist" (`M:718-724`, `M:829`); eleven is the
+measured list, and the installed filter carries twenty-one calls in
+twenty-seven instructions. Both are corrected at source here, since
+they are wrong in the file this phase is already editing.
+
+Corrections made at source in this phase's first two commits are
+listed in decision 11, so that a later step does not redo them.
+
+## Decisions
+
+**1. Readahead is synchronous, and lives below the protocol rather
+than in it.** The fetcher fetches more over HTTP than the protocol
+block it is answering, inside the call that answers it. No protocol
+change, no client change, no privileged code change, `VERSION` stays
+2, and neither syscall policy is widened.
+
+This is the decision the phase turns on, and it is the one most
+likely to be argued with, so the reasoning is given in full.
+
+The master plan's own text points the other way. Open question 3 has
+the fetcher "issuing overlapping HTTP requests without the VMM
+knowing" (`M:297-309`); open question 4 speaks of a
+"thread-per-outstanding-request fetcher" (`M:314-318`); and the phase
+6 section asks for "several requests outstanding". Finding (b) is
+that none of this is reachable: no thread, no multiplexing syscall,
+and no way to obtain a second connection. The master plan's own
+Future work already half-knew this and framed the choice as "either
+argues for raising `RLIMIT_NPROC` and allowing `clone` [...] or
+concurrency inside the fetcher becomes non-blocking I/O over a single
+thread" (`M:1410-1430`). The survey's contribution is that the second
+branch is also closed: there is no `poll`, no `epoll`, no `select`
+and no `fcntl`, so the non-blocking route widens the allowlist too,
+just by less.
+
+So the real choice is: widen the sandbox for a performance feature,
+or get the performance another way. Three things decide it for the
+second.
+
+*The sandbox is the feature.* Phases 4 and 5 spent their effort
+making the fetcher unable to do anything but return bytes, and the
+argument that makes the whole partition cheap -- in the master plan's
+own words, that a compromised fetcher "degrades to *the attacker
+controls the image*" -- rests on it. `clone` and a raised
+`RLIMIT_NPROC` are not a small concession: they are what a
+compromised fetcher needs to become something other than a
+single-threaded request answerer. Spending that on throughput, in
+the phase *after* the one that argued the provider choice down to
+which libc symbols its native code references, would be incoherent.
+
+*The concurrency would have nothing to overlap with.* The guest's
+queue depth is one and `BackingStore::read_at` is synchronous
+(`M:1303-1307`), and finding (c) is that the client refuses a second
+request in flight anyway. So a concurrent fetcher could only
+speculate ahead of a client that is blocked waiting for it. That is
+readahead -- which is exactly what decision 4 does synchronously, at
+the point of the miss, for free.
+
+*Concurrency would create finding (f)'s hazard.* A fetcher that acts
+while no read is outstanding can send a `ReconnectRequest` into a
+client that is not listening. The synchronous design makes that
+structurally impossible rather than defended against, which is the
+same shape of argument phase 5 used for DNS rebinding.
+
+What this costs, stated plainly: one HTTP round trip's latency is
+still paid at every cache miss, and nothing overlaps it with the
+transfer of the next window. Decision 4 is what makes that
+acceptable, by making misses rare rather than fast. If a later
+measurement shows the remaining bubble dominating, the way to spend
+it is through the protocol -- which Future work already records as
+"a readahead that wants several requests in flight has to reach that
+through the protocol rather than through a second connection"
+(`M:1431-1442`) -- and not by giving the fetcher a thread.
+
+**2. The three sizes are named, and only the third moves.** The
+protocol block size stays `DEFAULT_BLOCK_SIZE` 65536 and
+`negotiate_block_size` keeps capping there. The guest's request size
+is not this phase's. The HTTP fetch granularity is introduced, and is
+a fetcher-internal quantity with no wire representation. Finding (d)
+is corrected at source, including the last sentence of
+`P/wire.rs:558-566`.
+
+A consequence worth stating because it saves a reader the arithmetic:
+raising `DEFAULT_BLOCK_SIZE` is **not** this phase's lever and the
+Future work bullet that frames it as "a change to one constant"
+(`M:1486-1495`) is answering the wrong question. It is true that it
+is one constant; it is also true that it would buy nothing, because
+the guest asks in 64 KiB units and a larger protocol block only
+changes how a larger read is divided. Phase 2's `ENOBUFS` finding --
+a 416 KiB datagram needs an order-7 allocation and failed once on a
+fragmented host (`PLAN-http-input-phase-02-protocol.md:648-655`) --
+is a further reason not to, and is carried into open question 2 by
+decision 11 because it was recorded nowhere a reader of that
+question would find it.
+
+**3. The cache is a `Source` decorator.** A `CachingSource<S: Source>`
+in a new `F/cache.rs`, wrapping the `HttpSource` and installed only
+for `Backend::Remote`. `capacity` and `identity` delegate; `read_at`
+serves from the cache and fetches on a miss. Nothing in
+`read_source`, `answer` or the serve loop changes, and the file
+backend is untouched.
+
+The reason to prefer this over threading a cache through `HttpSource`
+is testability: `CachingSource` is generic over `Source`, so its
+whole behaviour -- hit, miss, eviction, window growth, the ragged
+tail -- is unit-testable over a fake `Source` that counts reads and
+serves a known pattern, with no network, no TLS and no sandbox. The
+cache's correctness and its performance then get tested by different
+means, which is what lets the definition of done be falsifiable
+about both.
+
+**4. The cache unit is one protocol block; the fetch window grows
+only on detected-sequential access.** Cached blocks are 64 KiB and
+aligned to 64 KiB, matching the protocol block exactly so there is no
+partial-block bookkeeping. On a miss the fetcher issues one ranged
+GET for a *window* of consecutive blocks: one block when the access
+pattern is unknown or scattered, doubling on each miss that continues
+the previous window, capped, and resetting to one block on any
+discontinuity.
+
+This is the classic kernel readahead shape, and the reason it is not
+over-engineering is that a fixed window cannot serve both of this
+feature's own measured access patterns. The master plan recorded two
+(`M:76-93`): an 8 MiB qcow2 read as 131 ascending 64 KiB reads, and
+the same image with ten clusters written out of order read as 13
+scattered ones. A fixed 1 MiB window turns the first into about 8
+round trips and the second into fetching most of an 8 MiB file to
+serve 832 KiB. A fixed 64 KiB window leaves the first at 131. Only a
+window that grows on sequential access and collapses on a
+discontinuity gets both, and the second pattern is not a corner case:
+"never transferring what is not read" is one of the two things the
+master plan says this feature exists for.
+
+**5. Over-fetch is a correctness criterion, not a tuning parameter.**
+Because of that justification, the definition of done requires that
+the fragmented trace transfer **no more bytes** than today's
+un-cached fetcher does, and the measurement reports bytes as well as
+request counts on every trace. A readahead that quietly turned a
+900 KiB transfer into an 8 MiB one would be a regression against the
+feature's stated purpose while looking like a win on every round-trip
+graph.
+
+**6. Starting constants, to be confirmed or revised by
+measurement.** Cache unit 64 KiB (fixed by decision 4, not a
+tunable); window cap 16 blocks, i.e. 1 MiB; cache bound 32 MiB. The
+mechanism is decided here and the numbers are an output of steps 6d
+and 6f. They are stated so that the implementing steps have
+something to build, and so that the measurement has a hypothesis to
+refute rather than a blank to fill.
+
+**7. The cache does not weaken validator pinning, and must be shown
+not to.** Every HTTP fetch is already conditional on the validator
+pinned at open (`If-Range`), so a cached block was fetched under the
+same pin as a fresh one, and a validator change fails the read and
+ends the client. That makes the cache safe by construction rather
+than by care -- but "by construction" is a claim, so a test asserts
+that no cached block is served after a `SourceChanged`, using the
+existing `change-etag` behaviour of the range server.
+
+**8. No user-facing cache control.** The cache bound and the window
+cap are constants in the fetcher: not flags, not environment
+variables, not security-config keys. Phase 5 declined flags because
+`info`'s flag surface is snapshot-tested for `qemu-img` parity, and
+the two environment variables it did add are already questioned in
+Future work (`M:1444-1470`); a third control nobody has asked for
+would join that queue. The fetcher's own command line is not
+user-facing, so a `--cache-size` argument costs nothing in parity
+terms and stays available -- Future work records it. A constant is
+one line to change.
+
+**9. The measurement replays a recorded trace through the real
+fetcher, rather than waiting for an operation that reads whole
+images.** `info` is the only operation that accepts a URL, and it
+reads a handful of blocks; the only existing assertion about its
+request count is `len(server.conditions) > 1`
+(`tests/test_info_http.py:425-456`). `convert` cannot take a URL
+until phase 7, and `check` and `compare` are blocked behind their
+`std::process::exit` calls (`M:1540-1546`).
+
+Three ways out, and the third is taken. Reordering so phase 7 lands
+first would make phase 6's own section wrong about its place in the
+sequence and delays the cache behind a phase that edits seventeen
+call sites. Carrying a whole-image reader into this phase trespasses
+on phase 7 and on `bench`. Instead, a test-only harness drives the
+real `instar-fetch` process over the protocol against the existing
+`tests/helpers/range_server.py`, replaying the two access traces the
+master plan already recorded (`M:76-93`) plus a synthetic long
+sequential read, and reads `server.requests` and `server.conditions`
+to count HTTP requests and sum the bytes each range asked for.
+
+This is better than measuring through an operation, not merely
+cheaper: it isolates the cache from guest and VM noise, it makes both
+access patterns deterministic and replayable, and it is the only
+option that can measure the fragmented pattern at all, since no
+operation reads one on demand. The harness is also what phase 9
+inherits for its fault injection.
+
+**10. The guest's busy poll is out of scope, and gets an issue rather
+than another Future work line.** Finding (g): the wait is still a
+yield-free spin, so a multi-second cache miss burns a vCPU core for
+its duration, and with a network source that is most of the transfer.
+
+It is declined here for the reason phase 1 landed alone: it changes
+how every guest I/O waits, for every operation including the local
+ones, and the failure mode of getting it wrong is a guest that sleeps
+and is never woken -- which is #932, the worst shape of bug this
+codebase has had. It is also not a cache-and-prefetch concern; it is
+a guest-wait concern that this phase's work makes more visible
+without making it more tractable. Decision 4 reduces its cost
+incidentally, by turning many short misses into few long ones, but
+does not change that one core is pegged for the transfer.
+
+What the phase does instead is file it, so that it stops living only
+in a Future work bullet addressed to a phase that has now declined
+it. The issue carries finding (g)'s quote, the two mechanisms the
+Future work bullet names (an `hlt` woken by the completion
+interrupt, or a notification MMIO exit), and the queue-depth entry it
+pairs with.
+
+**11. The corrections this phase makes at source.** The first two rows
+are the phase 5 close-out, which is this planning run's own first
+commit because a phase cannot record its own merge commit. The rest are
+step 6a's. Listed so that a later step does not redo them, and so a reviewer can check the set
+is complete:
+
+| Where | What is wrong | Correction |
+|---|---|---|
+| `M` phase 5 table row | `In progress`, empty `Merged` | `Complete`, `ebad6a89` (the close-out commit) |
+| `docs/plans/index.md` row | phase 5 has no tick, no merge sentence | tick and sentence (the close-out commit) |
+| `M:91-93`, `M:1340-1342`, `M:1603-1605` | #860 makes the remote case pathological and phase 6 must coalesce around it | #860 is a `create` output path and cannot reach a remote input; finding (e) |
+| `M:297-309` (open question 3) | "issuing overlapping HTTP requests" | not buildable: one connection, no thread, no `poll`; records decision 1 |
+| `M:314-318` (open question 4) | "thread-per-outstanding-request fetcher" | false in the tree |
+| `M:864-867` (phase 6 section) | "several requests outstanding" | fetcher-internal readahead; decision 1 |
+| `M:292-296` (open question 2) | no mention of the `ENOBUFS` ceiling | carry phase 2's finding 26 into the question |
+| `M:1486-1495` (Future work) | frames the lever as raising `DEFAULT_BLOCK_SIZE` | decision 2: one constant, but it buys nothing |
+| `M:1308-1320` (Future work) | addressed to "phase 3 or phase 6" | phase 3 did not take it; phase 6 declines it, issue filed |
+| `M:718-724`, `M:829` | "eleven-syscall allowlist" | eleven measured, twenty-one installed |
+| `M:886-890` (phase 10) | `CHANGELOG.md` as a doc target | removed in `17a6818b`; `no-changelog` hook forbids it |
+| `P/wire.rs:558-566` | "reading ahead is a matter of having several requests in flight" | decision 2; the clause before it stays |
+| `PLAN-http-input-phase-02-protocol.md:72-75`, `:318-323` | "phase 6 needs no protocol change" / "changes only how many are in flight" | true only for fetcher-internal readahead; finding (c) |
+
+The last row is an edit to a completed phase's plan. It gets a
+one-line note rather than a rewrite, because a finished phase plan is
+a record of what was decided and not a document to keep current; the
+note says which later phase found the limit.
+
+Two gaps the completion check found, which phase 5 recorded only in
+its own execution notes, are added to the master plan's Future work
+in the same commit: the unreadable trust-anchor error, which phase 5
+says is "recorded there" for phase 8 and is not; and that
+`ureq = "=3.5.2"` pins ureq but neither rustls nor `ring`, so with no
+tracked `Cargo.lock` the TLS stack floats between builds.
+
+## Steps
+
+| Step | Effort | Model | Isolation | Brief for sub-agent |
+|------|--------|-------|-----------|---------------------|
+| 6a | medium | sonnet | none | Make every correction in decision 11's table except the first two rows, which the close-out commit already made, at the exact locations given. These are prose edits to `docs/plans/PLAN-http-input.md`, one doc comment in `src/crates/fetch-protocol/src/wire.rs:558-566`, and a one-line note in `docs/plans/PLAN-http-input-phase-02-protocol.md`. For `wire.rs`, keep the first clause ("A block above 64 KiB buys nothing while the guest's own request is at most that size") and replace only the sentence beginning "Reading ahead is a matter of" -- the new text says readahead happens below the protocol, inside the fetcher, by fetching more over HTTP than the protocol block being answered, and that one connection, no thread and no multiplexing syscall is why. Do not change any `pub const`, any `#[repr(C)]` struct, or `negotiate_block_size`'s behaviour. Also add the two Future work bullets named at the end of decision 11. Then add the master plan's phase 6 section the three paragraphs the survey's findings (b), (d) and (e) require, in the style of the "Planned 2026-12-05" paragraphs the phase 5 section carries. Commit subject: "Correct what phase 6's survey found." |
+| 6b | high | opus | worktree | Build the trace-replay measurement harness of decision 9 and record the baseline against today's un-cached fetcher. A Python test-only harness that starts the real `instar-fetch` over the protocol against `tests/helpers/range_server.py` and replays a list of `(offset, length)` reads. Read `src/fetch/tests/end_to_end.rs` and `remote_source.rs` for how the real process is driven, and `tests/test_info_http.py` for `INSTAR_FETCH_ALLOW_LOOPBACK`, `INSTAR_FETCH_TRUST_ANCHOR` and `_serve_and_run`. Three traces: the 131 ascending 64 KiB reads and the 13-read fragmented pattern from `docs/plans/PLAN-http-input.md:76-93`, and a synthetic 256 MiB sequential read. Report, per trace, the HTTP request count (`server.requests`) and the bytes the ranges asked for (summed from `server.conditions`). The harness is the deliverable and the numbers are its output; put the numbers in this plan under a `## Measurements` heading. **Gate: stop here and report the baseline before step 6c.** Python conventions: single quotes, 120-column wrap. Commit subject: "Measure what a remote read costs today." |
+| 6c | high | opus | none | Add `CachingSource<S: Source>` in a new `src/fetch/src/cache.rs` per decisions 3, 4, 6 and 7, with a **one-block fetch window only** -- no growth yet. 64 KiB aligned cache units, bounded LRU at 32 MiB, `capacity` and `identity` delegating. Install it only for `Backend::Remote` where the HTTP source is built; the file backend must be untouched. Clamp every fetch to `capacity()`: a block at a ragged tail caches only the bytes that exist, and `read_source` (`src/fetch/src/main.rs:616-655`) already handles the overhang, so the decorator must not invent bytes. Unit-test the whole behaviour over a fake `Source` that counts `read_at` calls: hit, miss, repeated read, sub-block read, eviction under the bound, and the ragged tail. Add the decision 7 test that no cached block is served after a `SourceChanged`, using the range server's `change-etag` behaviour. Keep each file under the 1500-line `source-size-ratchet` threshold. Commit subject: "Cache a remote source's blocks in the fetcher." |
+| 6d | medium | sonnet | none | Re-run step 6b's harness against 6c and record the numbers beside the baseline in the `## Measurements` section. The expected shape: request count roughly unchanged on the sequential traces, bytes transferred unchanged everywhere, and a fall in request count only where the trace re-reads a block. State plainly whether the re-read win alone is worth having, which is a real question -- qcow2 L2 table re-reads are the case it is for. Commit subject: "Measure the block cache." |
+| 6e | high | opus | none | Add the growing fetch window of decision 4 to `CachingSource`: one block on a cold or scattered miss, doubling on each miss that continues the previous window, capped at the constant from decision 6, resetting to one block on any discontinuity. Unit-test the growth and, more importantly, the reset: a fragmented access pattern must never grow the window, which is decision 5's criterion and the easiest thing here to get subtly wrong. Test the cap holds and that a window is clamped to `capacity()`. Commit subject: "Read ahead when a remote source is read in order." |
+| 6f | medium | sonnet | none | Re-run the harness against 6e, record the numbers, and pick the window cap and cache bound from what it shows rather than keeping decision 6's starting values by default. The two criteria that decide it are in decision 5: request count must fall materially on the sequential traces, and bytes transferred on the fragmented trace must not rise at all. If a cap other than 16 blocks is chosen, say why from the numbers. Commit subject: "Settle the readahead window from measurement." |
+| 6g | high | opus | none | Prove the phase widened nothing. Measure the syscalls a long replay actually makes, by the method phase 5 used for entry (vii) of `docs/plans/PLAN-http-input-phase-05-http.md`, and confirm no call appears outside the two policies in `src/fetch/src/confine.rs` -- the allocation pattern of a growing and evicting cache is the risk, and `madvise`, `mremap` and `mprotect` are on the margin rather than the measured list. Confirm `FILTER_CAPACITY` is still 48 and neither measured list grew. Also measure the fetcher's RSS across a replay long enough to evict many times, by reading `/proc/<pid>/status` from the parent -- which works because phase 4 declined `PR_SET_DUMPABLE` 0 for exactly this -- and confirm it stays within the cache bound plus a margin you state. Record all of it under `## Measurements`. Commit subject: "Confirm the cache widens no boundary." |
+| 6h | medium | sonnet | none | Document the cache. The fetcher's behaviour belongs in `docs/crates/fetch-protocol.md`, which phase 5 already rewrote; the three sizes of decision 2 want naming there explicitly, because that document is where an implementer looks. Add to `docs/info.md`'s remote-input section only what is user-visible, which on decision 8 is nothing but performance -- so a sentence on what is fetched and why a sparse source still transfers little, not a knob. `docs/remote-input.md` is phase 10's and is not created here. No `CHANGELOG.md`: it does not exist and a hook forbids it. Check `docs-line-references` passes, since it validates line references in docs. Commit subject: "Document the remote block cache." |
+| 6i | medium | sonnet | none | File the issues and record the phase. One issue for decision 10's guest busy poll, carrying the quote from `src/core/src/virtio.rs:303-337`, both mechanisms the master plan's Future work bullet names, and its pairing with the queue-depth entry; reference it from that bullet so the bullet points at the issue instead of at a phase that declined it. Then write this plan's `## Execution notes`, in the style of phase 5's: departures from the plan, and what later phases need. Phase 7 in particular inherits decision 9's harness and the fact that it is the phase that makes the cache measurable through a real operation. Commit subject: "Record phase 6's findings." |
+| 6j | high | opus | none | Mutation-check the tests this phase added, using the `mutation-check` skill. The mutations that matter are the ones decision 5 turns on: break the window reset so a fragmented pattern grows the window, break the `capacity()` clamp so a tail fetch overruns, break the eviction bound, break the `SourceChanged` interlock, and break the cache-hit path so every read refetches. Each must fail a named test, and the right one. Record the results under `## Mutation results`. Commit subject: "Prove phase 6's tests bite." |
+
+## Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Readahead over-fetches and quietly breaks the "never transfer what is not read" claim, while every round-trip number improves. | Decision 5 makes it a definition-of-done criterion with a number, not a hope: the fragmented trace's bytes must not rise at all. Step 6g checks it and step 6j mutates the window reset to prove the test bites. This is the risk the phase is most exposed to and the one with the most machinery against it. |
+| A growing and evicting cache reaches an allocation syscall outside the measured allowlist, and the fetcher dies on a policy violation in the field rather than in CI. | Step 6h measures the syscalls of a long replay by phase 5's own method, rather than assuming the margin covers it. The margin has 17 instructions of headroom at `FILTER_CAPACITY` 48, so there is room to add a measured call if one appears -- but it must appear in a measurement, not in a guess. |
+| The cache grows without bound in a process with no `RLIMIT_AS`, and a hostile server can drive it. | The bound is enforced in `CachingSource` and unit-tested under eviction (6d), and step 6g measures RSS from the parent across a replay that evicts many times. `RLIMIT_AS` is not added: it would have to be measured against ureq and rustls allocation first, and that is a bigger change than this phase needs. Recorded in Future work. |
+| The measurement harness measures the harness. | Step 6c's gate: the baseline is reported against the *un-cached* fetcher before any cache exists, so the before and after come from one instrument. If the baseline does not reproduce the master plan's recorded 131-and-13 traces, that is a finding about the harness and the gate is where it surfaces. |
+| This phase's benefit is real but unmeasurable through any shipping operation until phase 7, so a reviewer reasonably asks what it is worth. | Decision 9 is explicit that the measurement is a harness and not an operation, and step 6d asks plainly whether the re-read win alone earns its place. The honest answer belongs in the plan rather than in a defence of it later. |
+| A future concurrent readahead reintroduces finding (f)'s reconnect hazard, because the invariant that makes it impossible is nowhere in the code. | Step 6d's brief puts it at the seam: the comment in `cache.rs` states that the fetcher does no work while no read is outstanding, and why. Decision 1 records it; a comment is what a later implementer will actually read. |
+
+## Definition of done
+
+Each item is checkable, and the commands are the ones this repository
+actually has.
+
+1. `src/fetch/src/cache.rs` exists, defines `CachingSource<S: Source>`,
+   and is installed only for `Backend::Remote`: `grep -n CachingSource
+   src/fetch/src/*.rs` shows no use on the file-backend path.
+2. **The phase changes no privileged code.** `git diff develop --stat
+   -- src/vmm/` is empty.
+3. **The protocol is unchanged.** `git diff develop --
+   src/crates/fetch-protocol/src/` touches no `pub const`, no
+   `#[repr(C)]` struct and no function body -- only the doc comment at
+   `wire.rs:558-566`. `VERSION` is still 2 and `DEFAULT_BLOCK_SIZE`
+   still 65536.
+4. **The sandbox is unchanged.** `FILTER_CAPACITY` is still 48, and
+   neither `FILE_SOURCE_MEASURED` nor the HTTP policy's measured list
+   has gained an entry. Step 6h's measurement names no syscall outside
+   the two policies.
+5. On the sequential traces, HTTP request count falls by at least 8x
+   against step 6b's baseline.
+6. On the fragmented trace, bytes transferred are **equal to** the
+   baseline, not merely close to it.
+7. The fetcher's RSS across a replay that evicts many times stays
+   within the cache bound plus the margin step 6g states.
+8. A cached block is not served after a `SourceChanged`, proved by a
+   named test using the range server's `change-etag` behaviour.
+9. A read of the ragged tail of a source whose length is not a
+   multiple of 64 KiB returns exactly the bytes that exist, and the
+   fetch asked the server for no more.
+10. Every mutation in step 6j's list fails a named test, and the
+    failing test is the one that should fail.
+11. `pre-commit run --all-files` passes, with new files `git add`ed
+    first.
+12. `make test-rust-one RUST_TEST_CRATE=instar-fetch` passes, and the
+    same for `fetch-protocol`.
+13. Every correction in decision 11's table is made. A grep for the
+    corrected phrases -- `thread-per-outstanding-request`,
+    `overlapping HTTP requests`, `several requests outstanding`,
+    `eleven-syscall`, `CHANGELOG.md`, and `must coalesce around` --
+    finds nothing in `docs/plans/PLAN-http-input.md`, and nothing in
+    `src/crates/fetch-protocol/src/wire.rs` matches `several requests
+    in flight`.
+14. An issue exists for the guest busy poll, and the master plan's
+    Future work bullet references it.
+15. No fact about the cache is stated differently in
+    `docs/crates/fetch-protocol.md` and `docs/info.md`.
+
+Not claimed, deliberately: that the cache improves any shipping
+operation's wall-clock time. `info` reads too few blocks for that to
+be measurable, and the operations that would show it do not accept a
+URL until phase 7. Saying so here rather than ticking a box that
+overclaims follows phase 5's amendment of its own definition of done.
+
+## Back brief
+
+Before executing any step, back brief the operator on the plan as
+understood, and in particular on decision 1 -- whether readahead may
+be concurrent -- because every other decision follows from it and it
+is the one that spends or saves the sandbox the previous two phases
+built.
+
+Two gates inside the step list:
+
+* **After step 6b, before 6c.** The baseline numbers decide whether
+  the harness is measuring the right thing. If it does not reproduce
+  the master plan's recorded traces, the harness is wrong and
+  everything after it would measure confidently in the wrong units.
+* **After step 6f, before 6h.** If the fragmented trace's bytes rose
+  at all, the window design is wrong rather than mistuned, and the
+  right response is to reconsider decision 4 rather than lower the
+  cap until the number looks acceptable.
