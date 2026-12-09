@@ -238,6 +238,19 @@ repos:
         files: ^(docs/|\.claude/|README\.md$|AGENTS\.md$|ARCHITECTURE\.md$)
         exclude: (^|/)plans/
 
+      # A relative link or #anchor that no longer resolves still renders;
+      # the reader lands on a 404 or the top of the page. shakenfist.com
+      # imports these pages and checks their anchors with the same slug
+      # rule, so a break here used to surface as a failed import there.
+      # always_run because a link can break from a change that touches
+      # no markdown at all: renaming or deleting the file it points to.
+      - id: doc-links
+        name: Documentation links and anchors resolve
+        entry: python3 -I tools/ci/check-doc-links.py
+        language: system
+        pass_filenames: false
+        always_run: true
+
       # instar keeps no CHANGELOG.md: every pull request appended to it,
       # so every pair of pull requests in flight conflicted there, and
       # the record it kept is the commit messages and docs/ already.

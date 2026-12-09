@@ -193,6 +193,18 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   It covers `docs/` (excluding `docs/plans/`, which records what was
   true when each phase was planned), `README.md`, `AGENTS.md`,
   `ARCHITECTURE.md` and the skills under `.claude/`.
+- `doc-links`, which runs `tools/ci/check-doc-links.py` and fails on
+  any relative link or `#anchor` that does not resolve, in `docs/`
+  (plans included), `README.md`, `AGENTS.md` and `ARCHITECTURE.md`. A
+  `https://github.com/shakenfist/instar/blob/develop/...` (or `tree`)
+  URL is checked against the working tree too; other URLs, and anything
+  in a code fence or inline code, are left alone. Anchors are heading
+  slugs as shakenfist.com's import computes them: lower-cased, with
+  punctuation dropped and each run of spaces made one hyphen. Where
+  that differs from GitHub's slug, as for a heading containing ` / `,
+  reword the heading so both agree. `Check paths` runs it on every pull
+  request, docs-only ones included; its tests are
+  `tools/ci/test_check_doc_links.py`.
 - `binary-sizes`, which checks the built binaries against the guest
   memory layout, and `devcontainer-pins`, which fails if the two
   devcontainer Dockerfiles disagree about the Rust nightly or about the

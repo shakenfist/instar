@@ -25,7 +25,7 @@ hundreds of gigabytes. This significantly constrains our options:
 | [Virtio-vsock](data-transfer-virtio-vsock.md) | Streaming, bidirectional | Unlimited (streaming) | High |
 | [Custom MMIO](data-transfer-other.md#custom-mmio-device) | Prototyping, simple I/O | Unlimited (64-bit offset) | Low-Medium |
 | [Direct Memory](data-transfer-direct-memory.md) | Small fixed-size data | ~1-2 GB | Low |
-| [ioeventfd/irqfd](data-transfer-other.md#ioeventfd--irqfd) | Notifications only | N/A | Low |
+| [ioeventfd/irqfd](data-transfer-other.md#ioeventfd-and-irqfd) | Notifications only | N/A | Low |
 | Port I/O | Control/status | Bytes | Very Low |
 
 ## Detailed Comparison
