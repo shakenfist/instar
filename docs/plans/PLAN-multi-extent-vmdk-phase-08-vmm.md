@@ -347,7 +347,7 @@ Each item is falsifiable by inspection or by one command.
 6. The host writes the `OutputConfig` page, and a test asserts the byte offsets of `magic`, `version`, `extent_count` and the first two `OutputExtent` entries against hand-computed values.
 7. A table the host produces is accepted by the real `OutputConfig::is_valid` and `extents_are_sound`, called directly rather than reimplemented in the test.
 8. Every `reserved_length` the host writes is a whole multiple of the output device's sector size, and a layout whose lengths are not is refused by name.
-9. A reserved total exactly equal to `capacity * sector_size` is accepted and one byte more is refused, matching the guest's `<=` at `src/shared/src/lib.rs:6844`.
+9. A reserved total exactly equal to the device's capacity is accepted, and one **device sector** more is refused, against the guest's `<=` at `src/shared/src/lib.rs:6844`. Not one byte more: with every run and the capacity in whole device sectors a one-byte excess cannot be constructed, and a sub-sector value is refused earlier by the alignment rule -- see the execution notes.
 10. With three derived extents of which the third exists, the open is refused, the third is unchanged, and the first two do not exist afterwards.
 11. `vmdk_split_create_plan` has exactly one definition in the tree, and both the host-only flat writer and the new path call it. `grep -c` proves it.
 12. `finish_extents` syncs every member, and no descriptor-write token is produced when a member failed.
@@ -446,3 +446,55 @@ The writable flag was placed on the `Storage::Concatenated` variant
 rather than on each member or as a third variant: it is a property of
 the store rather than of a file, and keeping it inside the variant
 means no other constructor can produce a writable store.
+
+### Step 8b, 2026-12-09: a definition-of-done item that could not be met
+
+Item 9 asked for a reserved total "one byte more" than the capacity to
+be refused. It cannot be: once every run and the capacity are whole
+device sectors, which is what decision 4 requires, a total can only
+differ from the capacity in sector steps, and a sub-sector value never
+reaches the capacity comparison because the alignment rule refuses it
+first. The item was unreachable as written rather than merely awkward,
+so it is corrected at its source to say one device sector, the smallest
+excess that can exist. The test
+`write_output_config_refuses_a_table_the_device_cannot_hold` asserts
+equality accepted and that excess refused.
+
+This is a plan error found by implementing it, not a weakened
+criterion. The refusal itself is unchanged and still tested, and the
+stricter-looking original could only have been satisfied by a test that
+reached around the layout function to hand the writer a table it would
+never produce.
+
+### Step 8b, 2026-12-09: the signature gate
+
+The back brief gates the next step on the signatures phases 9 to 11
+compile against. They were reviewed and accepted unchanged:
+
+```rust
+struct OutputExtentRequest { virtual_span: u64, kind: crate::chain::VmdkExtentKind }
+
+fn layout_output_extents(requests: &[OutputExtentRequest], sector_size: u64)
+    -> Result<Vec<shared::OutputExtent>, Box<dyn std::error::Error>>
+fn output_device_capacity(extents: &[shared::OutputExtent]) -> u64
+fn write_output_config(guest_mem: &GuestMemoryMmap, extents: &[shared::OutputExtent],
+                       device_capacity: u64, sector_size: u64)
+    -> Result<(), Box<dyn std::error::Error>>
+```
+
+Three properties were the reason for accepting them. The request names
+its kind with the existing `VmdkExtentKind` rather than a raw `u32`, so
+there is no unstated-kind state to refuse -- the defect the read side's
+`layout_descriptor_extents` carries a refusal for. It is a struct
+rather than a tuple, so the per-extent metadata headroom phase 9 will
+need can arrive as a field without touching a caller. And
+`output_device_capacity` is in **bytes**, the figure its caller hands
+`VirtioBlockDevice::new`, not sectors: virtio advertises
+`div_ceil(bytes, sector)`, so a sector count would let the host approve
+a last sector the device holds only part of. The host's rule is
+therefore stricter than the guest's by exactly the safe margin, and
+because the writer separately refuses a capacity that is not whole
+device sectors, the two agree exactly.
+
+The error type and parameter order follow `layout_descriptor_extents`
+and `write_chain_config`, the read-side equivalents in the same file.

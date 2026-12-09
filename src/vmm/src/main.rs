@@ -84,6 +84,8 @@ const OPERATION_LOAD_ADDR: u64 = shared::OPERATION_LOAD_ADDR as u64;
 const OPERATION_CONFIG_ADDR: u64 = shared::OPERATION_CONFIG_ADDR as u64;
 #[allow(dead_code)] // Chain config for the chain-reading ops (check, compare, convert)
 const CHAIN_CONFIG_ADDR: u64 = shared::CHAIN_CONFIG_ADDR as u64;
+#[allow(dead_code)] // Output config for an output made of several extent files
+const OUTPUT_CONFIG_ADDR: u64 = shared::OUTPUT_CONFIG_ADDR as u64;
 const VMM_PARAMS_ADDR: u64 = shared::VMM_PARAMS_ADDR as u64;
 
 // CopyConfig constants (must match shared crate)
@@ -6031,6 +6033,823 @@ fn write_chain_config(
     );
 
     Ok(())
+}
+
+/// What one extent of a multi-extent output is to hold, before the
+/// layout decides where on the device it lands.
+///
+/// The span and the kind are what a caller asking for an output knows:
+/// how much of the virtual disk this extent covers, and whether its
+/// file is to be those sectors byte for byte or a sparse image of its
+/// own. `shared::OutputExtent::reserved_length` is not here because it
+/// is what [`layout_output_extents`] works out from them: the room an
+/// extent's file is given on the device is the device's business, and
+/// the extent's span is not the same quantity.
+///
+/// A structure rather than a `(u64, u32)` tuple because of what is
+/// still to come. How much more room than its span a sparse extent
+/// needs -- for its header, its grain directory and its grain tables --
+/// is the sparse geometry's to say, and no geometry states it yet, so
+/// every extent's run is its span rounded up today. When one does, this
+/// is the structure that carries it, and no caller's call has to change
+/// shape for it.
+#[derive(Debug, Clone, Copy)]
+struct OutputExtentRequest {
+    /// Bytes of the virtual disk this extent covers, which is the
+    /// sector count the descriptor written for the output declares for
+    /// it. A whole number of [`VMDK_SECTOR_SIZE`] sectors and never
+    /// zero.
+    virtual_span: u64,
+
+    /// How the extent's file is to hold its span.
+    kind: crate::chain::VmdkExtentKind,
+}
+
+/// Lay a multi-extent output's extents out as the one device the guest
+/// writes them all through.
+///
+/// The reserved runs tile the device from offset zero in request order,
+/// so extent *k + 1* begins exactly where *k*'s run ends. That exactness
+/// is what lets the host route a write to the one file whose run
+/// contains it, and lets a write that would leave that run be refused
+/// rather than divided between two files.
+///
+/// What each extent reserves is its span rounded up to `sector_size`,
+/// the sector size the output device is built with -- deliberately not
+/// to [`VMDK_SECTOR_SIZE`], which is the rule the extent table's own
+/// soundness check applies. That rule is necessary and not sufficient.
+/// The guest writes through virtio in whole device sectors, so a
+/// boundary inside a device sector leaves a sector of the device that no
+/// write can ever reach: every write covering it spans two runs, and
+/// such a write is refused. `--output-sector-size` defaults to 65536 and
+/// an uncompressed VMDK output is built with exactly that, while a full
+/// split extent is two gigabytes, which is a whole number of 64 KiB
+/// sectors. So every extent but the last is device-sector aligned by
+/// accident, and the last -- the remainder -- is the one where the
+/// hazard is. Rounding here is what closes it, because the table's own
+/// check is a function of the table alone and cannot see how large the
+/// device's sectors are.
+///
+/// The cost is that the last extent's run can be up to one device sector
+/// longer than its span needs, which is a run reserved rather than a
+/// file written: trimming an extent's file to the length it ended up
+/// wanting is a separate step, taken once the guest has finished writing
+/// it.
+#[allow(dead_code)] // No operation asks for a multi-extent output yet
+fn layout_output_extents(
+    requests: &[OutputExtentRequest],
+    sector_size: u64,
+) -> Result<Vec<shared::OutputExtent>, Box<dyn std::error::Error>> {
+    if requests.is_empty() {
+        return Err(
+            "an output made of extent files must have at least one extent; refusing to \
+             describe an output with none"
+                .into(),
+        );
+    }
+
+    // The guest's table is a fixed array in a page of its own, so an
+    // output with more extents than it holds is refused rather than
+    // described as far as the table reaches -- which would be an image
+    // whose later extents the guest never learns the base of, and lays
+    // at the start of the device instead.
+    if requests.len() > shared::MAX_OUTPUT_EXTENTS {
+        return Err(format!(
+            "an output of {} extents has more than the {} the guest's output extent \
+             table holds; refusing to describe part of it",
+            requests.len(),
+            shared::MAX_OUTPUT_EXTENTS
+        )
+        .into());
+    }
+
+    // Rounding to a sector size that is not itself whole 512-byte
+    // sectors would produce runs the guest's own soundness check
+    // refuses, so the page would be written and then declined. Refused
+    // here, where the sector size came from, rather than at the writer,
+    // where the run it produced is all that is left to name.
+    if sector_size == 0 || !sector_size.is_multiple_of(VMDK_SECTOR_SIZE) {
+        return Err(format!(
+            "output device sector size {sector_size} is not a whole number of \
+             {VMDK_SECTOR_SIZE}-byte sectors; an extent run rounded up to it would not \
+             be one the guest accepts"
+        )
+        .into());
+    }
+
+    let mut laid_out = Vec::with_capacity(requests.len());
+    let mut device_offset = 0u64;
+    for (index, request) in requests.iter().enumerate() {
+        if request.virtual_span == 0 {
+            return Err(format!(
+                "output extent {index} covers no part of the virtual disk; an extent \
+                 with no span is not one a descriptor could name"
+            )
+            .into());
+        }
+
+        // The span is stated in a descriptor line in sectors, so one
+        // that is not a whole sector cannot be written into a line and
+        // is refused rather than rounded here: rounding it would leave
+        // the stated spans summing to something other than the capacity
+        // the image declares, and nothing afterwards says which extent
+        // was adjusted.
+        if !request.virtual_span.is_multiple_of(VMDK_SECTOR_SIZE) {
+            return Err(format!(
+                "output extent {index} covers {} bytes of the virtual disk, which is \
+                 not a whole number of the {VMDK_SECTOR_SIZE}-byte sectors a \
+                 descriptor states a span in",
+                request.virtual_span
+            )
+            .into());
+        }
+
+        let too_long = || -> Box<dyn std::error::Error> {
+            format!(
+                "an output of {} extents does not fit one device's address space",
+                requests.len()
+            )
+            .into()
+        };
+        let reserved_length = request
+            .virtual_span
+            .checked_next_multiple_of(sector_size)
+            .ok_or_else(too_long)?;
+        let next_offset = device_offset
+            .checked_add(reserved_length)
+            .ok_or_else(too_long)?;
+
+        laid_out.push(shared::OutputExtent {
+            device_offset,
+            reserved_length,
+            virtual_span: request.virtual_span,
+            kind: match request.kind {
+                crate::chain::VmdkExtentKind::Flat => shared::OutputExtent::KIND_FLAT,
+                crate::chain::VmdkExtentKind::Sparse => shared::OutputExtent::KIND_SPARSE,
+            },
+            _reserved: 0,
+        });
+        device_offset = next_offset;
+    }
+
+    Ok(laid_out)
+}
+
+/// The capacity of the device a multi-extent output's extents make up:
+/// the reserved runs, which tile it from zero.
+///
+/// The reserved runs and not the spans. A run is the room the device
+/// gives an extent's file and a span is the part of the virtual disk
+/// that file holds, and the two are only equal for a flat extent whose
+/// span is already whole device sectors. A capacity summed from the
+/// spans would be short of the device the extents were laid out in, so
+/// the last extent's run would hang off the end of it.
+#[allow(dead_code)] // No operation asks for a multi-extent output yet
+fn output_device_capacity(extents: &[shared::OutputExtent]) -> u64 {
+    // Unchecked, as the read side's equivalent is: the layout refused a
+    // run whose end overflowed, so the last one's end is a sum that
+    // already held.
+    extents
+        .last()
+        .map_or(0, |last| last.device_offset + last.reserved_length)
+}
+
+/// Byte address in guest memory of the output config's extent table.
+///
+/// `OutputExtent` is 8-aligned and the count before it is a `u32`, so
+/// the four bytes of padding the structure names are part of this
+/// distance: a writer that put the table four bytes earlier would write
+/// its first entry across the padding and the count.
+const fn output_extents_base() -> u64 {
+    OUTPUT_CONFIG_ADDR + 16
+}
+
+// The writer addresses each entry by its stride from that base, so the
+// page has to hold the whole table: one the host could fill past the
+// page's end would write into the guard gap that keeps a data page
+// overrun away from the virtqueues. The structure's own fit is asserted
+// beside its definition in the shared crate; this is the arithmetic the
+// writer does, which that assert does not cover.
+const _: () = assert!(
+    16 + shared::MAX_OUTPUT_EXTENTS * core::mem::size_of::<shared::OutputExtent>()
+        <= shared::OUTPUT_CONFIG_MAX_SIZE,
+    "the output config's extent table does not fit the page at OUTPUT_CONFIG_ADDR"
+);
+
+/// Write the output extent table to guest memory at
+/// `OUTPUT_CONFIG_ADDR`, for an output whose bytes are several extent
+/// files behind one device.
+///
+/// This is how the guest learns where the boundaries are. Without it a
+/// sparse split image would be written wrongly and silently -- every
+/// extent's header and grain directory laid at the start of the device,
+/// which is the first file -- because nothing in the data says where one
+/// extent's metadata belongs.
+///
+/// `device_capacity` is the byte capacity the output device is built
+/// with, and `sector_size` its sector size. Both are checked against the
+/// table rather than taken on trust, because the guest checks the same
+/// thing from its own side and a page it declines is the host
+/// disagreeing with itself: nothing here is a statement about the image
+/// the user asked for, so a refusal is reported as an internal error and
+/// not as a bad input.
+///
+/// Every refusal below is a page the guest would decline or act on
+/// wrongly, and each is refused here where the figures have names,
+/// rather than left to a guest whose only channel is a debug line.
+#[allow(dead_code)] // No operation asks for a multi-extent output yet
+fn write_output_config(
+    guest_mem: &GuestMemoryMmap,
+    extents: &[shared::OutputExtent],
+    device_capacity: u64,
+    sector_size: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Layout matches shared::OutputConfig exactly:
+    // - magic: u32 (offset 0)
+    // - version: u32 (offset 4)
+    // - extent_count: u32 (offset 8)
+    // - _pad: u32 (offset 12)
+    // - extents: [OutputExtent; 64] (offset 16)
+    // - _reserved: [u8; 64] (offset 2064)
+    //
+    // OutputExtent layout (32 bytes each):
+    // - device_offset: u64 (offset 0)
+    // - reserved_length: u64 (offset 8)
+    // - virtual_span: u64 (offset 16)
+    // - kind: u32 (offset 24)
+    // - _reserved: u32 (offset 28)
+    //
+    // This header is not laid out like the chain config's, which is
+    // magic, device_count, version, segment_count: its count is at +4
+    // and its version at +8, and this page has them the other way
+    // round. The two offsets carried over from write_chain_config_header
+    // would write a version where the count belongs and a count where
+    // the version does, which is the one wrong page the guest's version
+    // check cannot refuse, because a small count and a version of 1 are
+    // both plausible in either field.
+    // `output_config_page_is_laid_out_by_hand` pins the offsets used
+    // here against hand-computed numbers.
+    if extents.is_empty() {
+        return Err(
+            "internal error: refusing to write an output config naming no extents; a \
+             config with none does not describe an output"
+                .into(),
+        );
+    }
+    if extents.len() > shared::MAX_OUTPUT_EXTENTS {
+        return Err(format!(
+            "internal error: an output config of {} extents has more than the {} the \
+             guest's output extent table holds",
+            extents.len(),
+            shared::MAX_OUTPUT_EXTENTS
+        )
+        .into());
+    }
+    if sector_size == 0 || !sector_size.is_multiple_of(VMDK_SECTOR_SIZE) {
+        return Err(format!(
+            "internal error: output device sector size {sector_size} is not a whole \
+             number of {VMDK_SECTOR_SIZE}-byte sectors"
+        )
+        .into());
+    }
+
+    // The guest writes through virtio in whole device sectors, so a run
+    // that is not whole device sectors puts a boundary inside a sector,
+    // and every write covering that sector spans two runs and is
+    // refused. The sector is then unwritable for the life of the image,
+    // and the table's own soundness check says yes to it: that check
+    // holds runs to 512 bytes, which this is stricter than and has to
+    // be, because only this side knows how large the device's sectors
+    // are.
+    for (index, extent) in extents.iter().enumerate() {
+        if !extent.reserved_length.is_multiple_of(sector_size) {
+            return Err(format!(
+                "internal error: output extent {index} reserves {} bytes, which is not \
+                 a whole number of the output device's {sector_size}-byte sectors; the \
+                 boundary would fall inside a sector no write could reach",
+                extent.reserved_length
+            )
+            .into());
+        }
+    }
+
+    // A device whose byte capacity is not whole sectors has the same
+    // hazard at its end, and the guest cannot see it: virtio advertises
+    // a capacity in sectors, rounded up, so the guest is told about a
+    // last sector the device only partly has.
+    if !device_capacity.is_multiple_of(sector_size) {
+        return Err(format!(
+            "internal error: output device capacity {device_capacity} is not a whole \
+             number of its own {sector_size}-byte sectors"
+        )
+        .into());
+    }
+
+    // Asked of the guest's own predicates rather than restated here.
+    // They are what the guest gates the page on, so a second copy of
+    // their rules on this side is a second thing to keep in step, and
+    // the failure if it drifts is a page written and then declined with
+    // nothing on this side admitting why.
+    let mut config = shared::OutputConfig::new();
+    config.extent_count = extents.len() as u32;
+    config.extents[..extents.len()].copy_from_slice(extents);
+    if !config.is_valid() || !config.extents_are_sound() {
+        return Err(
+            "internal error: the output config's extent table is not one the guest \
+             accepts; its extents must tile the device from zero with no gap and no \
+             overlap, each stating a kind and whole-sector run and span"
+                .into(),
+        );
+    }
+
+    // The same comparison the guest makes before it writes anything,
+    // made here as well because the guest's refusal arrives as a debug
+    // line from inside the sandbox and this one names both figures. The
+    // runs tile the device from zero, so their total is the device
+    // address the last run ends at, and a device shorter than that has
+    // extents whose bytes have nowhere to go.
+    let reserved_total = extents
+        .iter()
+        .try_fold(0u64, |total, extent| {
+            total.checked_add(extent.reserved_length)
+        })
+        .ok_or_else(|| -> Box<dyn std::error::Error> {
+            "internal error: an output config's reserved runs do not fit one device's \
+             address space"
+                .into()
+        })?;
+    // The guest's comparison is `<=`, so a total that is exactly the
+    // device is the accepted case, not the boundary one past it.
+    if reserved_total > device_capacity {
+        return Err(format!(
+            "internal error: an output config of {} extents reserves {reserved_total} \
+             bytes of a {device_capacity}-byte output device",
+            extents.len()
+        )
+        .into());
+    }
+
+    // The magic and the version come from the shared crate the guest is
+    // built against, not from copies kept here: two definitions let a
+    // change reach one side only, which is the skew the version field
+    // exists to refuse.
+    guest_mem.write_obj(
+        shared::OutputConfig::MAGIC,
+        GuestAddress(OUTPUT_CONFIG_ADDR),
+    )?;
+    guest_mem.write_obj(
+        shared::OutputConfig::VERSION,
+        GuestAddress(OUTPUT_CONFIG_ADDR + 4),
+    )?;
+    guest_mem.write_obj(extents.len() as u32, GuestAddress(OUTPUT_CONFIG_ADDR + 8))?;
+    // The padding is written rather than left as found. The guest reads
+    // the page as a structure, so those four bytes are part of the value
+    // whether a reader looks at them or not, and a page written over an
+    // earlier one would otherwise keep its predecessor's.
+    guest_mem.write_obj(0u32, GuestAddress(OUTPUT_CONFIG_ADDR + 12))?;
+
+    // The stride is the entry's own size rather than a literal 32, for
+    // the reason the chain writer derives its device stride: a field
+    // added to the entry moves every entry after it, and a literal
+    // would stay behind.
+    let extents_base = output_extents_base();
+    let stride = core::mem::size_of::<shared::OutputExtent>() as u64;
+    for (index, extent) in extents.iter().enumerate() {
+        let entry = extents_base + index as u64 * stride;
+        guest_mem.write_obj(extent.device_offset, GuestAddress(entry))?;
+        guest_mem.write_obj(extent.reserved_length, GuestAddress(entry + 8))?;
+        guest_mem.write_obj(extent.virtual_span, GuestAddress(entry + 16))?;
+        guest_mem.write_obj(extent.kind, GuestAddress(entry + 24))?;
+        guest_mem.write_obj(0u32, GuestAddress(entry + 28))?;
+    }
+
+    debug!(
+        "Wrote output config at 0x{OUTPUT_CONFIG_ADDR:x} ({} extents, {reserved_total} \
+         bytes reserved of a {device_capacity}-byte device in {sector_size}-byte sectors)",
+        extents.len()
+    );
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod output_config_writer_tests {
+    //! The output extent table the host writes for an output made of
+    //! several extent files, read back as the guest's own type and
+    //! checked against the rules the guest checks it with.
+    use super::*;
+    use crate::chain::VmdkExtentKind::{Flat, Sparse};
+
+    /// The sector size an uncompressed VMDK output's device is built
+    /// with, which is what `--output-sector-size` defaults to.
+    const DEVICE_SECTOR: u64 = 65536;
+
+    fn request(virtual_span: u64, kind: crate::chain::VmdkExtentKind) -> OutputExtentRequest {
+        OutputExtentRequest { virtual_span, kind }
+    }
+
+    /// The message a refused layout carries.
+    ///
+    /// The layout returns the guest's own extent type, which derives no
+    /// `Debug` -- none of the structures on that page do -- so the `Ok`
+    /// side cannot be unwrapped by `expect_err`, and `what` says what
+    /// the call was expected to refuse.
+    fn refusal(
+        result: Result<Vec<shared::OutputExtent>, Box<dyn std::error::Error>>,
+        what: &str,
+    ) -> String {
+        match result {
+            Ok(extents) => panic!("{what} (laid out {} extents instead)", extents.len()),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    /// Guest memory covering the whole output config page.
+    fn config_memory() -> GuestMemoryMmap {
+        GuestMemoryMmap::<()>::from_ranges(&[(
+            GuestAddress(OUTPUT_CONFIG_ADDR),
+            shared::OUTPUT_CONFIG_MAX_SIZE,
+        )])
+        .expect("guest memory")
+    }
+
+    /// Read the page back out of guest memory as the type the guest
+    /// parses it with.
+    fn read_back(guest_mem: &GuestMemoryMmap) -> shared::OutputConfig {
+        let mut bytes = [0u8; core::mem::size_of::<shared::OutputConfig>()];
+        guest_mem
+            .read_slice(&mut bytes, GuestAddress(OUTPUT_CONFIG_ADDR))
+            .expect("read back");
+        // SAFETY: OutputConfig is repr(C) and made of integers only, so
+        // every bit pattern is a valid value; read_unaligned copies it
+        // out of a byte buffer with no alignment of its own.
+        unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const shared::OutputConfig) }
+    }
+
+    // The host writes these offsets one field at a time rather than
+    // copying a structure in, so they are an ABI and asserted as
+    // numbers. The chain config's header has its count where this one
+    // has its version, so a writer that carried those offsets over
+    // writes a plausible page: here the count would read 1 and the
+    // version 2, and both assertions below fail.
+    #[test]
+    fn output_config_page_is_laid_out_by_hand() {
+        let guest_mem = config_memory();
+        let extents = layout_output_extents(
+            &[
+                request(DEVICE_SECTOR, Flat),
+                request(2 * DEVICE_SECTOR, Sparse),
+            ],
+            DEVICE_SECTOR,
+        )
+        .expect("layout");
+        write_output_config(&guest_mem, &extents, 3 * DEVICE_SECTOR, DEVICE_SECTOR)
+            .expect("write the page");
+
+        let at_u32 = |offset: u64| {
+            guest_mem
+                .read_obj::<u32>(GuestAddress(OUTPUT_CONFIG_ADDR + offset))
+                .expect("read a u32")
+        };
+        let at_u64 = |offset: u64| {
+            guest_mem
+                .read_obj::<u64>(GuestAddress(OUTPUT_CONFIG_ADDR + offset))
+                .expect("read a u64")
+        };
+        assert_eq!(at_u32(0), shared::OutputConfig::MAGIC);
+        assert_eq!(at_u32(4), 1, "the version is at +4, not the extent count");
+        assert_eq!(at_u32(8), 2, "the extent count is at +8, not the version");
+        assert_eq!(at_u32(12), 0, "the padding is written, not left as found");
+
+        // The first entry starts at +16, past the padding, and each one
+        // is 32 bytes: device_offset, reserved_length, virtual_span,
+        // then the kind and its reserved word.
+        assert_eq!(at_u64(16), 0);
+        assert_eq!(at_u64(24), DEVICE_SECTOR);
+        assert_eq!(at_u64(32), DEVICE_SECTOR);
+        assert_eq!(at_u32(40), shared::OutputExtent::KIND_FLAT);
+        assert_eq!(at_u32(44), 0);
+        assert_eq!(at_u64(48), DEVICE_SECTOR);
+        assert_eq!(at_u64(56), 2 * DEVICE_SECTOR);
+        assert_eq!(at_u64(64), 2 * DEVICE_SECTOR);
+        assert_eq!(at_u32(72), shared::OutputExtent::KIND_SPARSE);
+        assert_eq!(at_u32(76), 0);
+    }
+
+    // The page is checked with the guest's own predicates rather than a
+    // copy of their rules, which is the only check that cannot drift
+    // from what the guest will actually do with the page.
+    #[test]
+    fn output_config_the_host_writes_is_one_the_guest_accepts() {
+        let guest_mem = config_memory();
+        let spans = [2 * DEVICE_SECTOR, 5 * DEVICE_SECTOR, DEVICE_SECTOR];
+        let extents = layout_output_extents(
+            &[
+                request(spans[0], Flat),
+                request(spans[1], Sparse),
+                request(spans[2], Flat),
+            ],
+            DEVICE_SECTOR,
+        )
+        .expect("layout");
+        let capacity = output_device_capacity(&extents);
+        assert_eq!(capacity, 8 * DEVICE_SECTOR);
+        write_output_config(&guest_mem, &extents, capacity, DEVICE_SECTOR).expect("write");
+
+        let config = read_back(&guest_mem);
+        assert!(config.is_valid(), "the guest must accept the header");
+        assert!(
+            config.extents_are_sound(),
+            "the guest must accept the extent table"
+        );
+        assert_eq!(config.extent_count, 3);
+        assert_eq!(config._pad, 0);
+        assert_eq!(
+            config
+                .extents()
+                .iter()
+                .map(|e| (e.device_offset, e.reserved_length, e.virtual_span, e.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, spans[0], spans[0], shared::OutputExtent::KIND_FLAT),
+                (
+                    spans[0],
+                    spans[1],
+                    spans[1],
+                    shared::OutputExtent::KIND_SPARSE
+                ),
+                (
+                    spans[0] + spans[1],
+                    spans[2],
+                    spans[2],
+                    shared::OutputExtent::KIND_FLAT
+                ),
+            ],
+            "the table the guest reads is the one the host laid out"
+        );
+    }
+
+    // A full split extent is a whole number of device sectors by
+    // accident, and the last extent is a remainder that need not be.
+    // Rounding to 512 would leave its run ending inside a device sector,
+    // which the table's own soundness check accepts and no write can
+    // ever reach.
+    #[test]
+    fn layout_output_extents_rounds_a_remainder_to_the_devices_sector() {
+        let full = 2 * 1024 * 1024 * 1024u64;
+        let remainder = 3 * DEVICE_SECTOR + VMDK_SECTOR_SIZE;
+        let extents = layout_output_extents(
+            &[request(full, Flat), request(remainder, Flat)],
+            DEVICE_SECTOR,
+        )
+        .expect("layout");
+
+        assert_eq!(extents[0].reserved_length, full, "a full extent is exact");
+        assert_eq!(
+            extents[1].reserved_length,
+            4 * DEVICE_SECTOR,
+            "the remainder is rounded to the device's sector, not to {VMDK_SECTOR_SIZE}"
+        );
+        assert_ne!(
+            extents[1].reserved_length,
+            remainder.next_multiple_of(VMDK_SECTOR_SIZE),
+            "rounding to the ABI's sector would be a shorter run"
+        );
+        assert_eq!(
+            extents[1].virtual_span, remainder,
+            "the span is what the descriptor states and is not rounded"
+        );
+        assert_eq!(extents[1].device_offset, full, "the runs tile from zero");
+        assert_eq!(
+            output_device_capacity(&extents),
+            full + 4 * DEVICE_SECTOR,
+            "the device is the runs, not the spans"
+        );
+    }
+
+    // The refusal is the device's sector size and not the ABI's: the
+    // same table is written when the device's sectors are the ABI's.
+    #[test]
+    fn write_output_config_refuses_a_run_that_is_not_whole_device_sectors() {
+        let guest_mem = config_memory();
+        let extents = [shared::OutputExtent {
+            device_offset: 0,
+            reserved_length: 3 * VMDK_SECTOR_SIZE,
+            virtual_span: 3 * VMDK_SECTOR_SIZE,
+            kind: shared::OutputExtent::KIND_FLAT,
+            _reserved: 0,
+        }];
+
+        let err = write_output_config(&guest_mem, &extents, DEVICE_SECTOR, DEVICE_SECTOR)
+            .expect_err("a run inside a device sector must be refused")
+            .to_string();
+        assert!(err.contains(&DEVICE_SECTOR.to_string()), "{err}");
+        assert!(
+            err.contains(&(3 * VMDK_SECTOR_SIZE).to_string()),
+            "names the run: {err}"
+        );
+        assert!(
+            err.contains("no write could reach"),
+            "says what the cost is: {err}"
+        );
+
+        write_output_config(&guest_mem, &extents, 3 * VMDK_SECTOR_SIZE, VMDK_SECTOR_SIZE)
+            .expect("the same table on a 512-byte-sector device is whole sectors");
+    }
+
+    // The guest compares the reserved total with the device's bytes and
+    // accepts equality, so the equal case is the one that must be
+    // written. One byte past it is not a case the other rules leave
+    // reachable -- every run and the capacity itself are whole device
+    // sectors -- so the smallest overrun there is is one sector, and
+    // that is what is asserted.
+    #[test]
+    fn write_output_config_refuses_a_table_the_device_cannot_hold() {
+        let guest_mem = config_memory();
+        let extents = layout_output_extents(
+            &[request(DEVICE_SECTOR, Flat), request(DEVICE_SECTOR, Flat)],
+            DEVICE_SECTOR,
+        )
+        .expect("layout");
+        let reserved_total = output_device_capacity(&extents);
+        assert_eq!(reserved_total, 2 * DEVICE_SECTOR);
+
+        write_output_config(&guest_mem, &extents, reserved_total, DEVICE_SECTOR)
+            .expect("a total exactly the device's capacity is accepted");
+
+        let err = write_output_config(
+            &guest_mem,
+            &extents,
+            reserved_total - DEVICE_SECTOR,
+            DEVICE_SECTOR,
+        )
+        .expect_err("a total past the device's capacity must be refused")
+        .to_string();
+        assert!(err.contains(&reserved_total.to_string()), "{err}");
+        assert!(
+            err.contains(&(reserved_total - DEVICE_SECTOR).to_string()),
+            "names the device: {err}"
+        );
+    }
+
+    // A capacity that is not whole device sectors has the same
+    // unwritable tail, and virtio rounds the figure it advertises up, so
+    // the guest is told the sector is there in full.
+    #[test]
+    fn write_output_config_refuses_a_device_that_is_not_whole_sectors() {
+        let guest_mem = config_memory();
+        let extents =
+            layout_output_extents(&[request(DEVICE_SECTOR, Flat)], DEVICE_SECTOR).expect("layout");
+        let err = write_output_config(
+            &guest_mem,
+            &extents,
+            DEVICE_SECTOR + VMDK_SECTOR_SIZE,
+            DEVICE_SECTOR,
+        )
+        .expect_err("a part-sector device must be refused")
+        .to_string();
+        assert!(
+            err.contains(&(DEVICE_SECTOR + VMDK_SECTOR_SIZE).to_string()),
+            "names the capacity: {err}"
+        );
+    }
+
+    // The runs have to tile the device exactly, because routing a write
+    // to the one file whose run contains it rests on there being no gap
+    // between them. Checked with the guest's predicate, so a table built
+    // by hand somewhere else is refused by the same rule the guest
+    // applies.
+    #[test]
+    fn write_output_config_refuses_runs_that_do_not_tile_the_device() {
+        let guest_mem = config_memory();
+        let gapped = [
+            shared::OutputExtent {
+                device_offset: 0,
+                reserved_length: DEVICE_SECTOR,
+                virtual_span: DEVICE_SECTOR,
+                kind: shared::OutputExtent::KIND_FLAT,
+                _reserved: 0,
+            },
+            shared::OutputExtent {
+                device_offset: 2 * DEVICE_SECTOR,
+                reserved_length: DEVICE_SECTOR,
+                virtual_span: DEVICE_SECTOR,
+                kind: shared::OutputExtent::KIND_FLAT,
+                _reserved: 0,
+            },
+        ];
+        let err = write_output_config(&guest_mem, &gapped, 3 * DEVICE_SECTOR, DEVICE_SECTOR)
+            .expect_err("a gap between two runs must be refused")
+            .to_string();
+        assert!(err.contains("tile the device"), "{err}");
+
+        // The page is refused, not half written: nothing was written
+        // before the checks, so the guest would find no config at all
+        // rather than one naming the first extent.
+        assert_eq!(
+            guest_mem
+                .read_obj::<u32>(GuestAddress(OUTPUT_CONFIG_ADDR))
+                .expect("read the magic"),
+            0,
+            "a refused page leaves no magic behind"
+        );
+    }
+
+    // The table is a fixed array in a page of its own, so an output with
+    // more extents than it holds is refused with the bound named rather
+    // than described as far as the table reaches.
+    #[test]
+    fn layout_output_extents_refuses_more_extents_than_the_table_holds() {
+        let too_many: Vec<OutputExtentRequest> = (0..shared::MAX_OUTPUT_EXTENTS + 1)
+            .map(|_| request(DEVICE_SECTOR, Flat))
+            .collect();
+        let err = refusal(
+            layout_output_extents(&too_many, DEVICE_SECTOR),
+            "an output past the table's size must be refused",
+        );
+        assert!(
+            err.contains(&shared::MAX_OUTPUT_EXTENTS.to_string())
+                && err.contains(&(shared::MAX_OUTPUT_EXTENTS + 1).to_string()),
+            "message must name the bound and the count: {err}"
+        );
+
+        // The boundary itself is laid out and written, so the refusal is
+        // not one extent early and a table exactly full is a table the
+        // guest accepts.
+        let at_limit = &too_many[..shared::MAX_OUTPUT_EXTENTS];
+        let extents =
+            layout_output_extents(at_limit, DEVICE_SECTOR).expect("an output exactly at the bound");
+        assert_eq!(extents.len(), shared::MAX_OUTPUT_EXTENTS);
+        let guest_mem = config_memory();
+        write_output_config(
+            &guest_mem,
+            &extents,
+            output_device_capacity(&extents),
+            DEVICE_SECTOR,
+        )
+        .expect("a table exactly full must be written");
+        assert!(read_back(&guest_mem).extents_are_sound());
+    }
+
+    // An output with no extents, a span no descriptor line could state,
+    // and a device sector size the ABI's own rule would refuse a run
+    // rounded to: each is the host disagreeing with itself before
+    // anything is written.
+    #[test]
+    fn layout_output_extents_refuses_what_it_cannot_describe() {
+        let err = refusal(
+            layout_output_extents(&[], DEVICE_SECTOR),
+            "an output with no extents must be refused",
+        );
+        assert!(err.contains("at least one extent"), "{err}");
+
+        let err = refusal(
+            layout_output_extents(&[request(0, Flat)], DEVICE_SECTOR),
+            "an extent covering nothing must be refused",
+        );
+        assert!(err.contains("covers no part"), "{err}");
+
+        let err = refusal(
+            layout_output_extents(
+                &[request(DEVICE_SECTOR, Flat), request(1000, Flat)],
+                DEVICE_SECTOR,
+            ),
+            "a span that is not whole sectors must be refused",
+        );
+        assert!(
+            err.contains("1000") && err.contains(&VMDK_SECTOR_SIZE.to_string()),
+            "names the span and the sector: {err}"
+        );
+
+        for sector_size in [0, 1000] {
+            let err = refusal(
+                layout_output_extents(&[request(DEVICE_SECTOR, Flat)], sector_size),
+                "a sector size the ABI's rule would refuse must be refused",
+            );
+            assert!(err.contains(&sector_size.to_string()), "{err}");
+        }
+    }
+
+    // The writer's own bounds, which are not the layout's: a table can
+    // reach it from anywhere, and a page naming no extents is one the
+    // guest declines with nothing on this side saying why.
+    #[test]
+    fn write_output_config_refuses_a_table_it_cannot_describe() {
+        let guest_mem = config_memory();
+        let err = write_output_config(&guest_mem, &[], DEVICE_SECTOR, DEVICE_SECTOR)
+            .expect_err("a config naming no extents must be refused")
+            .to_string();
+        assert!(err.contains("naming no extents"), "{err}");
+
+        let sound =
+            layout_output_extents(&[request(DEVICE_SECTOR, Flat)], DEVICE_SECTOR).expect("layout");
+        for sector_size in [0, 1000] {
+            let err = write_output_config(&guest_mem, &sound, DEVICE_SECTOR, sector_size)
+                .expect_err("a sector size that is not whole ABI sectors must be refused")
+                .to_string();
+            assert!(err.contains(&sector_size.to_string()), "{err}");
+        }
+    }
 }
 
 #[cfg(test)]
