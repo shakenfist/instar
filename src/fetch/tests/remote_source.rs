@@ -64,8 +64,6 @@ fn image() -> Vec<u8> {
 struct Arrival {
     /// How many requests came before this one, over every connection.
     before: usize,
-    /// The inclusive byte range asked for.
-    range: (usize, usize),
 }
 
 /// What the server does with one request.
@@ -174,7 +172,7 @@ fn serve_connection(
             .and_then(|range| range.split_once('-'))
             .and_then(|(first, last)| Some((first.parse().ok()?, last.parse().ok()?)));
         let Some(range) = range else { return };
-        let act = script(&Arrival { before, range });
+        let act = script(&Arrival { before });
         let closing = matches!(act, Act::ServeAndClose);
         let reply = match act {
             Act::Serve | Act::ServeAndClose => {

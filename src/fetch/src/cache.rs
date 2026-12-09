@@ -124,13 +124,15 @@ const CACHE_BOUND: u64 = 32 * 1024 * 1024;
 /// The most blocks one fetch may ask for, however sequential the access
 /// pattern looks.
 ///
-/// Sixteen blocks is 1 MiB at the negotiated default, which is the point past
-/// which another doubling buys little: the round trips a sequential read pays
-/// are already down by more than an order of magnitude, and every further
-/// doubling raises what a window fetches past the moment a reader stops
-/// reading in order. A cap is also what bounds the damage a mis-detected
-/// pattern can do: the most a window can ever ask for that nobody reads is
-/// this many blocks, once, before the next miss resets it.
+/// Sixteen blocks is 1 MiB at the negotiated default. Swept from 4 to 128
+/// blocks, it is the smallest cap that takes a sequential read down by at
+/// least eight times (8 blocks leaves the 131-read trace at 19 requests, 6.9
+/// times fewer), and doubling it again only halves what is left on a long
+/// read while doubling the throughput a server must sustain: one attempt is
+/// bounded in time, so a window of N blocks needs N * 64 KiB per attempt
+/// timeout, 68 KiB/s at sixteen. The cap also bounds what a mis-detected
+/// pattern can fetch that nobody reads, once, before the next miss resets
+/// the window.
 const MAX_WINDOW_BLOCKS: u64 = 16;
 
 /// A source whose blocks are kept after they are read.
@@ -141,6 +143,8 @@ pub struct CachingSource<S: Source> {
     unit: u64,
     /// The bytes the cache may hold.
     bound: u64,
+    /// The most blocks one fetch may ask for.
+    max_window: u64,
     /// The blocks held, by block index.
     blocks: HashMap<u64, Box<[u8]>>,
     /// The indices held, least recently used first.
@@ -177,6 +181,7 @@ impl<S: Source> CachingSource<S> {
             // than a type that says so.
             unit: u64::from(block_size).max(1),
             bound,
+            max_window: MAX_WINDOW_BLOCKS,
             blocks: HashMap::new(),
             recency: Vec::new(),
             held: 0,
@@ -184,6 +189,16 @@ impl<S: Source> CachingSource<S> {
             previous: None,
             changed: false,
         }
+    }
+
+    /// Wrap `inner` with a stated ceiling on the fetch window, so that a
+    /// measurement can compare ceilings without the shipping path gaining a
+    /// way to choose one.
+    #[cfg(test)]
+    pub(crate) fn with_window_cap(inner: S, block_size: u32, max_window: u64) -> Self {
+        let mut source = Self::new(inner, block_size);
+        source.max_window = max_window.max(1);
+        source
     }
 
     /// The failure every read gets once the source has been seen to change.
@@ -208,7 +223,7 @@ impl<S: Source> CachingSource<S> {
 
         if !self.blocks.contains_key(&index) {
             self.window = if continues {
-                self.window.saturating_mul(2).min(MAX_WINDOW_BLOCKS)
+                self.window.saturating_mul(2).min(self.max_window)
             } else {
                 1
             };

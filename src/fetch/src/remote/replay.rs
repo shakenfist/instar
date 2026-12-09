@@ -59,6 +59,8 @@ use std::thread;
 use super::*;
 use crate::cache::CachingSource;
 
+mod sweep;
+
 /// The size of one protocol block, and so of one guest read in every trace.
 ///
 /// Named here rather than taken from the protocol crate because it is the
@@ -164,7 +166,6 @@ impl Asked {
 /// chosen length, and keeps every range it was asked for.
 struct Server {
     addr: SocketAddr,
-    capacity: u64,
     asked: Arc<Mutex<Vec<Asked>>>,
     connections: Arc<AtomicUsize>,
 }
@@ -189,7 +190,6 @@ impl Server {
         }
         Self {
             addr,
-            capacity,
             asked,
             connections,
         }

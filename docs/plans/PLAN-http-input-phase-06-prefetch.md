@@ -692,6 +692,69 @@ on a small-cluster image.
 What it costs is 32 MiB of fetcher memory and about five hundred lines, no
 new syscall, no protocol change, and nothing in the privileged process.
 
+### The window cap and the cache bound, settled by sweep
+
+Measured 2026-12-09 through `sweep_the_window_cap_across_every_trace`
+(`src/fetch/src/remote/replay/sweep.rs`), which replays every trace through
+the same cache with the cap injected by a test-only constructor, so the
+shipping path still reads the one named constant. Requests exclude the
+opening probe; each cell is requests / bytes the ranges asked for. The
+baseline is 131 / 8,585,216 (ascending), 13 / 851,968 (fragmented),
+4096 / 268,435,456 (long) and 93 / 5,898,240 (revisit). "Floor" is the
+slowest sustained throughput at which one full window still arrives inside
+`Limits::PRODUCTION`'s 15-second attempt: cap x 64 KiB / 15 s. One block,
+today's cost, is 4.3 KiB/s.
+
+| Cap (blocks) | Window | Floor | Ascending | Long sequential | Fragmented | Revisit |
+|---|---|---|---|---|---|---|
+| 4 | 256 KiB | 17.1 KiB/s | 34 / 8,585,216 | 1026 / 268,435,456 | 12 / 851,968 | 7 / 409,600 |
+| 8 | 512 KiB | 34.1 KiB/s | 19 / 8,585,216 | 515 / 268,435,456 | 12 / 851,968 | 7 / 409,600 |
+| **16** | 1 MiB | **68.3 KiB/s** | **12** / 8,585,216 | **260** / 268,435,456 | 12 / 851,968 | 7 / 409,600 |
+| 32 | 2 MiB | 136.5 KiB/s | 9 / 8,585,216 | 133 / 268,435,456 | 12 / 851,968 | 7 / 409,600 |
+| 64 | 4 MiB | 273.1 KiB/s | 8 / 8,585,216 | 70 / 268,435,456 | 12 / 851,968 | 7 / 409,600 |
+| 128 | 8 MiB | 546.1 KiB/s | 8 / 8,585,216 | 39 / 268,435,456 | 12 / 851,968 | 7 / 409,600 |
+
+**Decision: the cap stays at 16 blocks (1 MiB) and the bound stays at
+32 MiB; the sweep confirmed the starting values rather than revising
+them.** Bytes did not move at any cap: the fragmented trace asks for exactly
+851,968 bytes at all six (equal to the baseline, asserted in the sweep), the
+revisit trace for exactly its 409,600-byte file including the ragged last
+block, and both sequential traces for exactly their baseline bytes -- so
+over-fetch did not discriminate between caps, and the choice rests on the
+other two criteria. Request count: 16 is the smallest cap that meets the
+eight-fold fall on the sequential traces (ascending 131 to 12, 10.9x; long
+4096 to 260, 15.8x), and 8 does not (131 to 19, 6.9x). Above 16 the returns
+fall away: 32 takes the ascending trace from 12 to 9 and 64 and 128 stop at 8,
+which is the trace running out of image (windows of 1, 2, 4, 8, 16, 32 and 64
+cover 127 blocks), while the long trace's 260 requests become 133, 70 and 39
+-- each doubling saves half of what remains and costs twice the throughput
+floor.
+
+That floor is the cost, and it is stated plainly: **a larger cap buys
+request count with robustness.** Today a server that sustains 4.3 KiB/s
+completes every read inside its attempt. At a cap of 16 a sequential read
+that has grown its window to the cap needs 68.3 KiB/s (about 0.55 Mbit/s),
+and a server that works today at, say, 30 KiB/s will serve the first windows
+and then time out at 8 or 16 blocks; the retry asks for the same window, so
+the read fails instead of slowing down. That is a real regression for a
+server in that band, accepted here on the argument that a source slower than
+0.55 Mbit/s would need over an hour to deliver the 256 MiB trace anyway, and
+accepted at 16 and not at 32 or beyond because 136 and 273 KiB/s begin to
+include links people actually use. It is not free, and a mitigation is
+available if it matters: a window whose attempt timed out could be retried
+as the one block that was asked for. That is not done here because it changes
+the failure model the plan decided, and is recorded as the remedy rather
+than assumed unnecessary.
+
+The bound is right for the same reason of headroom, not because it was
+measured against: the largest captured working set is 5.02 MiB, six times
+inside 32 MiB, and the largest window swept (8 MiB at a cap of 128) would
+still fit four times over, so the bound never forces a window to evict the
+block it was fetched to serve at any cap considered. A smaller bound would
+also suffice for those traces; 32 MiB is kept because nothing measured argues
+for the saving and the bound is what limits what a hostile server can make
+the fetcher hold. No existing assertion moved, because the constant did not.
+
 ### An instar inefficiency this measurement exposed, which is not this phase's
 
 Worth recording because the measurement is the only place it is visible. The
