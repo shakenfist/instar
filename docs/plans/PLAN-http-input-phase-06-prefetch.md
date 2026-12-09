@@ -798,6 +798,199 @@ between a request size and the structure being read -- and it belongs in the
 tracker rather than in this phase, which fixes the remote symptom because the
 cache was already being built. Filed by the issues step.
 
+### The sandbox: what the cache added to the syscalls and to the filter
+
+Measured 2026-12-09 at `af90e182`, with the release `instar-fetch` the tree
+builds -- relinked after every source file it is built from, and shown to be
+the cached binary by the shape of its requests rather than by its timestamp: a
+64-read replay of a 4 MiB source makes eight ranged requests, which only a
+growing window does.
+
+**The filter fits, and a build is most of the proof.** `FILTER_CAPACITY` is 48
+(`src/fetch/src/confine.rs:499`) and the file carries
+`const _: () = assert!(longest_filter() <= FILTER_CAPACITY)` at `:504`, over
+every policy in `EVERY_POLICY` rather than over whichever was longest when the
+check was written. So a tree that compiles has already shown that no filter
+this file can build overflows the array it is built in; there is nothing left
+to measure about capacity. What a build does not show is whether a list grew
+inside that room, and for that the clearest evidence is that there is no
+change at all to compare: `git diff 65e614df -- src/fetch/src/confine.rs
+src/vmm/src/fetch/` is empty. `FILE_SOURCE_MEASURED` is still `[u32; 11]`,
+`FILE_SOURCE_MARGIN` `[u32; 10]`, `HTTP_SOURCE_MEASURED` `[u32; 15]`,
+`HTTP_SOURCE_MARGIN` `[u32; 10]` and `EVERY_POLICY` two policies, each at the
+line it occupies on `develop`. `git diff 65e614df --stat -- src/vmm/
+src/crates/` names one file, the `wire.rs` doc comment of decision 2, and
+nothing under `src/vmm/` -- so definition-of-done items 2 and 4 hold on the
+diff and not only on a reading of it.
+
+**The syscalls, by phase 5's method.** Entry (vii) of
+`PLAN-http-input-phase-05-http.md` measured the real binary against a loopback
+ranged-GET server under `strace -f`, splitting each trace at the datagram that
+hands the process its connection so that nothing done before confining itself
+is counted. That instrument is reused rather than rebuilt: phase 5's
+`drive.py` extended to replay a long trace and to sample RSS, and its
+`syscalls-after.py` taken unchanged. Six traces, chosen for the allocation
+pattern of a growing and evicting cache rather than for the server behaviours
+phase 5 chose, each run with `--confine=landlock` so that a call outside the
+policy appears in the trace instead of killing the process:
+
+| Trace | Scheme | Source, order | Reads | HTTP requests after open | Distinct calls |
+|---|---|---|---|---|---|
+| Long sequential | http | 256 MiB, ascending | 4096 | 260 | 12 |
+| Long sequential | https | 256 MiB, ascending | 4096 | 260 | 12 |
+| Shuffled | http | 128 MiB, a permutation of every block | 2048 | 2048 | 12 |
+| Shuffled | https | 128 MiB, the same permutation | 2048 | 2048 | 12 |
+| Connection closed after every reply | https | 64 MiB, ascending | 1024 | 68 over 69 connections | 12 |
+| Throttled to 30 KiB/s, so a window times out | http | 2 MiB, ascending | 16 | 13 | 12 |
+
+Every one of the six makes the same twelve calls from the control datagram to
+the end: `brk`, `close`, `exit_group`, `getrandom`, `mmap`, `munmap`,
+`recvfrom`, `recvmsg`, `rt_sigprocmask`, `sendto`, `setsockopt`, `write`.
+
+**The measured list did not grow. It is a strict subset of phase 5's.** Those
+twelve are twelve of the fifteen entry (vii) records. The three absent are
+`clock_nanosleep`, `gettid` and `futex` -- the retry pause and the panic path,
+which none of these traces provokes and which phase 5 measured on purpose by
+taking a fetcher's stderr away. So no call this phase's code reaches is one
+phase 5 had not already seen, and nothing phase 5 recorded has been made
+unnecessary. The 32 MiB of blocks is held in `brk` and `mmap`, which were
+already there for a reply buffer and a response header block.
+
+**No margin call was reached either, which is what the risk table asked for.**
+`madvise`, `mremap` and `mprotect` are the three a growing and evicting cache
+was expected to risk, and none of them appears after the control datagram in
+any of the six traces. `mprotect` does appear five times in each, and `gettid`,
+`rseq` and `sigaltstack` once or twice, but always *before* it: the dynamic
+loader and the runtime starting up, outside the window the policy governs and
+outside the one phase 5 counted. `clock_gettime`, `madvise`, `mremap`,
+`writev`, `nanosleep`, `rt_sigreturn` and `restart_syscall` appear nowhere in
+any of the six traces at all, before the datagram or after it.
+
+**The narrowing retry's clock costs nothing, which is the one place this phase
+could have widened the policy without anybody noticing.** It reads
+`Instant::now()` and `Instant::elapsed()` to decide whether a timed-out window
+has left room for a narrowed attempt. Three things were checked rather than
+assumed. `clock_gettime` was already on both margins before this phase
+(`confine.rs:344` and `:454`), and `Instant` was already used in
+`remote.rs:350` on `develop` to time a read against `Limits::operation`, so
+neither the allowlist nor the filter could grow for it. And the call makes no
+syscall to allow in the first place: this host's clocksource is `tsc`, so the
+read resolves in the vDSO, and `clock_gettime` is absent from every trace --
+including the throttled one, which is the only trace that runs the narrowing at
+all. The throttled trace is worth reading for itself, because it shows the
+decision 12 path working on the wire: the server was asked for
+`bytes=458752-983039`, eight blocks, which ran out of the 15-second attempt;
+the next request is `bytes=458752-524287`, the single block the read was
+waiting for; and every request after it is one block. All sixteen reads
+returned the right bytes.
+
+**The policy was enforced as well as traced.** Five further replays ran with
+`--confine=landlock,seccomp` and no `strace`, under the privileged side's own
+`RLIMIT_NOFILE` 8 and `RLIMIT_NPROC` 0, including two of 16,384 reads over a
+1 GiB source. Each exited 0 with every byte verified, so no call outside the
+installed filter was made: had one been, the process would have died of
+`SIGSYS` rather than finishing. Tracing with the filter off and running with it
+on are complementary, and the claim needs both -- the trace says what the list
+would have to contain, and the enforced run says the list it has is enough.
+
+### The fetcher's memory across a replay that evicts many times
+
+Measured the same day, from the parent, by sampling `/proc/<pid>/status` every
+5 ms and at every 256th read. Reading it from the parent works because phase 4
+declined `PR_SET_DUMPABLE` 0 for exactly this; the figure is `VmRSS`, and
+`VmHWM` agreed with the sampled maximum in every run.
+
+| Replay | Scheme | Reads | Multiple of the bound read | Peak `VmRSS` |
+|---|---|---|---|---|
+| 256 MiB ascending | http | 4096 | 8x | 38,272 kB (37.38 MiB) |
+| 128 MiB shuffled | http | 2048 | 4x | 36,460 kB (35.61 MiB) |
+| 1 GiB ascending | http | 16384 | 32x | 38,400 kB (37.50 MiB) |
+| 1 GiB shuffled | http | 16384 | 32x | 36,316 kB (35.46 MiB) |
+| 1 GiB ascending | https | 16384 | 32x | 40,312 kB (39.37 MiB) |
+
+**The bound holds, and the curve says so more clearly than the peak does.** On
+the 1 GiB ascending replay `VmRSS` is 3,448 kB (3.37 MiB) at the first read,
+21,640 kB at read 256, 38,056 kB at read 512 -- and then flat to read 16,128,
+never moving by more than 152 kB over the remaining 15,872 reads. Read 512 is
+where 512 blocks of 64 KiB reach `CACHE_BOUND`, so the curve rises exactly as
+far as the cache is allowed to fill and then stops, which is eviction working
+rather than memory settling. The shuffled replay has the same shape at a
+slightly lower plateau, over 16,384 single-block fetches and about 15,870
+evictions.
+
+**The margin, stated as a number.** The largest figure in the table is
+39.37 MiB, against a 32 MiB bound: **the bound plus 7.4 MiB**, and this step
+claims the bound plus 8 MiB. The 7.4 MiB is accounted for rather than
+tolerated: 3.37 MiB is the fetcher before the cache holds anything, which is
+the floor a no-cache build would also pay, and the rest is the allocator's
+own slack plus rustls, which is why the TLS row is the highest of the five and
+the two http ascending rows sit 2 MiB below it.
+
+This is the one number the phase set out to raise, so it is worth saying
+plainly what it is not. It is not a regression: 32 MiB of cached blocks is the
+feature, and decision 6 chose the figure. What would have been a finding is
+growth past it, and the flat 15,872-read tail is the evidence that there is
+none.
+
+### One thing the long replays showed that the recorded traces could not
+
+A trace made by shuffling every block of a source asks for slightly **more**
+bytes than it reads, and this is the honest place to record it. The 128 MiB
+shuffled replay asked for 134,479,872 bytes to read 134,217,728: four blocks,
+0.195%, too much. The cause is exact rather than statistical. A random
+permutation of 2048 blocks contains, for this seed, four places where the next
+block read happens to be the one after the last -- and the window cannot tell
+an accidental pair from the start of a run, so at each of them it grows to two
+blocks and fetches one block nobody has asked for yet. Four pairs, four
+blocks. The permutation of 16,384 blocks has no such pair at all, and that
+replay asked for exactly its 1,073,741,824 bytes.
+
+This does not breach decision 5, whose criterion is the recorded fragmented
+trace, where the bytes are equal to the baseline at every window cap the sweep
+tried. But it is the edge of what decision 5 can promise, and the shape of it
+is worth having written down: over-fetch from a mis-read pattern is bounded at
+one block per accidental ascending pair and cannot compound, because a single
+pair only ever reaches a window of two and the read after it resets to one.
+A pattern would have to be ascending for several reads in a row -- which is a
+run, not an accident -- before the window reached the cap. The 16,384-block
+permutation asking for exactly its own bytes is the useful half of that: the
+excess counts accidental adjacencies rather than blocks read, so it does not
+grow with the transfer, and the fraction falls as the source gets bigger.
+
+The remedy, recorded and not taken, is to require two consecutive
+continuations before the first growth rather than one. A single accidental
+pair would then never grow the window at all, and a genuine run would still
+reach the cap one request later -- about 261 requests instead of 260 on the
+long sequential trace. It is not taken here because the effect it removes is
+0.195% on one seed of one synthetic pattern and nothing on the larger one,
+while taking it would move every request count already recorded above,
+including all twenty-four cells of the sweep. That is a poor trade for an
+excess that does not scale, and it is the same judgement made about halving
+the cap after a narrowing: the measured design is kept, and the refinement is
+written down for whoever has a reason to want it.
+
+### Where these numbers came from
+
+The instrument and all 11 runs are in
+`/srv/nobackups/claude-tmp/claude-1000/s/331938746211/scratchpad/step-6i/`:
+`replay.py` (phase 5's `drive.py` with a long replay, a shuffled order, a
+throttled server and RSS sampling added), `syscalls-after.py` taken unchanged
+from phase 5, a throwaway two-level certificate chain for the TLS runs, and
+one `.strace`, `.txt`, `.rss` and `.stderr` per run. Every server was a
+`ThreadingHTTPServer` on `127.0.0.1` on an ephemeral port, started and stopped
+by the harness; nothing reached a network, and no process or server outlived
+its run.
+
+Two limits of the measurement, recorded rather than smoothed over. The traces
+are replays through the real binary over the real protocol, but the reads are
+driven by a harness playing the privileged side rather than by a guest, so
+they say what the fetcher does with a read pattern and not what pattern a
+guest produces -- which is what the step 6c captures are for. And the six
+syscall traces cover a server that answers, one that closes every connection
+and one too slow for a window; a server that answers nothing was not traced
+here, because phase 5 traced it and this phase's code reaches it by returning
+the failure unchanged.
+
 ## Risks and mitigations
 
 | Risk | Mitigation |
