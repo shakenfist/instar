@@ -640,6 +640,71 @@ cluster size. Whether that is worth the code is a judgement step 6e still has
 to make, and it should make it knowing that the win is conditional on the
 input's geometry.
 
+### The block cache, with a one-block fetch window
+
+Measured 2026-12-09 at `6c78c6a4`, through the same instrument as the
+baseline: `replay_through_the_cache` wraps the source the baseline replays
+directly, so the before and after differ in one wrapper and nothing else.
+
+| Trace | Requests, baseline | Requests, cached | Bytes, baseline | Bytes, cached |
+|---|---|---|---|---|
+| Small-cluster revisit, 93 reads of 400 KiB | 93 | **7** | 5,898,240 | **409,600** |
+| Fragmented, 13 reads | 13 | 13 | 851,968 | 851,968 |
+| Ascending, 131 reads | 131 | 131 | 8,585,216 | 8,585,216 |
+| Long sequential, 4096 reads over 256 MiB | 4096 | 4096 | 268,435,456 | 268,435,456 |
+
+The opening probe is one request on every row, no row asks for a replacement
+connection, and every row runs over the one connection it was handed.
+
+The revisiting trace's cached figure is the floor exactly: 409,600 bytes is
+the file, so the cache does not reduce the amplification, it removes it. The
+other three rows are unchanged in both columns, which is the expected result
+and not a disappointment -- none of them reads a block twice, and a one-block
+window cannot invent a saving. The fragmented row's bytes are asserted
+against a baseline replayed inside the same test as well as against the
+literal, so decision 5's requirement that they not rise is checked against a
+live number rather than a remembered one.
+
+### Is the re-read win alone worth having?
+
+Step 6d's row asks this plainly, so it is answered plainly: **yes, but not
+for the reason the plan assumed when it staged the cache first.**
+
+The win is conditional on geometry and absent at qemu's default. On an image
+whose cluster size is at or above the 64 KiB read, the cache is inert: it
+changes no request count and no byte count on three of the four traces. On an
+image whose clusters are smaller it removes an order-of-magnitude
+amplification -- 1279 requests to 81, and 83,623,936 bytes to 5,259,264, on
+the larger capture. So a reader who expects the cache to speed up a typical
+`convert` over HTTP should not: the readahead window is what addresses the
+default case, and that is the next step.
+
+Three things nonetheless settle it. The cache is **inert rather than
+harmful** where it does not help, which is what the unchanged rows above
+establish and what decision 5 exists to keep true. It is the **substrate the
+readahead needs** -- the growing window is an extension of this structure, so
+the work is not optional even if its standalone win were nil, and staging it
+separately bought a reviewable correctness layer rather than a detour. And it
+makes **sub-block reads free**, which the phase's scope names as coalescing
+and which an explicit `--sector-size 512` provokes on any geometry, not only
+on a small-cluster image.
+
+What it costs is 32 MiB of fetcher memory and about five hundred lines, no
+new syscall, no protocol change, and nothing in the privileged process.
+
+### An instar inefficiency this measurement exposed, which is not this phase's
+
+Worth recording because the measurement is the only place it is visible. The
+amplification the cache removes is not created by the network: the guest
+issues one 64 KiB read per cluster it wants, so a 4 KiB-cluster image is read
+about sixteen times over **whatever the input is**. Locally the kernel page
+cache absorbs it and nothing looks wrong, but the virtio round trips and the
+copies are real, and a local `convert` of such an image does sixteen times
+the I/O it needs. That is adjacent to issue #860 -- both are a mismatch
+between a request size and the structure being read -- and it belongs in the
+tracker rather than in this phase, which fixes the remote symptom because the
+cache was already being built. Filed by the issues step.
+
 ## Risks and mitigations
 
 | Risk | Mitigation |
