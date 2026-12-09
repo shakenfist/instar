@@ -14,9 +14,9 @@ working tree. Every other URL is left alone; nothing here touches the
 network.
 
 Heading anchors are computed by `slugify`, which is shakenfist/shakenfist's
-tools/check-doc-anchors.py copied exactly: shakenfist.com imports these
-pages and runs that checker over them, so the two must agree on what an
-anchor is called. Unlike that script, this one skips fenced code when
+tools/check-doc-anchors.py copied exactly: shakenfist.com publishes these
+pages, and that script's rule is how its mkdocs build names an anchor. That
+checker skips imported pages, so this is the only check they get. Unlike that script, this one skips fenced code when
 finding both links and headings, since a `# comment` in a shell fence is not
 a heading, and skips inline code when finding links.
 

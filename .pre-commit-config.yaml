@@ -240,8 +240,9 @@ repos:
 
       # A relative link or #anchor that no longer resolves still renders;
       # the reader lands on a 404 or the top of the page. shakenfist.com
-      # imports these pages and checks their anchors with the same slug
-      # rule, so a break here used to surface as a failed import there.
+      # publishes these pages and computes anchors with the same slug
+      # rule, but its own anchor check skips imported pages, so nothing
+      # else catches a break.
       # always_run because a link can break from a change that touches
       # no markdown at all: renaming or deleting the file it points to.
       - id: doc-links
