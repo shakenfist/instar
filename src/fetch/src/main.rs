@@ -83,11 +83,13 @@ use fetch_protocol::{
     SeqPacketSocket, Status,
 };
 
+mod cache;
 mod confine;
 mod remote;
 mod report;
 mod source;
 
+use cache::CachingSource;
 use confine::{Backend, Confined, Confinement, CONFINE_FLAG};
 use report::{say, Class, Reporter};
 use source::{Failure, FileSource, Source};
@@ -399,6 +401,9 @@ fn serve(args: Args) -> io::Result<()> {
     let reporter = Reporter::new();
     let mut datagram = [0u8; REQUEST_BUFFER];
     let (mut source, block_size): (Box<dyn Source + '_>, u32) = match unopened {
+        // No cache in front of a file: the kernel's page cache already
+        // holds the blocks a second read would want, and a copy of them in
+        // this process would be the same bytes twice.
         Unopened::File(file) => {
             let capacity = file.capacity();
             match initialise(&confined, &socket, &mut datagram, max_datagram, capacity)? {
@@ -412,7 +417,16 @@ fn serve(args: Args) -> io::Result<()> {
         Unopened::Remote => {
             let limits = remote::Limits::PRODUCTION;
             match remote::open(&confined, &socket, max_datagram, &reporter, limits)? {
-                Some((source, block_size)) => (Box::new(source), block_size),
+                // The cache is installed here and only here, with the block
+                // size the init exchange just settled on as its unit, so a
+                // cached block is exactly a block a read can ask for. A
+                // round trip to a server is worth remembering the answer
+                // to; a read of a local file is not.
+                Some((source, block_size)) => {
+                    let cache =
+                        CachingSource::new(source, block_size, limits.room_for_another_attempt());
+                    (Box::new(cache), block_size)
+                }
                 None => return Ok(()),
             }
         }

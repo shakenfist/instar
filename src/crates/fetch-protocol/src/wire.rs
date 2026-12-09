@@ -560,11 +560,14 @@ impl From<ProtocolError> for io::Error {
 /// instead of the largest block the protocol permits. A block above 64 KiB
 /// buys nothing while the guest's own request is at most that size: it only
 /// changes how a larger read is divided, and it would hold a receive buffer
-/// four times the size for payloads that never arrive. Reading ahead is a
-/// matter of having several requests in flight rather than of making one
-/// request bigger. [`MAX_BLOCK_SIZE`] remains the ceiling the wire format
-/// and the socket buffers are built to reach, so raising the default later
-/// is a change to this one constant and not to the protocol.
+/// four times the size for payloads that never arrive. Reading ahead
+/// happens below the protocol, inside the fetcher, by fetching more over
+/// HTTP than the block being answered; it cannot be several requests in
+/// flight, because the fetcher has one connection it does not open itself,
+/// no thread and no multiplexing syscall. [`MAX_BLOCK_SIZE`] remains the
+/// ceiling the wire format and the socket buffers are built to reach, so
+/// raising the default later is a change to this one constant and not to
+/// the protocol.
 pub fn negotiate_block_size(ours: u32, theirs: u32) -> Result<u32, ProtocolError> {
     let datagram = ours.min(theirs);
     let payload = datagram.saturating_sub(READ_REPLY_LEN as u32);
