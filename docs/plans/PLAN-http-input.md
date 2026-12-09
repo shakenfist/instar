@@ -538,7 +538,7 @@ there is a confined process to put it in.
 | 2. Fetch protocol and a file-backed fetcher | [PLAN-http-input-phase-02-protocol.md](PLAN-http-input-phase-02-protocol.md) | Complete | 49d6b9b9 |
 | 3. Remote backing store | [PLAN-http-input-phase-03-backing.md](PLAN-http-input-phase-03-backing.md) | Complete | c43b08f1 |
 | 4. Confinement | [PLAN-http-input-phase-04-confinement.md](PLAN-http-input-phase-04-confinement.md) | Complete | ea619ceb |
-| 5. HTTP backend | [PLAN-http-input-phase-05-http.md](PLAN-http-input-phase-05-http.md) | In progress | |
+| 5. HTTP backend | [PLAN-http-input-phase-05-http.md](PLAN-http-input-phase-05-http.md) | Complete | ebad6a89 |
 | 6. Cache and prefetch | PLAN-http-input-phase-06-prefetch.md | Not started | |
 | 7. Operation scope and chain policy | PLAN-http-input-phase-07-scope.md | Not started | |
 | 8. Failure semantics and UX | PLAN-http-input-phase-08-failures.md | Not started | |
