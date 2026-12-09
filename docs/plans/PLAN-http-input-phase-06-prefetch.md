@@ -526,6 +526,120 @@ re-read win matters to the case for the cache, it has to be measured on a
 trace that is known to re-read -- qcow2 L2 table reads are the real case --
 and not inferred from this row.
 
+### Does a real read ever revisit a block?
+
+The baseline above answers "not on any trace we had", which leaves the block
+cache's own justification unmeasured: with no over-fetch to remove, a cache
+can only save a request for a block that is read twice. So seven access
+traces were captured from the shipping binary on 2026-12-09 at `2c555f73`, by
+the method the master plan used for its original two -- `strace -f` over
+`src/target/release/instar`, following the descriptor the guest's virtio reads
+are served from.
+
+The inputs are qcow2 images built with `qemu-img create` and written with
+`qemu-io` in the scratch directory rather than taken from
+`../instar-testdata`, which gives control over sparseness and cluster size
+and avoids mistaking a git-LFS pointer file for an image. Each writes a
+handful of clusters at offsets spread across the whole virtual size, in
+shuffled order, so the allocated clusters are scattered and the L2 entries
+are not in file order. Every capture ran under `timeout` and every trace was
+reproduced twice byte for byte.
+
+| Capture | Cluster size | Virtual size | File | Reads | Request sizes | Distinct 64 KiB blocks | Reads on a block already read |
+|---|---|---|---|---|---|---|---|
+| `info` | any of the below | any | any | 1 | 1 x 64 KiB | 1 | 0 |
+| `convert -O raw` | 65536 (the default) | 64 MiB | 1.31 MiB | 19 | 19 x 64 KiB | 19 | 0 |
+| `convert -O raw` | 65536, four L2 tables | 2 GiB | 1.50 MiB | 22 | 22 x 64 KiB | 22 | 0 |
+| `convert -O raw` | 32768 | 64 MiB | 672 KiB | 19 | 18 x 64 KiB, 1 x 32 KiB | 11 | 8 |
+| `convert -O raw` | 16384 | 64 MiB | 352 KiB | 19 | 17 x 64 KiB, 2 x 32 KiB | 6 | 13 |
+| `convert -O raw` | 4096 | 64 MiB | 400 KiB | 93 | 89 x 64 KiB, 4 x 16 KiB | 7 | 86 |
+| `convert -O raw` | 4096 | 512 MiB | 5.02 MiB | 1279 | 1275 x 64 KiB, 4 x 16 KiB | 81 | 1198 |
+
+**Real traces do revisit blocks, and the cluster size alone decides whether
+they do.** The mechanism is simpler than it first appears, and the simpler
+version is the one the numbers support. A read is 64 KiB whatever the cluster
+size, so an image with 4 KiB clusters holds sixteen clusters in every block a
+read returns -- and the guest wants them one at a time, asking for the whole
+block again for each cluster it looks up or reads. The amplification
+therefore follows the two sizes and not the layout: a block is read about
+64 KiB / cluster_size times, which the captures bear out at 1.0, 1.7, 3.2 and
+15.8 reads per block for cluster sizes of 64, 32, 16 and 4 KiB. At the
+default 64 KiB cluster size one cluster fills a read and nothing is fetched
+twice.
+
+It is worth being precise about this, because the obvious explanation is
+wrong in a way that would mislead whoever tunes the cache next. The obvious
+one is that a small cluster lets an L2 table share a block with the data
+clusters around it, so the guest alternates between lookup and data and keeps
+returning to that block. If that were the cause, only the blocks a metadata
+table happens to share would repeat. In the 4 KiB captures *every* block
+repeats, thirteen to sixteen times each, including blocks holding nothing but
+data -- so the cause is the read size against the cluster size, and where the
+L2 tables sit does not come into it.
+
+The degree is worth stating because it is large. The 512 MiB image's
+conversion asked for 83,623,936 bytes to read a 5,259,264-byte file: **15.9
+times the file**, 1198 of its 1279 reads landing on a block already read,
+nearly every block read sixteen times. Its 81 distinct blocks are 5.02 MiB,
+well inside decision 6's 32 MiB bound, so a cache of that size turns 1279
+HTTP requests into 81 and ends the amplification outright. The 400 KiB image
+behaves the same way at smaller scale: 93 reads of 7 blocks, 5,898,240 bytes
+asked for a 409,600-byte file.
+
+**How hard this was to provoke, stated plainly.** Not hard, but it took a
+geometry change rather than an access-pattern change. The first three
+captures tried to provoke a revisit at the default cluster size -- scattering
+allocated clusters across the file, and then forcing four L2 tables by taking
+the virtual size past the 512 MiB one L2 table covers -- and both returned
+zero, because `convert` needs each L2 table once and in order. What produces
+a revisit is not fragmentation and not the number of L2 tables but a cluster
+size below the 64 KiB read. 4096 is a supported `qemu-img create -o
+cluster_size` value and not an exotic one, and the 32768 and 16384 captures
+show the effect arriving smoothly rather than at one strange setting -- but
+it is fair to say that an image written with qemu's defaults does not
+revisit, and so that the cache earns its request-count win on images whose
+cluster size is smaller than the protocol block rather than on all of them.
+
+Two touches of block 0 are excluded from every row, and named here so the
+exclusion is visible. Before the converting guest starts, `convert` reads the
+first 64 bytes of the input on a descriptor of its own to detect the format,
+and runs a short-lived detection guest that reads block 0 once. Those are
+separate opens of the file, so for a URL input they would be separate fetcher
+sessions and a per-source cache could not span them; counting them would
+credit the cache with a saving it cannot make.
+
+The fourth harness row is the 400 KiB 4 KiB-cluster capture, produced by
+`instar convert -O raw scattered.qcow2 out.raw` over an image created with
+`qemu-img create -f qcow2 -o cluster_size=4096 scattered.qcow2 64M` and
+written by `qemu-io` at 64 scattered offsets in shuffled order. Its 93
+offsets are recorded in `small_cluster_revisit_trace` exactly as
+captured, so the row is a replay and not a reconstruction. It was chosen over the 1279-read capture
+because the two show the same thing and the shorter one fits in the file; and
+over the default-geometry captures because they show nothing, which the prose
+above records instead. Its 400 KiB capacity is deliberately not a multiple of
+64 KiB, so the four 16 KiB reads at offset 393,216 are the ragged tail, and
+the row now exercises the clamp of definition-of-done item 9 as well as the
+revisit.
+
+| Trace | Reads | HTTP requests | Bytes the ranges asked for | Distinct 64 KiB blocks | Floor, in bytes | Reads on a block already read |
+|---|---|---|---|---|---|---|
+| Small-cluster revisit, 93 reads of a 400 KiB qcow2 (offsets as recorded) | 93 | 93 | 5,898,240 (5.63 MiB) | 7 | 409,600 | 86 |
+
+The floor here is the file, not the block count times the block size: all
+seven blocks are touched and the last holds 16 KiB, so `Measured::floor_bytes`
+now clamps the last block to the capacity. The three baseline rows are
+unaffected -- their sources are whole multiples of the block -- and the
+arithmetic has its own test. The three also now assert that their revisit
+count is zero, so the finding that the recorded traces cannot show a cache
+win lives in the instrument rather than only in this section.
+
+What this does **not** settle is step 6e's question. It says the cache can
+collapse 93 requests to 7 on this trace and 1279 to 81 on its larger sibling,
+and that it can do nothing at all on an image written with qemu's default
+cluster size. Whether that is worth the code is a judgement step 6e still has
+to make, and it should make it knowing that the win is conditional on the
+input's geometry.
+
 ## Risks and mitigations
 
 | Risk | Mitigation |

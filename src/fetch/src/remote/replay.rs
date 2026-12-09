@@ -20,13 +20,18 @@
 //!
 //! # The traces
 //!
-//! Two come from measurements of a guest reading a qcow2 over virtio, and
-//! one is synthetic. The fragmented one is recorded offset by offset and is
-//! replayed exactly. The ascending one was recorded as a *shape* -- 131
-//! strictly ascending reads of 64 KiB -- and its offsets were not kept, so
-//! [`ascending_trace`] reconstructs that shape rather than replaying it; see
-//! the comment there, which also says why the reconstruction cannot be the
-//! original.
+//! Three come from measurements of a guest reading a qcow2 over virtio, and
+//! one is synthetic. The fragmented and L2-revisit ones are recorded offset
+//! by offset and are replayed exactly. The ascending one was recorded as a
+//! *shape* -- 131 strictly ascending reads of 64 KiB -- and its offsets were
+//! not kept, so [`ascending_trace`] reconstructs that shape rather than
+//! replaying it; see the comment there, which also says why the
+//! reconstruction cannot be the original.
+//!
+//! Only the L2-revisit trace ever reads a block twice, and the three that do
+//! not say as much in their own assertions rather than leaving it to prose:
+//! a block cache with no readahead can only help a trace that returns to a
+//! block, so which traces do is the measurement that says what it is worth.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -75,9 +80,19 @@ struct Measured {
     bytes: u64,
     /// Distinct aligned 64 KiB blocks of the source the trace touches. The
     /// floor: no fetcher that answers this trace can ask for fewer bytes
-    /// than this many blocks, and a fetcher that asks for more is
+    /// than those blocks hold, and a fetcher that asks for more is
     /// transferring something twice.
     distinct_blocks: usize,
+    /// Bytes those distinct blocks hold, which is the floor the bytes asked
+    /// for are read against. The last block of a source whose length is not
+    /// a multiple of the block size holds only the bytes that exist, so this
+    /// is not simply the block count times the block size.
+    floor: u64,
+    /// Reads that land wholly or partly on a block the trace has already
+    /// read. This is the only quantity a block cache can improve without
+    /// reading ahead, so a trace whose count is zero cannot show the cache
+    /// is worth anything on its own.
+    revisits: usize,
     /// Replacement connections the source asked the privileged side for. A
     /// replacement re-sends the request that failed, so a non-zero count
     /// means some of the requests above are retries rather than reads.
@@ -92,7 +107,7 @@ impl Measured {
     /// The bytes the distinct blocks alone would cost, against which the
     /// bytes actually asked for are read.
     fn floor_bytes(&self) -> u64 {
-        self.distinct_blocks as u64 * READ_LEN as u64
+        self.floor
     }
 
     /// One line for the record, printed so that a run with `--nocapture`
@@ -100,13 +115,15 @@ impl Measured {
     fn report(&self, trace: &str) {
         eprintln!(
             "{trace}: {} reads, {} requests (+{} probe), {} bytes asked, \
-             {} distinct blocks ({} bytes), {} replacements, {} connections",
+             {} distinct blocks ({} bytes), {} reads of a block already read, \
+             {} replacements, {} connections",
             self.reads,
             self.requests,
             self.probe_requests,
             self.bytes,
             self.distinct_blocks,
             self.floor_bytes(),
+            self.revisits,
             self.replacements,
             self.connections
         );
@@ -310,19 +327,60 @@ impl Rig {
     }
 }
 
+/// The aligned 64 KiB blocks one read covers.
+fn blocks_of(offset: u64, len: usize) -> std::ops::RangeInclusive<u64> {
+    offset / READ_LEN as u64..=(offset + len as u64 - 1) / READ_LEN as u64
+}
+
 /// How many distinct aligned 64 KiB blocks a trace touches.
 fn distinct_blocks(trace: &[(u64, usize)]) -> usize {
+    touched_blocks(trace).len()
+}
+
+/// The distinct aligned 64 KiB blocks a trace touches, in order.
+fn touched_blocks(trace: &[(u64, usize)]) -> Vec<u64> {
     let mut blocks: Vec<u64> = trace
         .iter()
-        .flat_map(|&(offset, len)| {
-            let first = offset / READ_LEN as u64;
-            let last = (offset + len as u64 - 1) / READ_LEN as u64;
-            first..=last
-        })
+        .flat_map(|&(offset, len)| blocks_of(offset, len))
         .collect();
     blocks.sort_unstable();
     blocks.dedup();
-    blocks.len()
+    blocks
+}
+
+/// The bytes a trace's distinct blocks hold in a source of `capacity` bytes.
+///
+/// Clamped to the capacity, because the last block of a source whose length
+/// is not a multiple of the block size holds only the bytes that exist, and
+/// a floor above the size of the source would be a floor no fetcher could
+/// reach.
+fn floor_bytes_of(trace: &[(u64, usize)], capacity: u64) -> u64 {
+    touched_blocks(trace)
+        .iter()
+        .map(|&block| {
+            let start = block * READ_LEN as u64;
+            capacity.saturating_sub(start).min(READ_LEN as u64)
+        })
+        .sum()
+}
+
+/// How many of a trace's reads land wholly or partly on a block an earlier
+/// read of the same trace already touched.
+///
+/// The quantity the block cache exists for, counted on the trace rather than
+/// on the fetcher, so it is a property of the access pattern and not of any
+/// implementation.
+fn reads_of_an_already_read_block(trace: &[(u64, usize)]) -> usize {
+    let mut seen: Vec<u64> = Vec::new();
+    let mut revisits = 0;
+    for &(offset, len) in trace {
+        let blocks: Vec<u64> = blocks_of(offset, len).collect();
+        if blocks.iter().any(|block| seen.contains(block)) {
+            revisits += 1;
+        }
+        seen.extend(blocks);
+    }
+    revisits
 }
 
 /// Replay `trace` against a source of `capacity` bytes and report what it
@@ -357,6 +415,8 @@ fn replay(capacity: u64, trace: &[(u64, usize)]) -> Measured {
         probe_requests,
         bytes: asked[probe_requests..].iter().map(Asked::len).sum(),
         distinct_blocks: distinct_blocks(trace),
+        floor: floor_bytes_of(trace, capacity),
+        revisits: reads_of_an_already_read_block(trace),
         replacements: rig.replacements.load(Ordering::SeqCst),
         connections: rig.server.connections(),
     }
@@ -401,6 +461,131 @@ fn fragmented_trace() -> Vec<(u64, usize)> {
     .collect()
 }
 
+/// The L2-revisit trace, replayed exactly as recorded: the reads a
+/// `convert -O raw` made on its input descriptor, over a 400 KiB qcow2 whose
+/// cluster size is 4 KiB.
+///
+/// Recorded by `strace`-ing the shipping binary and following the descriptor
+/// the guest's virtio reads are served from, which is the method the
+/// ascending and fragmented traces came from. The three traces beside this
+/// one read each block once, so none of them can show what a block cache is
+/// worth on its own; this one was captured to find out whether a real read
+/// ever revisits a block, and it does, heavily.
+///
+/// The mechanism is worth stating because it decides when the cache earns
+/// anything, and because it is simpler than it first looks. A read is
+/// 64 KiB whatever the cluster size, so an image with 4 KiB clusters holds
+/// sixteen clusters in every block a read returns, and the guest wants them
+/// one at a time: it asks for the whole block again for each cluster it
+/// looks up or reads. The ratio follows the two sizes rather than the
+/// layout -- a block is read about 64 KiB / cluster_size times, measured at
+/// 1.0, 1.7, 3.2 and 15.8 for cluster sizes of 64, 32, 16 and 4 KiB -- and
+/// it is every block that repeats, not only the ones a metadata table
+/// shares. At the default 64 KiB cluster size one cluster fills a read and
+/// nothing is fetched twice. So this is a property of the image's geometry
+/// against the read size, not of the operation and not of where the L2
+/// tables happen to sit.
+///
+/// The four short reads are the ragged tail: the file is 400 KiB, which is
+/// not a multiple of 64 KiB, so its last block holds 16 KiB.
+fn small_cluster_revisit_trace() -> Vec<(u64, usize)> {
+    vec![
+        (0, 65536),
+        (0, 65536),
+        (327680, 65536),
+        (393216, 16384),
+        (327680, 65536),
+        (65536, 65536),
+        (327680, 65536),
+        (65536, 65536),
+        (196608, 65536),
+        (196608, 65536),
+        (393216, 16384),
+        (327680, 65536),
+        (327680, 65536),
+        (393216, 16384),
+        (131072, 65536),
+        (131072, 65536),
+        (262144, 65536),
+        (65536, 65536),
+        (65536, 65536),
+        (262144, 65536),
+        (0, 65536),
+        (0, 65536),
+        (65536, 65536),
+        (196608, 65536),
+        (196608, 65536),
+        (327680, 65536),
+        (131072, 65536),
+        (196608, 65536),
+        (196608, 65536),
+        (131072, 65536),
+        (196608, 65536),
+        (65536, 65536),
+        (65536, 65536),
+        (196608, 65536),
+        (0, 65536),
+        (327680, 65536),
+        (0, 65536),
+        (65536, 65536),
+        (131072, 65536),
+        (65536, 65536),
+        (65536, 65536),
+        (196608, 65536),
+        (0, 65536),
+        (0, 65536),
+        (262144, 65536),
+        (196608, 65536),
+        (262144, 65536),
+        (196608, 65536),
+        (65536, 65536),
+        (262144, 65536),
+        (131072, 65536),
+        (131072, 65536),
+        (65536, 65536),
+        (65536, 65536),
+        (327680, 65536),
+        (0, 65536),
+        (0, 65536),
+        (262144, 65536),
+        (131072, 65536),
+        (131072, 65536),
+        (262144, 65536),
+        (262144, 65536),
+        (327680, 65536),
+        (262144, 65536),
+        (0, 65536),
+        (327680, 65536),
+        (0, 65536),
+        (131072, 65536),
+        (131072, 65536),
+        (262144, 65536),
+        (327680, 65536),
+        (327680, 65536),
+        (327680, 65536),
+        (262144, 65536),
+        (262144, 65536),
+        (327680, 65536),
+        (0, 65536),
+        (0, 65536),
+        (262144, 65536),
+        (131072, 65536),
+        (131072, 65536),
+        (196608, 65536),
+        (393216, 16384),
+        (131072, 65536),
+        (196608, 65536),
+        (327680, 65536),
+        (196608, 65536),
+        (262144, 65536),
+        (327680, 65536),
+        (262144, 65536),
+        (196608, 65536),
+        (262144, 65536),
+        (196608, 65536),
+    ]
+}
+
 /// A synthetic trace: a 256 MiB source read straight through in 64 KiB
 /// reads. Long enough that per-read costs dominate any fixed cost, and long
 /// enough to evict a bounded cache many times over.
@@ -413,6 +598,11 @@ fn long_sequential_trace() -> Vec<(u64, usize)> {
 /// The size of the image the fragmented trace was recorded against, which
 /// its offsets are scattered over.
 const FRAGMENTED_CAPACITY: u64 = 8 * 1024 * 1024;
+
+/// The size of the image the L2-revisit trace was recorded against: 400 KiB,
+/// deliberately not a multiple of the 64 KiB read, so the trace exercises a
+/// ragged tail as well as a revisit.
+const L2_REVISIT_CAPACITY: u64 = 409_600;
 
 #[test]
 fn an_ascending_read_of_every_block_costs_one_request_each() {
@@ -433,6 +623,9 @@ fn an_ascending_read_of_every_block_costs_one_request_each() {
     // a cache cannot improve on them. Only the request count can fall.
     assert_eq!(measured.distinct_blocks, 131);
     assert_eq!(measured.bytes, measured.floor_bytes());
+    // And no read returns to a block, so a cache with no readahead has
+    // nothing to serve from here. That is a fact about the trace.
+    assert_eq!(measured.revisits, 0);
 }
 
 #[test]
@@ -452,6 +645,7 @@ fn a_fragmented_read_costs_one_request_each_and_asks_for_no_more() {
     // what is not read is half of why the feature exists.
     assert_eq!(measured.distinct_blocks, 13);
     assert_eq!(measured.bytes, measured.floor_bytes());
+    assert_eq!(measured.revisits, 0);
 }
 
 #[test]
@@ -469,6 +663,38 @@ fn a_long_sequential_read_costs_one_request_per_block() {
     assert_eq!(measured.bytes, capacity);
     assert_eq!(measured.distinct_blocks, 4096);
     assert_eq!(measured.bytes, measured.floor_bytes());
+    assert_eq!(measured.revisits, 0);
+}
+
+/// The one recorded trace that revisits a block, and so the only one that
+/// can say what the block cache is worth without any readahead.
+///
+/// It is also the trace with a ragged tail, which is worth having here
+/// rather than only in a unit test: the four short reads ask for the 16 KiB
+/// the last block of the file holds, and a fetcher that rounded them up to a
+/// whole block would be asking a server for bytes that do not exist.
+#[test]
+fn a_qcow2_whose_clusters_are_smaller_than_a_read_rereads_blocks() {
+    let trace = small_cluster_revisit_trace();
+    let measured = replay(L2_REVISIT_CAPACITY, &trace);
+    measured.report("small-cluster revisit (recorded offsets)");
+
+    assert_eq!(measured.reads, 93);
+    assert_eq!(measured.probe_requests, 1);
+    assert_eq!(measured.replacements, 0);
+    assert_eq!(measured.connections, 1);
+    // One request per read, as everywhere else today.
+    assert_eq!(measured.requests, 93);
+    assert_eq!(measured.bytes, 5_898_240);
+
+    // Ninety-three reads of seven blocks: the whole 400 KiB file is read
+    // more than fourteen times over, and all but the first touch of each
+    // block is a byte the fetcher has already been given. This is the number
+    // the cache has to collapse, and the floor it has to collapse it to is
+    // the file itself.
+    assert_eq!(measured.distinct_blocks, 7);
+    assert_eq!(measured.floor_bytes(), L2_REVISIT_CAPACITY);
+    assert_eq!(measured.revisits, 86);
 }
 
 /// Ask `server` for one byte range over a connection of this test's own, and
@@ -563,4 +789,36 @@ fn the_block_floor_counts_a_block_once_however_it_is_touched() {
     assert_eq!(distinct_blocks(&[(0, 512), (1024, 512)]), 1);
     assert_eq!(distinct_blocks(&[(READ_LEN as u64 - 1, 2)]), 2);
     assert_eq!(distinct_blocks(&[(0, READ_LEN * 3)]), 3);
+
+    // The floor is the bytes those blocks hold, so a ragged last block
+    // contributes only what exists: a floor above the size of the source
+    // would be one no fetcher could reach.
+    let two_and_a_bit = 2 * READ_LEN as u64 + 1000;
+    assert_eq!(floor_bytes_of(&[(0, READ_LEN)], two_and_a_bit), 65_536);
+    assert_eq!(
+        floor_bytes_of(&[(0, READ_LEN), (2 * READ_LEN as u64, 1000)], two_and_a_bit),
+        66_536
+    );
+
+    // A revisit is a read, not a block: a read that returns to two blocks at
+    // once is one revisit, and the read that first touched a block is not.
+    assert_eq!(reads_of_an_already_read_block(&[(0, READ_LEN)]), 0);
+    assert_eq!(
+        reads_of_an_already_read_block(&[(0, READ_LEN), (0, READ_LEN)]),
+        1
+    );
+    assert_eq!(
+        reads_of_an_already_read_block(&[(0, 512), (1024, 512), (2048, 512)]),
+        2
+    );
+    assert_eq!(
+        reads_of_an_already_read_block(&[(0, READ_LEN * 2), (READ_LEN as u64 - 1, 2)]),
+        1
+    );
+    // Distinct blocks in ascending order are never a revisit, whatever the
+    // order the reads arrive in.
+    assert_eq!(
+        reads_of_an_already_read_block(&[(READ_LEN as u64, READ_LEN), (0, READ_LEN)]),
+        0
+    );
 }
