@@ -27,6 +27,11 @@ use crate::fetch::RemoteSource;
 /// `readable_len` can be less than `declared_len` and the difference
 /// belongs to this member -- it reads as zeros rather than as the bytes
 /// of whatever file follows.
+///
+/// That is the read side. A writable store has no such difference:
+/// every member is extended to its declared length when the store is
+/// opened, so `readable_len == declared_len` for all of them and
+/// nothing has to maintain the field as writes land.
 struct ConcatMember {
     file: File,
     /// Offset within the store where this member's declared span begins.
@@ -45,7 +50,20 @@ struct ConcatMember {
 /// one.
 enum Storage {
     Single(File),
-    Concatenated(Vec<ConcatMember>),
+    /// Several files laid end to end, with the flag that says whether
+    /// this particular store may be written.
+    ///
+    /// The flag lives on the variant rather than on each member for two
+    /// reasons. It is a property of the store, not of a file -- a member
+    /// that could be written while its neighbour could not describes
+    /// nothing any caller wants -- and putting it here means a store
+    /// built by any other constructor cannot carry one, so the read-only
+    /// path has no way to reach the write path even by passing the wrong
+    /// value around.
+    Concatenated {
+        members: Vec<ConcatMember>,
+        writable: bool,
+    },
     /// A fetcher holding the bytes, reached one read at a time over a
     /// socket. Owning the source here is what ties the child's lifetime to
     /// the device's: when the store goes, so does the process serving it.
@@ -249,7 +267,124 @@ impl BackingStore {
         // member rather than at the end of the store, so there is no
         // shorter "current size" to track.
         Ok(Self {
-            storage: Storage::Concatenated(members),
+            storage: Storage::Concatenated {
+                members,
+                writable: false,
+            },
+            capacity: start,
+            current_size: start,
+            sparse: false,
+        })
+    }
+
+    /// Open a read-write backing store spanning several files, written
+    /// back to back as one address space.
+    ///
+    /// The write-side counterpart of [`Self::open_concatenated`], and a
+    /// separate constructor rather than that one's `read_only` flag made
+    /// live. A dozen read-side callers pass that flag, so honouring it
+    /// would mean any of them could become writable by passing the wrong
+    /// bool; two constructors means the read path cannot reach the write
+    /// path at all.
+    ///
+    /// `extents` is ordered, and each entry gives a path and the number
+    /// of bytes that file reserves in the store. Every member is opened
+    /// read-write, created if it does not exist, and extended to the
+    /// length it declares before this returns, so the device's address
+    /// space is exactly the concatenation of the reserved runs from the
+    /// first instant. That is what makes `readable_len == declared_len`
+    /// for every member, and it removes the alternative's whole problem:
+    /// a member grown on demand needs that field maintained on every
+    /// write, and a read back of a just-written byte then depends on
+    /// getting the bookkeeping right.
+    ///
+    /// A member is opened without `O_TRUNC`, but it is extended to its
+    /// declared length either way, which shortens a file that was
+    /// longer. This is therefore not a safe way to open a file whose
+    /// contents matter: refusing a target that already exists is the
+    /// caller's rule rather than this one's, because only the caller
+    /// knows whether it derived the path or was handed it.
+    ///
+    /// A member that is not a regular file is refused by the extension:
+    /// `set_len` fails with `EINVAL` on a FIFO or a device node, and
+    /// there is no second check of the file type here, because a guard
+    /// that can be removed with nothing failing is a guard that stops
+    /// being checked.
+    ///
+    /// An `EFBIG` from a member's extension is returned exactly as it
+    /// came, errno included, rather than rewrapped with the path: a
+    /// caller that records what it created recognises that errno the way
+    /// `open_fixed_vhdx_output` does and removes the files this run
+    /// made, and wrapping the error in a message would drop the errno
+    /// that recognition reads.
+    ///
+    /// No operation asks for a multi-extent output yet, so nothing
+    /// outside this module's tests calls this; the allowance comes off
+    /// with the first caller.
+    #[allow(dead_code)]
+    pub fn open_concatenated_rw(extents: &[(PathBuf, u64)]) -> io::Result<Self> {
+        if extents.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a concatenated backing store needs at least one file",
+            ));
+        }
+
+        // The guest's extent table is a fixed array in a page of its
+        // own, so a store with more members than it holds is refused
+        // here rather than written as an image whose table describes
+        // only part of it.
+        if extents.len() > shared::MAX_OUTPUT_EXTENTS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "a writable backing store of {} files has more than the {} the \
+                     guest's output extent table holds",
+                    extents.len(),
+                    shared::MAX_OUTPUT_EXTENTS
+                ),
+            ));
+        }
+
+        let mut members = Vec::with_capacity(extents.len());
+        let mut start = 0u64;
+        for (path, declared_len) in extents {
+            // The same flags the read-only constructor uses, plus write
+            // and create. `O_NONBLOCK` is kept for the reason it is
+            // there: opening a FIFO without it blocks until a writer
+            // appears, with no timeout, so the operation would hang
+            // rather than fail. On a regular file the flag does nothing.
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(path)?;
+            file.set_len(*declared_len)?;
+            members.push(ConcatMember {
+                file,
+                start,
+                declared_len: *declared_len,
+                // Extended just above, so the whole declared span is on
+                // disk and there is no zero-filled tail to account for.
+                readable_len: *declared_len,
+            });
+            start = start.checked_add(*declared_len).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "concatenated backing store exceeds the addressable range",
+                )
+            })?;
+        }
+
+        // Every byte of every reserved run is addressable and already
+        // on disk, so the store is not sparse and there is no shorter
+        // current size to track.
+        Ok(Self {
+            storage: Storage::Concatenated {
+                members,
+                writable: true,
+            },
             capacity: start,
             current_size: start,
             sparse: false,
@@ -317,7 +452,7 @@ impl BackingStore {
 
         let file = match &mut self.storage {
             Storage::Single(file) => file,
-            Storage::Concatenated(members) => {
+            Storage::Concatenated { members, .. } => {
                 return Self::read_concatenated(members, offset, buf);
             }
             // Straight to the client, with no bounds logic of its own. The
@@ -401,19 +536,110 @@ impl BackingStore {
         Ok(())
     }
 
+    /// Write `buf` into a concatenated store, entirely within one member.
+    ///
+    /// The mirror of [`Self::read_concatenated`] in how it finds the
+    /// member -- the same linear search over the same half-open spans --
+    /// and deliberately not its mirror in what it does at a boundary. A
+    /// read is cut at every boundary it crosses, because each file holds
+    /// its own bytes and the caller asked for a range. A write that
+    /// would leave its member's run is refused instead: never clamped to
+    /// the run, never divided between two files.
+    ///
+    /// The reason is that the guest is the thing that knows where a
+    /// grain boundary should fall. A host that silently divided a write
+    /// would let the guest emit a layout that only worked because the
+    /// host papered over it, and the image would then be wrong in a way
+    /// no test on this side could see. Refusing makes the guest's
+    /// mistake the guest's failure.
+    ///
+    /// So a refusal here is instar disagreeing with itself, not bad
+    /// user input: the guest computed an offset and a length that its
+    /// own extent table says belong to two different files. There is no
+    /// input a user can supply that reaches it, which is why the message
+    /// names the run rather than a path.
+    fn write_concatenated(members: &mut [ConcatMember], offset: u64, buf: &[u8]) -> io::Result<()> {
+        if buf.is_empty() {
+            // Nothing to place, so nothing to refuse: there is no member
+            // a zero-length write belongs to, and the read side treats
+            // an empty buffer the same way.
+            return Ok(());
+        }
+        let end = Self::checked_end(offset, buf.len())?;
+
+        // The same linear search the read side makes, over the same
+        // half-open spans: a write beginning exactly on a boundary
+        // belongs to the member that starts there, not to the one that
+        // ends there.
+        let position = members
+            .iter()
+            .position(|m| offset >= m.start && offset - m.start < m.declared_len);
+        let Some(index) = position else {
+            let store_end = members
+                .last()
+                .map(|m| m.start.saturating_add(m.declared_len))
+                .unwrap_or(0);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "write at offset {} + {} bytes starts past the end of the last \
+                     extent's reserved run, which ends at {}",
+                    offset,
+                    buf.len(),
+                    store_end
+                ),
+            ));
+        };
+
+        let member = &mut members[index];
+        let Some(run_end) = member.start.checked_add(member.declared_len) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "concatenated backing store exceeds the addressable range",
+            ));
+        };
+        if end > run_end {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "write at offset {} + {} bytes leaves extent {}'s reserved run \
+                     [{}, {}); a write spanning two extents is refused rather than \
+                     divided between their files",
+                    offset,
+                    buf.len(),
+                    index,
+                    member.start,
+                    run_end
+                ),
+            ));
+        }
+
+        let within = offset - member.start;
+        member.file.seek(SeekFrom::Start(within))?;
+        member.file.write_all(buf)
+    }
+
     /// Write data to the backing store at the given offset.
     pub fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
         let end = Self::checked_end(offset, buf.len())?;
 
-        // A concatenated store is opened read-only, so a write reaching
-        // here is a bug in the caller rather than a request to service.
         let file = match &mut self.storage {
             Storage::Single(file) => file,
-            Storage::Concatenated(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "a backing store spanning several files is read-only",
-                ));
+            // A store spanning several files is writable only when it
+            // was opened by the read-write constructor. One opened for
+            // reading still refuses outright, as it always has: a write
+            // reaching that store is a bug in the caller rather than a
+            // request to service, and the refusal is what keeps the two
+            // constructors distinguishable here rather than only at
+            // open time.
+            Storage::Concatenated { members, writable } => {
+                if !*writable {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "a backing store spanning several files is read-only",
+                    ));
+                }
+                return Self::write_concatenated(members, offset, buf);
             }
             // Nothing can reach this today: a remote input is attached to a
             // read-only device. The refusal is here so that the day an
@@ -454,9 +680,11 @@ impl BackingStore {
     pub fn sync(&self) -> io::Result<()> {
         match &self.storage {
             Storage::Single(file) => file.sync_all(),
-            // Nothing here was written, but syncing every member keeps
-            // this honest if a write path is ever added.
-            Storage::Concatenated(members) => {
+            // Every member needs its own fsync: a writable store's
+            // writes landed in whichever files they addressed, and a
+            // read-only store has nothing dirty on any of them, which
+            // is still the right answer to a guest's FLUSH.
+            Storage::Concatenated { members, .. } => {
                 for member in members {
                     member.file.sync_all()?;
                 }
@@ -948,6 +1176,234 @@ mod tests {
             "a store with no files must be refused",
         );
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// Three 512-byte members in `dir`, opened read-write. None of the
+    /// files exists beforehand, so the constructor creates and extends
+    /// all three, which is the case the write path is for.
+    fn rw_three_members(dir: &Path) -> (BackingStore, [PathBuf; 3]) {
+        let paths = [dir.join("first"), dir.join("second"), dir.join("third")];
+        let store = BackingStore::open_concatenated_rw(&[
+            (paths[0].clone(), 512),
+            (paths[1].clone(), 512),
+            (paths[2].clone(), 512),
+        ])
+        .expect("three extents open read-write");
+        (store, paths)
+    }
+
+    #[test]
+    fn test_concatenated_write_pre_extends_every_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, paths) = rw_three_members(dir.path());
+
+        assert_eq!(store.size(), 1536);
+        assert!(!store.is_sparse(), "a pre-extended store does not grow");
+        for path in &paths {
+            assert_eq!(
+                std::fs::metadata(path).unwrap().len(),
+                512,
+                "every member is its reserved length on disk before anything writes"
+            );
+        }
+    }
+
+    #[test]
+    fn test_concatenated_rw_rejects_empty() {
+        let err = expect_refusal(
+            BackingStore::open_concatenated_rw(&[]),
+            "a writable store with no files must be refused",
+        );
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn test_concatenated_rw_rejects_more_extents_than_the_table_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let too_many: Vec<(PathBuf, u64)> = (0..shared::MAX_OUTPUT_EXTENTS + 1)
+            .map(|i| (dir.path().join(format!("extent{i}")), 512))
+            .collect();
+
+        let err = expect_refusal(
+            BackingStore::open_concatenated_rw(&too_many),
+            "more extents than the guest's table holds must be refused",
+        );
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let message = err.to_string();
+        assert!(
+            message.contains(&shared::MAX_OUTPUT_EXTENTS.to_string())
+                && message.contains(&(shared::MAX_OUTPUT_EXTENTS + 1).to_string()),
+            "the refusal names both counts: {message}"
+        );
+        assert!(
+            !dir.path().join("extent0").exists(),
+            "the count is refused before any member is created"
+        );
+
+        // Exactly the maximum opens, so the refusal is off by nothing.
+        let at_the_limit = &too_many[..shared::MAX_OUTPUT_EXTENTS];
+        let store = BackingStore::open_concatenated_rw(at_the_limit)
+            .expect("the maximum extent count opens");
+        assert_eq!(store.size(), 512 * shared::MAX_OUTPUT_EXTENTS as u64);
+    }
+
+    #[test]
+    fn test_concatenated_write_lands_in_one_member_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        store.write_at(16, &[0xA1u8; 8]).unwrap();
+        store.write_at(512 + 16, &[0xB2u8; 8]).unwrap();
+        store.write_at(1024 + 16, &[0xC3u8; 8]).unwrap();
+
+        for (path, byte) in paths.iter().zip([0xA1u8, 0xB2, 0xC3]) {
+            let contents = std::fs::read(path).unwrap();
+            assert_eq!(contents.len(), 512, "a write changed a member's length");
+            assert_eq!(
+                contents[16..24],
+                [byte; 8],
+                "the write did not land in {}",
+                path.display()
+            );
+            let mut untouched = contents[..16].iter().chain(&contents[24..]);
+            assert!(
+                untouched.all(|&b| b == 0),
+                "a write reached beyond its own range in {}",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn test_concatenated_write_on_either_side_of_a_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        // The last byte of a member and the first byte of the next are
+        // adjacent in the store and in different files, which is where
+        // an off-by-one in the member search shows.
+        store.write_at(511, &[0xEE]).unwrap();
+        store.write_at(512, &[0xDD]).unwrap();
+
+        let first = std::fs::read(&paths[0]).unwrap();
+        assert_eq!(first[511], 0xEE, "the last byte of a member");
+        assert!(first[..511].iter().all(|&b| b == 0));
+        let second = std::fs::read(&paths[1]).unwrap();
+        assert_eq!(second[0], 0xDD, "the first byte of the next member");
+        assert!(second[1..].iter().all(|&b| b == 0));
+
+        // A write filling a member exactly ends on the boundary and is
+        // not treated as leaving the run.
+        store.write_at(1024, &[0x7Fu8; 512]).unwrap();
+        assert!(std::fs::read(&paths[2]).unwrap().iter().all(|&b| b == 0x7F));
+    }
+
+    #[test]
+    fn test_concatenated_write_straddling_a_boundary_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        // Fill the two members the straddling write would touch, so that
+        // "unmodified" afterwards means these bytes rather than the
+        // zeros a freshly extended file holds anyway.
+        store.write_at(0, &[0xAAu8; 512]).unwrap();
+        store.write_at(512, &[0xBBu8; 512]).unwrap();
+
+        let err = store.write_at(508, &[0x5Au8; 8]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let message = err.to_string();
+        assert!(
+            message.contains("508") && message.contains("512"),
+            "the refusal names the offset and the run it would leave: {message}"
+        );
+        assert!(
+            message.contains("divided"),
+            "the refusal says the write was not split: {message}"
+        );
+
+        assert_eq!(
+            std::fs::read(&paths[0]).unwrap(),
+            [0xAAu8; 512],
+            "a refused write put its leading bytes in the first member"
+        );
+        assert_eq!(
+            std::fs::read(&paths[1]).unwrap(),
+            [0xBBu8; 512],
+            "a refused write put its trailing bytes in the second member"
+        );
+    }
+
+    #[test]
+    fn test_concatenated_write_past_the_end_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        let err = store.write_at(1536, &[0x11u8; 4]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            err.to_string().contains("past the end"),
+            "unexpected message: {err}"
+        );
+
+        // A write that starts inside the last member and runs past it is
+        // refused too, and nothing of it lands: a clamp here would be a
+        // short write reported as a success.
+        let err = store.write_at(1532, &[0x22u8; 8]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            std::fs::read(&paths[2]).unwrap().iter().all(|&b| b == 0),
+            "a write running past the last extent was clamped rather than refused"
+        );
+    }
+
+    #[test]
+    fn test_concatenated_write_of_nothing_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        store.write_at(0, &[]).unwrap();
+        store.write_at(512, &[]).unwrap();
+        // Past the end as well, because there is no member a zero-length
+        // write belongs to and the read side answers an empty buffer the
+        // same way.
+        store.write_at(1536, &[]).unwrap();
+
+        for path in &paths {
+            let contents = std::fs::read(path).unwrap();
+            assert_eq!(contents.len(), 512);
+            assert!(contents.iter().all(|&b| b == 0));
+        }
+    }
+
+    #[test]
+    fn test_concatenated_write_reads_back_through_read_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _paths) = rw_three_members(dir.path());
+
+        // A byte that is a function of its offset and never zero, so a
+        // misplaced write cannot read back correctly by accident and a
+        // member whose file stopped short of its declared length would
+        // read as zeros here. That is what pre-extending the members
+        // buys: there is no zero-filled tail for a just-written byte to
+        // disappear into.
+        let expected: Vec<u8> = (0..1536u64).map(|i| (i % 251 + 1) as u8).collect();
+        for start in (0..1536usize).step_by(128) {
+            store
+                .write_at(start as u64, &expected[start..start + 128])
+                .unwrap();
+        }
+
+        let mut whole = vec![0u8; 1536];
+        store.read_at(0, &mut whole).unwrap();
+        assert_eq!(whole, expected, "every byte written reads back");
+
+        // And the first and last byte of each member on their own, which
+        // a whole-store read would not distinguish from its neighbours.
+        for offset in [0u64, 511, 512, 1023, 1024, 1535] {
+            let mut one = [0u8; 1];
+            store.read_at(offset, &mut one).unwrap();
+            assert_eq!(one[0], expected[offset as usize], "offset {offset}");
+        }
     }
 
     /// The length of the remote fixtures. Deliberately not a multiple of any
