@@ -353,10 +353,10 @@ writes today is still a single file. The remaining work is tracked by
 The design is one virtio-block device whose address space is its
 extent files laid end to end. Each guest write goes to the extent file
 whose reserved run contains it, and one that would span two of those
-runs is refused rather than divided between their files.
-The boundaries are to be published to the guest as an `OutputConfig`
-structure at a fixed guest-physical address, holding up to
-`MAX_OUTPUT_EXTENTS` entries.
+runs is refused rather than divided between their files. The
+boundaries are published to the guest as an `OutputConfig` structure
+at a fixed guest-physical address, holding up to `MAX_OUTPUT_EXTENTS`
+entries.
 
 Each entry states a **reserved length**, a budget for a file that
 does not exist yet, rather than a measured length: an output extent's
@@ -366,14 +366,14 @@ finished writing it. A reserved length is a whole number of 512-byte
 sectors, as every extent boundary on the read side is, because the
 guest writes in sector units and a boundary inside a sector would
 leave a sector of the device that no write could reach. That is the
-table's own floor; the sector the host actually rounds to is the output
-device's, which is larger, and
+table's own floor; the sector the host actually rounds to is the
+output device's, which is larger, and
 [vmdk-format.md](vmdk-format.md) states that rule where the host side
 is described. A write that would run past an extent's reserved run is
-**refused, never clamped and never allowed to spill**. Clamping would report success
-for bytes it did not write; spilling would put them in the next
-extent's file, producing a set of files that all exist with plausible
-lengths and the wrong contents.
+**refused, never clamped and never allowed to spill**. Clamping would
+report success for bytes it did not write; spilling would put them in
+the next extent's file, producing a set of files that all exist with
+plausible lengths and the wrong contents.
 
 The output cap is `MAX_OUTPUT_EXTENTS`, the same number as the input
 cap above and the same constant under another name. Both are the size

@@ -152,8 +152,9 @@ address space is the extent files laid end to end. The host publishes
 the layout to the guest as an `OutputConfig` table at
 `OUTPUT_CONFIG_ADDR`, one `OutputExtent` entry per extent. The host
 side of that, which lays out and writes the table and owns the extent
-files, is described in [the host-side section below](#multi-extent-output-the-host-side).
-No operation asks for a multi-extent output yet, so nothing exercises
+files, is described in
+[the host-side section below](#multi-extent-output-the-host-side). No
+operation asks for a multi-extent output yet, so nothing exercises
 either side outside tests. Read-side extent handling is in
 [vmdk-extents.md](vmdk-extents.md).
 
@@ -293,10 +294,23 @@ advertise a last sector the device only partly has.
 The guest's `extents_are_sound` holds runs only to 512 bytes, so the
 host rule is deliberately the stricter one.
 
+A sparse extent reserves its span rounded up and **nothing more**. It
+gets no room for its own header, grain directory or grain tables,
+because how much a sparse extent needs is not decided anywhere yet.
+That is why the layout takes a request structure rather than a pair of
+numbers: the headroom will arrive as a field on `OutputExtentRequest`,
+and no caller's call has to change shape for it. Until it does, a
+sparse split output cannot be written, whatever the rest of this
+section can do.
+
 ### Writing through the store
 
 A writable multi-extent store is opened with one file per extent, each
-extended to its reserved length at open. A write is routed by device
+extended to its reserved length at open, each created mode 0644 as
+every other output file is. The open refuses a reserved run of no bytes
+and one that is not whole 512-byte sectors -- the extent table's own
+rules, applied here because a store outside them has an address space
+no table the guest accepts could describe. A write is routed by device
 offset to the single member whose run contains it. A write that begins in
 no run, or that begins in one and ends in another, is refused rather than
 clamped or divided: the guest has computed offsets that its own table says

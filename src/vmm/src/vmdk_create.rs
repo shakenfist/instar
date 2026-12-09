@@ -266,6 +266,16 @@ fn vmdk_split_create_plan(
 pub(super) enum SplitOpenError {
     /// Refused before any file was opened, so nothing was made. The
     /// message is ready to show.
+    ///
+    /// Which arm a failure of the store constructor becomes is decided
+    /// by the record of what was opened rather than by the error: the
+    /// constructor makes every refusal that needs no file before it
+    /// opens the first one, so an empty record means nothing was made.
+    /// That keeps the two arms meaning what they say however many
+    /// pre-open refusals the constructor grows, and it is not a thing
+    /// the error kind could answer -- a member's extension fails with
+    /// `EINVAL` on a FIFO, which is the same kind a refused argument
+    /// carries and happens only after a file has been created.
     Refused(String),
     /// A member's open or extension failed. The error is returned as it
     /// came, errno included, because a caller that recognises `EFBIG`
@@ -293,7 +303,11 @@ pub(super) enum SplitOpenError {
 ///
 /// Each member is recorded in `opened` as it is reached, so on `Io` the
 /// caller removes what this call made with `remove_created`. On
-/// `Refused` nothing was opened and nothing was recorded.
+/// `Refused` nothing was opened and nothing was recorded, and that
+/// holds for the store constructor's own refusals too: they are told
+/// apart from its I/O failures by whether the record grew, so a
+/// reserved length the extent table could not describe comes back as
+/// `Refused` with a message ready to show rather than as a raw errno.
 #[allow(dead_code)] // No operation asks for a multi-extent output yet
 pub(super) fn open_vmdk_split_extents(
     output: &Path,
@@ -326,8 +340,25 @@ pub(super) fn open_vmdk_split_extents(
         .map(|(path, _)| path.clone())
         .zip(reserved_lengths.iter().copied())
         .collect();
-    let store = crate::backing::BackingStore::open_concatenated_rw(&members, opened)
-        .map_err(SplitOpenError::Io)?;
+    // The constructor's own refusals -- an empty list, a count past the
+    // table, a reserved length no extent table could describe -- all
+    // return before it opens anything, so they are refusals in this
+    // enum's sense and not I/O failures. What distinguishes them is the
+    // record: if it grew, a file was made and the caller has something
+    // to remove. Deciding it that way rather than by error kind is what
+    // keeps `Refused` true to its documentation as the constructor
+    // grows refusals, and the kind could not answer it anyway, since a
+    // member's extension fails `InvalidInput` on a FIFO after creating
+    // it.
+    let recorded_before = opened.opened.len();
+    let attempt = crate::backing::BackingStore::open_concatenated_rw(&members, opened);
+    let store = attempt.map_err(|e| {
+        if opened.opened.len() == recorded_before {
+            SplitOpenError::Refused(format!("{op}: {e}"))
+        } else {
+            SplitOpenError::Io(e)
+        }
+    })?;
     Ok((layout, paths, store))
 }
 
@@ -980,6 +1011,73 @@ mod vmdk_split_extent_paths_tests {
 
         assert!(matches!(err, SplitOpenError::Refused(_)), "{err:?}");
         assert!(!dir.path().join("out-f001.vmdk").exists());
+    }
+
+    /// A refusal the store constructor makes is a `Refused`, with the
+    /// operation's name on it, because nothing was opened for it. The
+    /// enum's two arms say "nothing was made" and "a member's open or
+    /// extension failed", and a caller rendering the second shows a raw
+    /// errno, so a pre-open refusal arriving as `Io` would be the enum
+    /// contradicting its own documentation.
+    #[test]
+    fn a_reserved_length_no_extent_table_could_describe_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512, 0],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("a run of no bytes must be refused");
+
+        let SplitOpenError::Refused(message) = err else {
+            panic!("expected a refusal, got {err:?}");
+        };
+        assert!(message.starts_with("create: "), "{message}");
+        assert!(message.contains("reserves no bytes"), "{message}");
+        assert!(opened.opened.is_empty(), "nothing was recorded as opened");
+        assert!(!dir.path().join("out-f001.vmdk").exists());
+    }
+
+    /// The other side of the same decision: a failure once a member has
+    /// been reached is an `Io`, errno intact, and the record names the
+    /// member so the caller can clean up. Deciding the arm by the
+    /// record is what tells this apart from the refusal above, and the
+    /// error kind could not, because both are `InvalidInput` on some
+    /// path.
+    #[test]
+    fn a_member_that_cannot_be_opened_is_an_io_failure() {
+        let dir = TempDir::new().unwrap();
+        // A directory that does not exist, so no derived path is
+        // present to be refused and the failure happens at the open.
+        let output = dir.path().join("no-such-directory").join("out.vmdk");
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &output,
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512, 512],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("a member in a missing directory cannot be opened");
+
+        let SplitOpenError::Io(e) = err else {
+            panic!("expected an I/O failure, got {err:?}");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            opened.opened.len(),
+            1,
+            "the member reached is recorded, which is how the arm was chosen"
+        );
     }
 
     #[test]

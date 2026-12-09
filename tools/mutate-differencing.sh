@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=226
+EXPECTED_CASES=232
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -711,7 +711,8 @@ check_case_count() {
     for spec in \
         "cases guarding map, measure and check##^(integration_case '(map|measure|check)-(vhd|vhdx)-refusal-removed'|rust_case 'vhdx-(map-extent|scan-block)-offset-|rust_case 'vhdx-bat-walk-|integration_case 'check-vhdx-(block|region)-)##\\*\\*[0-9]+ cases guard" \
         "refusal cases##^integration_case '(map|measure|check)-(vhd|vhdx)-refusal-removed'##\\*\\*[0-9]+ refusal cases\\*\\*" \
-        "device-count cases##^integration_case '(bench|check)-chain-device-count-guard-removed'##\\*\\*[0-9]+ device-count cases\\*\\*"
+        "device-count cases##^integration_case '(bench|check)-chain-device-count-guard-removed'##\\*\\*[0-9]+ device-count cases\\*\\*" \
+        "multi-extent output, host side cases##^rust_case '(concat-|output-write-|split-open-|descriptor-token-)##\\*\\*[0-9]+ multi-extent output, host side cases\\*\\*"
     do
         label="${spec%%##*}"
         pattern="${spec#*##}"
@@ -3311,6 +3312,62 @@ rust_case 'descriptor-token-extent-count-cross-check' "${VMM_VMDK_CREATE}" \
     '    if finished.extent_count() != paths.extents.len() {' \
     '    if false && finished.extent_count() != paths.extents.len() { // MUTATED' \
     instar 'a_descriptor_naming_more_extents_than_were_finished_is_refused'
+
+# The constructor's own soundness rules, which are the guest's rules for
+# the table published beside the store: a run of no bytes, which nothing
+# addresses, and one that is not whole sectors. Both are refused before
+# any member is opened, so the mutants also demonstrate the refusal is
+# not just late but absent.
+rust_case 'concat-open-zero-reserved-length' "${BACKING_LIB}" \
+    '            if *declared_len == 0 {' \
+    '            if false && *declared_len == 0 { // MUTATED' \
+    instar 'test_concatenated_rw_refuses_a_run_no_extent_table_could_describe'
+
+rust_case 'concat-open-run-whole-sectors' "${BACKING_LIB}" \
+    '            if !declared_len.is_multiple_of(shared::VMDK_SECTOR_SIZE) {' \
+    '            if false && !declared_len.is_multiple_of(shared::VMDK_SECTOR_SIZE) { // MUTATED' \
+    instar 'test_concatenated_rw_refuses_a_run_no_extent_table_could_describe'
+
+# An extent and the descriptor naming it are files of one output, so a
+# mode that drifts from the one every other output file gets is a
+# difference nothing else would notice. The mutant narrows the mode
+# rather than widening it: a widened one is behaviour-preserving under
+# the usual umask, since 0666 & ~022 is 0644 again, so the obvious
+# mutant here would have proved nothing.
+rust_case 'concat-open-member-mode' "${BACKING_LIB}" \
+    '                .mode(0o644)' \
+    '                .mode(0o600) // MUTATED' \
+    instar 'test_concatenated_rw_member_mode_matches_the_descriptor'
+
+# The extension is the only thing refusing a member that is not a
+# regular file: the constructor has no file-type check, on the argument
+# that `set_len` answers EINVAL for a FIFO or a device node. Dropping
+# the `?` is what that argument is worth if nothing tests it.
+rust_case 'concat-open-member-extension-checked' "${BACKING_LIB}" \
+    '            file.set_len(*declared_len)?;' \
+    '            let _ = file.set_len(*declared_len); // MUTATED' \
+    instar 'test_concatenated_rw_refuses_a_fifo_member'
+
+# An overflowing end used to be computed before the match on storage, so
+# it returned without passing through the arm that records a failed
+# write, and a token could still be issued. The mutant puts the early
+# check back.
+rust_case 'concat-write-overflow-recorded' "${BACKING_LIB}" \
+    '    pub fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        let file = match &mut self.storage {' \
+    '    pub fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        let _end = Self::checked_end(offset, buf.len())?; // MUTATED
+        let file = match &mut self.storage {' \
+    instar 'test_concatenated_overflowing_write_marks_the_store_failed'
+
+# Which arm of SplitOpenError a constructor failure becomes is decided
+# by whether the record of opened files grew, because the enum's arms
+# promise "nothing was made" and "a member failed". The mutant decides
+# it by neither, and calls every failure an I/O one.
+rust_case 'split-open-refusal-not-an-io-failure' "${VMM_VMDK_CREATE}" \
+    '        if opened.opened.len() == recorded_before {' \
+    '        if false && opened.opened.len() == recorded_before { // MUTATED' \
+    instar 'a_reserved_length_no_extent_table_could_describe_is_refused'
 
 # The virtual-offset resolver and the gate that decides whether a
 # published table is read at all. The resolver's guards are each the

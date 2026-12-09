@@ -23,20 +23,22 @@ use crate::fetch::RemoteSource;
 /// One member of a concatenated backing store.
 ///
 /// A member's declared length is what it contributes to the store's
-/// address space, and is not the length of its file. A sparse VMDK
-/// extent's file stops short of the span its descriptor declares, so
-/// `readable_len` can be less than `declared_len` and the difference
-/// belongs to this member -- it reads as zeros rather than as the bytes
+/// address space, and is not the length of its file. `readable_len` is
+/// how much of that span the file actually holds, and the difference
+/// belongs to this member: it reads as zeros rather than as the bytes
 /// of whatever file follows.
 ///
-/// That is the read side. A writable store has no such difference
-/// while it is being written: every member is extended to its declared
-/// length when the store is opened, so `readable_len == declared_len`
-/// for all of them and nothing has to maintain the field as writes
-/// land. Finalising the store is the one thing that reopens the gap, by
-/// trimming a member to the length the image really needs while leaving
-/// its declared span where the extent table put it -- which is the same
-/// short extent the read side already knows how to read.
+/// The two are equal unless the file stops short of the span its
+/// extent declares, which happens in exactly two places. A sparse VMDK
+/// extent read from disk is one, and is why the field exists. A
+/// finalised writable store is the other: every member of such a store
+/// is extended to its declared length when the store is opened, so the
+/// two are equal for every member for as long as it is being written
+/// and nothing has to maintain the field as writes land, and
+/// finalising then trims a member to the length the image really needs
+/// while leaving its declared span where the extent table put it. A
+/// finalised member is therefore the same short extent the read side
+/// already knows how to read.
 struct ConcatMember {
     file: File,
     /// Offset within the store where this member's declared span begins.
@@ -375,7 +377,32 @@ impl BackingStore {
     /// `set_len` fails with `EINVAL` on a FIFO or a device node, and
     /// there is no second check of the file type here, because a guard
     /// that can be removed with nothing failing is a guard that stops
-    /// being checked.
+    /// being checked. That is a claim about the kernel rather than
+    /// about this code, so a test makes it on a FIFO rather than
+    /// leaving it asserted
+    /// (`test_concatenated_rw_refuses_a_fifo_member`); `ftruncate`
+    /// answers `EINVAL` on a FIFO, on `/dev/null` and on `/dev/zero`,
+    /// measured on this kernel.
+    ///
+    /// A reserved length that no sound extent table could describe is
+    /// refused before anything is opened: zero, and a length that is
+    /// not a whole number of `VMDK_SECTOR_SIZE` sectors. Those are the
+    /// guest's own rules for the table published beside this store
+    /// (`shared::OutputConfig::extents_are_sound`), and a store built
+    /// outside them has an address space no table the guest accepts
+    /// could name -- a zero-length member is never the target of a
+    /// write at all, so it would sit in the store, and in the
+    /// descriptor, shadowed by its successor.
+    ///
+    /// The host's own layout rounds to the output device's sector size,
+    /// which is larger, so this is the floor rather than the rule: what
+    /// is refused here is what the table could not describe whatever
+    /// device it was written for.
+    ///
+    /// A member is created with mode 0644, as every output file opened
+    /// through [`CreatedOutputFiles`] is, so an output's extents and
+    /// the descriptor naming them get the same permissions rather than
+    /// the extents taking whatever the umask allows.
     ///
     /// An `EFBIG` from a member's extension is returned exactly as it
     /// came, errno included, rather than rewrapped with the path: a
@@ -389,8 +416,12 @@ impl BackingStore {
     /// stat taken after the open would call every member a file that was
     /// already there. A failure part-way through therefore leaves the
     /// record naming exactly the files this call made, which is what
-    /// lets the caller remove them. Refusals that need no file, an empty
-    /// or oversized list, return before anything is recorded or opened.
+    /// lets the caller remove them. Every refusal that needs no file --
+    /// an empty list, an oversized one, and a reserved length the
+    /// extent table could not describe -- returns before anything is
+    /// recorded or opened, so an empty record means nothing was made.
+    /// `open_vmdk_split_extents` reads it that way to tell a refusal
+    /// from an I/O failure.
     ///
     /// No operation asks for a multi-extent output yet, so nothing
     /// outside this module's tests calls this; the allowance comes off
@@ -423,6 +454,36 @@ impl BackingStore {
             ));
         }
 
+        // Every reserved length is checked before the first member is
+        // opened, for the reason the derived-path refusals all run
+        // first: opening a member creates or extends it, so a refusal
+        // that has already made two files is not a refusal. The rules
+        // are the guest's own, from `OutputConfig::extents_are_sound`,
+        // because a store this constructor accepted and no extent
+        // table could describe is an output nothing could finish.
+        for (index, (_, declared_len)) in extents.iter().enumerate() {
+            if *declared_len == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "extent {index} of a writable backing store reserves no bytes, \
+                         so nothing addresses it and no write could ever land in it"
+                    ),
+                ));
+            }
+            if !declared_len.is_multiple_of(shared::VMDK_SECTOR_SIZE) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "extent {index} of a writable backing store reserves \
+                         {declared_len} bytes, which is not a whole number of the \
+                         {}-byte sectors an extent table states a run in",
+                        shared::VMDK_SECTOR_SIZE
+                    ),
+                ));
+            }
+        }
+
         let mut members = Vec::with_capacity(extents.len());
         let mut start = 0u64;
         for (path, declared_len) in extents {
@@ -431,11 +492,17 @@ impl BackingStore {
             // there: opening a FIFO without it blocks until a writer
             // appears, with no timeout, so the operation would hang
             // rather than fail. On a regular file the flag does nothing.
+            //
+            // The mode is the one every output file opened through
+            // `CreatedOutputFiles` gets, so an extent and the
+            // descriptor that names it are not left with different
+            // permissions under a permissive umask.
             created.record_open(path);
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
+                .mode(0o644)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(path)?;
             file.set_len(*declared_len)?;
@@ -698,9 +765,14 @@ impl BackingStore {
     }
 
     /// Write data to the backing store at the given offset.
+    ///
+    /// The end of the write is computed inside each arm rather than
+    /// once here, because on a concatenated store an overflowing end is
+    /// a failed write like any other and has to be recorded as one. A
+    /// check made before the match returned the error without passing
+    /// through the arm that records it, so the store stayed writable
+    /// and a token could still be issued for it.
     pub fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
-        let end = Self::checked_end(offset, buf.len())?;
-
         let file = match &mut self.storage {
             Storage::Single(file) => file,
             // A store spanning several files is writable only when it
@@ -768,6 +840,7 @@ impl BackingStore {
         };
 
         // Reject writes beyond the device capacity
+        let end = Self::checked_end(offset, buf.len())?;
         if end > self.capacity {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -843,7 +916,10 @@ impl BackingStore {
     /// A guest `FLUSH` that fails mid-run is not recorded here. The
     /// device reports that to the guest and keeps the errno in
     /// `last_io_error`, where the operation's own failure comes from;
-    /// this records what the host side did to the files.
+    /// this records what the host side did to the files. Every failure
+    /// [`BackingStore::write_at`] answers *is* recorded, including a
+    /// write whose end overflows `u64`, which is why that end is
+    /// computed inside the concatenated arm rather than before it.
     ///
     /// No operation asks for a multi-extent output yet, so nothing
     /// outside this module's tests calls this; the allowance comes off
@@ -1475,6 +1551,273 @@ mod tests {
                 std::fs::metadata(path).unwrap().len(),
                 512,
                 "every member is its reserved length on disk before anything writes"
+            );
+        }
+    }
+
+    /// An extent and the descriptor that will name it are both files of
+    /// one output, so they get one set of permissions. The assertion is
+    /// that the two modes are equal rather than that either is 0644,
+    /// because the umask narrows both and a test naming the number
+    /// would be asserting the umask of whoever ran it.
+    #[test]
+    fn test_concatenated_rw_member_mode_matches_the_descriptor() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, paths) = rw_three_members(dir.path());
+
+        let descriptor = dir.path().join("image.vmdk");
+        CreatedOutputFiles::default()
+            .open(&descriptor, |p| p.display().to_string())
+            .expect("a descriptor opens the way every output file does");
+        let expected = std::fs::metadata(&descriptor).unwrap().permissions().mode() & 0o777;
+
+        for path in &paths {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode,
+                expected,
+                "extent {} is mode {:o} where the descriptor is {:o}",
+                path.display(),
+                mode,
+                expected
+            );
+        }
+    }
+
+    /// The constructor has no file-type check of its own, on the
+    /// argument that `set_len` refuses anything that is not a regular
+    /// file. That is a claim about the kernel, so it is measured here
+    /// rather than asserted in a doc comment: without it the trade
+    /// could stop holding and a write would land in a FIFO and be
+    /// reported as a success.
+    ///
+    /// The open runs on a thread with the answer waited for, as the
+    /// read-only constructor's FIFO test does, because a regression
+    /// that drops `O_NONBLOCK` hangs in `open` rather than returning a
+    /// wrong answer (issue #936).
+    #[test]
+    fn test_concatenated_rw_refuses_a_fifo_member() {
+        use std::ffi::CString;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("first");
+        let as_c = CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path and a mode; its only effect is
+        // to create the node, and the return value is checked.
+        assert_eq!(
+            unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) },
+            0,
+            "mkfifo: {}",
+            std::io::Error::last_os_error()
+        );
+        let second = dir.path().join("second");
+
+        let (tx, rx) = mpsc::channel();
+        let on_the_thread = (fifo.clone(), second.clone());
+        std::thread::spawn(move || {
+            let (fifo, second) = on_the_thread;
+            let mut created = CreatedOutputFiles::default();
+            let opened =
+                BackingStore::open_concatenated_rw(&[(fifo, 512), (second, 512)], &mut created);
+            let _ = tx.send((
+                opened.map(|_| ()).map_err(|e| (e.kind(), e.raw_os_error())),
+                created,
+            ));
+        });
+
+        let (result, created) = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a FIFO member must fail rather than block the open");
+        let (kind, errno) = result.expect_err("a FIFO member cannot be extended");
+        assert_eq!(kind, io::ErrorKind::InvalidInput);
+        assert_eq!(
+            errno,
+            Some(libc::EINVAL),
+            "the errno is returned as it came, which is what the doc claims"
+        );
+
+        assert!(
+            !second.exists(),
+            "the member after the FIFO was created anyway"
+        );
+        // The FIFO was there before this run, so the record says this
+        // run did not make it and the cleanup leaves it alone.
+        assert_eq!(created.opened, vec![(fifo.clone(), false)]);
+        created.remove_created();
+        assert!(
+            fifo.exists(),
+            "the cleanup removed a node this run did not create"
+        );
+    }
+
+    /// Extending a member shortens a file that was longer, which is the
+    /// hazard the whole refuse-before-any-open ordering exists for. The
+    /// refusal tests in `vmdk_create` prove the open never happens; this
+    /// proves the thing it is being kept away from is real, so a change
+    /// that made the open non-truncating cannot quietly remove the
+    /// reason for the ordering.
+    #[test]
+    fn test_concatenated_rw_shortens_a_longer_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("was-longer");
+        std::fs::write(&path, [0xABu8; 4096]).unwrap();
+
+        let store = BackingStore::open_concatenated_rw(
+            &[(path.clone(), 512)],
+            &mut CreatedOutputFiles::default(),
+        )
+        .expect("a member that already exists opens");
+
+        assert_eq!(store.size(), 512);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            512,
+            "the open left the file at its old length, so the derived-path \
+             refusal would no longer be protecting anything"
+        );
+    }
+
+    /// A reserved length the guest's own extent table could not
+    /// describe is refused before any file is opened. Both rules are
+    /// `OutputConfig::extents_are_sound`'s: a run of zero bytes, which
+    /// nothing could ever address, and one that is not whole sectors.
+    #[test]
+    fn test_concatenated_rw_refuses_a_run_no_extent_table_could_describe() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+
+        for (lengths, expected) in [
+            ([512u64, 0u64], "reserves no bytes"),
+            ([512, 768], "whole number"),
+        ] {
+            let mut created = CreatedOutputFiles::default();
+            let err = expect_refusal(
+                BackingStore::open_concatenated_rw(
+                    &[(first.clone(), lengths[0]), (second.clone(), lengths[1])],
+                    &mut created,
+                ),
+                "a run no extent table could describe must be refused",
+            );
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            let message = err.to_string();
+            assert!(
+                message.contains(expected) && message.contains("extent 1"),
+                "the refusal names the rule and the index: {message}"
+            );
+            assert!(
+                created.opened.is_empty() && !first.exists(),
+                "a run was refused only after a member had been created"
+            );
+        }
+    }
+
+    /// An overflowing end is a failed write like any other, and has to
+    /// be recorded as one: a store that stayed writable through it
+    /// would still be handed a token, and a descriptor would then name
+    /// extents one of whose writes failed.
+    #[test]
+    fn test_concatenated_overflowing_write_marks_the_store_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _paths) = rw_three_members(dir.path());
+
+        let err = store.write_at(u64::MAX - 1, &[0x01u8; 8]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let err = store.finish_extents(&[None, None, None]).unwrap_err();
+        assert!(
+            err.to_string().contains("failed"),
+            "an overflowing write left the store finalisable: {err}"
+        );
+    }
+
+    /// The store's boundaries and the table the guest is handed come
+    /// from the same layout, which is the only thing that makes a write
+    /// the host routed land where the guest resolved it. They are two
+    /// arguments rather than one value today (#1069), so this is the
+    /// test that pairs them: every run the table names is one member's
+    /// worth of one file, and every boundary it publishes is one the
+    /// store refuses to write across.
+    #[test]
+    fn test_concatenated_rw_boundaries_match_the_published_table() {
+        let dir = tempfile::tempdir().unwrap();
+        // A last span that is not a whole device sector, so its run is
+        // rounded up and a store opened from the spans rather than the
+        // runs would put the boundary in the wrong place.
+        let requests = [
+            crate::OutputExtentRequest {
+                virtual_span: 2048,
+                kind: crate::chain::VmdkExtentKind::Flat,
+            },
+            crate::OutputExtentRequest {
+                virtual_span: 2048,
+                kind: crate::chain::VmdkExtentKind::Flat,
+            },
+            crate::OutputExtentRequest {
+                virtual_span: 1024,
+                kind: crate::chain::VmdkExtentKind::Flat,
+            },
+        ];
+        let table = crate::layout_output_extents(&requests, 2048).expect("three extents lay out");
+
+        let paths: Vec<PathBuf> = (0..table.len())
+            .map(|i| dir.path().join(format!("extent{i}")))
+            .collect();
+        let members: Vec<(PathBuf, u64)> = paths
+            .iter()
+            .cloned()
+            .zip(table.iter().map(|e| e.reserved_length))
+            .collect();
+        let mut store =
+            BackingStore::open_concatenated_rw(&members, &mut CreatedOutputFiles::default())
+                .expect("the laid-out runs open as a store");
+
+        assert_eq!(
+            store.size(),
+            crate::output_device_capacity(&table),
+            "the store and the device the table was laid out in are different sizes"
+        );
+
+        // Each run, written whole at the offset the table publishes,
+        // fills exactly its own file.
+        for (index, extent) in table.iter().enumerate() {
+            let byte = 0xA0 | index as u8;
+            store
+                .write_at(
+                    extent.device_offset,
+                    &vec![byte; extent.reserved_length as usize],
+                )
+                .expect("a run's own bytes");
+        }
+        for (index, path) in paths.iter().enumerate() {
+            let contents = std::fs::read(path).unwrap();
+            assert_eq!(contents.len(), table[index].reserved_length as usize);
+            assert!(
+                contents.iter().all(|&b| b == (0xA0 | index as u8)),
+                "the write for extent {index} did not land in its own file"
+            );
+        }
+
+        // And every boundary the table publishes is one the store will
+        // not write across. A fresh store per boundary, because the
+        // first refusal makes the store's failure stick and every
+        // later write is then refused for that instead.
+        for extent in &table[1..] {
+            let mut fresh =
+                BackingStore::open_concatenated_rw(&members, &mut CreatedOutputFiles::default())
+                    .expect("the laid-out runs open as a store");
+            let err = fresh
+                .write_at(extent.device_offset - 1, &[0x5Au8; 2])
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(
+                err.to_string().contains("divided"),
+                "a write across the boundary at {} was not refused as spanning: {err}",
+                extent.device_offset
             );
         }
     }

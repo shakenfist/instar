@@ -617,3 +617,53 @@ survives the correction. What is corrected is the entry someone will
 act on -- the master plan's Future work -- and the issue filed from it,
 both of which had inherited the wrong reasoning and would have sent the
 next reader looking for an ABI change to make.
+
+### Review round 1, 2026-12-09: what the round changed and what it did not
+
+One `fix`, one `document` and eleven `consider` items. Four of the
+`consider` items were real defects in code this phase added and were
+taken: an overflowing write returned before the arm that records a
+failed write, so the store stayed writable and a token could still be
+issued for it; the store constructor accepted a reserved run of zero
+bytes and one that is not whole sectors, both of which the guest's own
+extent table refuses; an extent file was created with whatever the
+umask allowed while the descriptor naming it is pinned to 0644; and a
+pre-open refusal of the store constructor reached the caller as
+`SplitOpenError::Io`, whose documentation says a file was made.
+
+The last of those is decided by the record of opened files rather than
+by the error kind, which is a rule about the whole class instead of the
+two refusals that exist today. The kind could not answer it anyway:
+`set_len` fails `InvalidInput` on a FIFO, which is the same kind a
+refused argument carries and happens only after a file was created --
+which the FIFO test the `fix` item asked for is what established.
+
+Two items were declined.
+
+The typed tie between the laid-out table and the store it opens is
+filed as [#1069](https://github.com/shakenfist/instar/issues/1069) and
+entered in the master plan, to be done at the start of phase 10 rather
+than here: it is a signature change, this phase has no caller, and
+phase 10 is the first code that computes both values. What the round
+did take from it is the missing test that pairs them,
+`test_concatenated_rw_boundaries_match_the_published_table`.
+
+Splitting the layout and the page writer out of `main.rs` was declined
+for the reason the pull request already gives: the two writers sit
+beside the read-side equivalents whose field order differs from theirs
+in a way that produces a plausible wrong page, and keeping them
+adjacent is why `main.rs` grows. The split is worth doing as its own
+change.
+
+A third item asked for `ConcatMember`'s doc comment and the master
+plan's phase 8 intent to be rewritten rather than appended to. The
+comment was; the intent was not, because every other intent in that
+plan carries its survey corrections the same way -- phases 6 and 7 both
+open by saying the intent was rewritten and then what the survey
+found -- so rewriting phase 8's alone would make it the odd one out.
+
+One gap is now on the record rather than implied: nothing mutates away
+the `self.sync()` call in `finish_extents`, so definition-of-done item
+12's first half is held by the function reusing the store's own `sync`
+loop and by nothing else. `docs/testing.md` says so in the group's own
+paragraph.

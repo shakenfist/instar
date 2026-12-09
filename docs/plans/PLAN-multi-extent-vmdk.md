@@ -1228,6 +1228,24 @@ Filled in as the plan runs. Already known:
   remove them is a user-visible parity question that needs its own
   measurement against qemu-img.
 
+* [#1069](https://github.com/shakenfist/instar/issues/1069), nothing
+  ties a multi-extent store's member runs to the extent table
+  published for the same output. The reserved lengths the store opens
+  with, the table `layout_output_extents` produced, and the capacity
+  and sector size the device is built with are three unrelated
+  arguments, so a caller that computes the lengths twice gets a store
+  whose boundaries differ from the table the guest resolves against.
+  Phase 8 pairs the two for one layout in
+  `test_concatenated_rw_boundaries_match_the_published_table`, which
+  catches a disagreement in the data it uses but not one a caller
+  introduces. The fix is to make the laid-out table the only way to
+  open the store, and belongs at the start of phase 10: phase 10 is the
+  first caller and the first code that computes both values, and the
+  signature is cheaper to change before phases 9 to 11 compile against
+  it. Raised in phase 8's review and deferred there because the phase
+  has no caller at all, so it is a signature decision rather than a
+  live defect.
+
 ### Bugs fixed during this work
 
 Filled in as the plan runs.
