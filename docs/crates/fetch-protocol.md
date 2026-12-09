@@ -710,9 +710,18 @@ environment variable or configuration key for any of them.
 
 The cache unit is the **negotiated protocol block**, 65536 bytes by default,
 and not a literal. Taking it from the negotiation means a cached block is
-exactly a block a read request can ask for, so a read is answered from one
-block and none spans two, and it means the unit follows the negotiation down
-if a small datagram ceiling settles a smaller block (see "Init Negotiation").
+exactly a block a read request can ask for, so a read is answered from a
+single block, and one that would span two is answered short at the block
+boundary for the serving loop to finish. This assumes reads are block aligned,
+which holds whenever the negotiated block is a power of two: the guest's
+sector size is validated as a power of two in [512, 65536], so whichever of
+the two is larger is a multiple of the other. The negotiation only rounds the
+block down to a multiple of 512, though, so a host whose socket buffer ceiling
+is 64 KiB or less settles a block that is not a power of two, and there the
+client's chunking of a long read from its own offset costs one block more than
+was asked for (#1075). Taking the unit from the negotiation also means it
+follows the negotiation down if a small datagram ceiling settles a smaller
+block (see "Init Negotiation").
 A read smaller than the unit, which an explicit `--sector-size` below the
 block size produces, is served from the block that holds it: the first such
 read fetches the block and the rest cost nothing.
@@ -762,7 +771,11 @@ Only a timeout narrows, and only a fetch that asked for more than one block.
 Any other failure, such as a changed source or an unusable reply, is returned
 as it is. The retry is also declined when the failed fetch already used so
 much of the read's 45 seconds that a second request would run past it, and the
-read then reports the timeout it has. The cost is stated plainly: one slow
+read then reports the timeout it has. The retry is a fresh exchange with its
+own connection allowance, so one read that narrows can ask for up to eight
+replacement connections against the privileged side's limit of four, and its
+time is bounded by a full 45 seconds of its own, not by what is left of the
+first request's; #1072 tracks both. The cost is stated plainly: one slow
 patch disables the readahead for the remainder of the source, so a read that
 would have taken about 260 requests can take about 4,000.
 

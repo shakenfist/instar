@@ -13,12 +13,29 @@
 //!
 //! Exactly one protocol block, aligned to it: the unit comes from the block
 //! size the init exchange settled on, which is what every read arriving over
-//! the socket is bounded by. Matching it means a read is answered from one
-//! cached block and no read spans two of them, so there is no partial-block
-//! bookkeeping to get wrong. Taking the unit from the negotiated value
-//! rather than from a constant matters because the negotiation can settle
-//! below the default on a small datagram ceiling, and a cache unit larger
-//! than a read would fetch bytes nobody asked for.
+//! the socket is bounded by. Matching it means a read is answered from a
+//! single cached block, and a read that would span two is answered short, at
+//! the block boundary, for the serving loop to finish with the next call
+//! (`read_source` already does). That is not the same as no read spanning two
+//! blocks: `FetchClient::fetch` chunks a long read from the read's own offset
+//! rather than from a block boundary, so a read that is not block aligned and
+//! is longer than the rest of its block does straddle. The over-fetch
+//! criterion therefore relies on reads being block aligned, which holds
+//! whenever the negotiated block is a power of two: the guest's sector size
+//! is validated as a power of two in [512, 65536], so whichever of the two
+//! is larger is a multiple of the other and every read lies inside a single
+//! block. `negotiate_block_size` only rounds the block down to a multiple of
+//! 512, though, so a host whose socket buffer ceiling is 64 KiB or less
+//! settles a block that is not a power of two (65536 becomes 65024); there a
+//! straddling read is answered short, its remainder reads as a continuation
+//! of the block it was served from, and the window fetches one block nobody
+//! asked for. #1075 tracks that, and rounding the negotiated block to a
+//! power of two is the fix that removes the class rather than narrowing it.
+//! There is no partial-block bookkeeping to get wrong either way. Taking the
+//! unit from the negotiated value rather than from a constant matters
+//! because the negotiation can settle below the default on a small datagram
+//! ceiling, and a cache unit larger than a read would fetch bytes nobody
+//! asked for.
 //!
 //! A read smaller than the unit, which an explicit `--sector-size` below the
 //! block size produces, is served from the block that holds it: the first
@@ -97,6 +114,12 @@
 //! the rest of the read. Nothing measured says it is. Halving is the
 //! refinement to reach for if a source is ever seen to pay the whole of that
 //! cost for a brief slow patch.
+//!
+//! The retry carries its own connection allowance, because it is a fresh
+//! exchange: one read that narrows can ask for up to eight replacement
+//! connections against the privileged side's limit of four, and its time is
+//! likewise not drawn from the first fetch's. Both residuals are tracked in
+//! #1072.
 //!
 //! The retry is also declined when the fetch that failed has already spent
 //! the time the read had. A read is bounded twice, once per request and once
