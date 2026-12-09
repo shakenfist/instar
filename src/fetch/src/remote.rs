@@ -136,9 +136,12 @@ impl Limits {
     /// source, which is what the block cache does when it narrows a window it
     /// could not get: each call measures `operation` from its own start, so a
     /// second call starts a fresh bound rather than fitting inside the first
-    /// one's. A caller that asks again only while this much of the read's time
-    /// is left keeps the pair of calls inside the time one read is given, and
-    /// so inside the patience the privileged side is waiting with.
+    /// one's. Gating the retry on this much room buys one narrowing rather
+    /// than an unbounded run of them; it does not bound the pair. The retry is
+    /// still bounded by `operation` from its own start, so the pair can reach
+    /// about `operation` plus `operation - attempt`, which is more than the
+    /// privileged side's reply timeout. That residual is tracked in #1072; a
+    /// real bound would derive the room from that timeout minus `operation`.
     pub fn room_for_another_attempt(&self) -> Duration {
         self.operation.saturating_sub(self.attempt)
     }

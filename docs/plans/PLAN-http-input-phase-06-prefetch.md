@@ -537,7 +537,7 @@ whole blocks and the serving loop carries whole datagrams, so neither can add
 a request or widen a range. Measuring there also avoids reimplementing the
 wire protocol in a second language inside the instrument the phase intends to
 trust. The tie to the shipping path is a separate test,
-`each_protocol_block_of_a_remote_read_costs_one_ranged_request` in
+`a_remote_read_costs_one_ranged_request_per_block_not_yet_held` in
 `src/fetch/tests/remote_source.rs`, which drives the real binary through the
 real protocol client and counts the server's requests: today it records one
 ranged request per protocol block, including for a block already fetched,

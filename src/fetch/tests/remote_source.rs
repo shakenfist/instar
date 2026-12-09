@@ -460,7 +460,7 @@ fn a_remote_fetcher_serves_every_byte_over_the_socket_it_was_handed() -> io::Res
 /// window of two. Before the cache this test recorded a request for every
 /// block of every read, which is the line the cache and its window moved.
 #[test]
-fn each_protocol_block_of_a_remote_read_costs_one_ranged_request() -> io::Result<()> {
+fn a_remote_read_costs_one_ranged_request_per_block_not_yet_held() -> io::Result<()> {
     let server = Server::start(|_| Act::Serve, || None)?;
     let (parent, theirs) = SeqPacketSocket::pair()?;
     let mut fetcher = spawn_remote_fetcher(theirs, None)?;
