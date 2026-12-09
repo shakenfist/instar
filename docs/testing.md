@@ -2949,7 +2949,7 @@ guards. See the VHD and VHDX notes in
 [chain-config.md](chain-config.md#format-specific-notes) for the
 composing path being guarded.
 
-There are **208 cases**, in twenty groups. The prose below
+There are **226 cases**, in twenty-one groups. The prose below
 describes each group, with sub-totals nested inside the larger ones; this
 table is the flat version, so the sum can be checked in one pass. The
 headline, `EXPECTED_CASES` and the case count the script itself reports
@@ -2978,7 +2978,8 @@ here are not, so they are the thing to re-derive if the two disagree.
 | partial last block | 4 |
 | output extent table | 11 |
 | output locate and verify | 13 |
-| **total** | **208** |
+| multi-extent output, host side | 18 |
+| **total** | **226** |
 
 Forty-seven cover the writer. Twenty-four mutate a library crate
 (`create`, `vhd`, `vhdx`) and are caught by a Rust unit or round-trip
@@ -3469,6 +3470,24 @@ unsound table, the capacity bound exactly and the capacity refusal
 altogether) plus the sector-size multiplication that makes the
 comparison one in bytes. The thirteenth is the survivor
 `output-verify-reserved-total-overflow` described below.
+
+The last group is **18 multi-extent output, host side cases**, guarding
+the host's half of a multi-extent output. Three weaken the concatenated
+writer: the refusal of a write that leaves its member's run, the
+refusal of a write that begins past the last run, and the half-open
+boundary that decides which member a write belongs to. Four weaken the
+output config page writer: the whole-device-sector rule for runs and
+for the capacity, and the two comparisons of the reserved total against
+the capacity (widened by a whole device sector, and tightened to refuse
+equality). The over-capacity case is widened by a sector and not a
+byte because a total and a capacity are both whole sectors by then, so
+a one-byte widening cannot change an outcome. Three guard the open path
+that refuses before it creates anything: the reserved-length count, a
+derived extent that already exists, and the extent ceiling. Seven guard the
+ordering that keeps a descriptor from naming unfinished extents: a failed write being recorded, the finalised state being
+entered, a second finalise, a finalise after a failure, a write after a
+failure, a final length past the member's run, and the wrong number of final
+lengths. The eighteenth drops the token's extent-count cross-check.
 
 Most of the reader cases name a test in the `qcow2` crate and run it
 with the full input-format feature list, because the

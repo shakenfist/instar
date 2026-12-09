@@ -591,3 +591,29 @@ a single file -- claims the three preceding steps had each made false,
 and which contradicted the new sentence on the page. The step that owns
 the documentation keeps the additive work; a section that argued with
 itself was not worth carrying to it.
+
+### Step 8e, 2026-12-09: the "ABI change" this plan asserted twice, wrongly
+
+Decision 4 and step 8b's brief both say that tightening
+`extents_are_sound` to the device's sector size would be an ABI change
+belonging to the phase that defined the page. That is wrong, and the
+error is this plan's rather than any step's: both sentences were
+written here before the gate was read closely.
+
+`extents_are_sound` takes `&self`, so it genuinely cannot see the
+device's sector size, and from the predicate alone the only route looks
+like a new field in the page -- hence a version bump and a phase 6
+change. But the predicate is not the gate. `verify_output_config` takes
+the call table and already reads `get_output_sector_size` there for its
+capacity bound, so the stricter rule can be added beside that check
+with no new field, no ABI change and no version bump.
+
+The two step briefs are left as they were written, because they are the
+record of what the implementing agents were told, and nothing they
+produced depends on the claim: the host-side rounding and refusals are
+right either way, and declining to touch the guest predicate in a
+host-side phase remains the correct scope call for a reason that
+survives the correction. What is corrected is the entry someone will
+act on -- the master plan's Future work -- and the issue filed from it,
+both of which had inherited the wrong reasoning and would have sent the
+next reader looking for an ABI change to make.

@@ -51,4 +51,4 @@
 1715 tests/test_measure.py
 1688 tests/test_rebase.py
 2881 tests/test_resize.py
-3311 tools/mutate-differencing.sh
+3421 tools/mutate-differencing.sh

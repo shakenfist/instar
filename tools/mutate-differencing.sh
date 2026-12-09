@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=208
+EXPECTED_CASES=226
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -3201,6 +3201,116 @@ rust_case 'output-config-version-gate' "${SHARED_LIB}" \
     '        self.magic == Self::MAGIC && self.version == Self::VERSION && self.extent_count > 0' \
     '        self.magic == Self::MAGIC && self.extent_count > 0 // MUTATED' \
     shared 'output_config_rejects_a_version_it_does_not_know'
+
+# The host half of a multi-extent output: the concatenated writer, the
+# layout the guest is handed, the open path that refuses before it
+# creates anything, and the ordering that keeps a descriptor from
+# naming extents that are not finished. Each case weakens one refusal
+# and names the test that breaks only that refusal. A write spanning two
+# members is refused rather than divided, because dividing it would put
+# part of one guest write in each file with nothing on either side able
+# to tell.
+rust_case 'concat-write-leaves-the-run' "${BACKING_LIB}" \
+    '        if end > run_end {' \
+    '        if false && end > run_end { // MUTATED' \
+    instar 'test_concatenated_write_straddling_a_boundary_is_refused'
+
+rust_case 'concat-write-past-the-end' "${BACKING_LIB}" \
+    '            .position(|m| offset >= m.start && offset - m.start < m.declared_len);
+        let Some(index) = position else {' \
+    '            .position(|m| offset >= m.start && offset - m.start < m.declared_len)
+            .or(Some(members.len() - 1)); // MUTATED
+        let Some(index) = position else {' \
+    instar 'test_concatenated_write_past_the_end_is_refused'
+
+rust_case 'concat-write-member-boundary' "${BACKING_LIB}" \
+    '            .position(|m| offset >= m.start && offset - m.start < m.declared_len);' \
+    '            .position(|m| offset >= m.start && offset - m.start <= m.declared_len); // MUTATED' \
+    instar 'test_concatenated_write_on_either_side_of_a_boundary'
+
+rust_case 'output-write-run-whole-device-sectors' "${VMM_MAIN_LIB}" \
+    '        if !extent.reserved_length.is_multiple_of(sector_size) {' \
+    '        if false && !extent.reserved_length.is_multiple_of(sector_size) { // MUTATED' \
+    instar 'write_output_config_refuses_a_run_that_is_not_whole_device_sectors'
+
+rust_case 'output-write-capacity-whole-device-sectors' "${VMM_MAIN_LIB}" \
+    '    if !device_capacity.is_multiple_of(sector_size) {' \
+    '    if false && !device_capacity.is_multiple_of(sector_size) { // MUTATED' \
+    instar 'write_output_config_refuses_a_device_that_is_not_whole_sectors'
+
+# The over-capacity case widens the comparison by one whole device
+# sector rather than one byte: by the time the comparison runs, the runs
+# and the capacity are both whole device sectors, so a total can differ
+# from the capacity only in sector steps and a one-byte widening is
+# behaviour-preserving rather than a missing test.
+rust_case 'output-write-total-over-capacity' "${VMM_MAIN_LIB}" \
+    '    if reserved_total > device_capacity {' \
+    '    if reserved_total > device_capacity.saturating_add(sector_size) { // MUTATED' \
+    instar 'write_output_config_refuses_a_table_the_device_cannot_hold'
+
+rust_case 'output-write-total-equal-capacity-accepted' "${VMM_MAIN_LIB}" \
+    '    if reserved_total > device_capacity {' \
+    '    if reserved_total >= device_capacity { // MUTATED' \
+    instar 'write_output_config_refuses_a_table_the_device_cannot_hold'
+
+rust_case 'split-open-reserved-lengths-count' "${VMM_VMDK_CREATE}" \
+    '    if reserved_lengths.len() != paths.extents.len() {' \
+    '    if false && reserved_lengths.len() != paths.extents.len() { // MUTATED' \
+    instar 'a_reserved_length_list_of_the_wrong_length_is_refused_with_nothing_opened'
+
+rust_case 'split-open-existing-extent-refuses-before-any-open' "${VMM_VMDK_CREATE}" \
+    '        if std::fs::symlink_metadata(path).is_ok() {' \
+    '        if false && std::fs::symlink_metadata(path).is_ok() { // MUTATED' \
+    instar 'a_pre_existing_third_extent_refuses_before_the_first_is_opened'
+
+rust_case 'split-open-extent-ceiling-refuses-before-any-open' "${VMM_VMDK_CREATE}" \
+    '    if layout.extent_count > vmdk::MAX_EXTENTS as u64 {' \
+    '    if false && layout.extent_count > vmdk::MAX_EXTENTS as u64 { // MUTATED' \
+    instar 'a_count_the_table_cannot_hold_is_refused_with_nothing_opened'
+
+rust_case 'concat-write-failure-is-sticky' "${BACKING_LIB}" \
+    '                if result.is_err() {
+                    *writes = ConcatWrites::Failed;
+                }' \
+    '                if result.is_err() {
+                    // MUTATED: failure not recorded
+                }' \
+    instar 'test_concatenated_finish_extents_refuses_after_a_failed_write'
+
+rust_case 'concat-finalise-marks-the-store-finalised' "${BACKING_LIB}" \
+    '            *writes = ConcatWrites::Finalised;' \
+    '            *writes = ConcatWrites::Open; // MUTATED' \
+    instar 'test_concatenated_write_after_finish_extents_is_refused'
+
+rust_case 'concat-second-finalise-refused' "${BACKING_LIB}" \
+    $'        match writes {\n            ConcatWrites::Open => {}' \
+    $'        match writes {\n            ConcatWrites::Open | ConcatWrites::Finalised => {} // MUTATED' \
+    instar 'test_concatenated_write_after_finish_extents_is_refused'
+
+rust_case 'concat-failed-store-not-finalised' "${BACKING_LIB}" \
+    $'        match writes {\n            ConcatWrites::Open => {}' \
+    $'        match writes {\n            ConcatWrites::Open | ConcatWrites::Failed => {} // MUTATED' \
+    instar 'test_concatenated_finish_extents_refuses_after_a_failed_write'
+
+rust_case 'concat-write-after-failure-refused' "${BACKING_LIB}" \
+    $'                match writes {\n                    ConcatWrites::Open => {}' \
+    $'                match writes {\n                    ConcatWrites::Open | ConcatWrites::Failed => {} // MUTATED' \
+    instar 'test_concatenated_finish_extents_refuses_after_a_failed_write'
+
+rust_case 'concat-finalise-length-past-the-run' "${BACKING_LIB}" \
+    '            if *length > member.declared_len {' \
+    '            if *length > member.declared_len + 1 { // MUTATED' \
+    instar 'test_concatenated_finish_extents_refuses_a_length_past_the_run'
+
+rust_case 'concat-finalise-length-count' "${BACKING_LIB}" \
+    '        if true_lengths.len() != members.len() {' \
+    '        if false && true_lengths.len() != members.len() { // MUTATED' \
+    instar 'test_concatenated_finish_extents_refuses_the_wrong_number_of_lengths'
+
+rust_case 'descriptor-token-extent-count-cross-check' "${VMM_VMDK_CREATE}" \
+    '    if finished.extent_count() != paths.extents.len() {' \
+    '    if false && finished.extent_count() != paths.extents.len() { // MUTATED' \
+    instar 'a_descriptor_naming_more_extents_than_were_finished_is_refused'
 
 # The virtual-offset resolver and the gate that decides whether a
 # published table is read at all. The resolver's guards are each the

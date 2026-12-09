@@ -1203,6 +1203,31 @@ Filled in as the plan runs. Already known:
   follow-up anywhere outside that phase's prose, which is why it is
   written down here. Filed as #1026.
 
+* [#1066](https://github.com/shakenfist/instar/issues/1066), the guest's
+  `extents_are_sound` holding an output's extent runs to 512 bytes
+  while the output device's sector size defaults to 65536. The host
+  now rounds every run to the device's sector size and refuses a table
+  that is not, so no table the host writes reaches the gap, but the
+  guest-side predicate would still approve a run of whole 512-byte
+  sectors that is not whole device sectors, leaving a device sector no
+  write can reach. It was left because closing it host-side made the
+  gap unreachable, not because it is expensive: the predicate takes
+  `&self` and cannot see the device's sector size, which looks like it
+  would have to arrive through the page, but
+  `verify_output_config` -- the gate that calls the predicate -- already
+  takes the call table and already reads `get_output_sector_size` there
+  for its capacity check, so the stricter rule can go in the gate with
+  no ABI change and no version bump.
+
+* [#1067](https://github.com/shakenfist/instar/issues/1067), a failed
+  `convert` to a multi-extent output can leave orphaned extent files,
+  because convert deliberately keeps a partially written output for
+  qemu-img parity. The descriptor is written last and only once every
+  extent is finalised, so what is left is files rather than an image
+  and nothing reads them, but they remain. Whether convert should
+  remove them is a user-visible parity question that needs its own
+  measurement against qemu-img.
+
 ### Bugs fixed during this work
 
 Filled in as the plan runs.
