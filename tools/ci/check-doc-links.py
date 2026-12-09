@@ -6,19 +6,36 @@ since been renamed, still renders: the reader just lands on a 404 or at the
 top of the page. Nothing else notices, so this reports each such link with
 its file and line, and exits 1 if there are any.
 
-The sources are every markdown page under docs/, plans included, plus the
-root pages in ROOT_FILES. A link is checked when it is relative, an
-anchor-only `#name`, or an absolute URL into this repository's develop
-branch (README links its pages that way), which is resolved against the
-working tree. Every other URL is left alone; nothing here touches the
-network.
+The sources are every markdown page under docs/, plans included, the
+skills under .claude/, and the root pages in ROOT_FILES: the same set the
+docs-line-references hook covers, for the same reason. A link is checked
+when it is relative, an anchor-only `#name`, or an absolute URL into this
+repository's develop branch (README links its pages that way), which is
+resolved against the working tree. Every other URL is left alone; nothing
+here touches the network.
 
-Heading anchors are computed by `slugify`, which is shakenfist/shakenfist's
-tools/check-doc-anchors.py copied exactly: shakenfist.com publishes these
-pages, and that script's rule is how its mkdocs build names an anchor. That
-checker skips imported pages, so this is the only check they get. Unlike that script, this one skips fenced code when
-finding both links and headings, since a `# comment` in a shell fence is not
-a heading, and skips inline code when finding links.
+These pages have two renderers, and the two name a heading's anchor
+differently, so `github_slug` and `mkdocs_slug` implement one rule each
+and an anchor resolves when either of them produces it. GitHub, where
+README's blob links land, drops punctuation and then replaces each
+whitespace character with a hyphen, making `## a - b` into `#a---b`.
+shakenfist.com imports these pages and builds them with mkdocs, whose toc
+extension folds non-ASCII to ASCII and collapses each run of hyphens and
+spaces into one, making the same heading `#a-b`. An explicit `{#id}` is
+an mkdocs-only anchor: attr_list is enabled there, while GitHub prints
+the braces literally.
+
+So a heading holding a flag name or an em dash has two anchors and no
+wording satisfies both renderers; docs/development.md says to write
+GitHub's, which is what the tree does. Issue 1077 tracks giving the
+mkdocs build GitHub's rule, after which the two functions agree and this
+can demand the one rule rather than accepting either.
+
+shakenfist/shakenfist's tools/check-doc-anchors.py, which this began as a
+copy of, skips the imported pages, so this is the only check they get.
+Unlike that script, this one skips fenced code when finding both links
+and headings, since a `# comment` in a shell fence is not a heading, and
+skips inline code when finding links.
 
 Usage: tools/ci/check-doc-links.py [--root DIR]
 """
@@ -27,10 +44,12 @@ import argparse
 import os
 import re
 import sys
+import unicodedata
 from urllib.parse import unquote
 
-ROOT_FILES = ('README.md', 'AGENTS.md', 'ARCHITECTURE.md')
-DOCS_DIR = 'docs'
+ROOT_FILES = ('README.md', 'AGENTS.md', 'ARCHITECTURE.md', 'SECURITY.md',
+              'PUSH-AUDIT.md', 'PLAN-TEMPLATE.md')
+SOURCE_DIRS = ('docs', '.claude')
 
 HEADING_RE = re.compile(r'^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$')
 ATTR_ID_RE = re.compile(r'\{#([^}]+)\}')
@@ -41,24 +60,45 @@ REFERENCE_DEF_RE = re.compile(r'^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?')
 # Scheme-addressed (https:, mailto:) or protocol-relative (//host).
 EXTERNAL_RE = re.compile(r'^([a-z][a-z0-9+.-]*:|//)', re.IGNORECASE)
 OWN_TREE_RE = re.compile(
-    r'^https?://github\.com/shakenfist/instar/(?:blob|tree)/develop(?:/([^#?]*))?(?:\?[^#]*)?(#.*)?$')
+    r'^https?://github\.com/shakenfist/instar/'
+    r'(?:blob|tree)/develop(?:/([^#?]*))?(?:\?[^#]*)?(#.*)?$')
 
 
-def slugify(text):
-    """Render a heading the way the mkdocs toc extension does."""
-    return re.sub(r'\s+', '-', re.sub(r'[^\w\s-]', '', text.strip().lower()))
+def github_slug(text):
+    """Render a heading the way GitHub's renderer does.
+
+    Punctuation is dropped and each whitespace character becomes its own
+    hyphen, so a run of them survives as a run of hyphens.
+    """
+    return re.sub(r'\s', '-', re.sub(r'[^\w\s-]', '', text.strip().lower()))
+
+
+def mkdocs_slug(text):
+    """Render a heading the way the mkdocs toc extension does.
+
+    python-markdown's default slugify, which shakenfist.com's build uses:
+    non-ASCII is folded away, then each run of hyphens and spaces collapses
+    into a single hyphen.
+    """
+    decomposed = unicodedata.normalize('NFKD', text)
+    folded = decomposed.encode('ascii', 'ignore').decode('ascii')
+    stripped = re.sub(r'[^\w\s-]', '', folded).strip().lower()
+    return re.sub(r'[-\s]+', '-', stripped)
 
 
 def prose_lines(path):
     """Yield (line number, text) for every line outside a fenced code block."""
     fence = None
-    with open(path, errors='replace') as f:
+    with open(path, encoding='utf-8', errors='replace') as f:
         for number, line in enumerate(f, start=1):
             line = line.rstrip('\n')
             opener = FENCE_RE.match(line)
             if fence is not None:
-                # Closed only by a bare run of the same character, at least as long.
-                if opener and len(opener.group(1)) >= len(fence) and not line.strip().strip(fence[0]):
+                # Closed only by a bare run of the same character, at least
+                # as long as the one that opened the block.
+                long_enough = opener and len(opener.group(1)) >= len(fence)
+                bare = not line.strip().strip(fence[0])
+                if long_enough and bare:
                     fence = None
                 continue
             if opener:
@@ -68,7 +108,7 @@ def prose_lines(path):
 
 
 def anchors_in(path):
-    """The set of anchors a markdown file defines."""
+    """The set of anchors a markdown file defines, under either slug rule."""
     found = set()
     for _, line in prose_lines(path):
         heading = HEADING_RE.match(line)
@@ -76,9 +116,14 @@ def anchors_in(path):
             title = heading.group(2)
             explicit = ATTR_ID_RE.search(title)
             if explicit:
+                # mkdocs honours the attr_list id and nothing else; GitHub
+                # has no attr_list, so the braces are part of the text it
+                # slugs. The id alone is not reachable from a blob link.
                 found.add(explicit.group(1))
-                title = ATTR_ID_RE.sub('', title)
-            found.add(slugify(title))
+                found.add(github_slug(title))
+            else:
+                found.add(github_slug(title))
+                found.add(mkdocs_slug(title))
         for inline in ATTR_ID_RE.finditer(line):
             found.add(inline.group(1))
     return found
@@ -96,15 +141,17 @@ def links_in(path):
 
 
 def source_files(root):
-    """Root pages, then every markdown file under docs/, relative to root."""
+    """Root pages, then every markdown file in SOURCE_DIRS, relative to root."""
     for name in ROOT_FILES:
         if os.path.isfile(os.path.join(root, name)):
             yield name
-    for dirpath, dirnames, filenames in os.walk(os.path.join(root, DOCS_DIR)):
-        dirnames.sort()
-        for filename in sorted(filenames):
-            if filename.endswith('.md'):
-                yield os.path.relpath(os.path.join(dirpath, filename), root)
+    for source_dir in SOURCE_DIRS:
+        walk = os.walk(os.path.join(root, source_dir))
+        for dirpath, dirnames, filenames in walk:
+            dirnames.sort()
+            for filename in sorted(filenames):
+                if filename.endswith('.md'):
+                    yield os.path.relpath(os.path.join(dirpath, filename), root)
 
 
 def split_target(source, link):
@@ -146,32 +193,40 @@ def check(root):
                 continue
             target, anchor = split
             if target is None:
-                problems.append((source, number, link, 'points outside the repository'))
+                problems.append(
+                    (source, number, link, 'points outside the repository'))
                 continue
             full = os.path.join(root, target)
             if not os.path.exists(full):
-                problems.append((source, number, link, f'no such file {target}'))
+                problems.append(
+                    (source, number, link, f'no such file {target}'))
                 continue
-            if not anchor or not target.endswith('.md') or not os.path.isfile(full):
+            checkable = anchor and target.endswith('.md')
+            if not checkable or not os.path.isfile(full):
                 continue
             if target not in cache:
                 cache[target] = anchors_in(full)
             if anchor not in cache[target]:
-                problems.append((source, number, link, f'{target} defines no anchor #{anchor}'))
+                problems.append(
+                    (source, number, link,
+                     f'{target} defines no anchor #{anchor}'))
     return problems
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    default_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    parser.add_argument('--root', default=default_root, help='repository root (default: this checkout)')
+    here = os.path.abspath(__file__)
+    default_root = os.path.dirname(os.path.dirname(os.path.dirname(here)))
+    parser.add_argument('--root', default=default_root,
+                        help='repository root (default: this checkout)')
     args = parser.parse_args(argv)
 
     problems = check(args.root)
     for source, number, link, reason in problems:
-        print(f'{source}:{number}: {link} -> {reason}')
+        print(f'{source}:{number}: {link} -> {reason}', file=sys.stderr)
     if problems:
-        print(f'\n{len(problems)} broken documentation link(s).')
+        print(f'\n{len(problems)} broken documentation link(s).',
+              file=sys.stderr)
         return 1
     print('All documentation links and anchors resolve.')
     return 0
