@@ -30,8 +30,12 @@
 //!
 //! Only the L2-revisit trace ever reads a block twice, and the three that do
 //! not say as much in their own assertions rather than leaving it to prose:
-//! a block cache with no readahead can only help a trace that returns to a
-//! block, so which traces do is the measurement that says what it is worth.
+//! holding blocks can only help a trace that returns to a block, so which
+//! traces do is the measurement that says what the cache alone is worth. The
+//! three that do not are what the growing fetch window is for, and the
+//! fragmented one is what bounds it: it has a single contiguous step in it,
+//! so a window that grew anywhere else would show as bytes this file says
+//! must not move.
 //!
 //! # Before and after
 //!
@@ -39,11 +43,11 @@
 //! once through the block cache, by one function over both. So the pair of
 //! numbers for a trace differs by the cache and by nothing else -- not by a
 //! second instrument, and not by a different idea of what a block is. The
-//! two things each pair is read for are the request count, which only a
-//! revisit can lower, and the bytes the requests asked for, which must not
-//! rise anywhere: transferring nothing that is not read is half of why a
-//! remote input exists at all, and a cache that quietly broke it would look
-//! like a win on every round-trip number.
+//! two things each pair is read for are the request count, which a revisit
+//! or a window can lower, and the bytes the requests asked for, which must
+//! not rise anywhere: transferring nothing that is not read is half of why a
+//! remote input exists at all, and a readahead that quietly broke it would
+//! look like a win on every round-trip number.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -753,8 +757,15 @@ fn the_cache_turns_a_revisiting_trace_into_one_request_a_block() {
     assert_eq!(measured.bytes, measured.floor_bytes());
 }
 
-/// The fragmented trace, which never returns to a block: the same thirteen
-/// requests, and -- the number that matters -- exactly the same bytes.
+/// The fragmented trace, and the number this whole design is constrained by:
+/// **exactly the same bytes**.
+///
+/// The trace has one contiguous step in it, 3 to 4 in blocks, so the window
+/// grows once and fetches block 5 a little early -- and block 5 is the last
+/// block the trace reads, so that fetch saves a request rather than wasting
+/// one. Thirteen requests become twelve and the bytes do not move. Blocks 1
+/// and 2 exist in the source and are never read: a window that reached them
+/// would show up here and nowhere else.
 ///
 /// Equal and not merely close. The baseline is measured again here rather
 /// than quoted, so the comparison is between two runs of one instrument.
@@ -768,28 +779,35 @@ fn the_cache_asks_for_no_more_bytes_on_a_fragmented_trace() {
     assert_eq!(measured.reads, 13);
     assert_eq!(measured.probe_requests, 1);
     assert_eq!(measured.replacements, 0);
-    assert_eq!(measured.requests, 13);
+    assert_eq!(measured.requests, 12);
     assert_eq!(measured.bytes, 851_968);
     assert_eq!(measured.bytes, baseline.bytes);
-    assert_eq!(measured.requests, baseline.requests);
+    assert_eq!(measured.bytes, measured.floor_bytes());
+    assert!(measured.requests < baseline.requests);
 }
 
-/// The two sequential traces, which have no revisit for a cache to serve: a
-/// one-block fetch window leaves their request counts and their bytes
-/// exactly where the baseline left them.
+/// The two sequential traces, which no block cache alone can improve because
+/// neither reads a block twice: the growing window is what they are for.
 ///
-/// That is the expected result and not a failure. A trace that reads each
-/// block once can only be improved by fetching more than was asked for,
-/// which this cache deliberately does not do.
+/// Both fall to a round trip for every sixteenth block once the window has
+/// doubled its way to the cap, and neither transfers a byte more than the
+/// baseline did -- which is the point. A sequential reader consumes
+/// everything a window fetches, so reading ahead for it costs nothing at
+/// all.
 #[test]
-fn the_cache_changes_nothing_on_a_trace_that_reads_each_block_once() {
+fn the_window_turns_a_sequential_read_into_one_request_per_window() {
     let ascending = ascending_trace();
     let capacity = 131 * READ_LEN as u64;
+    let baseline = replay(capacity, &ascending);
     let measured = replay_through_the_cache(capacity, &ascending);
     measured.report("ascending (reconstructed shape), cached");
     assert_eq!(measured.reads, 131);
-    assert_eq!(measured.requests, 131);
+    // Windows of 1, 2, 4, 8 and then 16 blocks cover the first 31; seven
+    // more carry the rest, the last of them clamped to the four blocks the
+    // source has left rather than overrunning it.
+    assert_eq!(measured.requests, 12);
     assert_eq!(measured.bytes, 131 * READ_LEN as u64);
+    assert_eq!(measured.bytes, baseline.bytes);
     assert_eq!(measured.bytes, measured.floor_bytes());
     assert_eq!(measured.probe_requests, 1);
     assert_eq!(measured.replacements, 0);
@@ -799,11 +817,15 @@ fn the_cache_changes_nothing_on_a_trace_that_reads_each_block_once() {
     // read twice no eviction costs a request.
     let long = long_sequential_trace();
     let capacity = 256 * 1024 * 1024;
+    let baseline = replay(capacity, &long);
     let measured = replay_through_the_cache(capacity, &long);
     measured.report("long sequential (synthetic), cached");
     assert_eq!(measured.reads, 4096);
-    assert_eq!(measured.requests, 4096);
+    // Five windows to reach the cap, 254 of sixteen blocks after it, and one
+    // for the block the last of those stopped short of.
+    assert_eq!(measured.requests, 260);
     assert_eq!(measured.bytes, capacity);
+    assert_eq!(measured.bytes, baseline.bytes);
     assert_eq!(measured.bytes, measured.floor_bytes());
     assert_eq!(measured.probe_requests, 1);
     assert_eq!(measured.replacements, 0);

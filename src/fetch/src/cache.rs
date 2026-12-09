@@ -25,6 +25,36 @@
 //! such read fetches the block and the rest are free. That coalescing is a
 //! consequence of the unit rather than a feature of its own.
 //!
+//! # The fetch window, and why it grows only on sequential access
+//!
+//! A miss fetches one block while nothing is known about the access pattern,
+//! and doubles the blocks it fetches -- to a ceiling -- on each miss that
+//! carries on from the block the last read was served from. Any
+//! discontinuity, forward or backward, puts it back to one block. A window
+//! is one ranged request for consecutive blocks, so a reader going straight
+//! through a source pays a round trip for every sixteenth block rather than
+//! for each one.
+//!
+//! The growth is what the cache alone cannot do. An image whose clusters are
+//! at least as large as a block is read once through, block by block, and
+//! never returns: holding blocks that nobody asks for twice saves nothing
+//! there, and only fetching ahead of the reader helps. The reset is what
+//! keeps that honest. A reader that jumps around is transferring only the
+//! blocks it reads, and a window that kept growing across jumps would fetch
+//! the blocks between them -- driving the round-trip count down while
+//! driving the bytes transferred up, which is a regression against the
+//! reason a remote source is worth having. So the window grows only where
+//! the next block is the one about to be asked for anyway, and over-fetch is
+//! a correctness property here rather than a cost to be traded against
+//! latency.
+//!
+//! Continuity is measured against the block the last read was served from
+//! and not against the end of the last window. The two agree while a reader
+//! consumes everything fetched, and differ exactly where it matters: a
+//! reader that skips a block has left bytes of the window unread, so growing
+//! the window there would fetch further blocks on the strength of a pattern
+//! that has already broken.
+//!
 //! # Why every fetch is clamped to the capacity
 //!
 //! The last block of a source whose length is not a whole number of blocks
@@ -36,6 +66,10 @@
 //! already turns a read that reaches past the end into a short reply, so
 //! there is nothing here for an over-long fetch to be useful for.
 //!
+//! The same clamp bounds a window, and for the same reason: the last window
+//! of a source is as short as the source is, however many blocks the growth
+//! had reached.
+//!
 //! # The ordering invariant this cache must not break
 //!
 //! The fetcher does no work while no read is outstanding. Every HTTP request
@@ -46,9 +80,10 @@
 //! replacement is a request on the control socket followed by a blocking
 //! wait for the descriptor that answers it, and the privileged side's client
 //! answers such a request only from inside its own wait for a read reply. So
-//! the request can only arrive while the peer is listening for it. A future
-//! readahead that fetched outside an outstanding read -- in a thread, or
-//! after a reply had been sent -- would break that: its replacement request
+//! the request can only arrive while the peer is listening for it. The
+//! readahead above makes a fetch bigger and never moves one: a fetch issued
+//! outside an outstanding read -- in a thread, or after a reply had been
+//! sent -- would break the invariant, because its replacement request
 //! would reach a peer that is not listening, and if the peer had since sent
 //! a read request of its own, this process would decode that request as the
 //! reply it was waiting for and fail the read. Keeping every fetch inside an
@@ -86,6 +121,18 @@ use crate::source::{Failure, Identity, Source};
 /// here and not left to the allocator.
 const CACHE_BOUND: u64 = 32 * 1024 * 1024;
 
+/// The most blocks one fetch may ask for, however sequential the access
+/// pattern looks.
+///
+/// Sixteen blocks is 1 MiB at the negotiated default, which is the point past
+/// which another doubling buys little: the round trips a sequential read pays
+/// are already down by more than an order of magnitude, and every further
+/// doubling raises what a window fetches past the moment a reader stops
+/// reading in order. A cap is also what bounds the damage a mis-detected
+/// pattern can do: the most a window can ever ask for that nobody reads is
+/// this many blocks, once, before the next miss resets it.
+const MAX_WINDOW_BLOCKS: u64 = 16;
+
 /// A source whose blocks are kept after they are read.
 pub struct CachingSource<S: Source> {
     /// The source the blocks come from.
@@ -100,6 +147,12 @@ pub struct CachingSource<S: Source> {
     recency: Vec<u64>,
     /// The bytes those blocks hold.
     held: u64,
+    /// The blocks the next miss fetches: doubled on a miss that carries on
+    /// from the last block read, back to one on any discontinuity.
+    window: u64,
+    /// The block the last read was served from, which is what the next miss
+    /// is judged continuous against. `None` before the first read.
+    previous: Option<u64>,
     /// Whether the source has been seen to change, after which nothing
     /// fetched from it is served again.
     changed: bool,
@@ -127,6 +180,8 @@ impl<S: Source> CachingSource<S> {
             blocks: HashMap::new(),
             recency: Vec::new(),
             held: 0,
+            window: 1,
+            previous: None,
             changed: false,
         }
     }
@@ -136,13 +191,29 @@ impl<S: Source> CachingSource<S> {
         Failure::new(Status::SourceChanged, Class::SourceChanged)
     }
 
-    /// The block holding `index`, fetching it if it is not held.
+    /// The block holding `index`, fetching a window that starts at it if it
+    /// is not held.
     ///
     /// `None` means the source had no bytes there, which only a source that
     /// shrank below the capacity it advertised produces.
     fn block(&mut self, index: u64) -> Result<Option<&[u8]>, Failure> {
+        // Every read moves the position the next miss is judged against,
+        // whether it was a hit or a miss: a sequential reader's hits are the
+        // blocks a window fetched for it, and a window that ignored them
+        // would never see the run it had served.
+        let continues = self
+            .previous
+            .is_some_and(|last| index == last.saturating_add(1));
+        self.previous = Some(index);
+
         if !self.blocks.contains_key(&index) {
-            self.fetch(index)?;
+            self.window = if continues {
+                self.window.saturating_mul(2).min(MAX_WINDOW_BLOCKS)
+            } else {
+                1
+            };
+            let window = self.window;
+            self.fetch(index, window)?;
         }
         if self.blocks.contains_key(&index) {
             self.touch(index);
@@ -150,23 +221,27 @@ impl<S: Source> CachingSource<S> {
         Ok(self.blocks.get(&index).map(|block| &**block))
     }
 
-    /// Read one block from the source and hold it.
+    /// Read `blocks` consecutive blocks from `index` in one go and hold them.
     ///
-    /// The fetch is clamped to the capacity, so a block at a ragged tail is
-    /// held as the bytes that exist and nothing is asked for past the end.
-    fn fetch(&mut self, index: u64) -> Result<(), Failure> {
+    /// One read of the source for the whole window, because that is the
+    /// point of a window: the thing a round trip is spent on is a request,
+    /// not a byte. The window is clamped to the capacity, so a window at a
+    /// ragged tail holds the bytes that exist and nothing is asked for past
+    /// the end.
+    fn fetch(&mut self, index: u64, blocks: u64) -> Result<(), Failure> {
         let start = index.saturating_mul(self.unit);
         let available = self.inner.capacity().saturating_sub(start);
-        let len = usize::try_from(available.min(self.unit)).unwrap_or(usize::MAX);
+        let wanted = blocks.saturating_mul(self.unit);
+        let len = usize::try_from(available.min(wanted)).unwrap_or(usize::MAX);
         if len == 0 {
             return Ok(());
         }
 
-        let mut block = vec![0u8; len];
+        let mut window = vec![0u8; len];
         let mut filled = 0;
         while filled < len {
             let at = start.saturating_add(filled as u64);
-            match self.inner.read_at(&mut block[filled..], at) {
+            match self.inner.read_at(&mut window[filled..], at) {
                 // The source ended earlier than its own capacity said, which
                 // is a file truncated underneath the read.
                 Ok(0) => break,
@@ -177,13 +252,43 @@ impl<S: Source> CachingSource<S> {
         if filled == 0 {
             return Ok(());
         }
-        block.truncate(filled);
+        window.truncate(filled);
 
-        self.held = self.held.saturating_add(filled as u64);
-        self.blocks.insert(index, block.into_boxed_slice());
-        self.recency.push(index);
+        self.split(index, &window);
+        // The block the outstanding read wants is made the most recently
+        // used of the window before anything is dropped, so a bound smaller
+        // than a window cannot evict the block that is about to be served.
+        self.touch(index);
         self.evict();
         Ok(())
+    }
+
+    /// Hold a window's bytes as the blocks they are, from `index` onwards.
+    ///
+    /// A trailing part-block is held as the bytes it has. That is the ragged
+    /// tail of the source in the ordinary case, and a source that stopped
+    /// short of its own capacity in the other; either way a read of it is
+    /// answered short, which is what the serving loop above already handles.
+    fn split(&mut self, index: u64, window: &[u8]) {
+        let unit = usize::try_from(self.unit).unwrap_or(usize::MAX);
+        for (at, bytes) in window.chunks(unit).enumerate() {
+            self.hold(index.saturating_add(at as u64), bytes);
+        }
+    }
+
+    /// Hold one block, keeping the bytes held and the recency order honest
+    /// if the window overlapped a block that was already there.
+    fn hold(&mut self, index: u64, bytes: &[u8]) {
+        self.held = self.held.saturating_add(bytes.len() as u64);
+        if let Some(stale) = self.blocks.insert(index, Box::from(bytes)) {
+            // Replaced rather than added, so its bytes are not counted
+            // twice, and it keeps the one place it already has in the
+            // recency order rather than gaining a second.
+            self.held = self.held.saturating_sub(stale.len() as u64);
+            self.touch(index);
+        } else {
+            self.recency.push(index);
+        }
     }
 
     /// Note a failure the source reported, dropping everything held if it
@@ -399,6 +504,10 @@ mod tests {
     /// The cache unit is the negotiated block size, not a constant: a
     /// negotiation that settled below the default must not make the cache
     /// fetch more than a read can ask for.
+    ///
+    /// The window is counted in those units too, so the second fetch here --
+    /// which continues the first and so is two blocks -- is two of the given
+    /// size and not two of the default.
     #[test]
     fn the_cache_unit_is_the_block_size_it_was_given() {
         let unit = 16_384;
@@ -410,7 +519,7 @@ mod tests {
         );
         assert_eq!(
             source.inner.asked,
-            vec![(0, unit as usize), (u64::from(unit), unit as usize)]
+            vec![(0, unit as usize), (u64::from(unit), 2 * unit as usize)]
         );
     }
 
@@ -444,6 +553,10 @@ mod tests {
     /// The bound is enforced here rather than left to the allocator, because
     /// a hostile server is what decides how many blocks a read pattern
     /// touches. The block just fetched survives, the oldest does not.
+    ///
+    /// Every other block, so that each read is a forward jump and the fetch
+    /// window stays at one block: what this measures is eviction, and a
+    /// window growing through it would hold blocks the test never read.
     #[test]
     fn the_cache_holds_no_more_than_its_bound() {
         let unit = 1024;
@@ -452,7 +565,7 @@ mod tests {
             CachingSource::with_bound(Counting::new(64 * u64::from(unit)), unit, bound);
 
         // Eight blocks through a cache that holds four.
-        for block in 0..8u64 {
+        for block in [0u64, 2, 4, 6, 8, 10, 12, 14] {
             assert_eq!(
                 read(&mut source, block * u64::from(unit), unit as usize),
                 1024
@@ -461,11 +574,11 @@ mod tests {
         assert_eq!(source.inner.reads(), 8);
         assert!(source.held <= bound, "{} bytes held", source.held);
         assert_eq!(source.blocks.len(), 4);
-        assert_eq!(source.recency, vec![4, 5, 6, 7]);
+        assert_eq!(source.recency, vec![8, 10, 12, 14]);
 
         // The last four are hits; the first four were evicted and cost a
         // fetch again.
-        for block in 4..8u64 {
+        for block in [8u64, 10, 12, 14] {
             assert_eq!(
                 read(&mut source, block * u64::from(unit), unit as usize),
                 1024
@@ -479,24 +592,238 @@ mod tests {
 
     /// Eviction is by use and not by arrival: a block read again outlives
     /// one fetched after it.
+    ///
+    /// Alternate blocks again, for the same reason as the test above.
     #[test]
     fn eviction_drops_the_least_recently_used_block() {
         let unit = 1024;
         let mut source =
             CachingSource::with_bound(Counting::new(64 * u64::from(unit)), unit, 2 * 1024);
+        let at = |block: u64| block * u64::from(unit);
 
-        assert_eq!(read(&mut source, 0, unit as usize), 1024);
-        assert_eq!(read(&mut source, u64::from(unit), unit as usize), 1024);
-        // Returning to block 0 makes block 1 the oldest.
-        assert_eq!(read(&mut source, 0, unit as usize), 1024);
+        assert_eq!(read(&mut source, at(0), unit as usize), 1024);
+        assert_eq!(read(&mut source, at(2), unit as usize), 1024);
+        // Returning to block 0 makes block 2 the oldest.
+        assert_eq!(read(&mut source, at(0), unit as usize), 1024);
         assert_eq!(source.inner.reads(), 2);
 
-        // A third block evicts block 1, so block 0 is still a hit.
-        assert_eq!(read(&mut source, 2 * u64::from(unit), unit as usize), 1024);
-        assert_eq!(read(&mut source, 0, unit as usize), 1024);
+        // A third block evicts block 2, so block 0 is still a hit.
+        assert_eq!(read(&mut source, at(4), unit as usize), 1024);
+        assert_eq!(read(&mut source, at(0), unit as usize), 1024);
         assert_eq!(source.inner.reads(), 3);
-        assert_eq!(read(&mut source, u64::from(unit), unit as usize), 1024);
+        assert_eq!(read(&mut source, at(2), unit as usize), 1024);
         assert_eq!(source.inner.reads(), 4);
+    }
+
+    /// The window doubles on each miss that carries on from the block the
+    /// last read came from, and stops at the cap.
+    ///
+    /// The fetch lengths are asserted and not merely their number, because
+    /// what a readahead costs a server is the bytes a request asks for, and
+    /// a window of the wrong size has the right request count.
+    #[test]
+    fn the_window_doubles_on_a_sequential_read_and_stops_at_the_cap() {
+        let unit = 1024;
+        let blocks = 64;
+        let mut source = CachingSource::new(Counting::new(blocks * u64::from(unit)), unit);
+        let at = |block: u64| block * u64::from(unit);
+
+        for block in 0..blocks {
+            assert_eq!(read(&mut source, at(block), unit as usize), 1024);
+        }
+
+        // One block, two, four, eight, then sixteen for as long as there is
+        // a source: the misses are at blocks 0, 1, 3, 7, 15, 31, 47 and 63,
+        // and the last of them is the ragged end of this source rather than
+        // a window the cap cut down.
+        assert_eq!(
+            source.inner.asked,
+            vec![
+                (at(0), unit as usize),
+                (at(1), 2 * unit as usize),
+                (at(3), 4 * unit as usize),
+                (at(7), 8 * unit as usize),
+                (at(15), 16 * unit as usize),
+                (at(31), 16 * unit as usize),
+                (at(47), 16 * unit as usize),
+                (at(63), unit as usize),
+            ]
+        );
+    }
+
+    /// The cap is the window's ceiling however long the run is, and it is
+    /// the constant rather than a number written at the fetch.
+    #[test]
+    fn the_window_never_grows_past_the_cap() {
+        let unit = 1024;
+        let blocks = 1024;
+        let mut source = CachingSource::new(Counting::new(blocks * u64::from(unit)), unit);
+
+        for block in 0..blocks {
+            assert_eq!(
+                read(&mut source, block * u64::from(unit), unit as usize),
+                1024
+            );
+        }
+
+        let cap = MAX_WINDOW_BLOCKS * u64::from(unit);
+        for &(offset, len) in &source.inner.asked {
+            assert!(len as u64 <= cap, "a window of {len} bytes at {offset}");
+        }
+        // Five misses to reach the cap, covering the first 31 blocks, then
+        // one for every sixteen blocks that are left.
+        assert_eq!(source.inner.reads(), 5 + 63);
+    }
+
+    /// The reset matters more than the growth, so it is tested on the
+    /// mechanism and not only through a recorded trace: a scattered pattern
+    /// fetches one block per miss and nothing beside it.
+    ///
+    /// A window that grew across a jump would fetch the blocks between the
+    /// reads, which is bytes transferred that nobody asked for -- a loss
+    /// dressed as a win, since every request count would improve.
+    #[test]
+    fn a_scattered_read_never_grows_the_window() {
+        let unit = 1024;
+        let mut source = CachingSource::new(Counting::new(64 * u64::from(unit)), unit);
+
+        // Forward jumps, backward jumps, a repeated block, and jumps of
+        // exactly two blocks -- the closest a discontinuity comes to being
+        // continuous.
+        let blocks = [0u64, 5, 9, 4, 20, 19, 17, 2, 2, 40, 38];
+        for block in blocks {
+            assert_eq!(
+                read(&mut source, block * u64::from(unit), unit as usize),
+                1024
+            );
+        }
+
+        // Eleven reads, one of them a repeat, so ten misses -- each of one
+        // block exactly.
+        assert_eq!(source.inner.reads(), 10);
+        for &(offset, len) in &source.inner.asked {
+            assert_eq!(len, unit as usize, "a window of {len} bytes at {offset}");
+        }
+    }
+
+    /// The recorded fragmented access pattern, driven through the counting
+    /// source rather than a server: the window grows at its one contiguous
+    /// step and nowhere else, and the bytes fetched are the bytes read.
+    ///
+    /// This is the pattern the whole design is constrained by. Blocks 1 and
+    /// 2 of the source are never read, and a window that reached them would
+    /// make the cache transfer more than the fetcher it replaced.
+    #[test]
+    fn the_fragmented_pattern_fetches_no_block_it_does_not_read() {
+        let unit = 1024;
+        let mut source = CachingSource::new(Counting::new(64 * u64::from(unit)), unit);
+
+        // The blocks a guest asked for while reading an 8 MiB qcow2 whose
+        // ten clusters had been written out of order. Exactly one step is
+        // contiguous, 3 to 4, so exactly one window is two blocks wide --
+        // and block 5, which that window fetches early, is the last block
+        // the pattern reads.
+        let blocks = [0u64, 3, 4, 6, 10, 14, 8, 12, 9, 13, 7, 11, 5];
+        for block in blocks {
+            assert_eq!(
+                read(&mut source, block * u64::from(unit), unit as usize),
+                1024
+            );
+        }
+
+        // Twelve requests for thirteen reads, and the bytes are the thirteen
+        // blocks the pattern reads: nothing between the jumps was fetched.
+        assert_eq!(source.inner.reads(), 12);
+        let bytes: usize = source.inner.asked.iter().map(|&(_, len)| len).sum();
+        assert_eq!(bytes, blocks.len() * unit as usize);
+    }
+
+    /// A grown window is put back to one block by a jump in either
+    /// direction, including the smallest forward jump there is.
+    #[test]
+    fn a_jump_in_either_direction_puts_the_window_back_to_one_block() {
+        let unit = 1024;
+        let mut source = CachingSource::new(Counting::new(64 * u64::from(unit)), unit);
+        let at = |block: u64| block * u64::from(unit);
+
+        // Seven blocks in order grow the window to four: misses at 0 and 1,
+        // then one window of four blocks on the miss at 3.
+        for block in 0..7u64 {
+            assert_eq!(read(&mut source, at(block), unit as usize), 1024);
+        }
+        assert_eq!(source.inner.asked.len(), 3);
+        assert_eq!(source.inner.asked[2], (at(3), 4 * unit as usize));
+
+        // A forward jump that skips one block, which is the subtlest
+        // discontinuity there is: block 7 is both where the last window
+        // ended and the block the run would have continued with, and
+        // skipping it is what says the run is over.
+        assert_eq!(read(&mut source, at(8), unit as usize), 1024);
+        assert_eq!(source.inner.asked[3], (at(8), unit as usize));
+
+        // And a backward jump, to a block that is not held.
+        assert_eq!(read(&mut source, at(30), unit as usize), 1024);
+        assert_eq!(read(&mut source, at(20), unit as usize), 1024);
+        assert_eq!(source.inner.asked[4], (at(30), unit as usize));
+        assert_eq!(source.inner.asked[5], (at(20), unit as usize));
+        assert_eq!(source.inner.reads(), 6);
+    }
+
+    /// A window is clamped to the capacity like any other fetch, so a
+    /// sequential reader that reaches a ragged tail asks for the bytes that
+    /// are there and not for the window it had grown to.
+    #[test]
+    fn a_window_at_a_ragged_tail_asks_only_for_the_bytes_that_exist() {
+        let unit = 1024;
+        // Three blocks and a bit, so the window has doubled by the time the
+        // tail is reached and the tail holds less than one block.
+        let capacity = 3 * u64::from(unit) + 300;
+        let mut source = CachingSource::new(Counting::new(capacity), unit);
+        let at = |block: u64| block * u64::from(unit);
+
+        assert_eq!(read(&mut source, at(0), unit as usize), 1024);
+        assert_eq!(read(&mut source, at(1), unit as usize), 1024);
+        // The window of two blocks had already fetched block 2.
+        assert_eq!(read(&mut source, at(2), unit as usize), 1024);
+        assert_eq!(
+            source.inner.asked,
+            vec![(at(0), unit as usize), (at(1), 2 * unit as usize)]
+        );
+
+        // The miss at the tail continues the run, so the window would be
+        // four blocks: the clamp makes it the 300 bytes that exist.
+        assert_eq!(read(&mut source, at(3), unit as usize), 300);
+        assert_eq!(source.inner.asked[2], (at(3), 300));
+        assert_eq!(source.inner.reads(), 3);
+
+        // And nothing past the end was invented: a read inside the tail is
+        // served from what the clamped window fetched.
+        assert_eq!(read(&mut source, at(3) + 100, unit as usize), 200);
+        assert_eq!(source.inner.reads(), 3);
+    }
+
+    /// A bound smaller than a window does not cost the read its own block:
+    /// the window is held and then evicted down to the bound, and the block
+    /// the outstanding read is waiting for is the one that survives.
+    #[test]
+    fn a_window_larger_than_the_bound_keeps_the_block_the_read_wants() {
+        let unit = 1024;
+        let bound = 2 * u64::from(unit);
+        let mut source =
+            CachingSource::with_bound(Counting::new(64 * u64::from(unit)), unit, bound);
+        let at = |block: u64| block * u64::from(unit);
+
+        // Four blocks in order: the window reaches four on the miss at
+        // block 3, which is twice what the cache may hold.
+        for block in 0..4u64 {
+            assert_eq!(read(&mut source, at(block), unit as usize), 1024);
+        }
+        assert_eq!(source.inner.asked[2], (at(3), 4 * unit as usize));
+
+        assert!(source.held <= bound, "{} bytes held", source.held);
+        assert!(source.blocks.contains_key(&3), "the block the read wanted");
+        assert_eq!(read(&mut source, at(3), unit as usize), 1024);
+        assert_eq!(source.inner.reads(), 3);
     }
 
     /// Nothing fetched from the object that was opened is served once the
