@@ -499,6 +499,37 @@ fn a_window_larger_than_the_bound_keeps_the_block_the_read_wants() {
     assert_eq!(source.inner.reads(), 3);
 }
 
+/// A bound smaller than one block keeps the block just fetched anyway.
+/// Eviction says it drops blocks "however small the bound", and a cache
+/// that evicted the block it was about to serve would fetch for every read
+/// and hold nothing -- so the loop stops with one block left rather than
+/// with the bound respected.
+///
+/// Only `with_bound` reaches this: the shipping bound is five hundred
+/// times a block, so the bytes held can never come down to one block while
+/// they still exceed it. The guard is for the claim rather than for the
+/// shipping path, and this is the test of the claim.
+///
+/// Scattered blocks, so every fetch is one block and what is measured is
+/// eviction rather than a window.
+#[test]
+fn a_bound_smaller_than_one_block_keeps_the_block_just_fetched() {
+    let unit = 1024;
+    let mut source = caching_bounded(Counting::new(64 * u64::from(unit)), unit, 512);
+    let at = |block: u64| block * u64::from(unit);
+
+    for block in [0u64, 5, 9] {
+        assert_eq!(read(&mut source, at(block), unit as usize), 1024);
+    }
+
+    // One block held -- more than the bound allows -- and it is the block
+    // the last read was served from.
+    assert_eq!(source.recency, vec![9]);
+    assert_eq!(source.held, u64::from(unit));
+    assert_eq!(source.blocks.len(), 1);
+    assert_eq!(source.inner.reads(), 3);
+}
+
 /// Nothing fetched from the object that was opened is served once the
 /// source has been seen to change, even though it was fetched under the
 /// same pin.

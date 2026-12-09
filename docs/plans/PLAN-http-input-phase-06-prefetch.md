@@ -481,7 +481,7 @@ tracked `Cargo.lock` the TLS stack floats between builds.
 | 6i | high | opus | none | Prove the phase widened nothing. Measure the syscalls a long replay actually makes, by the method phase 5 used for entry (vii) of `docs/plans/PLAN-http-input-phase-05-http.md`, and confirm no call appears outside the two policies in `src/fetch/src/confine.rs` -- the allocation pattern of a growing and evicting cache is the risk, and `madvise`, `mremap` and `mprotect` are on the margin rather than the measured list. Confirm `FILTER_CAPACITY` is still 48 and neither measured list grew. Also measure the fetcher's RSS across a replay long enough to evict many times, by reading `/proc/<pid>/status` from the parent -- which works because phase 4 declined `PR_SET_DUMPABLE` 0 for exactly this -- and confirm it stays within the cache bound plus a margin you state. Record all of it under `## Measurements`. Commit subject: "Confirm the cache widens no boundary." |
 | 6j | medium | sonnet | none | Document the cache. The fetcher's behaviour belongs in `docs/crates/fetch-protocol.md`, which phase 5 already rewrote; the three sizes of decision 2 want naming there explicitly, because that document is where an implementer looks. Add to `docs/info.md`'s remote-input section only what is user-visible, which on decision 8 is nothing but performance -- so a sentence on what is fetched and why a sparse source still transfers little, not a knob. `docs/remote-input.md` is phase 10's and is not created here. No `CHANGELOG.md`: it does not exist and a hook forbids it. Check `docs-line-references` passes, since it validates line references in docs. Commit subject: "Document the remote block cache." |
 | 6k | medium | sonnet | none | File the issues and record the phase. One issue for decision 10's guest busy poll, carrying the quote from `src/core/src/virtio.rs:303-337`, both mechanisms the master plan's Future work bullet names, and its pairing with the queue-depth entry; reference it from that bullet so the bullet points at the issue instead of at a phase that declined it. Then write this plan's `## Execution notes`, in the style of phase 5's: departures from the plan, and what later phases need. Phase 7 in particular inherits decision 9's harness and the fact that it is the phase that makes the cache measurable through a real operation. Commit subject: "Record phase 6's findings." |
-| 6l | high | opus | none | Mutation-check the tests this phase added, using the `mutation-check` skill. The mutations that matter are the ones decision 5 turns on: break the window reset so a fragmented pattern grows the window, break the `capacity()` clamp so a tail fetch overruns, break the eviction bound, break the `SourceChanged` interlock, and break the cache-hit path so every read refetches. Each must fail a named test, and the right one. Record the results under `## Mutation results`. Commit subject: "Prove phase 6's tests bite." |
+| 6l | high | opus | none | Mutation-check the tests this phase added, using the `mutation-check` skill. The mutations that matter are the ones decision 5 turns on: break the window reset so a fragmented pattern grows the window, break the `capacity()` clamp so a tail fetch overruns, break the eviction bound, break the `SourceChanged` interlock, and break the cache-hit path so every read refetches. Each must fail a named test, and the right one. Record the results under `## Measurements`, beside the numbers they are evidence about. Commit subject: "Prove phase 6's tests bite." |
 
 ## Measurements
 
@@ -996,6 +996,74 @@ syscall traces cover a server that answers, one that closes every connection
 and one too slow for a window; a server that answers nothing was not traced
 here, because phase 5 traced it and this phase's code reaches it by returning
 the failure unchanged.
+
+### Do the tests bite? Fourteen mutations of the cache
+
+Each mutation breaks one claim `src/fetch/src/cache.rs` makes, is applied to
+a copy of the tree on its own, and is killed only if a test whose name was
+named in advance fails. All fourteen were killed. The expected test is the
+one the row names; the count is every test that failed.
+
+| # | What was broken | Killed by | Also failed |
+|---|---|---|---|
+| 1 | a discontinuity grows the window instead of resetting it | `the_fragmented_pattern_fetches_no_block_it_does_not_read` | 27 others |
+| 2 | a fetch is not clamped to `capacity()`, so a ragged tail overruns | `a_window_at_a_ragged_tail_asks_only_for_the_bytes_that_exist` | 4 others |
+| 3a | the eviction bound is a thousand times what it says | `the_cache_holds_no_more_than_its_bound` | 3 others |
+| 3b | eviction may drop the block the outstanding read wants | `a_window_larger_than_the_bound_keeps_the_block_the_read_wants` | none |
+| 3c | eviction may empty the cache altogether | `a_bound_smaller_than_one_block_keeps_the_block_just_fetched` | none |
+| 4 | a changed source neither empties the cache nor latches | `no_cached_block_is_served_after_the_source_changed` | `remote::tests::the_cache_serves_no_block_after_the_source_changed` |
+| 4b | the `SourceChanged` latch alone is never set | `no_cached_block_is_served_after_the_source_changed` | the same remote test |
+| 5 | every read is a miss, so a hit refetches | `a_block_read_twice_is_fetched_once` | 18 others |
+| 6 | any failure narrows, not only a timeout | `a_window_that_failed_for_another_reason_is_not_asked_for_again` | 1 other |
+| 7 | a window narrows with none of the read's time left | `a_window_that_timed_out_with_no_time_left_is_not_narrowed` | none |
+| 8 | continuity judged against the end of the last window | `the_fragmented_pattern_fetches_no_block_it_does_not_read` | the two replay fragmented-trace tests |
+| A | the narrowing retry dropped altogether | `a_window_that_timed_out_is_asked_for_again_as_the_block_the_read_wants` | 4 others |
+| B | the latch holding the window at one block dropped | `a_window_that_timed_out_is_asked_for_again_as_the_block_the_read_wants` | 3 others |
+| C | the already-one-block clause dropped | `a_timed_out_fetch_clamped_to_the_tail_is_not_asked_for_twice` | 3 others |
+
+Rows A to C, and row 6, are the four the narrowing step checked for itself;
+they were re-run here rather than taken on trust, and each still fails the
+tests that step named and no unrelated ones outside the narrowing.
+
+**The continuity rule is the one the tests nearly missed.** Row 8 changes
+the rule from "the block the last read was served from" to "the end of the
+last window", which is the plausible-looking alternative, and the only three
+tests in the crate that notice are the fragmented trace's -- the unit test
+here and the two replay tests. Every other window test agrees with it,
+because a sequential reader consumes everything a window fetches and the two
+rules then coincide. On the fragmented trace they do not: the requests fall
+from 12 to 5 while the bytes rise from 13 blocks to 16. So the mutation
+*improves* every round-trip number in the suite and breaks the only criterion
+decision 5 cares about, which is exactly the failure the over-fetch criterion
+was written for. It is also the reason that test asserts the byte sum and not
+only the request count: the request count does move here, but it moves the
+way a win moves.
+
+Row 3c was the one survivor on the first pass, and the missing test was
+written rather than argued away. `evict()` claims it keeps the block just
+fetched "however small the bound", and nothing exercised a bound below one
+block: every eviction test used a bound of two blocks or more, where the
+loop stops on the bound before the guard can matter. It is unreachable in the
+shipping path -- 32 MiB against a 64 KiB block -- so the test reaches it
+through `with_bound`, the constructor that exists for exactly that.
+`a_bound_smaller_than_one_block_keeps_the_block_just_fetched` is the test;
+with it, row 3c dies and nothing else changes.
+
+Two things the run does not show. `make test-rust-one` has no
+`--no-fail-fast`, and every test named above is in the crate's unit binary,
+which runs first -- so a mutation caught there stops the three integration
+binaries from running, and the counts above are of unit tests only. And the
+mutations are all of `cache.rs`: the tests are not evidence about anything
+below the `Source` seam.
+
+The mutants file, the three runs and the two targeted runs that produced the
+12-to-5 and 16-against-13-block numbers are in
+`/srv/nobackups/claude-tmp/claude-1000/s/331938746211/scratchpad/step-6l/`.
+The byte number needed the request-count assertion lifted out of the way in
+the copy, because it fires first -- which is itself the point of that row.
+Nothing ran against the phase worktree: every mutation was applied to a copy
+of the tree in that directory, and the worktree was confirmed unmodified
+afterwards.
 
 ## Risks and mitigations
 
