@@ -423,7 +423,9 @@ fn serve(args: Args) -> io::Result<()> {
                 // round trip to a server is worth remembering the answer
                 // to; a read of a local file is not.
                 Some((source, block_size)) => {
-                    (Box::new(CachingSource::new(source, block_size)), block_size)
+                    let cache =
+                        CachingSource::new(source, block_size, limits.room_for_another_attempt());
+                    (Box::new(cache), block_size)
                 }
                 None => return Ok(()),
             }

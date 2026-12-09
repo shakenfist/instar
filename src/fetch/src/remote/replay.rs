@@ -416,7 +416,11 @@ fn replay(capacity: u64, trace: &[(u64, usize)]) -> Measured {
 /// numbers then differ only by the cache, and not by what a block is.
 fn replay_through_the_cache(capacity: u64, trace: &[(u64, usize)]) -> Measured {
     let rig = Rig::new(capacity);
-    let source = CachingSource::new(rig.open(), READ_LEN as u32);
+    let source = CachingSource::new(
+        rig.open(),
+        READ_LEN as u32,
+        Limits::PRODUCTION.room_for_another_attempt(),
+    );
     measure(&rig, source, capacity, trace)
 }
 

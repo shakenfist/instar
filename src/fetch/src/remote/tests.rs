@@ -587,7 +587,11 @@ fn the_cache_serves_no_block_after_the_source_changed() {
             Act::Reply(partial(request, &[("ETag", "\"instar-test-v2\"")]))
         }
     });
-    let mut source = CachingSource::new(rig.open().expect("opens"), 1024);
+    let mut source = CachingSource::new(
+        rig.open().expect("opens"),
+        1024,
+        QUICK.room_for_another_attempt(),
+    );
 
     // One fetch fills the first block, and a read inside it is served
     // without asking the server anything -- so the change the server is
@@ -733,6 +737,147 @@ fn a_server_that_stalls_is_a_timeout_within_the_bound() {
         // stall the same way, and cost one of the few there are.
         assert!(rig.asked().is_empty(), "{what}");
     }
+}
+
+/// How long a server in these tests says nothing for: longer than any limit
+/// in this file, so a client waiting on it always gives up first.
+const SILENCE: Duration = Duration::from_secs(30);
+
+/// The blocks of the image, for the tests that read it through the cache.
+const BLOCKS: usize = IMAGE_LEN / CACHE_UNIT as usize;
+
+/// The cache unit those tests use: small, so that the whole image is several
+/// blocks and a window has somewhere to grow.
+const CACHE_UNIT: u32 = 1024;
+
+/// Read one cached block and check its bytes against the image.
+fn read_block(source: &mut CachingSource<HttpSource<'_>>, block: usize) {
+    let offset = block * CACHE_UNIT as usize;
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let read = source
+        .read_at(&mut buf, offset as u64)
+        .expect("the read succeeds");
+    assert_eq!(read, CACHE_UNIT as usize, "a short read of block {block}");
+    assert_eq!(buf, image()[offset..offset + CACHE_UNIT as usize]);
+}
+
+/// How many of the requests `server` saw asked for more than one block.
+fn windowed_requests(server: &Server) -> usize {
+    server
+        .requests()
+        .iter()
+        .filter(|request| {
+            let (first, last) = request.range();
+            last - first + 1 > CACHE_UNIT as usize
+        })
+        .count()
+}
+
+/// A server too slow to deliver a window inside the time one request is
+/// given, and fast enough for a single block: the read still completes, over
+/// a replacement connection, and nothing is asked for a window again.
+///
+/// This is the regression the readahead introduced, and the reason it is worth
+/// a test of its own: a window carries up to sixteen times the bytes of a
+/// block under the same per-request bound, so it raises the throughput a
+/// server must sustain to be read at all by the same factor. Without the
+/// narrowing, a server in the band between the two rates would have been
+/// readable before the readahead existed and not after it.
+///
+/// The server here is slow in the way that makes the test deterministic: it
+/// decides by *how much* a request asks for, answering a block at once and a
+/// window never, so what the test proves does not depend on the rate the
+/// machine running it happens to manage.
+#[test]
+fn a_server_too_slow_for_a_window_still_completes_the_read() {
+    let rig = Rig::new(3, |request, before| {
+        let (first, last) = request.range();
+        if last - first + 1 > CACHE_UNIT as usize {
+            return Act::ReplyThenStall(Vec::new(), SILENCE);
+        }
+        honest(request, before)
+    });
+    let mut source = CachingSource::new(
+        rig.open().expect("opens"),
+        CACHE_UNIT,
+        QUICK.room_for_another_attempt(),
+    );
+
+    let started = Instant::now();
+    for block in 0..BLOCKS {
+        read_block(&mut source, block);
+    }
+    let took = started.elapsed();
+
+    // The whole image arrived, and one request's worth of waiting was spent
+    // finding out that this server cannot carry a window.
+    assert!(took >= QUICK.attempt, "nothing timed out: {took:?}");
+    assert!(took < QUICK.operation, "took {took:?}");
+
+    // One window was asked for and lost: the read of block 1, which continued
+    // block 0. Every request after it is a single block, so the narrowing
+    // happened once rather than every time the window grew back.
+    let requests = rig.server.requests();
+    assert_eq!(windowed_requests(&rig.server), 1, "{requests:?}");
+    assert_eq!(requests[2].range(), (1024, 3071), "the window");
+    assert_eq!(requests[3].range(), (1024, 2047), "narrowed to the block");
+    // The probe, the window, and one request per block.
+    assert_eq!(requests.len(), BLOCKS + 2, "{requests:?}");
+
+    // The timeout cost the connection, so the narrowed retry is read over a
+    // replacement -- which is why this is worth testing against a real
+    // server: the retry has to complete, not merely be attempted.
+    assert_eq!(rig.asked(), vec![1]);
+    assert_eq!(rig.server.connections(), 2);
+}
+
+/// A server that answers nothing still fails, one attempt later, so the
+/// narrowing has not turned the stall detection into an endless retry.
+///
+/// It is honest for long enough to let a window grow, then silent, so the
+/// window times out, the narrowed retry times out too, and the read ends.
+/// Each read after that costs one request and fails, rather than growing a
+/// window to lose and narrowing it again.
+#[test]
+fn a_server_that_stops_answering_fails_once_the_window_has_grown() {
+    let rig = Rig::new(3, |request, before| {
+        if before < 2 {
+            return honest(request, before);
+        }
+        Act::ReplyThenStall(Vec::new(), SILENCE)
+    });
+    let mut source = CachingSource::new(
+        rig.open().expect("opens"),
+        CACHE_UNIT,
+        QUICK.room_for_another_attempt(),
+    );
+    read_block(&mut source, 0);
+
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let started = Instant::now();
+    let failure = source
+        .read_at(&mut buf, u64::from(CACHE_UNIT))
+        .expect_err("stalls");
+    let took = started.elapsed();
+    assert_eq!(failure.status, Status::Timeout);
+    assert_eq!(failure.class, Class::Stalled);
+
+    // Two attempts' worth of waiting and no more: the window, then the block
+    // it narrowed to. The probe and block 0 were answered.
+    assert!(took >= QUICK.attempt * 2, "only {took:?}");
+    assert!(took < QUICK.operation * 2, "took {took:?}");
+    let requests = rig.server.requests();
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    assert_eq!(windowed_requests(&rig.server), 1, "{requests:?}");
+
+    // And the next read is one request for one block, which also fails.
+    let failure = source
+        .read_at(&mut buf, 2 * u64::from(CACHE_UNIT))
+        .expect_err("stalls");
+    assert_eq!(failure.status, Status::Timeout);
+    let requests = rig.server.requests();
+    assert_eq!(requests.len(), 5, "{requests:?}");
+    assert_eq!(requests[4].range(), (2048, 3071));
 }
 
 /// A body that stops before its declared length is a connection that broke.

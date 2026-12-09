@@ -16,7 +16,12 @@ const ATTEMPT_SECONDS: f64 = 15.0;
 /// The replay of `trace` through a cache whose window is capped at `cap`.
 fn replay_capped(capacity: u64, trace: &[(u64, usize)], cap: u64) -> Measured {
     let rig = Rig::new(capacity);
-    let source = CachingSource::with_window_cap(rig.open(), READ_LEN as u32, cap);
+    let source = CachingSource::with_window_cap(
+        rig.open(),
+        READ_LEN as u32,
+        Limits::PRODUCTION.room_for_another_attempt(),
+        cap,
+    );
     measure(&rig, source, capacity, trace)
 }
 

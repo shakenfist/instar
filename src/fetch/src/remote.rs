@@ -129,6 +129,20 @@ impl Limits {
         backoff: Duration::from_millis(100),
     };
 
+    /// How long a read may already have spent and still have room inside
+    /// [`Self::operation`] for one more request.
+    ///
+    /// For a caller that answers one read with more than one call into the
+    /// source, which is what the block cache does when it narrows a window it
+    /// could not get: each call measures `operation` from its own start, so a
+    /// second call starts a fresh bound rather than fitting inside the first
+    /// one's. A caller that asks again only while this much of the read's time
+    /// is left keeps the pair of calls inside the time one read is given, and
+    /// so inside the patience the privileged side is waiting with.
+    pub fn room_for_another_attempt(&self) -> Duration {
+        self.operation.saturating_sub(self.attempt)
+    }
+
     /// The pause before retry number `retry`, counted from one.
     fn pause(&self, retry: u32) -> Duration {
         self.backoff
