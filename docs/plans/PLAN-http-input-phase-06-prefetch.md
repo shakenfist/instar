@@ -397,6 +397,35 @@ Future work bullet names (an `hlt` woken by the completion
 interrupt, or a notification MMIO exit), and the queue-depth entry it
 pairs with.
 
+**12. A timed-out window narrows to the block that was asked for.**
+Added 2026-12-09, after the sweep measured the cost and Michael chose to
+fix it rather than record it. A window makes one HTTP attempt carry up to
+sixteen times the bytes, and the attempt bound is 15 seconds start to last
+byte, so the throughput a server must sustain to be read at all rises from
+about 4.3 KiB/s to about 68 KiB/s. The retry asks for the same window, so a
+server in that band fails rather than slows: the readahead would make instar
+unable to read sources it reads today.
+
+Three things make that unacceptable rather than merely unfortunate. It is a
+*correctness* regression bought with a performance gain, which is the trade
+decision 1 refused when it declined to widen the sandbox for concurrency and
+decision 5 refused when it made over-fetch a criterion rather than a
+parameter; accepting it here would be inconsistent with both. Decision 8
+leaves the user no way out, since the window is a constant and not a flag, so
+the only remedy available to someone who hits it is to stop using the
+feature. And the case is ordinary rather than exotic: the sweep's argument
+that such a source would need an hour for 256 MiB holds for large images, but
+a 10 MiB image at 30 KiB/s succeeds today in about six minutes, and that read
+is exactly what would begin to fail.
+
+So a fetch of more than one block that times out is retried once as the
+single block the read asked for. A slow server then degrades to the behaviour
+it has today instead of failing, and a server that is genuinely stalled still
+fails, one attempt later, because one block at 4.3 KiB/s is the same test it
+faces now. The narrowing belongs in the decorator rather than the attempt
+loop, because `CachingSource` is the only layer that knows a fetch was a
+window rather than a block.
+
 **11. The corrections this phase makes at source.** The first two rows
 are the phase 5 close-out, which is this planning run's own first
 commit because a phase cannot record its own merge commit. The rest are
@@ -442,10 +471,11 @@ tracked `Cargo.lock` the TLS stack floats between builds.
 | 6e | medium | sonnet | none | Re-run step 6b's harness against 6d and record the numbers beside the baseline in the `## Measurements` section. The expected shape: request count roughly unchanged on the sequential traces, bytes transferred unchanged everywhere, and a fall in request count only where the trace re-reads a block. State plainly whether the re-read win alone is worth having, which is a real question -- qcow2 L2 table re-reads are the case it is for. Commit subject: "Measure the block cache." |
 | 6f | high | opus | none | Add the growing fetch window of decision 4 to `CachingSource`: one block on a cold or scattered miss, doubling on each miss that continues the previous window, capped at the constant from decision 6, resetting to one block on any discontinuity. Unit-test the growth and, more importantly, the reset: a fragmented access pattern must never grow the window, which is decision 5's criterion and the easiest thing here to get subtly wrong. Test the cap holds and that a window is clamped to `capacity()`. Commit subject: "Read ahead when a remote source is read in order." |
 | 6g | medium | sonnet | none | Re-run the harness against 6f, record the numbers, and pick the window cap and cache bound from what it shows rather than keeping decision 6's starting values by default. The two criteria that decide it are in decision 5: request count must fall materially on the sequential traces, and bytes transferred on the fragmented trace must not rise at all. If a cap other than 16 blocks is chosen, say why from the numbers. Commit subject: "Settle the readahead window from measurement." |
-| 6h | high | opus | none | Prove the phase widened nothing. Measure the syscalls a long replay actually makes, by the method phase 5 used for entry (vii) of `docs/plans/PLAN-http-input-phase-05-http.md`, and confirm no call appears outside the two policies in `src/fetch/src/confine.rs` -- the allocation pattern of a growing and evicting cache is the risk, and `madvise`, `mremap` and `mprotect` are on the margin rather than the measured list. Confirm `FILTER_CAPACITY` is still 48 and neither measured list grew. Also measure the fetcher's RSS across a replay long enough to evict many times, by reading `/proc/<pid>/status` from the parent -- which works because phase 4 declined `PR_SET_DUMPABLE` 0 for exactly this -- and confirm it stays within the cache bound plus a margin you state. Record all of it under `## Measurements`. Commit subject: "Confirm the cache widens no boundary." |
-| 6i | medium | sonnet | none | Document the cache. The fetcher's behaviour belongs in `docs/crates/fetch-protocol.md`, which phase 5 already rewrote; the three sizes of decision 2 want naming there explicitly, because that document is where an implementer looks. Add to `docs/info.md`'s remote-input section only what is user-visible, which on decision 8 is nothing but performance -- so a sentence on what is fetched and why a sparse source still transfers little, not a knob. `docs/remote-input.md` is phase 10's and is not created here. No `CHANGELOG.md`: it does not exist and a hook forbids it. Check `docs-line-references` passes, since it validates line references in docs. Commit subject: "Document the remote block cache." |
-| 6j | medium | sonnet | none | File the issues and record the phase. One issue for decision 10's guest busy poll, carrying the quote from `src/core/src/virtio.rs:303-337`, both mechanisms the master plan's Future work bullet names, and its pairing with the queue-depth entry; reference it from that bullet so the bullet points at the issue instead of at a phase that declined it. Then write this plan's `## Execution notes`, in the style of phase 5's: departures from the plan, and what later phases need. Phase 7 in particular inherits decision 9's harness and the fact that it is the phase that makes the cache measurable through a real operation. Commit subject: "Record phase 6's findings." |
-| 6k | high | opus | none | Mutation-check the tests this phase added, using the `mutation-check` skill. The mutations that matter are the ones decision 5 turns on: break the window reset so a fragmented pattern grows the window, break the `capacity()` clamp so a tail fetch overruns, break the eviction bound, break the `SourceChanged` interlock, and break the cache-hit path so every read refetches. Each must fail a named test, and the right one. Record the results under `## Mutation results`. Commit subject: "Prove phase 6's tests bite." |
+| 6h | high | opus | none | Remove the slow-server regression the window introduced, which Michael chose to fix rather than document. One attempt is bounded at 15 seconds start to last byte, so a window carrying sixteen times the bytes raises the throughput a server must sustain from about 4.3 KiB/s to about 68 KiB/s -- and because a retry asks for the same window, a server that works today at 30 KiB/s fails rather than slows. Fix it in the decorator, not in the attempt loop: `CachingSource` is the only layer that knows a fetch was a window rather than the block a read asked for, so a fetch that times out retries once as that single block. Check first whether a timed-out attempt is distinguishable from other failures at the `Source` boundary; if it is not, say so rather than narrowing on every failure, which would mask real errors. A server that never answers at all must still fail, one attempt later, so the stall detection is not weakened. The narrowing stays inside the call answering a read, as the ordering invariant in `cache.rs`'s header requires. Test that a server too slow for a windowed attempt still completes the read, that a dead server still fails, and that narrowing re-fetches nothing already held. Commit subject: "Narrow a timed-out window to the block asked for." |
+| 6i | high | opus | none | Prove the phase widened nothing. Measure the syscalls a long replay actually makes, by the method phase 5 used for entry (vii) of `docs/plans/PLAN-http-input-phase-05-http.md`, and confirm no call appears outside the two policies in `src/fetch/src/confine.rs` -- the allocation pattern of a growing and evicting cache is the risk, and `madvise`, `mremap` and `mprotect` are on the margin rather than the measured list. Confirm `FILTER_CAPACITY` is still 48 and neither measured list grew. Also measure the fetcher's RSS across a replay long enough to evict many times, by reading `/proc/<pid>/status` from the parent -- which works because phase 4 declined `PR_SET_DUMPABLE` 0 for exactly this -- and confirm it stays within the cache bound plus a margin you state. Record all of it under `## Measurements`. Commit subject: "Confirm the cache widens no boundary." |
+| 6j | medium | sonnet | none | Document the cache. The fetcher's behaviour belongs in `docs/crates/fetch-protocol.md`, which phase 5 already rewrote; the three sizes of decision 2 want naming there explicitly, because that document is where an implementer looks. Add to `docs/info.md`'s remote-input section only what is user-visible, which on decision 8 is nothing but performance -- so a sentence on what is fetched and why a sparse source still transfers little, not a knob. `docs/remote-input.md` is phase 10's and is not created here. No `CHANGELOG.md`: it does not exist and a hook forbids it. Check `docs-line-references` passes, since it validates line references in docs. Commit subject: "Document the remote block cache." |
+| 6k | medium | sonnet | none | File the issues and record the phase. One issue for decision 10's guest busy poll, carrying the quote from `src/core/src/virtio.rs:303-337`, both mechanisms the master plan's Future work bullet names, and its pairing with the queue-depth entry; reference it from that bullet so the bullet points at the issue instead of at a phase that declined it. Then write this plan's `## Execution notes`, in the style of phase 5's: departures from the plan, and what later phases need. Phase 7 in particular inherits decision 9's harness and the fact that it is the phase that makes the cache measurable through a real operation. Commit subject: "Record phase 6's findings." |
+| 6l | high | opus | none | Mutation-check the tests this phase added, using the `mutation-check` skill. The mutations that matter are the ones decision 5 turns on: break the window reset so a fragmented pattern grows the window, break the `capacity()` clamp so a tail fetch overruns, break the eviction bound, break the `SourceChanged` interlock, and break the cache-hit path so every read refetches. Each must fail a named test, and the right one. Record the results under `## Mutation results`. Commit subject: "Prove phase 6's tests bite." |
 
 ## Measurements
 
@@ -772,9 +802,9 @@ cache was already being built. Filed by the issues step.
 
 | Risk | Mitigation |
 |---|---|
-| Readahead over-fetches and quietly breaks the "never transfer what is not read" claim, while every round-trip number improves. | Decision 5 makes it a definition-of-done criterion with a number, not a hope: the fragmented trace's bytes must not rise at all. Step 6g checks it and step 6k mutates the window reset to prove the test bites. This is the risk the phase is most exposed to and the one with the most machinery against it. |
-| A growing and evicting cache reaches an allocation syscall outside the measured allowlist, and the fetcher dies on a policy violation in the field rather than in CI. | Step 6h measures the syscalls of a long replay by phase 5's own method, rather than assuming the margin covers it. The margin has 17 instructions of headroom at `FILTER_CAPACITY` 48, so there is room to add a measured call if one appears -- but it must appear in a measurement, not in a guess. |
-| The cache grows without bound in a process with no `RLIMIT_AS`, and a hostile server can drive it. | The bound is enforced in `CachingSource` and unit-tested under eviction (6d), and step 6h measures RSS from the parent across a replay that evicts many times. `RLIMIT_AS` is not added: it would have to be measured against ureq and rustls allocation first, and that is a bigger change than this phase needs. Recorded in Future work. |
+| Readahead over-fetches and quietly breaks the "never transfer what is not read" claim, while every round-trip number improves. | Decision 5 makes it a definition-of-done criterion with a number, not a hope: the fragmented trace's bytes must not rise at all. Step 6g checks it and step 6l mutates the window reset to prove the test bites. This is the risk the phase is most exposed to and the one with the most machinery against it. |
+| A growing and evicting cache reaches an allocation syscall outside the measured allowlist, and the fetcher dies on a policy violation in the field rather than in CI. | Step 6i measures the syscalls of a long replay by phase 5's own method, rather than assuming the margin covers it. The margin has 17 instructions of headroom at `FILTER_CAPACITY` 48, so there is room to add a measured call if one appears -- but it must appear in a measurement, not in a guess. |
+| The cache grows without bound in a process with no `RLIMIT_AS`, and a hostile server can drive it. | The bound is enforced in `CachingSource` and unit-tested under eviction (6d), and step 6i measures RSS from the parent across a replay that evicts many times. `RLIMIT_AS` is not added: it would have to be measured against ureq and rustls allocation first, and that is a bigger change than this phase needs. Recorded in Future work. |
 | The measurement harness measures the harness. | Step 6b's gate: the baseline is reported against the *un-cached* fetcher before any cache exists, so the before and after come from one instrument. If the baseline does not reproduce the master plan's recorded 131-and-13 traces, that is a finding about the harness and the gate is where it surfaces. |
 | This phase's benefit is real but unmeasurable through any shipping operation until phase 7, so a reviewer reasonably asks what it is worth. | Decision 9 is explicit that the measurement is a harness and not an operation, and step 6e asks plainly whether the re-read win alone earns its place. The honest answer belongs in the plan rather than in a defence of it later. |
 | A future concurrent readahead reintroduces finding (f)'s reconnect hazard, because the invariant that makes it impossible is nowhere in the code. | Step 6d's brief puts it at the seam: the comment in `cache.rs` states that the fetcher does no work while no read is outstanding, and why. Decision 1 records it; a comment is what a later implementer will actually read. |
@@ -796,20 +826,20 @@ actually has.
    still 65536.
 4. **The sandbox is unchanged.** `FILTER_CAPACITY` is still 48, and
    neither `FILE_SOURCE_MEASURED` nor the HTTP policy's measured list
-   has gained an entry. Step 6h's measurement names no syscall outside
+   has gained an entry. Step 6i's measurement names no syscall outside
    the two policies.
 5. On the sequential traces, HTTP request count falls by at least 8x
    against step 6b's baseline.
 6. On the fragmented trace, bytes transferred are **equal to** the
    baseline, not merely close to it.
 7. The fetcher's RSS across a replay that evicts many times stays
-   within the cache bound plus the margin step 6h states.
+   within the cache bound plus the margin step 6i states.
 8. A cached block is not served after a `SourceChanged`, proved by a
    named test using the range server's `change-etag` behaviour.
 9. A read of the ragged tail of a source whose length is not a
    multiple of 64 KiB returns exactly the bytes that exist, and the
    fetch asked the server for no more.
-10. Every mutation in step 6k's list fails a named test, and the
+10. Every mutation in step 6l's list fails a named test, and the
     failing test is the one that should fail.
 11. `pre-commit run --all-files` passes, with new files `git add`ed
     first.
@@ -826,6 +856,10 @@ actually has.
     Future work bullet references it.
 15. No fact about the cache is stated differently in
     `docs/crates/fetch-protocol.md` and `docs/info.md`.
+16. A server slow enough to time out a full window still completes its
+    read, and a server that never answers still fails. Both are tested, so
+    the narrowing of decision 12 is shown to remove the regression the
+    sweep measured without weakening the stall detection.
 
 Not claimed, deliberately: that the cache improves any shipping
 operation's wall-clock time. `info` reads too few blocks for that to
@@ -847,7 +881,7 @@ Two gates inside the step list:
   the harness is measuring the right thing. If it does not reproduce
   the master plan's recorded traces, the harness is wrong and
   everything after it would measure confidently in the wrong units.
-* **After step 6g, before 6i.** If the fragmented trace's bytes rose
+* **After step 6g, before 6j.** If the fragmented trace's bytes rose
   at all, the window design is wrong rather than mistuned, and the
   right response is to reconsider decision 4 rather than lower the
   cap until the number looks acceptable.
