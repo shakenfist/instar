@@ -358,6 +358,53 @@ fn vmdk_split_descriptor(layout: &vmdk::SplitLayout, prefix: &[u8], postfix: &[u
     text
 }
 
+/// The split descriptor for an output whose extents are finished: the
+/// text to write once, and only once, every extent file is at its final
+/// length and on disk.
+///
+/// The token is the point of this door. A descriptor is the only part of
+/// a split image that says what the other parts are, so one that exists
+/// must never name a set of extents that is not there -- and that
+/// ordering is a compile-time matter here rather than a comment asking
+/// for discipline, because a [`FinalisedExtents`] can only come from a
+/// `finish_extents` that trimmed and synced every member of the output's
+/// store. An output whose extent write or whose finalise failed yields
+/// no token, so there is nothing to build a descriptor from, and what a
+/// failure leaves on disk is a set of files rather than an image.
+///
+/// The token is also read rather than merely required: an output that
+/// finished a different number of extents from the number this
+/// descriptor would name is a mistake no later check would catch, since
+/// both halves would be internally consistent.
+///
+/// The limit of the guarantee, stated once so it is not mistaken for
+/// more: a private field makes the token unforgeable, but nothing can
+/// make a function ask for one. `vmdk_split_descriptor` above is still
+/// callable directly, as the host-only flat writer calls it, so a
+/// descriptor written on this path without coming through here is
+/// something review has to catch rather than the compiler.
+///
+/// No operation asks for a multi-extent output yet, so nothing outside
+/// this module's tests calls this; the allowance comes off with the
+/// first caller.
+#[allow(dead_code)]
+pub(super) fn vmdk_split_descriptor_for_finished_extents(
+    layout: &vmdk::SplitLayout,
+    paths: &VmdkExtentPaths,
+    finished: &crate::backing::FinalisedExtents,
+    op: &str,
+) -> Result<Vec<u8>, String> {
+    if finished.extent_count() != paths.extents.len() {
+        return Err(format!(
+            "internal error: {op}: a descriptor naming {} extents for an output of {} \
+             finished extents",
+            paths.extents.len(),
+            finished.extent_count()
+        ));
+    }
+    Ok(vmdk_split_descriptor(layout, &paths.prefix, &paths.postfix))
+}
+
 /// Whether `args` (with `-o` applied) asks for a monolithicFlat VMDK.
 pub(super) fn is_vmdk_flat_create(args: &CreateArgs) -> bool {
     args.target_format == "vmdk" && args.subformat == "monolithicFlat"
@@ -960,6 +1007,59 @@ mod vmdk_split_extent_paths_tests {
             .collect();
         assert_eq!(recorded, expected);
         assert_eq!(std::fs::metadata(&paths.extents[0].0).unwrap().len(), 1024);
+    }
+
+    /// The descriptor comes out of a finished output, and names the
+    /// extents that were finished. The ordering the token enforces is
+    /// what the test spells: there is no way to reach the text without
+    /// first having finalised the store.
+    #[test]
+    fn a_descriptor_for_finished_extents_names_them() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let (layout, paths, mut store) = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[1024, 512],
+            "create",
+            &mut opened,
+        )
+        .expect("nothing is in the way");
+
+        let finished = store
+            .finish_extents(&[None, None])
+            .expect("two members finalise");
+        let text = vmdk_split_descriptor_for_finished_extents(&layout, &paths, &finished, "create")
+            .expect("the token counts the extents the descriptor names");
+
+        let text = String::from_utf8(text).expect("a descriptor is text");
+        assert!(text.contains("out-f001.vmdk"), "{text}");
+        assert!(text.contains("out-f002.vmdk"), "{text}");
+    }
+
+    /// A token from an output of a different size cannot be used to
+    /// vouch for this descriptor, so the one thing the token carries is
+    /// read rather than merely demanded.
+    #[test]
+    fn a_descriptor_naming_more_extents_than_were_finished_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let (layout, paths) = plan(dir.path(), EXTENT_BYTES + 1).expect("two extents");
+
+        let mut elsewhere = crate::backing::BackingStore::open_concatenated_rw(
+            &[(dir.path().join("elsewhere"), 512)],
+            &mut CreatedOutputFiles::default(),
+        )
+        .expect("one member opens");
+        let finished = elsewhere
+            .finish_extents(&[None])
+            .expect("one member finalises");
+
+        let err = vmdk_split_descriptor_for_finished_extents(&layout, &paths, &finished, "create")
+            .unwrap_err();
+        assert!(err.starts_with("internal error: create: "), "{err}");
+        assert!(err.contains('1') && err.contains('2'), "{err}");
     }
 
     #[test]

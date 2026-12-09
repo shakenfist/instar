@@ -29,10 +29,14 @@ use crate::fetch::RemoteSource;
 /// belongs to this member -- it reads as zeros rather than as the bytes
 /// of whatever file follows.
 ///
-/// That is the read side. A writable store has no such difference:
-/// every member is extended to its declared length when the store is
-/// opened, so `readable_len == declared_len` for all of them and
-/// nothing has to maintain the field as writes land.
+/// That is the read side. A writable store has no such difference
+/// while it is being written: every member is extended to its declared
+/// length when the store is opened, so `readable_len == declared_len`
+/// for all of them and nothing has to maintain the field as writes
+/// land. Finalising the store is the one thing that reopens the gap, by
+/// trimming a member to the length the image really needs while leaving
+/// its declared span where the extent table put it -- which is the same
+/// short extent the read side already knows how to read.
 struct ConcatMember {
     file: File,
     /// Offset within the store where this member's declared span begins.
@@ -51,24 +55,85 @@ struct ConcatMember {
 /// one.
 enum Storage {
     Single(File),
-    /// Several files laid end to end, with the flag that says whether
-    /// this particular store may be written.
+    /// Several files laid end to end, with what has become of writes to
+    /// this particular store.
     ///
-    /// The flag lives on the variant rather than on each member for two
-    /// reasons. It is a property of the store, not of a file -- a member
-    /// that could be written while its neighbour could not describes
-    /// nothing any caller wants -- and putting it here means a store
-    /// built by any other constructor cannot carry one, so the read-only
-    /// path has no way to reach the write path even by passing the wrong
-    /// value around.
+    /// That state lives on the variant rather than on each member for
+    /// two reasons. It is a property of the store, not of a file -- a
+    /// member that could be written while its neighbour could not
+    /// describes nothing any caller wants -- and putting it here means a
+    /// store built by any other constructor cannot carry anything but
+    /// `Refused`, so the read-only path has no way to reach the write
+    /// path even by passing the wrong value around.
     Concatenated {
         members: Vec<ConcatMember>,
-        writable: bool,
+        writes: ConcatWrites,
     },
     /// A fetcher holding the bytes, reached one read at a time over a
     /// socket. Owning the source here is what ties the child's lifetime to
     /// the device's: when the store goes, so does the process serving it.
     Remote(RemoteSource),
+}
+
+/// What has become of writes to a store spanning several files.
+///
+/// Three of the four states refuse a write, and each refuses it for its
+/// own reason, which is why this is a state rather than a pair of
+/// booleans: "may be written" and "has failed" cannot both be true of
+/// the same store, and a reader of two flags has to work that out.
+enum ConcatWrites {
+    /// Opened by the read-only constructor, so a write is a bug in the
+    /// caller rather than a request to service.
+    Refused,
+    /// Opened read-write and nothing has gone wrong: a write lands in
+    /// the one member whose reserved run contains it.
+    Open,
+    /// Every member has been trimmed to its final length and synced,
+    /// and a [`FinalisedExtents`] has been handed out. A write now
+    /// would land behind a descriptor that is about to name these
+    /// files, or has already named them, so it is refused.
+    Finalised,
+    /// A write or a finalise failed. Nothing more is written and no
+    /// token is issued, so the files stay as they are and no descriptor
+    /// is built to call them an image.
+    Failed,
+}
+
+/// Proof that every extent of a multi-extent output was trimmed to its
+/// final length and synced, and that nothing written to it failed.
+///
+/// The descriptor is the only part of a split image that says what the
+/// other parts are, so one that exists must never name a set of extents
+/// that is not on disk. That ordering is not a comment here: the field
+/// is private to this module and the only thing that fills it is
+/// [`BackingStore::finish_extents`] returning `Ok`, so a descriptor
+/// writer that asks for one of these cannot be called before its
+/// extents are finished, and cannot be called at all if a write or the
+/// finalise failed. A failure therefore leaves extent files with no
+/// descriptor, which is a set of files rather than an image, and
+/// nothing reads those.
+///
+/// The limit of the guarantee is worth stating once, because a
+/// half-understood one is worse than none. Rust can make the token
+/// unforgeable; it cannot make a future function ask for one. A
+/// descriptor writer that takes no token is a review matter rather than
+/// a compile error.
+#[must_use]
+#[derive(Debug)]
+pub struct FinalisedExtents {
+    /// How many members were finalised. A descriptor names one extent
+    /// per member, so a writer holding this token can check it is about
+    /// to describe the same number of files that were finished, and
+    /// refuse rather than emit a descriptor whose extent lines and
+    /// extent files disagree.
+    extent_count: usize,
+}
+
+impl FinalisedExtents {
+    /// How many extents were finalised.
+    pub fn extent_count(&self) -> usize {
+        self.extent_count
+    }
 }
 
 /// The length of an opened input in bytes, for a file that may be a
@@ -270,7 +335,7 @@ impl BackingStore {
         Ok(Self {
             storage: Storage::Concatenated {
                 members,
-                writable: false,
+                writes: ConcatWrites::Refused,
             },
             capacity: start,
             current_size: start,
@@ -396,7 +461,7 @@ impl BackingStore {
         Ok(Self {
             storage: Storage::Concatenated {
                 members,
-                writable: true,
+                writes: ConcatWrites::Open,
             },
             capacity: start,
             current_size: start,
@@ -639,20 +704,56 @@ impl BackingStore {
         let file = match &mut self.storage {
             Storage::Single(file) => file,
             // A store spanning several files is writable only when it
-            // was opened by the read-write constructor. One opened for
+            // was opened by the read-write constructor, has not been
+            // finalised, and has not already failed. One opened for
             // reading still refuses outright, as it always has: a write
             // reaching that store is a bug in the caller rather than a
             // request to service, and the refusal is what keeps the two
             // constructors distinguishable here rather than only at
             // open time.
-            Storage::Concatenated { members, writable } => {
-                if !*writable {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "a backing store spanning several files is read-only",
-                    ));
+            //
+            // A failure is sticky. A refused write means the guest
+            // asked for something its own extent table says is
+            // impossible, and a failed one means a member holds
+            // something other than what was asked for; either way the
+            // extents are no longer the ones a descriptor would be
+            // describing, so no later write and no finalise can make
+            // them so. Recording it here is what stops a descriptor
+            // being written over the top of it, since the token the
+            // writer needs is only issued for a store that never
+            // failed.
+            Storage::Concatenated { members, writes } => {
+                match writes {
+                    ConcatWrites::Open => {}
+                    ConcatWrites::Refused => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "a backing store spanning several files is read-only",
+                        ));
+                    }
+                    ConcatWrites::Finalised => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!(
+                                "the extents of this output have been finalised, so a \
+                                 write at offset {offset} would land behind the \
+                                 descriptor naming them"
+                            ),
+                        ));
+                    }
+                    ConcatWrites::Failed => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "an earlier write to this output's extents failed, so nothing \
+                             more is written to them",
+                        ));
+                    }
                 }
-                return Self::write_concatenated(members, offset, buf);
+                let result = Self::write_concatenated(members, offset, buf);
+                if result.is_err() {
+                    *writes = ConcatWrites::Failed;
+                }
+                return result;
             }
             // Nothing can reach this today: a remote input is attached to a
             // read-only device. The refusal is here so that the day an
@@ -687,6 +788,160 @@ impl BackingStore {
         // seek + write_all automatically extends the file on Linux
         file.seek(SeekFrom::Start(offset))?;
         file.write_all(buf)
+    }
+
+    /// Record that this output's extents can no longer be described,
+    /// for a failure that happened after the state was last matched on.
+    ///
+    /// A store that is not a writable concatenation has no such state
+    /// and nothing to record, which is not an error: the only failures
+    /// routed here come from a path that has already established it is
+    /// one.
+    fn mark_concatenated_failed(&mut self) {
+        if let Storage::Concatenated { writes, .. } = &mut self.storage {
+            *writes = ConcatWrites::Failed;
+        }
+    }
+
+    /// Finish a multi-extent output: trim each extent to its final
+    /// length, sync every one of them, and hand back the proof that it
+    /// happened.
+    ///
+    /// The descriptor of a split image is the only part that says what
+    /// the other parts are, so it is written last and is not written at
+    /// all if an extent write or this finalise failed. Then a failure
+    /// leaves extent files with nothing naming them -- a set of files
+    /// rather than an image -- which is why the two operations can keep
+    /// their own opposite cleanup policies and both stay safe: `create`
+    /// removes the files it made, `convert` keeps a partial output for
+    /// parity with qemu-img, and neither leaves a descriptor pointing
+    /// at a half-written set.
+    ///
+    /// [`FinalisedExtents`] is how that ordering is enforced rather
+    /// than requested: a descriptor writer takes one, and only this
+    /// function returning `Ok` produces one. A store that failed a
+    /// write, or fails here, yields no token, and after a token is
+    /// issued the store refuses every further write, so the extents a
+    /// descriptor names cannot move under it afterwards either.
+    ///
+    /// `true_lengths` is one entry per member in layout order. `None`
+    /// leaves a member at the reserved length it was opened with; a
+    /// `Some` length shortens it to what the image really needs. The
+    /// lengths are the caller's to decide, because what a sparse extent
+    /// finishes at is a property of the format being written and is
+    /// measured against the formats' own writers rather than assumed
+    /// here. A list of the wrong length is a caller bug, refused rather
+    /// than padded or truncated, and so is a length past the member's
+    /// reserved run: growing a member there would put bytes outside the
+    /// span the output's extent table gave it.
+    ///
+    /// Every member's length is checked before any member is trimmed,
+    /// for the same reason the derived-path refusals all run before the
+    /// first file is opened: a refusal that has already shortened two
+    /// of five extents is not a refusal.
+    ///
+    /// A guest `FLUSH` that fails mid-run is not recorded here. The
+    /// device reports that to the guest and keeps the errno in
+    /// `last_io_error`, where the operation's own failure comes from;
+    /// this records what the host side did to the files.
+    ///
+    /// No operation asks for a multi-extent output yet, so nothing
+    /// outside this module's tests calls this; the allowance comes off
+    /// with the first caller.
+    #[allow(dead_code)]
+    pub fn finish_extents(&mut self, true_lengths: &[Option<u64>]) -> io::Result<FinalisedExtents> {
+        let Storage::Concatenated { members, writes } = &mut self.storage else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "only an output spanning several files has extents to finalise",
+            ));
+        };
+
+        match writes {
+            ConcatWrites::Open => {}
+            ConcatWrites::Refused => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a backing store spanning several files is read-only",
+                ));
+            }
+            // Refused rather than repeated: a second finalise could
+            // shorten extents a descriptor has already been built to
+            // name, which is the ordering this whole mechanism exists
+            // to make impossible.
+            ConcatWrites::Finalised => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the extents of this output have already been finalised",
+                ));
+            }
+            ConcatWrites::Failed => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a write to this output's extents failed, so they are not the \
+                     extents a descriptor would name and cannot be finalised",
+                ));
+            }
+        }
+
+        if true_lengths.len() != members.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} final lengths for an output of {} extents",
+                    true_lengths.len(),
+                    members.len()
+                ),
+            ));
+        }
+
+        for (index, (member, length)) in members.iter().zip(true_lengths).enumerate() {
+            let Some(length) = length else { continue };
+            if *length > member.declared_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "final length {} for extent {} is longer than the {} bytes \
+                         reserved for it, and an extent cannot grow past its run",
+                        length, index, member.declared_len
+                    ),
+                ));
+            }
+        }
+
+        let mut trimmed = Ok(());
+        for (member, length) in members.iter_mut().zip(true_lengths) {
+            let Some(length) = *length else { continue };
+            if let Err(e) = member.file.set_len(length) {
+                trimmed = Err(e);
+                break;
+            }
+            // The member keeps its declared span, so the members after
+            // it stay where the extent table put them, and the bytes
+            // between the file's new end and that span read as zeros --
+            // which is what a short extent means on the read side.
+            member.readable_len = length;
+        }
+        let extent_count = members.len();
+
+        if let Err(e) = trimmed {
+            self.mark_concatenated_failed();
+            return Err(e);
+        }
+
+        // Every member is at its final length, so one pass of the
+        // store's own `sync` puts all of them on disk. Syncing before
+        // the trim would have been a sync of lengths that are not the
+        // ones the descriptor will name.
+        if let Err(e) = self.sync() {
+            self.mark_concatenated_failed();
+            return Err(e);
+        }
+
+        if let Storage::Concatenated { writes, .. } = &mut self.storage {
+            *writes = ConcatWrites::Finalised;
+        }
+        Ok(FinalisedExtents { extent_count })
     }
 
     /// Sync data to disk.
@@ -1469,6 +1724,219 @@ mod tests {
             store.read_at(offset, &mut one).unwrap();
             assert_eq!(one[0], expected[offset as usize], "offset {offset}");
         }
+    }
+
+    #[test]
+    fn test_concatenated_finish_extents_syncs_every_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        store.write_at(0, &[0xC1u8; 512]).unwrap();
+        store.write_at(1024, &[0xC3u8; 512]).unwrap();
+
+        // The `fsync` itself is not observable from a test, here or in
+        // the store's own `sync` tests. What makes "every member" true
+        // is that this reuses that one loop over the members rather
+        // than keeping a second one, so the assertion is that the loop
+        // reaches all three without error and that the token counts
+        // them.
+        assert!(store.sync().is_ok(), "the store's own sync loop");
+        let finalised = store
+            .finish_extents(&[None, None, None])
+            .expect("three members with nothing to trim");
+        assert_eq!(finalised.extent_count(), 3);
+
+        for (index, path) in paths.iter().enumerate() {
+            assert_eq!(
+                std::fs::metadata(path).unwrap().len(),
+                512,
+                "member {index} kept its reserved length"
+            );
+        }
+    }
+
+    #[test]
+    fn test_concatenated_finish_extents_trims_to_the_true_lengths() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        // Fill every member, so a trim is a loss of bytes that were
+        // there rather than of a freshly extended file's zeros.
+        store.write_at(0, &[0xD1u8; 512]).unwrap();
+        store.write_at(512, &[0xD2u8; 512]).unwrap();
+        store.write_at(1024, &[0xD3u8; 512]).unwrap();
+
+        let finalised = store
+            .finish_extents(&[Some(64), None, Some(0)])
+            .expect("two members trimmed and one left alone");
+        assert_eq!(finalised.extent_count(), 3);
+
+        assert_eq!(std::fs::metadata(&paths[0]).unwrap().len(), 64);
+        assert_eq!(std::fs::metadata(&paths[1]).unwrap().len(), 512);
+        assert_eq!(std::fs::metadata(&paths[2]).unwrap().len(), 0);
+
+        // A trimmed member keeps its declared span, so the members
+        // after it stay where the extent table put them and the bytes
+        // past the trim read as zeros rather than as the next file's.
+        let mut whole = vec![0u8; 1536];
+        store.read_at(0, &mut whole).unwrap();
+        assert!(whole[..64].iter().all(|&b| b == 0xD1));
+        assert!(
+            whole[64..512].iter().all(|&b| b == 0),
+            "the trimmed tail read as something other than zeros"
+        );
+        assert!(whole[512..1024].iter().all(|&b| b == 0xD2));
+        assert!(whole[1024..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn test_concatenated_finish_extents_refuses_a_length_past_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        let err = store
+            .finish_extents(&[Some(64), Some(513), None])
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let message = err.to_string();
+        assert!(
+            message.contains("513") && message.contains("512"),
+            "the refusal names the length and the run: {message}"
+        );
+
+        // Every length is checked before any member is trimmed: a
+        // refusal that had already shortened the first extent would not
+        // be a refusal.
+        assert_eq!(
+            std::fs::metadata(&paths[0]).unwrap().len(),
+            512,
+            "a refused finalise trimmed a member anyway"
+        );
+    }
+
+    #[test]
+    fn test_concatenated_finish_extents_refuses_the_wrong_number_of_lengths() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _paths) = rw_three_members(dir.path());
+
+        let err = store.finish_extents(&[None, None]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let message = err.to_string();
+        assert!(
+            message.contains('2') && message.contains('3'),
+            "the refusal names both counts: {message}"
+        );
+    }
+
+    #[test]
+    fn test_concatenated_finish_extents_refuses_after_a_failed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        store.write_at(0, &[0xE1u8; 512]).unwrap();
+        // A write the store refuses, which is instar disagreeing with
+        // itself about where an extent ends.
+        store.write_at(508, &[0x5Au8; 8]).unwrap_err();
+
+        let err = store.finish_extents(&[None, None, None]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            err.to_string().contains("failed"),
+            "unexpected message: {err}"
+        );
+
+        // The failure is sticky, so a later write that would have been
+        // accepted is refused too: the extents are no longer the ones a
+        // descriptor would name, and nothing can make them so.
+        let err = store.write_at(512, &[0xE2u8; 512]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            std::fs::read(&paths[1]).unwrap().iter().all(|&b| b == 0),
+            "a write after a failure landed anyway"
+        );
+    }
+
+    #[test]
+    fn test_concatenated_write_after_finish_extents_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, paths) = rw_three_members(dir.path());
+
+        let finalised = store
+            .finish_extents(&[None, None, None])
+            .expect("nothing has gone wrong");
+        assert_eq!(finalised.extent_count(), 3);
+
+        let err = store.write_at(0, &[0xF1u8; 512]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            err.to_string().contains("finalised"),
+            "unexpected message: {err}"
+        );
+        assert!(
+            std::fs::read(&paths[0]).unwrap().iter().all(|&b| b == 0),
+            "a write after the extents were finalised landed anyway"
+        );
+
+        // And a second finalise is refused, so extents a descriptor has
+        // been built to name cannot be shortened under it.
+        let err = store.finish_extents(&[Some(0), None, None]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            err.to_string().contains("already"),
+            "unexpected message: {err}"
+        );
+        assert_eq!(std::fs::metadata(&paths[0]).unwrap().len(), 512);
+    }
+
+    #[test]
+    fn test_finish_extents_refuses_a_store_with_no_extents() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // A read-only concatenation has nothing to finalise, and keeps
+        // the message its refused writes carry.
+        let first = extent_file(dir.path(), "first", 0xAA, 512);
+        let second = extent_file(dir.path(), "second", 0xBB, 512);
+        let mut read_only =
+            BackingStore::open_concatenated(&[(first, 512), (second, 512)], true).unwrap();
+        let err = read_only.finish_extents(&[None, None]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("read-only"), "{err}");
+
+        // Nor has a single-file store: there is no extent table behind
+        // it and no descriptor waiting on one.
+        let single = extent_file(dir.path(), "single", 0xCC, 512);
+        let mut store = BackingStore::open(&single, false, Some(512), false).unwrap();
+        let err = store.finish_extents(&[None]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("several files"), "{err}");
+    }
+
+    #[test]
+    fn test_concatenated_rw_cleanup_keeps_a_member_it_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::write(&second, b"bytes this run did not write").unwrap();
+        let third = dir.path().join("no-such-directory").join("third");
+        let mut created = CreatedOutputFiles::default();
+
+        expect_refusal(
+            BackingStore::open_concatenated_rw(
+                &[(first.clone(), 512), (second.clone(), 512), (third, 512)],
+                &mut created,
+            ),
+            "a member that cannot be opened fails the whole open",
+        );
+        created.remove_created();
+
+        assert!(
+            !first.exists(),
+            "a member this run made survived the cleanup"
+        );
+        assert!(
+            second.exists(),
+            "the cleanup removed a member that was already there"
+        );
     }
 
     /// The length of the remote fixtures. Deliberately not a multiple of any

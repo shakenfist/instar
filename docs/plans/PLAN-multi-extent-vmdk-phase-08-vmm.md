@@ -529,3 +529,65 @@ report.
 The new `SplitOpenError` keeps a refusal and an I/O error apart so that
 the `EFBIG` errno survives to a caller that recognises it, which is
 what the fixed-VHDX output path does with the same error.
+
+### Step 8d, 2026-12-09: how far the type carries the invariant
+
+The step asked whether the descriptor-last ordering can be expressed in
+the type system rather than as a comment asking for discipline. It can
+be, almost all the way, and the honest statement of where it stops is
+the point of this note.
+
+What the type does enforce. `BackingStore::finish_extents` returns a
+`FinalisedExtents`, whose only field is private to `backing`, so the
+one thing in the tree that can produce one is that function returning
+`Ok` -- which it does only after every member has been trimmed to its
+final length and the whole store synced. A function that asks for one
+of those tokens therefore cannot be called before its extents are
+finished, and cannot be called at all for a store whose write or whose
+finalise failed. `vmdk_split_descriptor_for_finished_extents` is that
+function for a split VMDK, and it reads the token rather than merely
+demanding it: a token counting a different number of extents from the
+descriptor it is being used to build is refused, because both halves of
+that mistake would otherwise be internally consistent.
+
+Two further orderings came out of the same mechanism, and both are
+cheaper as state than as a rule. A write or a finalise failure is
+sticky, so no later write lands and no token is ever issued for that
+store: that is the "not written at all if any extent write failed" half
+of the invariant, mechanical rather than documented. And a finalised
+store refuses every further write and a second finalise, so the extents
+a descriptor names cannot move after it is built. The `writable: bool`
+step 8a put on `Storage::Concatenated` became a four-state
+`ConcatWrites` to carry this; one state is clearer than two booleans
+whose combinations do not all exist.
+
+What the type cannot enforce, stated plainly rather than papered over:
+Rust can make a token unforgeable, but it cannot make a future function
+ask for one. Phase 10's descriptor writer going through the gated door
+is review-enforced, not compile-enforced, and `vmdk_split_descriptor`
+beside the gate stays directly callable because the host-only flat
+writer -- which has no `BackingStore` and so can hold no token -- calls
+it. Giving that writer a second way to mint a token would have made the
+token mean less than it does now, so it was not done.
+
+One residual gap, measured rather than assumed: a guest `FLUSH` that
+fails mid-run is not recorded on the store, because `sync` takes
+`&self`. The device reports that failure to the guest and keeps its
+errno in `last_io_error`, which is where the operation's own failure
+comes from, so the path is covered -- but it is covered by the
+operation failing rather than by the token being withheld. Changing
+`sync`'s signature to close that was judged out of this step's scope
+and is worth considering when phase 10 gives the path a caller.
+
+`tools/source-size-baseline`'s `backing.rs` entry rose from 1,690 to
+2,158 lines: the finalise function, its states and its tests.
+
+The stale passage in `ARCHITECTURE.md` describing this work was
+corrected here rather than left to the documentation step. Step 8d
+added an accurate sentence about the ordering directly beneath a
+paragraph still saying that nothing writes the output config page, that
+a concatenated write is refused outright, and that an output is always
+a single file -- claims the three preceding steps had each made false,
+and which contradicted the new sentence on the page. The step that owns
+the documentation keeps the additive work; a section that argued with
+itself was not worth carrying to it.
