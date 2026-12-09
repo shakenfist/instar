@@ -498,3 +498,34 @@ device sectors, the two agree exactly.
 
 The error type and parameter order follow `layout_descriptor_extents`
 and `write_chain_config`, the read-side equivalents in the same file.
+
+### Step 8c, 2026-12-09: a narrower change than the step asked for
+
+The step said to widen `vmdk_split_create_plan`'s visibility so a
+guest-driven path could reach it. That turned out to be unnecessary and
+was not done. The new entry point, `open_vmdk_split_extents`, lives in
+`vmdk_create.rs` beside the rules it reuses, so nothing needs to become
+visible outside the module: the plan function and `vmdk_extent_paths`
+stay private, and `vmdk_extent_paths` in particular takes a private
+type, so exposing it would have tripped the private-interface lint.
+Reviewed and kept, because a module boundary that does not move is
+worth more than the symmetry with `vmdk_flat_extent_path` the step
+imagined. The visibility change remains a one-word edit if a later
+phase wants the plan function directly.
+
+`open_concatenated_rw` gained the `&mut CreatedOutputFiles` parameter
+step 8a found it needed, and `record_open` runs immediately before each
+member's open -- which is the order `record_open`'s own documentation
+requires, since a stat taken after the open would call every output a
+file that was already there.
+
+The step left one thing unconfirmed: whether a member recorded before
+an open that then fails is safe to pass to `remove_created`, since the
+file may not exist. It is. `remove_output_file` stats the path and
+removes it only when it is a regular file, so a recorded path that was
+never created is a no-op. Confirmed here rather than left in the
+report.
+
+The new `SplitOpenError` keeps a refusal and an I/O error apart so that
+the `EFBIG` errno survives to a caller that recognises it, which is
+what the fixed-VHDX output path does with the same error.

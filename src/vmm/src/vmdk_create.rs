@@ -76,16 +76,16 @@ impl VmdkExtentNaming {
 /// `vmdk::build_split_descriptor` names its extents from; the split
 /// writer passes them straight through to it.
 #[derive(Debug)]
-struct VmdkExtentPaths {
+pub(super) struct VmdkExtentPaths {
     /// The output's base name up to its last `.`, without the
     /// directory.
-    prefix: Vec<u8>,
+    pub(super) prefix: Vec<u8>,
     /// The output's extension including its dot, or empty when the
     /// base name holds no dot.
-    postfix: Vec<u8>,
+    pub(super) postfix: Vec<u8>,
     /// One entry per extent in extent order: the path to write, and
     /// the name the descriptor records for it.
-    extents: Vec<(std::path::PathBuf, String)>,
+    pub(super) extents: Vec<(std::path::PathBuf, String)>,
 }
 
 /// Name the extent files of a flat VMDK the way qemu does.
@@ -258,6 +258,77 @@ fn vmdk_split_create_plan(
     }
 
     Ok((layout, paths))
+}
+
+/// Why [`open_vmdk_split_extents`] stopped.
+#[derive(Debug)]
+#[allow(dead_code)] // No operation asks for a multi-extent output yet
+pub(super) enum SplitOpenError {
+    /// Refused before any file was opened, so nothing was made. The
+    /// message is ready to show.
+    Refused(String),
+    /// A member's open or extension failed. The error is returned as it
+    /// came, errno included, because a caller that recognises `EFBIG`
+    /// reads it from there; files this call made are named in the
+    /// record the caller passed in.
+    Io(std::io::Error),
+}
+
+/// Open the extent files of a split VMDK output as one writable store,
+/// after refusing everything that would make opening one unsafe.
+///
+/// Every refusal `vmdk_split_create_plan` makes runs here, and runs to
+/// completion for every derived path before the first member is
+/// opened. That ordering is the point: `open_concatenated_rw` extends
+/// each member to its declared length, which shortens a file that was
+/// longer, so opening a derived extent that already exists destroys it.
+/// A loop that opened as it went would also leave the earlier members
+/// behind when it refused a later one, which nothing would then remove.
+///
+/// `reserved_lengths` is one entry per extent in layout order: the room
+/// each extent's file is given on the output device, which is not the
+/// extent's span. A list of the wrong length is a caller bug and is
+/// refused rather than truncated or padded, because the extents would
+/// then no longer be the ones the descriptor names.
+///
+/// Each member is recorded in `opened` as it is reached, so on `Io` the
+/// caller removes what this call made with `remove_created`. On
+/// `Refused` nothing was opened and nothing was recorded.
+#[allow(dead_code)] // No operation asks for a multi-extent output yet
+pub(super) fn open_vmdk_split_extents(
+    output: &Path,
+    virtual_size: u64,
+    kind: vmdk::SplitKind,
+    reserved_lengths: &[u64],
+    op: &str,
+    opened: &mut CreatedOutputFiles,
+) -> Result<
+    (
+        vmdk::SplitLayout,
+        VmdkExtentPaths,
+        crate::backing::BackingStore,
+    ),
+    SplitOpenError,
+> {
+    let (layout, paths) =
+        vmdk_split_create_plan(output, virtual_size, kind, op).map_err(SplitOpenError::Refused)?;
+    if reserved_lengths.len() != paths.extents.len() {
+        return Err(SplitOpenError::Refused(format!(
+            "internal error: {op}: {} reserved lengths for {} extents",
+            reserved_lengths.len(),
+            paths.extents.len()
+        )));
+    }
+
+    let members: Vec<(std::path::PathBuf, u64)> = paths
+        .extents
+        .iter()
+        .map(|(path, _)| path.clone())
+        .zip(reserved_lengths.iter().copied())
+        .collect();
+    let store = crate::backing::BackingStore::open_concatenated_rw(&members, opened)
+        .map_err(SplitOpenError::Io)?;
+    Ok((layout, paths, store))
 }
 
 /// The monolithicFlat descriptor naming `extent_name`, for create and
@@ -748,6 +819,147 @@ mod vmdk_split_extent_paths_tests {
             vmdk::SplitKind::Flat,
             "create",
         )
+    }
+
+    /// The refusal that matters most: a derived extent that already
+    /// exists is refused, is left byte for byte as it was, and the
+    /// extents before it were never created, so the refusal ran for
+    /// every path before any member was opened.
+    #[test]
+    fn a_pre_existing_third_extent_refuses_before_the_first_is_opened() {
+        let dir = TempDir::new().unwrap();
+        let third = dir.path().join("out-f003.vmdk");
+        std::fs::write(
+            &third,
+            b"somebody else's data, longer than a sector would be shortened",
+        )
+        .unwrap();
+        let before = std::fs::read(&third).unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            2 * EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512, 512, 512],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("the open must be refused");
+
+        let SplitOpenError::Refused(message) = err else {
+            panic!("expected a refusal, got {err:?}");
+        };
+        assert!(message.contains("out-f003.vmdk"), "{message}");
+        assert!(message.contains("already exists"), "{message}");
+        assert_eq!(
+            std::fs::read(&third).unwrap(),
+            before,
+            "the existing extent was touched"
+        );
+        assert!(
+            !dir.path().join("out-f001.vmdk").exists(),
+            "the first extent must not have been created"
+        );
+        assert!(
+            !dir.path().join("out-f002.vmdk").exists(),
+            "the second extent must not have been created"
+        );
+        assert!(opened.opened.is_empty(), "nothing was recorded as opened");
+    }
+
+    #[test]
+    fn a_dangling_symlink_extent_refuses_before_any_member_is_opened() {
+        let dir = TempDir::new().unwrap();
+        let second = dir.path().join("out-f002.vmdk");
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &second).unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512, 512],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("the open must be refused");
+
+        assert!(matches!(err, SplitOpenError::Refused(_)), "{err:?}");
+        assert!(!dir.path().join("out-f001.vmdk").exists());
+        assert!(
+            !dir.path().join("nowhere").exists(),
+            "the link was written through"
+        );
+    }
+
+    #[test]
+    fn a_count_the_table_cannot_hold_is_refused_with_nothing_opened() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            MAX_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512; 65],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("the open must be refused");
+
+        assert!(matches!(err, SplitOpenError::Refused(_)), "{err:?}");
+        assert!(!dir.path().join("out-f001.vmdk").exists());
+    }
+
+    #[test]
+    fn a_reserved_length_list_of_the_wrong_length_is_refused_with_nothing_opened() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("the open must be refused");
+
+        assert!(matches!(err, SplitOpenError::Refused(_)), "{err:?}");
+        assert!(!dir.path().join("out-f001.vmdk").exists());
+    }
+
+    #[test]
+    fn a_clear_directory_opens_every_derived_extent_and_records_them() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let (layout, paths, store) = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[1024, 512],
+            "create",
+            &mut opened,
+        )
+        .expect("nothing is in the way");
+
+        assert_eq!(layout.extent_count, 2);
+        assert_eq!(store.size(), 1536);
+        let recorded: Vec<_> = opened.opened.iter().map(|(p, c)| (p.clone(), *c)).collect();
+        let expected: Vec<_> = paths
+            .extents
+            .iter()
+            .map(|(p, _)| (p.clone(), true))
+            .collect();
+        assert_eq!(recorded, expected);
+        assert_eq!(std::fs::metadata(&paths.extents[0].0).unwrap().len(), 1024);
     }
 
     #[test]

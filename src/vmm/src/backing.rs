@@ -17,6 +17,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::created_files::CreatedOutputFiles;
 use crate::fetch::RemoteSource;
 
 /// One member of a concatenated backing store.
@@ -318,11 +319,22 @@ impl BackingStore {
     /// made, and wrapping the error in a message would drop the errno
     /// that recognition reads.
     ///
+    /// `created` is told about each member immediately before that
+    /// member is opened, never after, because the record is a stat and a
+    /// stat taken after the open would call every member a file that was
+    /// already there. A failure part-way through therefore leaves the
+    /// record naming exactly the files this call made, which is what
+    /// lets the caller remove them. Refusals that need no file, an empty
+    /// or oversized list, return before anything is recorded or opened.
+    ///
     /// No operation asks for a multi-extent output yet, so nothing
     /// outside this module's tests calls this; the allowance comes off
     /// with the first caller.
     #[allow(dead_code)]
-    pub fn open_concatenated_rw(extents: &[(PathBuf, u64)]) -> io::Result<Self> {
+    pub fn open_concatenated_rw(
+        extents: &[(PathBuf, u64)],
+        created: &mut CreatedOutputFiles,
+    ) -> io::Result<Self> {
         if extents.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -354,6 +366,7 @@ impl BackingStore {
             // there: opening a FIFO without it blocks until a writer
             // appears, with no timeout, so the operation would hang
             // rather than fail. On a regular file the flag does nothing.
+            created.record_open(path);
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -1183,11 +1196,14 @@ mod tests {
     /// all three, which is the case the write path is for.
     fn rw_three_members(dir: &Path) -> (BackingStore, [PathBuf; 3]) {
         let paths = [dir.join("first"), dir.join("second"), dir.join("third")];
-        let store = BackingStore::open_concatenated_rw(&[
-            (paths[0].clone(), 512),
-            (paths[1].clone(), 512),
-            (paths[2].clone(), 512),
-        ])
+        let store = BackingStore::open_concatenated_rw(
+            &[
+                (paths[0].clone(), 512),
+                (paths[1].clone(), 512),
+                (paths[2].clone(), 512),
+            ],
+            &mut CreatedOutputFiles::default(),
+        )
         .expect("three extents open read-write");
         (store, paths)
     }
@@ -1211,7 +1227,7 @@ mod tests {
     #[test]
     fn test_concatenated_rw_rejects_empty() {
         let err = expect_refusal(
-            BackingStore::open_concatenated_rw(&[]),
+            BackingStore::open_concatenated_rw(&[], &mut CreatedOutputFiles::default()),
             "a writable store with no files must be refused",
         );
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
@@ -1225,7 +1241,7 @@ mod tests {
             .collect();
 
         let err = expect_refusal(
-            BackingStore::open_concatenated_rw(&too_many),
+            BackingStore::open_concatenated_rw(&too_many, &mut CreatedOutputFiles::default()),
             "more extents than the guest's table holds must be refused",
         );
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
@@ -1242,9 +1258,58 @@ mod tests {
 
         // Exactly the maximum opens, so the refusal is off by nothing.
         let at_the_limit = &too_many[..shared::MAX_OUTPUT_EXTENTS];
-        let store = BackingStore::open_concatenated_rw(at_the_limit)
-            .expect("the maximum extent count opens");
+        let store =
+            BackingStore::open_concatenated_rw(at_the_limit, &mut CreatedOutputFiles::default())
+                .expect("the maximum extent count opens");
         assert_eq!(store.size(), 512 * shared::MAX_OUTPUT_EXTENTS as u64);
+    }
+
+    #[test]
+    fn test_concatenated_rw_records_each_member_before_opening_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::write(&second, b"already here").unwrap();
+        let mut created = CreatedOutputFiles::default();
+
+        BackingStore::open_concatenated_rw(
+            &[(first.clone(), 512), (second.clone(), 512)],
+            &mut created,
+        )
+        .expect("two members open");
+
+        assert_eq!(
+            created.opened,
+            vec![(first, true), (second, false)],
+            "a member this call made is recorded as created, and one that was there is not"
+        );
+    }
+
+    #[test]
+    fn test_concatenated_rw_failure_part_way_leaves_a_record_of_what_it_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let unopenable = dir.path().join("no-such-directory").join("second");
+        let mut created = CreatedOutputFiles::default();
+
+        expect_refusal(
+            BackingStore::open_concatenated_rw(
+                &[(first.clone(), 512), (unopenable, 512)],
+                &mut created,
+            ),
+            "a member that cannot be opened fails the whole open",
+        );
+
+        assert!(
+            first.exists(),
+            "the first member was made before the failure"
+        );
+        assert_eq!(created.opened[0], (first.clone(), true));
+        created.remove_created();
+        assert!(
+            !first.exists(),
+            "the record is enough to remove what was made"
+        );
     }
 
     #[test]
