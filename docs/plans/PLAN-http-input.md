@@ -1387,8 +1387,8 @@ chosen to defer to here, so that we do not forget them.
   was addressed to phase 3 or phase 6, where the latency arrives.
   Phase 3 did not take it, and phase 6 declines it: it changes how
   every guest I/O waits, local operations included, and the failure
-  of a wrong version is a guest that sleeps and is never woken. An
-  issue is filed for it. It pairs with the queue-depth entry above
+  of a wrong version is a guest that sleeps and is never woken. It is
+  issue #1070. It pairs with the queue-depth entry above
   because both are changes to how the guest waits. Raised as a
   `consider` item on the phase 1 review.
 * **Remote output**, which needs a writer that does not seek
@@ -1414,6 +1414,12 @@ chosen to defer to here, so that we do not forget them.
   an output, which no URL can reach, so it is not a driver for the
   cache and readahead; it is worth fixing at source for local images
   alone.
+* **Redundant per-cluster reads, and a per-call fetcher budget.** Instar
+  reads each 64 KiB block once per cluster it holds, over any input
+  (#1071, the read-side sibling of #860); phase 6's block cache fixes
+  only the remote symptom. And the fetcher's `Source` seam has no
+  per-read deadline, so a retry inside a decorator starts a fresh
+  budget (#1072).
 * **Caching across invocations**, so that chain discovery and a
   following convert do not refetch the same headers in separate
   runs.

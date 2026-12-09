@@ -780,10 +780,11 @@ real HTTP source on loopback, excluding the one opening probe:
 | Sequential, 131 reads | 131 | 12 | 8,585,216 | 8,585,216 |
 | Fragmented, 13 reads | 13 | 12 | 851,968 | 851,968 |
 
-- **The cache alone does nothing at qemu's default cluster size.** The
-  privileged side reads 64 KiB per cluster it wants, so an image whose
-  clusters are 64 KiB or larger reads each block once and nothing is read
-  twice. The cache earns its place on images whose clusters are smaller than
+- **The cache alone does nothing at qemu's default cluster size.** The guest
+  reads a sector at a time and its sector is 64 KiB by default, so it asks
+  for 64 KiB per cluster it wants and the privileged side relays each of
+  those as one read request. An image whose clusters are 64 KiB or larger
+  therefore reads each block once, and nothing is read twice. The cache earns its place on images whose clusters are smaller than
   the read, where the same block is asked for about 64 KiB divided by the
   cluster size times: it removed a 15.9-fold byte amplification on the 4 KiB
   cluster image above. It also makes sub-block reads free.

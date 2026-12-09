@@ -390,12 +390,11 @@ without making it more tractable. Decision 4 reduces its cost
 incidentally, by turning many short misses into few long ones, but
 does not change that one core is pegged for the transfer.
 
-What the phase does instead is file it, so that it stops living only
-in a Future work bullet addressed to a phase that has now declined
-it. The issue carries finding (g)'s quote, the two mechanisms the
-Future work bullet names (an `hlt` woken by the completion
-interrupt, or a notification MMIO exit), and the queue-depth entry it
-pairs with.
+What the phase does instead is file it, so that it stops living only in a
+Future work bullet addressed to a phase that has now declined it. That
+issue is #1070, and it carries finding (g)'s quote, the two mechanisms the
+Future work bullet names (an `hlt` woken by the completion interrupt, or a
+notification MMIO exit), and the queue-depth entry it pairs with.
 
 **12. A timed-out window narrows to the block that was asked for.**
 Added 2026-12-09, after the sweep measured the cost and Michael chose to
@@ -425,6 +424,13 @@ fails, one attempt later, because one block at 4.3 KiB/s is the same test it
 faces now. The narrowing belongs in the decorator rather than the attempt
 loop, because `CachingSource` is the only layer that knows a fetch was a
 window rather than a block.
+
+Two residuals remain, both reachable only by a read that was already failing:
+a narrowed retry starts a fresh 45-second operation budget, so the worst case
+is 30 + 45 = 75 seconds against the protocol client's 60-second reply timeout,
+and one read that narrows can ask for up to eight replacement connections
+against a limit of four. Both want a deadline carried through the `Source`
+seam rather than a per-call one; that is issue #1072.
 
 **11. The corrections this phase makes at source.** The first two rows
 are the phase 5 close-out, which is this planning run's own first
@@ -796,7 +802,7 @@ copies are real, and a local `convert` of such an image does sixteen times
 the I/O it needs. That is adjacent to issue #860 -- both are a mismatch
 between a request size and the structure being read -- and it belongs in the
 tracker rather than in this phase, which fixes the remote symptom because the
-cache was already being built. Filed by the issues step.
+cache was already being built. It is issue #1071.
 
 ### The sandbox: what the cache added to the syscalls and to the filter
 
@@ -1045,7 +1051,7 @@ actually has.
     finds nothing in `docs/plans/PLAN-http-input.md`, and nothing in
     `src/crates/fetch-protocol/src/wire.rs` matches `several requests
     in flight`.
-14. An issue exists for the guest busy poll, and the master plan's
+14. An issue exists for the guest busy poll (#1070), and the master plan's
     Future work bullet references it.
 15. No fact about the cache is stated differently in
     `docs/crates/fetch-protocol.md` and `docs/info.md`.
@@ -1059,6 +1065,116 @@ operation's wall-clock time. `info` reads too few blocks for that to
 be measurable, and the operations that would show it do not accept a
 URL until phase 7. Saying so here rather than ticking a box that
 overclaims follows phase 5's amendment of its own definition of done.
+
+## Execution notes
+
+**Back brief answered 2026-12-09 (AEDT).** Three answers. Decision 1
+was **ratified**: readahead stays synchronous and below the protocol,
+and the phase declines concurrency. The run was to go through the
+**whole step table, pausing at both gates** and continuing unless told
+otherwise. And this session **may push the branch and open the pull
+request** once every step is committed and the definition of done has
+been run; it may not merge it.
+
+**Two overrides made before step 6b was briefed.** Decision 9 asked
+for a Python harness driving the real process; the step was briefed to
+build a **Rust harness at the `Source` layer** instead, because both
+measured quantities are produced inside `HttpSource::read_at`, and
+driving the real process from Python would have meant reimplementing
+the wire protocol inside the instrument. Decision 9's step row also
+said `isolation: worktree`; it ran in **the phase worktree**, because
+a separate worktree pays a second cold Rust build that no later step
+can reuse.
+
+**Step 6c was inserted 2026-12-09, at the first gate.** The baseline
+showed that none of the three recorded traces reads a block twice, so
+the cache step would have measured nothing and the following step
+would have had to argue its own justification. The operator chose to
+measure a real trace first. It found re-reads only where the cluster
+size is below the 64 KiB read -- at qemu's default, none -- and
+scattering clusters and forcing four L2 tables both failed to provoke
+one, because `convert` needs each L2 table once in order.
+
+**Step 6h was inserted 2026-12-09, at the second gate.** The gate's
+own condition did not fire: the fragmented trace's bytes held at every
+cap the sweep tried. What the sweep did surface is that the window
+raises the throughput a server must sustain from about 4.3 KiB/s to
+about 68 KiB/s, so a server that works today at 30 KiB/s would fail.
+The operator chose to remove that regression rather than record it,
+which is decision 12. Inserting it shifted the four steps after it
+down a letter; the seven prose references to them were enumerated and
+moved with the rows.
+
+**Step 6e ran in the management session**, not in a sub-agent, which
+departs from the plan's execution model. The step is a table and a
+judgement about whether the step before it had earned its place;
+delegating that judgement and then endorsing it would have been a
+worse route to the same answer. Recorded rather than hidden because
+the model is otherwise followed throughout.
+
+**What review changed, kept or declined.**
+
+* **Kept, beyond brief:** step 6d added a latch so a source that
+  reports itself changed clears the cache and fails every later read.
+  The property had been true only because the client dies on first
+  failure; the latch makes it true in the decorator.
+* **Changed:** a test counting reconnections had its image enlarged
+  from 300,007 to 1,300,007 bytes when the cache turned its count from
+  per-read into per-block, leaving five connections against a bound of
+  four. The window then turned twenty blocks into five windows and
+  re-coupled it to the readahead cap, so it now **reads the image
+  backwards**: every new block is reached from the block above, the
+  window stays at one, and the count is the block count and does not
+  move when the cap does.
+* **Changed:** step 6h's narrowing was unbounded. `operation` is 45
+  seconds but is enforced per call into the wrapped source, so the
+  retry took a fresh budget and the arithmetic reached 45 plus 45
+  against a privileged side that gives up at 60. The narrowing now
+  declines when the failed fetch has used more than
+  `operation - attempt`, derived from the limits rather than written
+  as a number.
+* **Corrected:** step 6a renamed a Future work heading so that a
+  definition-of-done grep would be unambiguous. The rename preserves
+  the meaning and was kept, but the reason was the grep rather than
+  the sentence, which is worth knowing.
+* **Corrected:** a sentence in `docs/crates/fetch-protocol.md`
+  attributed the per-cluster 64 KiB read to the privileged side. The
+  guest issues it -- `cached_read!` in `src/shared/src/lib.rs` reads a
+  sector at a time -- and the privileged side only relays it. The
+  error came from a management-session brief and was caught by the
+  next step checking it against the code.
+* **Declined, and recorded where a reader will find them:** halving
+  the window cap on each narrowing instead of latching to one block;
+  requiring two consecutive continuations before the first growth,
+  which would remove the 0.195% over-fetch a shuffled replay showed;
+  and the per-read deadline at the `Source` seam, which is issue
+  #1072. Each is better in principle and none has a measurement
+  behind it, and this phase has preferred measured designs
+  throughout.
+
+**Hygiene, in commits of their own.** The cache's 786 lines of tests
+moved to `cache/tests.rs`, matching the module beside it and
+restoring headroom against the 1500-line ratchet. Two struct fields
+that were stored and never read were removed; one arrived with step
+6b and one predates the phase.
+
+**Three issues were filed where the plan anticipated one:** #1070 for
+the guest busy poll decision 10 declined, #1071 for the read
+amplification only this phase's measurement made visible, and #1072
+for the `Source` seam's missing deadline, which carries both of step
+6h's residuals under their one shared cause.
+
+**What later phases inherit.** Phase 7 gets the trace-replay harness
+in `src/fetch/src/remote/replay.rs` and the cap sweep in
+`replay/sweep.rs`, and it is the phase that makes this cache
+measurable through a real operation rather than through a replayed
+trace -- so it is where the numbers in `## Measurements` should first
+be checked against something a user would actually run. The sweep's
+cap injection is `#[cfg(test)]` only, so nothing in the shipping path
+has a knob to find. Phase 7 should also expect to see #1071 from the
+other side: a real operation reading a small-cluster image will do
+the redundant work whatever the input is, and the cache only hides it
+for a remote one.
 
 ## Back brief
 
