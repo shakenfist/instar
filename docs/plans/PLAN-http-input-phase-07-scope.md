@@ -679,6 +679,91 @@ supported". Both sentences are true, the user reaches the second one with
 a local path, and dropping the verdict to preserve the old message would
 have left a real gap in the table.
 
+### Step 7c, 2026-12-10 AEDT
+
+`measure`, `map`, `bench` and `snapshot --list` now read a remote input.
+Verified in the management session against `tests/helpers/range_server`
+on loopback with `INSTAR_FETCH_ALLOW_LOOPBACK=1`: all four exit as they
+do locally, `measure -O qcow2` and `snapshot -l` produce byte-identical
+output remote and local, and `map` differs only in its File column,
+which names the URL because that is the source. Request counts observed:
+`info` and `snapshot` 2, `map` and `measure` 4, `bench` 6.
+
+**`bench -w` writes in place, and the table agreed at the gate accepted
+`bench` unconditionally.** `BenchArgs.write` runs a write test, which
+writes sector-sized buffers into the image the user named. That is the
+one outcome the scope policy exists to refuse, and the table said accept.
+Fixed at the gate rather than in the operation, as a flag-dependent
+verdict in the `Bench` arm, which is the shape `check --repair` already
+had. Confirmed: `bench -w <URL>` exits 1 with the in-place sentence and
+the server logs no request at all, so the refusal lands before the
+address policy and before any fetcher starts.
+
+**Why the table kept being wrong, which is the lesson worth keeping.**
+Three errors have now been found in it: `commit --base` (7b),
+`create -o backing_file` (7b, harmless), and `bench -w` (here). The
+first two came of building the table by extracting *string-typed*
+argument fields, and the third of the same method, which structurally
+cannot see a `bool`. After this step the other axis was swept too --
+every `bool` field on all sixteen image-bearing argument structs -- and
+`bench.write` was the only remaining flag that turns a reading operation
+into a writing one. `map` and `measure` carry only `image_opts`;
+`copy` and `convert`'s booleans are all output-side. The table is now
+complete along both axes, and a verdict that depends on a flag is the
+normal case rather than the exception: three of the seventeen
+subcommands have one.
+
+**What each operation needed from the path it no longer has.**
+`snapshot --list` used `metadata().len()` and `map` used
+`input_byte_length(path)`; both now take `device_size`, the length the
+protocol reported, so the config's length and the device's capacity
+cannot disagree. `map`'s display name goes through
+`fetch::input_display`. `measure`'s whole open-or-stub block moved above
+`Kvm::new()`, which is not a tidy-up but a requirement: a fetcher is
+started there and a child cannot inherit a descriptor its parent has not
+opened, so no VM descriptor may precede it.
+
+`measure`'s qcow2-v3 test for the `bitmaps` field also had to move out
+of the render path, because by then the store has been moved into the
+device. The magic-and-version test is now `chain::head_is_qcow2_v3`,
+which `peek_is_qcow2_v3` delegates to, so there is one definition rather
+than two that could drift; a test asserts the two agree.
+
+**`bench` needed a backing chain, which a URL cannot have.**
+`discover_backing_chain` canonicalises the top image and resolves each
+reference against the directory of the image that named it, and a URL has
+no directory. So a non-`Path` input takes a new standalone arm: no chain,
+the format from the sandboxed parse, and a **named refusal if the header
+names a backing file or an external data file**. That refusal is the
+substance of the change, not a detail -- read standalone, a differencing
+image's unwritten clusters would be reported as its own bytes and the run
+would exit 0 on numbers measured against the wrong image. The
+image-supplied name is escaped with `terminal_safe` before it is printed.
+
+This makes `file://` chainless in `bench` exactly as `https://` is.
+That looked like a gratuitous divergence on review and is not: `info
+--chain` already refuses anything but `InputSource::Path`, and its
+comment gives the reason -- a URL naming a local file "would succeed
+while never reading a byte through the fetcher", a feature that looks
+supported and is not.
+
+**The double open is now measured, not predicted.** A remote `bench`
+opens the URL twice, once for the sandboxed parse and once for the
+operation's VM, which is the cost the survey already attributed to
+`convert`, `check` and `compare` and the thing phase 11 exists to
+collapse. Six requests against two fetchers, the first reaped when the
+probe's device drops.
+
+`execute_info_operation` was split so an already-open store can be
+described, with the path wrapper keeping its own stat, so chain
+discovery still measures a block-device member exactly as before and
+#1045 is unchanged. `tools/mutate-differencing.sh` needed its search
+literals re-indented: it mutates `main.rs` by literal text, bench's
+chain block moved inside a match arm, and a literal that no longer
+matches is a mutation case that silently stops applying. The
+`source-size-ratchet` baselines were re-checked against `wc -l` rather
+than taken on trust.
+
 ## Back brief
 
 Before executing any step, back brief the operator on your understanding

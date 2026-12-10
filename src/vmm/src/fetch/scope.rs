@@ -5,8 +5,8 @@
 //! is; this module says whether that kind is allowed where it was typed. The
 //! two questions are separate because the first has one answer for the whole
 //! tool and the second has a different answer for each of the seventeen
-//! subcommands -- and, for two of them, a different answer depending on which
-//! flags were given.
+//! subcommands -- and, for three of them, a different answer depending on
+//! which flags were given.
 //!
 //! # The axis is "does the operation write the bytes behind this argument"
 //!
@@ -16,12 +16,13 @@
 //! refuses one on the output. What is refused is a URL instar would have to
 //! write to, and a URL naming an image some operation modifies in place.
 //!
-//! Three consequences are forced by the command line rather than chosen:
+//! Four consequences are forced by the command line rather than chosen:
 //! `compare` takes two inputs, so a verdict belongs to an argument and not to
 //! an operation; `check` writes to the image it checked when `--repair` is
-//! given, so its verdict depends on a flag; and `snapshot`'s modes are flags
-//! on one argument struct, so the reading mode is `--list` with none of
-//! `--apply`, `--create` or `--delete`.
+//! given, so its verdict depends on a flag; `bench` writes to the image it
+//! benches when `-w` is given, so its verdict depends on a flag too; and
+//! `snapshot`'s modes are flags on one argument struct, so the reading mode
+//! is `--list` with none of `--apply`, `--create` or `--delete`.
 //!
 //! # Why one exhaustive match
 //!
@@ -274,8 +275,22 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
             }
             classified
         }
-        // Several images, each read and none written.
-        Commands::Bench(args) => args.filename.iter().map(|f| accept(f)).collect(),
+        // Several images, each read -- unless `-w` is given, which runs a
+        // write test against the image the user named. A write test writes
+        // sector-sized buffers into the image in place, so `-w` is an
+        // in-place modification and refuses for the same reason `resize`
+        // does, while a read test accepts.
+        Commands::Bench(args) => args
+            .filename
+            .iter()
+            .map(|f| {
+                if args.write {
+                    refuse(f, Refusal::InPlace { op: "bench" })
+                } else {
+                    accept(f)
+                }
+            })
+            .collect(),
         Commands::Map(args) => vec![accept(&args.input)],
         Commands::Snapshot(args) => {
             let lists_only =
@@ -669,6 +684,25 @@ mod tests {
         assert!(
             sentence.starts_with("check: instar cannot repair"),
             "{sentence}"
+        );
+    }
+
+    /// `bench` reads its image, and writes it under `-w`.
+    ///
+    /// The table agreed before this module was written accepted every
+    /// `bench` argument unconditionally, on the reading that `bench` is a
+    /// read-only operation. `-w` makes it write sector-sized buffers into
+    /// the image the user named, in place, which is the one outcome the
+    /// scope policy exists to refuse -- so the verdict depends on the flag,
+    /// exactly as `check`'s depends on `--repair`.
+    #[test]
+    fn bench_accepts_a_url_and_refuses_one_under_a_write_test() {
+        assert_eq!(gate(&["instar", "bench", "IMAGE"], "https://h/x"), Ok(()));
+        let sentence = refusal(&["instar", "bench", "-w", "IMAGE"], "https://h/x");
+        assert_eq!(
+            sentence,
+            "bench: instar cannot modify an image given as a URL, because bench writes to the \
+             image and instar writes only to a local file; pass a local path"
         );
     }
 

@@ -1406,11 +1406,26 @@ pub fn peek_is_qcow2_v3(path: &str) -> bool {
     if file.read(&mut buf).unwrap_or(0) < 8 {
         return false;
     }
-    // QCOW2 magic: "QFI\xfb" = 0x51_46_49_FB.
-    if buf[..4] != [0x51, 0x46, 0x49, 0xfb] {
+    head_is_qcow2_v3(&buf)
+}
+
+/// Whether `head`, the first bytes of an image, are a qcow2 v3 header's.
+///
+/// Split out of [`peek_is_qcow2_v3`] so that an input with no path can be
+/// asked the same question of the same bytes: a remote input's head arrives
+/// through the fetcher serving it, and a second copy of the magic and the
+/// version test here is how the two answers would come to disagree. A head
+/// shorter than the eight bytes the test needs is not a v3 image, which is
+/// the reading the path-based peek gives a short file.
+pub fn head_is_qcow2_v3(head: &[u8]) -> bool {
+    if head.len() < 8 {
         return false;
     }
-    let version = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    // QCOW2 magic: "QFI\xfb" = 0x51_46_49_FB.
+    if head[..4] != [0x51, 0x46, 0x49, 0xfb] {
+        return false;
+    }
+    let version = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
     version == 3
 }
 
@@ -2339,6 +2354,29 @@ mod tests {
         buf[0..4].copy_from_slice(&[0x51, 0x46, 0x49, 0xfb]); // "QFI\xfb"
         buf[4..8].copy_from_slice(&version.to_be_bytes());
         buf
+    }
+
+    /// The head test gives the same answers as the path-based peek, for
+    /// the bytes an input with no path can only hand over as bytes.
+    ///
+    /// Each case here is the same case the path tests below cover, so a
+    /// change to one that is not made to the other shows up as a
+    /// disagreement about the same image rather than as a divergence
+    /// nobody notices until `measure -O qcow2` emits the `bitmaps` field
+    /// for one input and not for the identical one named by a URL.
+    #[test]
+    fn head_is_qcow2_v3_matches_the_path_based_peek() {
+        assert!(head_is_qcow2_v3(&qcow2_magic_bytes(3)));
+        assert!(!head_is_qcow2_v3(&qcow2_magic_bytes(2)));
+        assert!(!head_is_qcow2_v3(b"NOPE\x00\x00\x00\x03"));
+        // Four bytes cannot encode the magic and the version pair.
+        assert!(!head_is_qcow2_v3(b"QFI\xfb"));
+        assert!(!head_is_qcow2_v3(&[]));
+        // A longer head is read by its first eight bytes, which is what a
+        // caller reading a whole block through a fetcher hands over.
+        let mut block = vec![0u8; 4096];
+        block[..8].copy_from_slice(&qcow2_magic_bytes(3));
+        assert!(head_is_qcow2_v3(&block));
     }
 
     #[test]

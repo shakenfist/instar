@@ -90,7 +90,7 @@ pub fn vmdk_flat_preflight(
     let path = match source {
         InputSource::Path(path) | InputSource::FileUrl(path) => path.as_path(),
         InputSource::Url(target) => {
-            return if is_vmdk_descriptor(&mut opened.backing) {
+            return if reads_as_vmdk_descriptor(&mut opened.backing) {
                 Err(format!(
                     "instar cannot read {} because it is a VMDK descriptor, whose extents are \
                      sibling files named relative to the descriptor: resolving them means \
@@ -118,7 +118,14 @@ pub fn vmdk_flat_preflight(
 /// peek follows, and for the same reason -- an input instar cannot read at
 /// all fails in format detection, which says something about the input, and
 /// not in a preflight, which would say something about VMDK.
-fn is_vmdk_descriptor(backing: &mut BackingStore) -> bool {
+///
+/// Public because this is the only way to ask the question of an input with
+/// no path. `measure` and `map` both refuse a descriptor source outright,
+/// and for a local input they ask `peek_is_vmdk_descriptor` of the path
+/// before anything is opened; for a remote one the question can only be put
+/// to the bytes, through the fetcher already serving them, so both reach it
+/// here rather than each reading a head of its own.
+pub fn reads_as_vmdk_descriptor(backing: &mut BackingStore) -> bool {
     // Sized from the magic so the two cannot drift apart, and read whole so
     // that a short object is a failed read rather than a prefix match.
     let mut head = vec![0u8; VMDK_DESCRIPTOR_MAGIC.len()];
