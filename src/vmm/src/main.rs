@@ -2400,6 +2400,32 @@ mod differencing_parent_classification_tests {
         assert!(!backing_reference_is_absolute("C:relative"));
     }
 
+    #[test]
+    fn a_remote_input_resolves_no_backing_filename() {
+        let url = "http://127.0.0.1:8080/top.qcow2";
+        // The fault: joining onto the URL printed a plausible URL that
+        // instar neither fetches nor resolves.
+        assert_eq!(resolved_backing_filename("base.qcow2", url, true), None);
+        assert_eq!(
+            resolved_backing_filename("../b/base.qcow2", url, true),
+            None
+        );
+        // An absolute reference is a fact about the image, remote or not.
+        assert_eq!(
+            resolved_backing_filename("/abs/base.qcow2", url, true),
+            Some("/abs/base.qcow2".to_string())
+        );
+        // A local input still resolves beside itself.
+        assert_eq!(
+            resolved_backing_filename("base.qcow2", "/images/top.qcow2", false),
+            Some("/images/base.qcow2".to_string())
+        );
+        assert_eq!(
+            resolved_backing_filename(r"C:\images\base.qcow2", "/images/top.qcow2", false),
+            Some(r"C:\images\base.qcow2".to_string())
+        );
+    }
+
     // --- resolve_reported_parent: Windows-absolute classification ------
 
     #[test]
@@ -2415,6 +2441,31 @@ mod differencing_parent_classification_tests {
         let result = resolve_reported_parent(&child, r"C:\images\parent.vhdx", &config, 0, &[]);
 
         assert_eq!(result, Err(UnresolvedParent::WindowsAbsolutePath));
+    }
+
+    /// A scheme-carrying reference is classified as such, not as a
+    /// missing file.
+    ///
+    /// The refusal that produces this knows exactly why it refused, and
+    /// `info` reports the classification rather than the error, so a
+    /// mapping that fell through to `Unresolvable` would report "could
+    /// not be resolved" for a reference whose problem is named. The
+    /// reference also names no file on this host, so a classification
+    /// by filesystem check would say `NotFound` instead.
+    #[test]
+    fn scheme_carrying_parent_is_classified_as_a_scheme_not_missing() {
+        let tmp = TempDir::new().unwrap();
+        let child = tmp.path().join("child.qcow2");
+        std::fs::write(&child, b"").unwrap();
+        let config = default_security_config();
+
+        let result = resolve_reported_parent(&child, "http://host/base.qcow2", &config, 0, &[]);
+
+        assert_eq!(result, Err(UnresolvedParent::SchemeReference));
+        assert_eq!(
+            UnresolvedParent::SchemeReference.describe(),
+            "carries a URL scheme, which instar never fetches from inside an image"
+        );
     }
 
     #[test]
@@ -2504,6 +2555,7 @@ mod differencing_parent_classification_tests {
     fn describe_strings_are_distinct_and_nonempty() {
         let variants = [
             UnresolvedParent::WindowsAbsolutePath,
+            UnresolvedParent::SchemeReference,
             UnresolvedParent::OutsideAllowlist,
             UnresolvedParent::NotFound,
             UnresolvedParent::TooDeep,
@@ -3278,6 +3330,7 @@ fn print_info_result(
     profile: &version::OutputProfile,
     output_format: &str,
     vmdk_flat: Option<&crate::chain::ResolvedVmdkDescriptor>,
+    remote_input: bool,
 ) {
     if let Some(guest_::GuestMessage_::Payload::InfoResult(info)) = &msg.payload {
         // Get absolute path for filename
@@ -3325,6 +3378,7 @@ fn print_info_result(
                 extra_detail,
                 profile,
                 vmdk_flat,
+                remote_input,
             );
             return;
         }
@@ -3397,22 +3451,17 @@ fn print_info_result(
             // If backing file is relative, show both the stored name and actual path
             // (qemu-img shows "backing file: <name> (actual path: <resolved>)").
             // A Windows absolute reference is not relative, whatever POSIX says.
-            if !backing_reference_is_absolute(backing_file_str) {
-                // Resolve relative to image's directory
-                let image_dir = std::path::Path::new(&abs_path)
-                    .parent()
-                    .unwrap_or(std::path::Path::new("/"));
-                let actual_path = image_dir
-                    .join(backing_file_str)
-                    .to_string_lossy()
-                    .to_string();
-                println!(
+            // A remote input has no directory to resolve against, so only
+            // the recorded name is printed for it.
+            match resolved_backing_filename(backing_file_str, &abs_path, remote_input)
+                .filter(|_| !backing_reference_is_absolute(backing_file_str))
+            {
+                Some(actual_path) => println!(
                     "backing file: {} (actual path: {})",
                     terminal_safe(backing_file_str),
                     terminal_safe(&actual_path)
-                );
-            } else {
-                println!("backing file: {}", terminal_safe(backing_file_str));
+                ),
+                None => println!("backing file: {}", terminal_safe(backing_file_str)),
             }
             // Show backing file format if available
             if !info.qcow2_info.backing_format.is_empty() {
@@ -3633,6 +3682,7 @@ fn print_info_result(
     clippy::too_many_lines,
     reason = "one statement per field of qemu-img's info JSON, in output order"
 )]
+#[allow(clippy::too_many_arguments)]
 fn print_info_result_json(
     info: &guest_::InfoResultMessage,
     abs_path: &str,
@@ -3641,6 +3691,7 @@ fn print_info_result_json(
     extra_detail: bool,
     profile: &version::OutputProfile,
     vmdk_flat: Option<&crate::chain::ResolvedVmdkDescriptor>,
+    remote_input: bool,
 ) {
     // Build JSON output to match qemu-img's format exactly
     // qemu-img uses 4-space indentation
@@ -4098,22 +4149,16 @@ fn print_info_result_json(
         // full-backing-filename is the resolved absolute path
         // If backing_file is relative, resolve it relative to the image's directory
         let backing_file_str = info.backing_file.as_str();
-        let full_backing_filename = if backing_reference_is_absolute(backing_file_str) {
-            backing_file_str.to_string()
-        } else {
-            // Get the directory containing the image file
-            let image_dir = std::path::Path::new(abs_path)
-                .parent()
-                .unwrap_or(std::path::Path::new("/"));
-            image_dir
-                .join(backing_file_str)
-                .to_string_lossy()
-                .to_string()
-        };
-        println!(
-            "    \"full-backing-filename\": \"{}\",",
-            json_escape(&full_backing_filename)
-        );
+        // A remote input resolves nothing, so the key is left out
+        // rather than given an invented value.
+        if let Some(full_backing_filename) =
+            resolved_backing_filename(backing_file_str, abs_path, remote_input)
+        {
+            println!(
+                "    \"full-backing-filename\": \"{}\",",
+                json_escape(&full_backing_filename)
+            );
+        }
         println!(
             "    \"backing-filename\": \"{}\",",
             json_escape(backing_file_str)
@@ -4545,6 +4590,15 @@ enum UnresolvedParent {
     /// path and then hand that invention to the allowlist check, so
     /// the walk stops instead.
     WindowsAbsolutePath,
+    /// The reference carries a URL scheme. A reference inside an image
+    /// is data its author chose, so a scheme there is never a request
+    /// instar honours: only an input the operator names on the command
+    /// line is ever fetched. Named rather than left as
+    /// [`UnresolvedParent::Unresolvable`] because the refusal knows
+    /// exactly why, and reporting it as a generic failure would throw
+    /// that away -- the same reasoning as
+    /// [`UnresolvedParent::WindowsAbsolutePath`].
+    SchemeReference,
     /// The reference resolved to a path outside the backing file
     /// allowlist. The check ran and rejected it; nothing was opened.
     OutsideAllowlist,
@@ -4572,6 +4626,9 @@ impl UnresolvedParent {
             UnresolvedParent::WindowsAbsolutePath => {
                 "is a Windows absolute path and cannot be resolved on this host"
             }
+            UnresolvedParent::SchemeReference => {
+                "carries a URL scheme, which instar never fetches from inside an image"
+            }
             UnresolvedParent::OutsideAllowlist => "is outside the backing file allowlist",
             UnresolvedParent::NotFound => "was not found",
             UnresolvedParent::TooDeep => "would exceed the maximum backing chain depth",
@@ -4579,6 +4636,31 @@ impl UnresolvedParent {
             UnresolvedParent::Unresolvable => "could not be resolved",
         }
     }
+}
+
+/// Where a backing reference resolves, for `info` to print beside the
+/// name the image records, or `None` when there is nothing true to say.
+///
+/// An absolute reference is reported as recorded. A relative one is
+/// joined onto the image's directory, as qemu-img does. A remote input
+/// has no directory: its "path" is the URL, and joining onto that
+/// printed a plausible-looking URL that instar neither fetches nor
+/// resolves, implying a remote backing chain it refuses to follow. So a
+/// remote input resolves nothing, and `info` prints the recorded name
+/// alone (compare issue #658, the same fault for a Windows reference).
+fn resolved_backing_filename(
+    reference: &str,
+    image_path: &str,
+    remote_input: bool,
+) -> Option<String> {
+    if backing_reference_is_absolute(reference) {
+        return Some(reference.to_string());
+    }
+    if remote_input {
+        return None;
+    }
+    let image_dir = Path::new(image_path).parent().unwrap_or(Path::new("/"));
+    Some(image_dir.join(reference).to_string_lossy().to_string())
 }
 
 /// Is this backing reference absolute, in either convention?
@@ -4650,6 +4732,9 @@ fn resolve_reported_parent(
         validate_backing_path(child, reference, security_config).map_err(|e| match e {
             ChainError::BackingFileNotAllowed { .. } => UnresolvedParent::OutsideAllowlist,
             ChainError::BackingFileNotFound(_) => UnresolvedParent::NotFound,
+            // Mapped from the refusal rather than re-tested here, so the
+            // one place that decides what a scheme is stays the one place.
+            ChainError::SchemeReference { .. } => UnresolvedParent::SchemeReference,
             _ => UnresolvedParent::Unresolvable,
         })?;
     if check_circular_reference(&resolved, seen_paths).is_err() {
@@ -16748,6 +16833,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                                     &profile,
                                     &args.output,
                                     vmdk_flat_resolved.as_ref(),
+                                    matches!(input_source, fetch::InputSource::Url(_)),
                                 );
                             } else {
                                 debug!("{}", format_message(&msg));

@@ -378,6 +378,13 @@ pub enum ChainError {
     /// name (issue #899). Carries the image that records it and the
     /// reference as recorded, which is untrusted text.
     WindowsAbsoluteReference { image: PathBuf, reference: String },
+    /// A reference read from an image's header or descriptor carries a
+    /// URL scheme (`http://host/base.qcow2`). A reference inside an
+    /// image is attacker-controlled data, so a scheme there is never a
+    /// request instar honours; only the operator's own input is ever
+    /// fetched. Carries the image that records it and the reference as
+    /// recorded, which is untrusted text.
+    SchemeReference { image: PathBuf, reference: String },
     /// A differencing VHD or VHDX child's parent resolved to an image
     /// of a different format. Both specifications require the parent
     /// to be the same format as the child, and a reader that composes
@@ -443,6 +450,17 @@ impl std::fmt::Display for ChainError {
                      names no file on this host; qemu-img refuses it as an unknown \
                      protocol and instar will not open a POSIX file of that literal \
                      name instead",
+                    terminal_safe(&image.to_string_lossy()),
+                    terminal_safe(reference)
+                )
+            }
+            ChainError::SchemeReference { image, reference } => {
+                write!(
+                    f,
+                    "{} records a reference carrying a URL scheme ({}); a reference \
+                     inside an image is attacker-controlled data, so it is never \
+                     fetched or opened, and only an input the operator names on the \
+                     command line may be a URL",
                     terminal_safe(&image.to_string_lossy()),
                     terminal_safe(reference)
                 )
@@ -1025,6 +1043,21 @@ fn validate_reference(
         });
     }
 
+    // A reference containing `://` is refused outright. It is data the
+    // image's author chose, so a scheme in it is never a request
+    // instar should honour, whoever wrote it. Left alone it would be
+    // joined onto the image's directory as though it were a relative
+    // path and die as not-found, which is safe only by accident: a
+    // later change to how references are joined or probed would remove
+    // that silently. Refusing it here makes the property deliberate,
+    // and names the real reason rather than a missing file.
+    if backing_path.contains("://") {
+        return Err(ChainError::SchemeReference {
+            image: parent_image.to_path_buf(),
+            reference: backing_path.to_string(),
+        });
+    }
+
     // The image's directory is canonicalised, so that both `$IMAGE_DIR`
     // and the base relative references are joined to are physical paths
     // whose lexical form means what it says. As spelled, a `..` after a
@@ -1472,6 +1505,41 @@ mod tests {
             message.contains("only supported on the top image of a chain"),
             "{message}"
         );
+        assert!(!message.contains('\x1b'), "{message:?}");
+    }
+
+    #[test]
+    fn a_reference_carrying_a_scheme_is_refused_before_anything_is_probed() {
+        // Even a file whose name is the literal reference, sitting
+        // beside the image, must not be opened for it.
+        let dir = TempDir::new().unwrap();
+        let parent = dir.path().join("top.qcow2");
+        std::fs::write(&parent, b"").unwrap();
+        for reference in [
+            "http://127.0.0.1:1/base.qcow2",
+            "https://h/b",
+            "file:///etc/passwd",
+        ] {
+            let result = validate_backing_path(&parent, reference, &default_security_config());
+            match result {
+                Err(ChainError::SchemeReference { reference: r, .. }) => {
+                    assert_eq!(r, reference)
+                }
+                other => panic!("{reference}: expected SchemeReference, got {other:?}"),
+            }
+            let written =
+                validate_backing_write_target(&parent, reference, &default_security_config());
+            assert!(
+                matches!(written, Err(ChainError::SchemeReference { .. })),
+                "{reference}: {written:?}"
+            );
+        }
+        let message = ChainError::SchemeReference {
+            image: parent.clone(),
+            reference: "http://h/b\x1b[2J".to_string(),
+        }
+        .to_string();
+        assert!(message.contains("attacker-controlled"), "{message}");
         assert!(!message.contains('\x1b'), "{message:?}");
     }
 
