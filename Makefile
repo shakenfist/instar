@@ -68,7 +68,7 @@ help:
 	@echo "Release:"
 	@echo "  propose-release VERSION=x.y.z  Bump versions and open the release pull request"
 	@echo "  tag-release VERSION=x.y.z      Tag the merged release commit, starting the release"
-	@echo "  set-version VERSION=x.y.z      Set every crate's version (propose-release runs this)"
+	@echo "  set-version VERSION=x.y.z      Set every crate's version and the install examples (propose-release runs this)"
 	@echo "  check-version TAG=vx.y.z       Verify the Cargo.toml version matches a release tag"
 	@echo ""
 	@echo "Testing:"
@@ -240,6 +240,7 @@ deb: build-devcontainer
 	    exit 1; \
 	fi
 	@echo "Building .deb package..."
+	@python3 -I tools/package-readme.py
 	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
 	docker run --rm \
 		-u "$(shell id -u):$(shell id -g)" \
@@ -266,6 +267,7 @@ rpm: build-devcontainer
 	    exit 1; \
 	fi
 	@echo "Building .rpm package..."
+	@python3 -I tools/package-readme.py
 	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
 	docker run --rm \
 		-u "$(shell id -u):$(shell id -g)" \
@@ -1137,16 +1139,23 @@ CARGO_TOML_FILES := \
 	src/operations/snapshot/Cargo.toml \
 	crates/guest-protocol/Cargo.toml
 
-# Set every Cargo.toml in CARGO_TOML_FILES to VERSION, and fail if any of
-# them did not take. tools/propose-release.sh runs this to bump the
-# version on its release branch; it changes files only, and commits
+# Rewrite the install examples that name a release (the pages listed in
+# tools/ci/check-install-versions.py), so a tagged tree installs its own
+# version, then set every Cargo.toml in CARGO_TOML_FILES to VERSION. Each
+# half fails if anything did not take. The examples go first because the
+# script is the only thing that validates VERSION, and it writes nothing
+# when VERSION is malformed. tools/propose-release.sh runs this to bump
+# the version on its release branch; it changes files only, and commits
 # nothing.
 #
-# Usage: make set-version VERSION=0.2.0
+# Usage: make set-version VERSION=x.y.z
 set-version:
 ifndef VERSION
-	$(error VERSION is not set. Usage: make set-version VERSION=0.2.0)
+	$(error VERSION is not set. Usage: make set-version VERSION=x.y.z)
 endif
+	@echo "Setting version to $(VERSION) in the install examples..."
+	@python3 -I tools/ci/check-install-versions.py --set "$(VERSION)"
+	@echo ""
 	@echo "Setting version to $(VERSION) in all Cargo.toml files..."
 	@for f in $(CARGO_TOML_FILES); do \
 		if [ ! -f "$$f" ]; then \
@@ -1179,17 +1188,17 @@ endif
 # merged through the queue, tag-release tags the merged commit and pushes
 # the tag. See "Releases" in docs/development.md.
 #
-# Usage: make propose-release VERSION=0.2.0
-#        make tag-release VERSION=0.2.0 [COMMIT=<sha>]
+# Usage: make propose-release VERSION=x.y.z
+#        make tag-release VERSION=x.y.z [COMMIT=<sha>]
 propose-release:
 ifndef VERSION
-	$(error VERSION is not set. Usage: make propose-release VERSION=0.2.0)
+	$(error VERSION is not set. Usage: make propose-release VERSION=x.y.z)
 endif
 	tools/propose-release.sh $(VERSION)
 
 tag-release:
 ifndef VERSION
-	$(error VERSION is not set. Usage: make tag-release VERSION=0.2.0 [COMMIT=<sha>])
+	$(error VERSION is not set. Usage: make tag-release VERSION=x.y.z [COMMIT=<sha>])
 endif
 	tools/tag-release.sh $(VERSION) $(COMMIT)
 
@@ -1197,11 +1206,11 @@ endif
 # the same check the release workflow's check-version job runs. TAG may
 # omit the leading v: release-version.sh passes any ref that is not
 # refs/tags/v* without comparing, so the v is added here rather than
-# letting TAG=0.2.0 report success unchecked.
+# letting TAG=x.y.z report success unchecked.
 #
-# Usage: make check-version TAG=v0.2.0
+# Usage: make check-version TAG=vx.y.z
 check-version:
 ifndef TAG
-	$(error TAG is not set. Usage: make check-version TAG=v0.2.0)
+	$(error TAG is not set. Usage: make check-version TAG=vx.y.z)
 endif
 	tools/release-version.sh check refs/tags/v$(patsubst v%,%,$(TAG))

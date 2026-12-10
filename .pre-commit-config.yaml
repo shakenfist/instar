@@ -253,6 +253,16 @@ repos:
         pass_filenames: false
         always_run: true
 
+      # An install example that names a release other than
+      # src/vmm/Cargo.toml's installs the wrong version from a tagged
+      # tree. always_run because the bump to Cargo.toml alone breaks it.
+      - id: install-versions
+        name: Install examples name the release version
+        entry: python3 -I tools/ci/check-install-versions.py
+        language: system
+        pass_filenames: false
+        always_run: true
+
       # instar keeps no CHANGELOG.md: every pull request appended to it,
       # so every pair of pull requests in flight conflicted there, and
       # the record it kept is the commit messages and docs/ already.
