@@ -948,6 +948,7 @@ pub fn plan_vmdk<'a>(
             gtes_per_gt,
             gd_sector,
             gd_sector + gd_sectors,
+            0,
         );
     }
 

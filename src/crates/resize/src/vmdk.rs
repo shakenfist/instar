@@ -305,6 +305,7 @@ fn plan_gd_grow_relocate<'a>(
             num_gtes_per_gt,
             new_gd_offset_sectors,
             overhead_sectors,
+            0,
         );
 
         // New descriptor with preserved CID / parentCID +

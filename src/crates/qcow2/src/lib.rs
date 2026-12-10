@@ -17118,6 +17118,7 @@ mod tests {
             SX_GTES as u32,
             1,
             SX_DATA_SECTOR as u64,
+            0,
         );
         shared::write_le_u32(
             &mut file,
