@@ -89,7 +89,7 @@ assets = [
     ["target/release/rebase.bin", "usr/lib/instar/", "644"],
     ["target/release/resize.bin", "usr/lib/instar/", "644"],
     ["target/release/snapshot.bin", "usr/lib/instar/", "644"],
-    ["../../README.md", "usr/share/doc/instar/README", "644"],
+    ["target/release/README", "usr/share/doc/instar/README", "644"],
     ["../../LICENSE", "usr/share/doc/instar/copyright", "644"],
 ]
 
@@ -124,7 +124,7 @@ assets = [
     { source = "target/release/rebase.bin",   dest = "/usr/lib/instar/rebase.bin",  mode = "0644" },
     { source = "target/release/resize.bin",   dest = "/usr/lib/instar/resize.bin",  mode = "0644" },
     { source = "target/release/snapshot.bin", dest = "/usr/lib/instar/snapshot.bin", mode = "0644" },
-    { source = "../../README.md", dest = "/usr/share/doc/instar/README",    mode = "0644" },
+    { source = "target/release/README", dest = "/usr/share/doc/instar/README",    mode = "0644" },
     { source = "../../LICENSE",   dest = "/usr/share/doc/instar/copyright", mode = "0644" },
 ]
 

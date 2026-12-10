@@ -17,13 +17,13 @@ compatible, and operations include `info`, `check`, `compare`,
 `map`, `snapshot`, `amend`, `bitmap`, and `bench`. Supported formats
 include qcow2, raw, vmdk, vpc (VHD), vhdx, and LUKS containers, with
 read-only input support for vdi, parallels, qcow (v1), and dmg — see
-[docs/format-coverage.md](https://github.com/shakenfist/instar/blob/develop/docs/format-coverage.md)
+[docs/format-coverage.md](docs/format-coverage.md)
 for the full op × format matrix.
 
 Confused about how instar does these things? Perhaps read the
-[technology primer](https://github.com/shakenfist/instar/blob/develop/docs/technology-primer.md).
+[technology primer](docs/technology-primer.md).
 If you want a guided tour of the source code, the
-[Lions-style commentary](https://github.com/shakenfist/instar/blob/develop/docs/commentary/index.md)
+[Lions-style commentary](docs/commentary/index.md)
 provides a reading order and annotated walkthrough of the codebase.
 
 ## Installation
@@ -36,7 +36,7 @@ sudo apt install "./instar_${VERSION}-1_amd64.deb"
 
 RPM and tarball artifacts are also published; you need Linux with KVM
 access (`/dev/kvm`) and glibc 2.31 or newer. See
-[docs/installation.md](https://github.com/shakenfist/instar/blob/develop/docs/installation.md)
+[docs/installation.md](docs/installation.md)
 for all package formats, system requirements, and building from source.
 
 ## Usage
@@ -50,21 +50,21 @@ instar snapshot -l disk.qcow2              # internal snapshots
 ```
 
 Each subcommand has a full reference under docs/:
-[info](https://github.com/shakenfist/instar/blob/develop/docs/info.md),
-[check](https://github.com/shakenfist/instar/blob/develop/docs/check.md),
-[compare](https://github.com/shakenfist/instar/blob/develop/docs/compare.md),
-[convert](https://github.com/shakenfist/instar/blob/develop/docs/convert.md),
-[dd](https://github.com/shakenfist/instar/blob/develop/docs/dd.md),
-[measure](https://github.com/shakenfist/instar/blob/develop/docs/measure.md),
-[create](https://github.com/shakenfist/instar/blob/develop/docs/create.md),
-[resize](https://github.com/shakenfist/instar/blob/develop/docs/resize.md),
-[rebase](https://github.com/shakenfist/instar/blob/develop/docs/rebase.md),
-[commit](https://github.com/shakenfist/instar/blob/develop/docs/commit.md),
-[map](https://github.com/shakenfist/instar/blob/develop/docs/map.md),
-[snapshot](https://github.com/shakenfist/instar/blob/develop/docs/snapshot.md),
-[amend](https://github.com/shakenfist/instar/blob/develop/docs/amend.md),
-[bitmap](https://github.com/shakenfist/instar/blob/develop/docs/bitmap.md), and
-[bench](https://github.com/shakenfist/instar/blob/develop/docs/bench.md).
+[info](docs/info.md),
+[check](docs/check.md),
+[compare](docs/compare.md),
+[convert](docs/convert.md),
+[dd](docs/dd.md),
+[measure](docs/measure.md),
+[create](docs/create.md),
+[resize](docs/resize.md),
+[rebase](docs/rebase.md),
+[commit](docs/commit.md),
+[map](docs/map.md),
+[snapshot](docs/snapshot.md),
+[amend](docs/amend.md),
+[bitmap](docs/bitmap.md), and
+[bench](docs/bench.md).
 
 ## Security
 
@@ -75,33 +75,33 @@ anything is opened — the defence against several backing-file disclosure
 CVEs), and the codebase undergoes
 periodic security audits covering unsafe code review, adversarial
 images, CVE reproduction, and the VMM boundary. See
-[docs/format-detection-safety.md](https://github.com/shakenfist/instar/blob/develop/docs/format-detection-safety.md),
-[docs/quirks.md](https://github.com/shakenfist/instar/blob/develop/docs/quirks.md),
-[docs/security-audits.md](https://github.com/shakenfist/instar/blob/develop/docs/security-audits.md),
+[docs/format-detection-safety.md](docs/format-detection-safety.md),
+[docs/quirks.md](docs/quirks.md),
+[docs/security-audits.md](docs/security-audits.md),
 and
-[SECURITY.md](https://github.com/shakenfist/instar/blob/develop/SECURITY.md)
+[SECURITY.md](SECURITY.md)
 for vulnerability reporting.
 
 ## Documentation
 
-In the [docs/](https://github.com/shakenfist/instar/blob/develop/docs/index.md)
+In the [docs/](docs/index.md)
 directory:
 
-- [Documentation Index](https://github.com/shakenfist/instar/blob/develop/docs/index.md) - The full index: per-command guides, format internals, prototypes, and research
-- [Installation](https://github.com/shakenfist/instar/blob/develop/docs/installation.md) - Packages, system requirements, and building from source
-- [Technology Primer](https://github.com/shakenfist/instar/blob/develop/docs/technology-primer.md) - How the KVM sandbox works
-- [Configuration Guide](https://github.com/shakenfist/instar/blob/develop/docs/configuration.md) - Command-line flags, config files, quirk control
-- [Format Coverage](https://github.com/shakenfist/instar/blob/develop/docs/format-coverage.md) - The op × format parity matrix against qemu-img
-- [Development](https://github.com/shakenfist/instar/blob/develop/docs/development.md) - Building, Makefile targets, tests, fuzzing, releases, and GitHub automation
-- [Integration Testing](https://github.com/shakenfist/instar/blob/develop/docs/testing.md) - The differential test suite against qemu-img
+- [Documentation Index](docs/index.md) - The full index: per-command guides, format internals, prototypes, and research
+- [Installation](docs/installation.md) - Packages, system requirements, and building from source
+- [Technology Primer](docs/technology-primer.md) - How the KVM sandbox works
+- [Configuration Guide](docs/configuration.md) - Command-line flags, config files, quirk control
+- [Format Coverage](docs/format-coverage.md) - The op × format parity matrix against qemu-img
+- [Development](docs/development.md) - Building, Makefile targets, tests, fuzzing, releases, and GitHub automation
+- [Integration Testing](docs/testing.md) - The differential test suite against qemu-img
 
 Project reference files:
 
-- [ARCHITECTURE.md](https://github.com/shakenfist/instar/blob/develop/ARCHITECTURE.md) - Design goals, the security model, and format support internals
-- [AGENTS.md](https://github.com/shakenfist/instar/blob/develop/AGENTS.md) - Guide for AI coding assistants, including the project's Claude Code skills
+- [ARCHITECTURE.md](ARCHITECTURE.md) - Design goals, the security model, and format support internals
+- [AGENTS.md](AGENTS.md) - Guide for AI coding assistants, including the project's Claude Code skills
 
 This project includes twelve Claude Code skills in
-[.claude/skills/](https://github.com/shakenfist/instar/tree/develop/.claude/skills)
+[.claude/skills/](.claude/skills)
 for common development tasks — scaffolding operations, format
 references, debugging, test images, and the project's own conventions
 for error handling, testing and documentation.

@@ -68,7 +68,7 @@ help:
 	@echo "Release:"
 	@echo "  propose-release VERSION=x.y.z  Bump versions and open the release pull request"
 	@echo "  tag-release VERSION=x.y.z      Tag the merged release commit, starting the release"
-	@echo "  set-version VERSION=x.y.z      Set every crate's version (propose-release runs this)"
+	@echo "  set-version VERSION=x.y.z      Set every crate's version and the install examples (propose-release runs this)"
 	@echo "  check-version TAG=vx.y.z       Verify the Cargo.toml version matches a release tag"
 	@echo ""
 	@echo "Testing:"
@@ -240,6 +240,7 @@ deb: build-devcontainer
 	    exit 1; \
 	fi
 	@echo "Building .deb package..."
+	@python3 -I tools/package-readme.py
 	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
 	docker run --rm \
 		-u "$(shell id -u):$(shell id -g)" \
@@ -266,6 +267,7 @@ rpm: build-devcontainer
 	    exit 1; \
 	fi
 	@echo "Building .rpm package..."
+	@python3 -I tools/package-readme.py
 	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
 	docker run --rm \
 		-u "$(shell id -u):$(shell id -g)" \
@@ -1138,9 +1140,11 @@ CARGO_TOML_FILES := \
 	crates/guest-protocol/Cargo.toml
 
 # Set every Cargo.toml in CARGO_TOML_FILES to VERSION, and fail if any of
-# them did not take. tools/propose-release.sh runs this to bump the
-# version on its release branch; it changes files only, and commits
-# nothing.
+# them did not take. It then rewrites the install examples that name a
+# release (the pages listed in tools/ci/check-install-versions.py) and
+# fails if any did not take, so a tagged tree installs its own version.
+# tools/propose-release.sh runs this to bump the version on its release
+# branch; it changes files only, and commits nothing.
 #
 # Usage: make set-version VERSION=0.2.0
 set-version:
@@ -1171,6 +1175,9 @@ endif
 		echo "Error: version mismatch detected"; \
 		exit 1; \
 	fi
+	@echo ""
+	@echo "Setting version to $(VERSION) in the install examples..."
+	@python3 -I tools/ci/check-install-versions.py --set "$(VERSION)"
 	@echo "All versions set to $(VERSION)."
 
 # A release is two steps, so that the version bump goes through the merge
