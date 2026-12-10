@@ -15,14 +15,15 @@ import tempfile
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_spec = importlib.util.spec_from_file_location('check_install_versions',
-                                               os.path.join(_HERE, 'check-install-versions.py'))
+_spec = importlib.util.spec_from_file_location(
+    'check_install_versions', os.path.join(_HERE, 'check-install-versions.py'))
 checker = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(checker)
 
 REPO_ROOT = os.path.dirname(os.path.dirname(_HERE))
 
-URL = 'curl -sLO "https://github.com/shakenfist/instar/releases/download/v${VERSION}/instar.deb"\n'
+URL = ('curl -sLO "https://github.com/shakenfist/instar/releases/download/'
+       'v${VERSION}/instar.deb"\n')
 
 
 def example(version):
@@ -146,6 +147,24 @@ class CheckTest(CheckerTestCase):
         self.assertEqual(1, rc)
         self.assertIn('3 install example problem(s)', out)
 
+    def test_quoted_exported_and_commented_spellings_are_examples(self):
+        for spelling in ('VERSION="0.2.0"', "VERSION='0.2.0'",
+                         'export VERSION=0.2.0', '  VERSION=0.2.0  # deb'):
+            self.write('README.md', f'# instar\n\n{spelling}\n')
+            rc, out = self.run_main()
+            self.assertEqual(1, rc, spelling)
+            self.assertIn('README.md:3: install example names 0.2.0', out)
+
+    def test_mismatched_quotes_are_not_an_example(self):
+        self.assertEqual([], checker.line_versions('VERSION="0.2.0\''))
+
+    def test_unlisted_root_page_with_an_example_fails(self):
+        self.write('ARCHITECTURE.md', f'# Arch\n\n{example("0.3.0")}')
+        rc, out = self.run_main()
+        self.assertEqual(1, rc)
+        self.assertIn('ARCHITECTURE.md:4:', out)
+        self.assertIn('INSTALL_EXAMPLE_FILES', out)
+
     def test_prerelease_version_is_compared_whole(self):
         self.write('src/vmm/Cargo.toml', '[package]\nversion = "0.4.0-rc1"\n')
         rc, out = self.run_main()
@@ -169,6 +188,14 @@ class SetVersionTest(CheckerTestCase):
         rc, out = self.run_main('--set', '1.0.0')
         self.assertEqual(0, rc, out)
         self.assertIn('releases/download/v1.0.0/instar.deb', self.read('README.md'))
+
+    def test_keeps_quoting_export_and_comment(self):
+        self.write('README.md', '# instar\n\nexport VERSION="0.3.0"  # deb\n'
+                   "VERSION='0.3.0'\n")
+        rc, out = self.run_main('--set', '1.0.0')
+        self.assertEqual(0, rc, out)
+        self.assertEqual('# instar\n\nexport VERSION="1.0.0"  # deb\n'
+                         "VERSION='1.0.0'\n", self.read('README.md'))
 
     def test_leaves_other_files_and_text_alone(self):
         before = {name: self.read(name) for name in ('docs/development.md', 'docs/plans/PLAN-x.md')}
@@ -216,11 +243,19 @@ class SetVersionTest(CheckerTestCase):
 
 
 class MakefileWiringTest(unittest.TestCase):
-    def test_set_version_target_calls_the_script(self):
+    def target(self):
         with open(os.path.join(REPO_ROOT, 'Makefile'), encoding='utf-8') as f:
             makefile = f.read()
-        target = makefile.split('\nset-version:', 1)[1].split('\n\n', 1)[0]
-        self.assertIn('tools/ci/check-install-versions.py --set "$(VERSION)"', target)
+        return makefile.split('\nset-version:', 1)[1].split('\n\n', 1)[0]
+
+    def test_set_version_target_calls_the_script(self):
+        self.assertIn('tools/ci/check-install-versions.py --set "$(VERSION)"',
+                      self.target())
+
+    def test_script_validates_version_before_any_cargo_toml_changes(self):
+        target = self.target()
+        self.assertLess(target.index('check-install-versions.py --set'),
+                        target.index('sed -i'))
 
     def test_this_checkout_is_consistent(self):
         rc = checker.main(['--root', REPO_ROOT])

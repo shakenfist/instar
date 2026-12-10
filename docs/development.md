@@ -756,22 +756,29 @@ and a version bump pushed straight to `develop` has no such run.
    above the `audit` target in the `Makefile` says which `cargo audit`
    findings block a release and which do not.
 
-   `make set-version` also rewrites the install examples in
-   `README.md` and `docs/installation.md` (the `VERSION=` lines, and
-   any release download URL, should one be added), so the tagged tree
-   installs the release it belongs to. `tools/ci/check-install-versions.py`, a pre-commit hook
-   and a `Check paths` step, fails any commit whose install example
-   names a version other than `src/vmm/Cargo.toml`'s, and says which
-   file and line to fix. A new page that carries an install example
-   must be added to `INSTALL_EXAMPLE_FILES` in that script, which the
-   check demands and `set-version` reads.
+   `make set-version` rewrites the install examples in `README.md`
+   and `docs/installation.md` (the `VERSION=` lines, quoted or
+   exported or not, and any release download URL, should one be
+   added) before it touches a `Cargo.toml`, so a malformed version
+   changes nothing, and the tagged tree installs the release it
+   belongs to. `tools/ci/check-install-versions.py`, a pre-commit
+   hook and a `Check paths` step, fails any commit whose install
+   example names a version other than `src/vmm/Cargo.toml`'s, and
+   says which file and line to fix. A new page that carries an
+   install example, under `docs/` or one of the root pages
+   `tools/ci/check-doc-links.py` checks, must be added to
+   `INSTALL_EXAMPLE_FILES` in that script, which the check demands
+   and `set-version` reads.
 
-   The packages do not install `README.md` as it is: its links into the
+   No release artifact ships `README.md` as it is: its links into the
    repository are relative, which are dead beside
-   `/usr/share/doc/instar/README`. `make deb` and `make rpm` first run
-   `tools/package-readme.py`, which writes `src/target/release/README`
-   with each such link pointed at the release's tag on GitHub, and the
-   package metadata in `src/vmm/Cargo.toml` installs that copy.
+   `/usr/share/doc/instar/README` or an unpacked tarball.
+   `tools/package-readme.py` writes a copy with each such link, and
+   any link to `develop`, pointed at the release's tag on GitHub.
+   `make deb` and `make rpm` run it to write
+   `src/target/release/README`, which the package metadata in
+   `src/vmm/Cargo.toml` installs, and the release workflow's
+   `Package tarball` step runs it to write the tarball's `README.md`.
 2. **Merge.** Get the pull request reviewed and land it through the
    merge queue like any other change, then wait for the queue's
    `functional-tests.yml` run on the merged commit to finish.

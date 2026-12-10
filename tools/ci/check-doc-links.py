@@ -10,14 +10,16 @@ The sources are every markdown page under docs/, plans included, the
 skills under .claude/, and the root pages in ROOT_FILES: the same set the
 docs-line-references hook covers, for the same reason. A link is checked
 when it is relative, an anchor-only `#name`, or an absolute URL into this
-repository's develop branch (README links its pages that way), which is
-resolved against the working tree. Every other URL is left alone; nothing
-here touches the network.
+repository's develop branch (as many docs/ pages link), which is resolved
+against the working tree. Every other URL is left alone; nothing here
+touches the network. README.md links relatively, so a tag's README reaches
+that tag's pages; tools/package-readme.py pins its links to the tag for
+the copy a release ships.
 
 These pages have two renderers, and the two name a heading's anchor
 differently, so `github_slug` and `mkdocs_slug` implement one rule each
 and an anchor resolves when either of them produces it. GitHub, where
-README's blob links land, drops punctuation and then replaces each
+blob links land, drops punctuation and then replaces each
 whitespace character with a hyphen, making `## a - b` into `#a---b`.
 shakenfist.com imports these pages and builds them with mkdocs, whose toc
 extension folds non-ASCII to ASCII and collapses each run of hyphens and

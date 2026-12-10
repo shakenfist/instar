@@ -15,29 +15,46 @@ tools/release-version.sh reads. Other crates may lag it.
 INSTALL_EXAMPLE_FILES is the one list of pages that carry examples.
 `make set-version` calls this script with --set to rewrite them, and it
 fails if a listed page has no example to rewrite. The check also fails
-on a page outside the list under README.md or docs/ (plans excluded)
-that looks like an install example, so a new page cannot add one that
-set-version would never bump.
+on a page outside the list that looks like an install example, so a new
+page cannot add one that set-version would never bump. The pages looked
+at are check-doc-links.py's root pages and docs/, plans excluded.
 
 Usage: tools/ci/check-install-versions.py [--root DIR] [--set VERSION]
 """
 
 import argparse
+import importlib.util
 import os
 import re
 import sys
 
+
+def _load_doc_links():
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location(
+        'check_doc_links', os.path.join(here, 'check-doc-links.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 VERSION_FILE = 'src/vmm/Cargo.toml'
 INSTALL_EXAMPLE_FILES = ('README.md', 'docs/installation.md')
-SCANNED_ROOT_FILES = ('README.md',)
+SCANNED_ROOT_FILES = _load_doc_links().ROOT_FILES
 SCANNED_DIR = 'docs'
 SKIPPED_DIRS = ('docs/plans',)
 
 VERSION = r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?'
 VERSION_RE = re.compile(f'^{VERSION}$')
-# A shell assignment on its own line, and a release download URL.
-ASSIGN_RE = re.compile(rf'^(\s*VERSION=)({VERSION})(\s*)$')
-URL_RE = re.compile(rf'(releases/download/v)({VERSION})(/)')
+# A shell assignment on its own line, quoted or exported or not, and a
+# release download URL. Each has the groups pre, version and post, which
+# --set substitutes around.
+ASSIGN_RE = re.compile(
+    r'^(?P<pre>\s*(?:export\s+)?VERSION=(?P<quote>["\']?))'
+    rf'(?P<version>{VERSION})'
+    r'(?P<post>(?P=quote)\s*(?:#.*)?)$')
+URL_RE = re.compile(
+    rf'(?P<pre>releases/download/v)(?P<version>{VERSION})(?P<post>/)')
 CARGO_VERSION_RE = re.compile(r'^version = "([^"]+)"', re.MULTILINE)
 
 
@@ -59,17 +76,21 @@ def line_versions(line):
     found = []
     match = ASSIGN_RE.match(line)
     if match:
-        found.append(match.group(2))
-    found.extend(m.group(2) for m in URL_RE.finditer(line))
+        found.append(match.group('version'))
+    found.extend(m.group('version') for m in URL_RE.finditer(line))
     return found
 
 
 def scanned_files(root):
-    found = [f for f in SCANNED_ROOT_FILES if os.path.isfile(os.path.join(root, f))]
-    for dirpath, dirnames, filenames in os.walk(os.path.join(root, SCANNED_DIR)):
+    found = [f for f in SCANNED_ROOT_FILES
+             if os.path.isfile(os.path.join(root, f))]
+    for dirpath, dirnames, filenames in os.walk(
+            os.path.join(root, SCANNED_DIR)):
         rel_dir = os.path.relpath(dirpath, root)
-        dirnames[:] = sorted(d for d in dirnames if os.path.join(rel_dir, d) not in SKIPPED_DIRS)
-        found.extend(os.path.join(rel_dir, n) for n in sorted(filenames) if n.endswith('.md'))
+        dirnames[:] = sorted(d for d in dirnames
+                             if os.path.join(rel_dir, d) not in SKIPPED_DIRS)
+        found.extend(os.path.join(rel_dir, n)
+                     for n in sorted(filenames) if n.endswith('.md'))
     return found
 
 
@@ -89,20 +110,27 @@ def check(root):
         found = examples(root, rel)
         if rel not in INSTALL_EXAMPLE_FILES:
             for number, version in found:
-                problems.append((rel, number, f'install example names {version} but {rel} is not in '
-                                 f'INSTALL_EXAMPLE_FILES in tools/ci/check-install-versions.py, so '
-                                 f'`make set-version` would never bump it: add it there'))
+                problems.append((
+                    rel, number,
+                    f'install example names {version} but {rel} is not in '
+                    f'INSTALL_EXAMPLE_FILES in '
+                    f'tools/ci/check-install-versions.py, so '
+                    f'`make set-version` would never bump it: add it there'))
             continue
         for number, version in found:
             if version != expected:
-                problems.append((rel, number, f'install example names {version} but {VERSION_FILE} is '
-                                 f'{expected}: {fix}'))
+                problems.append((
+                    rel, number,
+                    f'install example names {version} but {VERSION_FILE} '
+                    f'is {expected}: {fix}'))
     for rel in INSTALL_EXAMPLE_FILES:
         if not os.path.isfile(os.path.join(root, rel)):
             problems.append((rel, 0, 'listed in INSTALL_EXAMPLE_FILES but missing'))
         elif not examples(root, rel):
-            problems.append((rel, 0, 'listed in INSTALL_EXAMPLE_FILES but has no install example; '
-                             'remove it from the list or restore the example'))
+            problems.append((
+                rel, 0,
+                'listed in INSTALL_EXAMPLE_FILES but has no install '
+                'example; remove it from the list or restore the example'))
     return problems
 
 
@@ -118,8 +146,9 @@ def set_version(root, new):
         lines = read_lines(root, rel)
         out = []
         for line in lines:
-            line = ASSIGN_RE.sub(lambda m: f'{m.group(1)}{new}{m.group(3)}', line)
-            line = URL_RE.sub(lambda m: f'{m.group(1)}{new}{m.group(3)}', line)
+            for pattern in (ASSIGN_RE, URL_RE):
+                line = pattern.sub(
+                    lambda m: m.group('pre') + new + m.group('post'), line)
             out.append(line)
         with open(os.path.join(root, rel), 'w', encoding='utf-8') as f:
             f.write('\n'.join(out))
@@ -131,20 +160,25 @@ def set_version(root, new):
             problems.append((rel, 0, 'no install example found to update'))
         for number, version in found:
             if version != new:
-                problems.append((rel, number, f'still names {version} after set-version to {new}'))
+                problems.append((rel, number, f'still names {version} '
+                                 f'after set-version to {new}'))
     return problems
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    default_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    parser.add_argument('--root', default=default_root, help='repository root (default: this checkout)')
-    parser.add_argument('--set', metavar='VERSION', help='rewrite every install example to VERSION')
+    default_root = os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    parser.add_argument('--root', default=default_root,
+                        help='repository root (default: this checkout)')
+    parser.add_argument('--set', metavar='VERSION',
+                        help='rewrite every install example to VERSION')
     args = parser.parse_args(argv)
 
     problems = set_version(args.root, args.set) if args.set else check(args.root)
     for rel, number, message in problems:
-        print(f'{rel}:{number}: {message}' if number else f'{rel}: {message}', file=sys.stderr)
+        where = f'{rel}:{number}' if number else rel
+        print(f'{where}: {message}', file=sys.stderr)
     if problems:
         print(f'\n{len(problems)} install example problem(s).', file=sys.stderr)
         return 1
