@@ -412,7 +412,7 @@ benefit instead of measuring one.
 | 7c | high | opus | none | **Wire the pure readers: `measure`, `map`, `bench`, `snapshot list`.** Their `Kvm::new()` sites are `main.rs:20080` (`run_measure`), `:20608` (`run_map`), `:8762` (`run_bench_guest`) and `:21395` (`run_snapshot_list`). Follow `run_info` exactly: `fetch::classify_input` on the argument, then `fetch::open_info_input` (`src/vmm/src/fetch/input.rs:159`) to get a `BackingStore`, which for a URL spawns the fetcher via `connect::spawn_remote_fetcher` (`fetch/connect.rs:450`) and is moved into the VM as `run_info` does at `:14709`. The non-obvious constraint: `InputSource::Url` carries no path, so any code in these preambles that stats the input, reads its apparent size, or derives a directory from it will not compile against it — that is deliberate (phase 3 built it that way) and each such site needs a decision, not a `local_path()` call. Where an operation genuinely needs a size, take it from the `BackingStore`, not the path. Note #948 and #1045 are pre-existing and will become more visible here: do not fix them, and do not let them block the step. Commit subject: "Let the read-only probes take a URL input." |
 | 7d | high | opus | none | **Wire the output-bearing readers: `convert`, `copy`, `dd`.** `Kvm::new()` at `main.rs:18236` (`execute_convert`, which serves both `convert` and `dd` — confirm that before relying on it) and `:15195` (`run_copy`). Same pattern as 7c for the input, except for `dd`, whose input and output come off `parse_dd_operands` (`main.rs:19616`) rather than the args struct; 7b has already gated them there, so consume the parsed result and do not re-derive it. The output stays a local path and is already refused by the 7b gate, so this step must **not** add a second refusal at the open; check that `BackingStore::open(path, false, ...)` (`src/vmm/src/backing.rs:114-128`) is now unreachable with a scheme-bearing string and say how you checked. This is the phase's headline case — `instar convert https://host/image.qcow2 local.raw` — so end the step by confirming by hand that it works against the phase 5 HTTP fixture, and record what you ran in the plan's execution notes. Commit subject: "Let convert, copy and dd read a remote input." |
 | 7e | high | opus | none | **Wire `check` and `compare`.** Depends on 7a: do not start until it has landed, because until then the fetcher is never reaped on these paths. `Kvm::new()` at `main.rs:15699` (`run_check`) and `:16527` (`compare_images`). `compare` takes two inputs and either, neither or both may be a URL — which means two fetchers alive at once in the same process, each its own `RemoteSource` with its own `Drop`; confirm that the two spawns do not collide over descriptor numbers (phase 3 found the staging of descriptors clear of 3 and 4 before the fork is load-bearing, `PLAN-http-input.md:687-689`) and that both are reaped. `check --repair` is refused by the gate, so `run_check`'s repair path should be unreachable with a URL; assert that rather than assuming it. Commit subject: "Let check and compare read remote inputs." |
-| 7f | medium | sonnet | none | **Refuse an image-supplied backing reference that carries a scheme, and stop `info` fabricating a backing path.** In `src/vmm/src/chain.rs`, add an explicit refusal for a reference containing `://` to `validate_reference` (near `validate_backing_path` at `:933`), with a reason naming that a reference inside an image is attacker-controlled data; today such a reference is merely joined on as a relative path by `lexical_backing_candidate` (`:550`) and dies as not-found, so the refusal makes an accidental property deliberate. Add a unit test. Separately, fix the display bug: for a remote input `print_info_result` (`main.rs:3282`) falls back to the URL string when `canonicalize` fails, and `main.rs:4099-4107` then joins the image's backing name onto `Path::new(<the URL>).parent()`, printing a `full-backing-filename` that does not exist. Print no `full-backing-filename` for a remote input rather than inventing one. Nothing is fetched in either case — this is output correctness, not a security fix, and the existing VHD assertions at `src/crates/vhd/src/lib.rs:3550-3556` and `:3815` already cover the locator case. Commit subject: "Refuse a scheme in an image's backing reference." |
+| 7f | medium | sonnet | none | **Refuse an image-supplied backing reference that carries a scheme, and stop `info` fabricating a backing path.** In `src/vmm/src/chain.rs`, add an explicit refusal for a reference containing `://` to `validate_reference` (near `validate_backing_path` at `:933`), with a reason naming that a reference inside an image is attacker-controlled data; today such a reference is merely joined on as a relative path by `lexical_backing_candidate` (`:550`) and dies as not-found, so the refusal makes an accidental property deliberate. Add a unit test. Separately, fix the display bug: for a remote input `print_info_result` (`main.rs:3282`) falls back to the URL string when `canonicalize` fails, and `main.rs:4099-4107` then joins the image's backing name onto `Path::new(<the URL>).parent()`, printing a `full-backing-filename` that does not exist. Print no `full-backing-filename` for a remote input rather than inventing one. **Both output formats carry this fault, not just the JSON one**: the human format prints `backing file: base.qcow2 (actual path: http://127.0.0.1:PORT/base.qcow2)` from the same join, measured during step 7e, so fix the two together or the field simply moves from one format to the other. Nothing is fetched in either case — this is output correctness, not a security fix, and the existing VHD assertions at `src/crates/vhd/src/lib.rs:3550-3556` and `:3815` already cover the locator case. Commit subject: "Refuse a scheme in an image's backing reference." |
 | 7g | medium | sonnet | none | **Integration tests for the scope policy.** Extend the phase 5 HTTP fixture rather than building a new one — start from `tests/test_info_http.py` and the `file://` refusal tests in `tests/test_info_safe.py:806` (`TestInfoFileUrl`). Cover: one accepted operation end to end over HTTP that is not `info` (use `convert`, the headline case); one refusal per refused class, asserting the sentence and a non-zero exit — an in-place mutator (`resize`), `check --repair`, and an output URL; and that an output URL creates nothing on disk, which is the latent-write case from the survey (`https://h/x` is the relative path `https:/h/x`, so assert no `https:` directory appears). Read AGENTS.md first: do **not** run `make test-integration` or `make test-ci` on this host, run only the classes you add, and classify the run with `tools/ci/check-stestr-run.sh` rather than reading the totals block. Commit subject: "Test the URL scope policy end to end." |
 | 7h | medium | sonnet | none | **Document the scope rule and fold this phase's findings back into the master plan.** `docs/info.md` currently documents remote input inside `info`'s page; add the scope rule where a user will find it — which operations accept a URL, which refuse and why, that outputs never do, and the sentence from decision 4 about what `bench` measures over a URL. `docs/crates/fetch-protocol.md:32` and `:842` say "no other operation does yet" and are now false; correct them. Judge whether `AGENTS.md` needs a line: "a new subcommand must classify its URL scope in `fetch/scope.rs` or it will not compile" is a convention an agent cannot infer from one file, so it probably does — one line, detail in `docs/`. Do **not** create `docs/remote-input.md` or touch `docs/security.md`; both are phase 10's. Then fold **this phase's execution findings** back into `PLAN-http-input.md`'s phase 7 section — what the implementation discovered that the plan did not predict. The survey's own corrections are **already made**, in this phase's planning commit: "eighteen" at `:672` and "the other seventeen" at `:881` are already 17 and 16, and the phase 7 section already records what the survey found, so do not redo them. Leave the three landed phase plans' copies alone (decision 10). Note that the `docs-line-references` hook **forbids** a `file.rs:123` reference in anything under `docs/` except `docs/plans/`, so cite a function or a symbol by name in the user-facing pages, never a line number — the `file:line` style used throughout this plan is allowed only because `plans/` is excluded, since it validates line references in docs, and confirm `git diff origin/develop...HEAD -- src/ docs/ tests/ ':!docs/plans' \| grep -nE 'PLAN-\|[Pp]hase [0-9]\|step 7[a-h]'` prints nothing — landed code must not cite plan phases or steps. Do not set this phase's Execution status; phase 8's first commit closes it out. Commit subject: "Document which operations accept a URL." |
 
@@ -829,6 +829,72 @@ which is why the defect is invisible from the host side.
 the input is resolved, so for a bad input the input's error now wins the
 race to be reported. Both are refusals of the same command and neither
 is wrong; noted rather than reordered.
+
+### Step 7e, 2026-12-10 AEDT
+
+`check` and `compare` read a remote input, and the phase's one unproven
+claim is now proved.
+
+**The fetcher is reaped, measured rather than asserted.** Step 7a removed
+the `std::process::exit` calls on these paths so that `Drop` would run,
+and until this step no URL could reach `check` or `compare`, so nothing
+had ever shown the reaping happen. The sub-agent's rig sampled
+`/proc/<instar>/task/*/children` every 2 ms to learn every fetcher pid,
+then re-read each pid the instant `wait()` returned: across 30
+scenarios every child was gone from `/proc` before instar exited, by
+between 24 and 494 ms, and the only zombie windows were the 4.8 to
+9.4 ms between a child's exit and the parent's wait.
+
+Confirmed independently in the management session, including the paths
+that would actually leak. A remote `check` of a clean qcow2 exits 0 with
+stdout byte-identical to the local run; `compare` of a remote against
+its local original reports them identical and exits 0; and `compare`
+with **both** inputs remote, against an image with one byte flipped at
+its midpoint, exits 1 and reports `Content mismatch at offset
+52428800`, which is that midpoint -- so it is reading the served bytes
+and not inferring. After every one of those runs `pgrep -x
+instar-fetch` was empty, and it was empty at the end.
+
+**`compare`'s exit 1 is still silent.** Two remote inputs produce 656
+bytes of stderr against 328 for one, which is exactly two loopback
+allowance notices and nothing else; the differing-images exit prints
+nothing of its own, as it did before step 7a moved the code to `main`.
+
+**Two sources at once, which nothing in the tree had ever done.** All
+four combinations run. Each remote input costs two children, the
+sandboxed parse and the operation's VM, so both-remote holds four; no
+descriptor collision, staging being per spawn with both socket ends
+`SOCK_CLOEXEC`. The behavioural argument is the stronger one: two
+copies of one image compare identical and two differing ones differ
+over the same pair of fetchers, which could not happen if the devices
+had crossed sources.
+
+**`check --chain` over a URL is refused**, following `info --chain`'s
+precedent and for the same reason: a backing reference is resolved
+against the directory of the image that named it, and a URL has not got
+one, so checking only the top image while the user asked for the chain
+is a feature that looks supported and is not. Worded without "yet",
+because nothing is pending. `force_chain_for_descriptor` is now
+unreachable with a URL, a pathless descriptor being refused by name
+before the open; measured both ways, since locally it still forces the
+chain.
+
+**The repair path is asserted, not assumed.** The gate refuses `check
+--repair` with a URL, and `open_check_input` refuses a non-`Path`
+source as well. The sub-agent proved the second is real rather than
+decorative by mutating the scope arm to accept and rebuilding: the
+defensive refusal fired and the server logged no request.
+
+`compare_failure_error` now takes the two display names rather than
+`&CompareArgs`, because for a remote input the name to print is the URL
+and not an argument path. `attach_image_input_read_only` was split so
+that `compare` can open both inputs before `/dev/kvm` and then write
+both config entries; the single-input wrapper is unchanged in
+behaviour.
+
+Incidentally, `check` now takes its device size from the shared open, so
+a block-device input gets a real length instead of zero. That is part of
+#1045 and was not sought here.
 
 ## Back brief
 

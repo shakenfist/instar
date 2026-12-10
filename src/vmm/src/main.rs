@@ -6458,32 +6458,29 @@ fn write_output_config(
     Ok(())
 }
 
-/// Write a ChainConfig describing one standalone image in slot 0.
+/// Write the device entry for one image with no chain behind it, in slot
+/// `idx`.
 ///
-/// For a source that is not a file on this machine, and so has no
-/// [`ChainImage`] to describe it: a `ChainImage` is a path plus what the
-/// info parse said about it, and an input that has no path cannot have one
-/// without inventing a path that names nothing.
-///
-/// There is one device and nothing behind it. An image whose header names a
-/// backing file is not one of these -- the caller refuses that before it
-/// gets here -- because declaring a backing chain of one for a differencing
-/// image would have the guest read the child's unwritten clusters as the
-/// child's own bytes, and report the result as a success.
+/// One slot, nothing behind it, and no extent-table entries. Its own function
+/// because an operation that attaches two inputs puts one of these in a slot
+/// that is not slot 0, so the slot cannot be the writer's own assumption.
 ///
 /// The field offsets and the entry stride come from the shared type for the
-/// reason [`write_chain_device_entries`] takes them from there: a field
-/// added to `ChainDeviceInfo` moves the entries after the first, and a
-/// literal here would write at the old stride while the guest read at the
-/// new one.
-fn write_single_image_chain_config(
+/// reason [`write_chain_device_entries`] takes them from there: a field added
+/// to `ChainDeviceInfo` moves the entries after the first, and a literal here
+/// would write at the old stride while the guest read at the new one.
+fn write_standalone_device_entry(
     guest_mem: &GuestMemoryMmap,
+    devices_base: u64,
+    idx: usize,
     format: ImageFormat,
     virtual_size: u64,
     actual_size: u64,
     cluster_size: u32,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let dev_offset = chain_devices_base();
+    const ENTRY_SIZE: u64 = core::mem::size_of::<shared::ChainDeviceInfo>() as u64;
+
+    let dev_offset = devices_base + (idx as u64 * ENTRY_SIZE);
     // `read_format`, not `format`: the guest is being told how to read
     // these bytes, not what to call them.
     guest_mem.write_obj(
@@ -6501,6 +6498,41 @@ fn write_single_image_chain_config(
     guest_mem.write_obj(0u32, GuestAddress(dev_offset + 28))?;
     guest_mem.write_obj(0u32, GuestAddress(dev_offset + 32))?;
     guest_mem.write_obj(0u32, GuestAddress(dev_offset + 36))?;
+
+    Ok(())
+}
+
+/// Write a ChainConfig describing one standalone image in slot 0.
+///
+/// For a source that is not a file on this machine, and so has no
+/// [`ChainImage`] to describe it: a `ChainImage` is a path plus what the
+/// info parse said about it, and an input that has no path cannot have one
+/// without inventing a path that names nothing.
+///
+/// There is one device and nothing behind it. An image whose header names a
+/// backing file is not one of these -- the caller refuses that before it
+/// gets here -- because declaring a backing chain of one for a differencing
+/// image would have the guest read the child's unwritten clusters as the
+/// child's own bytes, and report the result as a success.
+///
+/// The slot itself is written by [`write_standalone_device_entry`], which an
+/// operation attaching two inputs reaches for its own slots.
+fn write_single_image_chain_config(
+    guest_mem: &GuestMemoryMmap,
+    format: ImageFormat,
+    virtual_size: u64,
+    actual_size: u64,
+    cluster_size: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    write_standalone_device_entry(
+        guest_mem,
+        chain_devices_base(),
+        0,
+        format,
+        virtual_size,
+        actual_size,
+        cluster_size,
+    )?;
 
     let segments = [shared::ChainSegment { first: 0, count: 1 }];
     write_chain_config_header(guest_mem, 1, &segments, 0)?;
@@ -7988,6 +8020,177 @@ mod chain_config_writer_tests {
         assert!(
             message.contains(&shared::MAX_CHAIN_EXTENTS.to_string()) && message.contains("40"),
             "message must name the bound and what was already laid out: {message}"
+        );
+    }
+
+    /// An input with no path, open, described as the parse would describe
+    /// it. Opened from a file because an `OpenedInput` is the real thing in
+    /// either case; what is being tested is the config written for an input
+    /// that has no chain, not where its bytes come from.
+    fn standalone(format: ImageFormat, cluster_size: u32) -> (tempfile::TempDir, ImageInput) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("image");
+        std::fs::write(&path, vec![0u8; 4096]).expect("write image");
+        let opened =
+            fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
+        (
+            dir,
+            ImageInput::Standalone(StandaloneImage {
+                opened,
+                name: "https://host/image".to_string(),
+                format,
+                virtual_size: 1 << 20,
+                actual_size: 4096,
+                cluster_size,
+            }),
+        )
+    }
+
+    /// Two inputs with no path sit in successive slots, each its own chain.
+    ///
+    /// The shape `compare` writes when both of its images are URLs, which
+    /// nothing else produces. The guest's own soundness rules are what it
+    /// is checked against: a segmentation that does not tile the device
+    /// array, or a second input declared as the first's backing file, is
+    /// either refused by the guest or answered against the wrong bytes.
+    #[test]
+    fn two_inputs_with_no_path_each_get_their_own_slot_and_segment() {
+        let guest_mem = config_memory();
+        let devices_base = chain_devices_base();
+        let (_dir1, input1) = standalone(ImageFormat::Qcow2, 65536);
+        let (_dir2, input2) = standalone(ImageFormat::Raw, 0);
+        let mut extent_count = 0usize;
+
+        let first = write_image_input_device_entries(
+            &guest_mem,
+            &input1,
+            devices_base,
+            0,
+            &mut extent_count,
+        )
+        .expect("the first input");
+        let second = write_image_input_device_entries(
+            &guest_mem,
+            &input2,
+            devices_base,
+            first,
+            &mut extent_count,
+        )
+        .expect("the second input");
+        assert_eq!((first, second), (1, 1));
+        write_chain_config_header(
+            &guest_mem,
+            first + second,
+            &[
+                shared::ChainSegment {
+                    first: 0,
+                    count: first as u32,
+                },
+                shared::ChainSegment {
+                    first: first as u32,
+                    count: second as u32,
+                },
+            ],
+            extent_count,
+        )
+        .expect("two chains of one");
+
+        let config = read_back(&guest_mem);
+        assert!(config.is_valid());
+        assert_eq!(config.device_count, 2);
+        assert_eq!(config.segment_count, 2);
+        assert_eq!((config.segments[0].first, config.segments[0].count), (0, 1));
+        assert_eq!((config.segments[1].first, config.segments[1].count), (1, 1));
+        // Each slot describes its own image, so the second input is not
+        // read with the first's format.
+        assert_eq!(
+            config.devices[0].format,
+            ImageFormat::Qcow2.to_shared_format_u32()
+        );
+        assert_eq!(
+            config.devices[1].format,
+            ImageFormat::Raw.to_shared_format_u32()
+        );
+        assert!(config.segmentation_covers(2));
+        assert!(config.data_devices_are_owned(2));
+        assert!(config.extents_are_sound(2));
+    }
+
+    /// A chain and an input with no path pack into one device array: the
+    /// slot an input starts at is the caller's, so the mixed case needs no
+    /// arm of its own.
+    #[test]
+    fn a_chain_and_an_input_with_no_path_pack_into_successive_slots() {
+        let guest_mem = config_memory();
+        let devices_base = chain_devices_base();
+        let chained = ImageInput::Chain(chain(vec![
+            image(ImageFormat::Qcow2, 0, &[]),
+            image(ImageFormat::Raw, 0, &[]),
+        ]));
+        let (_dir, standalone_input) = standalone(ImageFormat::Qcow2, 65536);
+        let mut extent_count = 0usize;
+
+        let first = write_image_input_device_entries(
+            &guest_mem,
+            &chained,
+            devices_base,
+            0,
+            &mut extent_count,
+        )
+        .expect("the chain");
+        let second = write_image_input_device_entries(
+            &guest_mem,
+            &standalone_input,
+            devices_base,
+            first,
+            &mut extent_count,
+        )
+        .expect("the input with no path");
+        assert_eq!((first, second), (2, 1));
+        write_chain_config_header(
+            &guest_mem,
+            first + second,
+            &[
+                shared::ChainSegment {
+                    first: 0,
+                    count: first as u32,
+                },
+                shared::ChainSegment {
+                    first: first as u32,
+                    count: second as u32,
+                },
+            ],
+            extent_count,
+        )
+        .expect("a chain beside one image");
+
+        let config = read_back(&guest_mem);
+        assert!(config.is_valid());
+        assert_eq!(config.device_count, 3);
+        assert_eq!((config.segments[1].first, config.segments[1].count), (2, 1));
+        assert!(config.segmentation_covers(3));
+        assert!(config.data_devices_are_owned(3));
+    }
+
+    /// An input with no path is refused a slot past the device array, the
+    /// bound the chain writer enforces for itself: a slot the guest cannot
+    /// hold is a write into whatever follows the entries.
+    #[test]
+    fn an_input_with_no_path_is_refused_a_slot_past_the_device_array() {
+        let guest_mem = config_memory();
+        let (_dir, input) = standalone(ImageFormat::Qcow2, 65536);
+        let mut extent_count = 0usize;
+        let err = write_image_input_device_entries(
+            &guest_mem,
+            &input,
+            chain_devices_base(),
+            MAX_CHAIN_DEVICES,
+            &mut extent_count,
+        )
+        .expect_err("slot 16 is past the device array");
+        assert!(
+            err.to_string().contains(&MAX_CHAIN_DEVICES.to_string()),
+            "message must name the bound: {err}"
         );
     }
 }
@@ -9714,37 +9917,135 @@ fn attach_image_input_read_only(
             write_chain_config(guest_mem, &chain)?;
         }
         ImageInput::Standalone(image) => {
-            let mmio = device_mmio_base(0);
-            let vq = device_vq_base(0);
-            let capacity = image.opened.device_size;
-            // Moved by value into the device, as `run_info` does: the store
-            // owns the fetcher, so the child is waited for when the device
-            // is dropped, whichever way this function returns.
-            let device = VirtioBlockDevice::new(
-                image.opened.backing,
-                capacity,
-                sector_size as u64,
-                true, // read-only
-                mmio,
-                vq,
+            // Read off before the store is moved into the device: the
+            // config describes the image the device was built from, and
+            // after the move there is nothing left to ask.
+            let (format, virtual_size, actual_size, cluster_size) = (
+                image.format,
+                image.virtual_size,
+                image.actual_size,
+                image.cluster_size,
             );
-            debug!(
-                "Created {label} device [0] at MMIO 0x{mmio:x} (0 extent(s), {capacity} bytes): \
-                 a source with no path"
-            );
-            let device = Arc::new(Mutex::new(device));
-            device_set.add_device(Arc::clone(&device), true);
-            io_events.push(IoEvent::new(mmio)?);
+            open_standalone_device(image, sector_size as u64, device_set, io_events, 0, label)?;
             write_single_image_chain_config(
                 guest_mem,
+                format,
+                virtual_size,
+                actual_size,
+                cluster_size,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Attach one image with no chain behind it read-only, in slot `idx`.
+///
+/// Split out of [`attach_image_input_read_only`] because an operation that
+/// attaches two inputs puts the second one in a slot that is not slot 0, and
+/// because that operation writes its own chain config: two inputs are two
+/// segments, and this function describes no segmentation.
+fn open_standalone_device(
+    image: StandaloneImage,
+    sector_size: u64,
+    device_set: &mut DeviceSet,
+    io_events: &mut Vec<IoEvent>,
+    idx: usize,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mmio = device_mmio_base(idx);
+    let vq = device_vq_base(idx);
+    let capacity = image.opened.device_size;
+    // Moved by value into the device, as `run_info` does: the store owns
+    // the fetcher, so the child is waited for when the device is dropped,
+    // whichever way this function returns.
+    let device = VirtioBlockDevice::new(
+        image.opened.backing,
+        capacity,
+        sector_size,
+        true, // read-only
+        mmio,
+        vq,
+    );
+    debug!(
+        "Created {label} device [{idx}] at MMIO 0x{mmio:x} (0 extent(s), {capacity} bytes): \
+         a source with no path"
+    );
+    let device = Arc::new(Mutex::new(device));
+    device_set.add_device(Arc::clone(&device), true);
+    io_events.push(IoEvent::new(mmio)?);
+    Ok(())
+}
+
+/// Open the devices a resolved input is read through, from slot `start_idx`,
+/// and return how many slots it took.
+///
+/// For an operation that attaches two unrelated inputs: the slot an input
+/// starts at is the caller's to decide, and so is the chain config, because
+/// the guest has to be told that the second input is beside the first and not
+/// behind it. An operation with one input calls
+/// [`attach_image_input_read_only`], which settles both.
+fn open_image_input_devices(
+    input: ImageInput,
+    sector_size: u64,
+    device_set: &mut DeviceSet,
+    io_events: &mut Vec<IoEvent>,
+    start_idx: usize,
+    label: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    match input {
+        ImageInput::Chain(chain) => {
+            open_chain_devices(&chain, sector_size, device_set, io_events, start_idx, label)
+        }
+        ImageInput::Standalone(image) => {
+            open_standalone_device(image, sector_size, device_set, io_events, start_idx, label)?;
+            Ok(1)
+        }
+    }
+}
+
+/// Write the device entries describing a resolved input, from slot
+/// `start_idx`, and return how many slots were written.
+///
+/// The counterpart of [`open_image_input_devices`] on the config side, and
+/// the figure a caller's segment is sized from: it is what the entry writer
+/// reports it wrote rather than a count derived from the input, because a
+/// chain's writer inserts a slot per external data file.
+fn write_image_input_device_entries(
+    guest_mem: &GuestMemoryMmap,
+    input: &ImageInput,
+    devices_base: u64,
+    start_idx: usize,
+    extent_cursor: &mut usize,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    match input {
+        ImageInput::Chain(chain) => {
+            write_chain_device_entries(guest_mem, chain, devices_base, start_idx, extent_cursor)
+        }
+        ImageInput::Standalone(image) => {
+            // The bound the chain writer enforces for itself, enforced here
+            // for the same reason: a slot past the array is a write into
+            // whatever follows the device entries in guest memory.
+            if start_idx >= MAX_CHAIN_DEVICES {
+                return Err(format!(
+                    "an image needs a device slot at {start_idx}, which exceeds the \
+                     maximum of {MAX_CHAIN_DEVICES} devices; refusing to pass a \
+                     truncated input to the guest"
+                )
+                .into());
+            }
+            write_standalone_device_entry(
+                guest_mem,
+                devices_base,
+                start_idx,
                 image.format,
                 image.virtual_size,
                 image.actual_size,
                 image.cluster_size,
             )?;
+            Ok(1)
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -17033,6 +17334,146 @@ struct CheckExit {
     not_supported: bool,
 }
 
+/// The one image `check` reads when it discovered no chain: its bytes, the
+/// capacity the device advertises, and whether it was opened to be written.
+struct CheckInput {
+    /// Where the bytes come from. For a URL this owns the fetcher, so the
+    /// child is waited for when the device holding it is dropped.
+    backing: BackingStore,
+    /// The capacity the virtio device advertises, which is also the capacity
+    /// hint a repair's open was given.
+    size: u64,
+    /// True when the image was opened read-write for `--repair`.
+    repair: bool,
+}
+
+/// Open the single image `check` was given.
+///
+/// Two opens, not one, because a repair writes to the image it checked: it
+/// needs the file read-write and the scope policy refuses a URL for it. That
+/// refusal is asserted here rather than assumed -- a repair that reached this
+/// with an input it cannot write would otherwise fall through to a read-only
+/// open and report a repair it never made.
+///
+/// A read goes through the shared input open, so a path, a `file://` URL and
+/// an `http` URL are opened the one way and the device's capacity is the
+/// length the protocol reported rather than a second measurement of it.
+fn open_check_input(
+    source: &fetch::InputSource,
+    name: &str,
+    repair: bool,
+    verbose: bool,
+) -> Result<CheckInput, Box<dyn std::error::Error>> {
+    if repair {
+        let fetch::InputSource::Path(path) = source else {
+            return Err(format!(
+                "check: instar cannot repair {name}, because a repair writes to the image it \
+                 checked and instar writes only to a local file; pass a local path"
+            )
+            .into());
+        };
+        // Leak reclamation only zeroes refcount entries in place and never
+        // grows the file, so the capacity hint is the current file size (the
+        // same value the read path passes as the device capacity). Mirrors
+        // run_snapshot_mutating_guest's read-write open
+        // (BackingStore::open_rw_existing + VirtioBlockDevice::new(..,
+        // false)).
+        let size = std::fs::metadata(path)?.len();
+        return Ok(CheckInput {
+            backing: BackingStore::open_rw_existing(path, Some(size))?,
+            size,
+            repair: true,
+        });
+    }
+
+    let mut opened = fetch::open_info_input(source, verbose)?;
+    // A VMDK monolithicFlat descriptor names its extents as siblings of
+    // itself, and a path-shaped input reaches the chain path above for
+    // exactly that reason. An input with no path cannot: nobody can resolve
+    // a sibling of a URL, so it is refused by name rather than checked as
+    // though the descriptor text were the image's own bytes. Asked of the
+    // bytes rather than of the request target, because what a URL ends in is
+    // a guess about somebody else's naming.
+    if !matches!(source, fetch::InputSource::Path(_))
+        && fetch::reads_as_vmdk_descriptor(&mut opened.backing)
+    {
+        return Err(format!(
+            "check: instar cannot check {name} because it is a VMDK descriptor, whose extents \
+             are sibling files named relative to the descriptor, and so further objects a URL \
+             cannot name; pass a local path"
+        )
+        .into());
+    }
+    Ok(CheckInput {
+        backing: opened.backing,
+        size: opened.device_size,
+        repair: false,
+    })
+}
+
+#[cfg(test)]
+mod check_input_tests {
+    //! How `check` opens the one image it was given. The repair cases are
+    //! the ones worth asserting: a repair writes to the image it checked,
+    //! so an input it cannot write to must never reach a read-only open and
+    //! be reported as repaired.
+    use super::*;
+
+    /// A repair of an input with no path is refused where the open happens,
+    /// not left to the scope policy that already refused it on the command
+    /// line. Both of the URL shapes are refused, `file://` included: it is
+    /// served through a fetcher like any other URL, so it is not a file
+    /// this process can open read-write either.
+    #[test]
+    fn a_repair_of_an_input_with_no_path_is_refused_by_name() {
+        for arg in ["https://host/image.qcow2", "file:///images/image.qcow2"] {
+            let source = fetch::classify_input(arg).expect("a URL instar serves");
+            // Matched rather than unwrapped: the success value owns an open
+            // store and is not printable, and a repair that opened one is
+            // the failure this asserts against.
+            let message = match open_check_input(&source, arg, true, false) {
+                Ok(_) => panic!("a repair opened an input it cannot write to: {arg}"),
+                Err(err) => err.to_string(),
+            };
+            assert!(
+                message.starts_with("check: instar cannot repair"),
+                "the refusal does not say a repair is what was refused: {message}"
+            );
+            assert!(
+                message.ends_with("pass a local path"),
+                "the refusal does not say what to pass instead: {message}"
+            );
+        }
+    }
+
+    /// A repair of a file opens it read-write, with the file's own length as
+    /// the capacity: leak reclamation zeroes refcount entries in place and
+    /// never grows the image.
+    #[test]
+    fn a_repair_of_a_file_opens_it_read_write_at_its_own_length() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("image.qcow2");
+        std::fs::write(&path, vec![0u8; 8192]).expect("write image");
+        let input = open_check_input(&fetch::InputSource::Path(path), "image.qcow2", true, false)
+            .expect("a repair of a file");
+        assert!(input.repair, "a repair must be marked as one");
+        assert_eq!(input.size, 8192);
+    }
+
+    /// A read takes the shared input open, so the device's capacity is the
+    /// length the protocol reported rather than a second measurement.
+    #[test]
+    fn a_read_of_a_file_opens_it_read_only_at_the_reported_length() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("image.qcow2");
+        std::fs::write(&path, vec![0u8; 4096]).expect("write image");
+        let input = open_check_input(&fetch::InputSource::Path(path), "image.qcow2", false, false)
+            .expect("a read of a file");
+        assert!(!input.repair);
+        assert_eq!(input.size, 4096);
+    }
+}
+
 /// Run the check operation (image integrity validation)
 #[expect(
     clippy::too_many_lines,
@@ -17098,6 +17539,36 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         operation_path.display()
     );
 
+    // What the argument is -- a path or a URL -- decides how the image's
+    // bytes are read, and it is settled before anything is opened, as
+    // `run_info` does it.
+    let input_source = fetch::classify_input(&args.input)?;
+    // The name the input is reported under: the path for an input that has
+    // one, and the URL for an input that has not.
+    let input_name = fetch::input_display(&input_source);
+
+    // An input with no path has no chain, and `--chain` is refused for one
+    // rather than answered about the top image alone. A backing reference is
+    // resolved against the directory of the image that named it, so with a
+    // URL naming a local file the walk would succeed while never reading a
+    // byte through the fetcher -- a feature that looks supported and is not.
+    // `info --chain` refuses it for the same reason, and `bench` reads such
+    // an input as the one image it is.
+    let input_path = match &input_source {
+        fetch::InputSource::Path(path) => Some(path.as_path()),
+        fetch::InputSource::FileUrl(_) | fetch::InputSource::Url(_) => {
+            if args.chain {
+                return Err(format!(
+                    "check: instar cannot check the backing chain of {input_name}, because a \
+                     backing reference is resolved against the directory of the image that \
+                     named it, which a URL has not got; pass a local path"
+                )
+                .into());
+            }
+            None
+        }
+    };
+
     // Handle --chain flag: discover backing chain before launching guest.
     //
     // Chain discovery is also forced when the top input is a VMDK
@@ -17106,32 +17577,39 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // path below can't represent it. The chain machinery then
     // treats the descriptor as a terminal chain node with an
     // external data file pointing at the flat extent.
-    let input_path = Path::new(&args.input);
-    let force_chain_for_descriptor = peek_is_vmdk_descriptor(input_path).unwrap_or(false);
-    let chain = if args.chain || force_chain_for_descriptor {
-        let security_config = config::load_config().config.security;
-        // `check` refuses a differencing VHD or VHDX source by name,
-        // with its own typed refusal, so it must not resolve a parent
-        // it is never going to validate.
-        match discover_backing_chain(
-            input_path,
-            args.sector_size,
-            &security_config,
-            ChainUse::Compose,
-            DifferencingComposition::Unsupported,
-        ) {
-            Ok(chain) => {
-                if verbose {
-                    print_backing_chain(&chain, false);
+    //
+    // Only an input that is a file reaches either path. A descriptor with
+    // no path is refused by name as the input is opened below -- its
+    // extents are siblings of the descriptor and a URL names no siblings --
+    // so nothing reaches the forced chain without a directory to resolve
+    // those extents against.
+    let force_chain_for_descriptor =
+        input_path.is_some_and(|path| peek_is_vmdk_descriptor(path).unwrap_or(false));
+    let chain = match input_path {
+        Some(input_path) if args.chain || force_chain_for_descriptor => {
+            let security_config = config::load_config().config.security;
+            // `check` refuses a differencing VHD or VHDX source by name,
+            // with its own typed refusal, so it must not resolve a parent
+            // it is never going to validate.
+            match discover_backing_chain(
+                input_path,
+                args.sector_size,
+                &security_config,
+                ChainUse::Compose,
+                DifferencingComposition::Unsupported,
+            ) {
+                Ok(chain) => {
+                    if verbose {
+                        print_backing_chain(&chain, false);
+                    }
+                    Some(chain)
                 }
-                Some(chain)
-            }
-            Err(e) => {
-                return Err(format!("error discovering backing chain: {e}").into());
+                Err(e) => {
+                    return Err(format!("error discovering backing chain: {e}").into());
+                }
             }
         }
-    } else {
-        None
+        _ => None,
     };
 
     // Refuse an over-deep chain before KVM is opened below. check attaches
@@ -17154,16 +17632,32 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         }
     }
 
-    // Get input file metadata
-    let input_metadata = std::fs::metadata(&args.input)?;
-    let input_size = input_metadata.len();
-    debug!(
-        "Input file: {} ({} bytes, {} sectors @ {} bytes/sector)",
-        args.input,
-        input_size,
-        input_size / args.sector_size as u64,
-        args.sector_size
-    );
+    // The one image to check, opened here when no chain was discovered.
+    //
+    // Before `/dev/kvm` is opened, which is the ordering that matters: the
+    // open starts the fetcher a URL is served by, and a child cannot
+    // inherit a descriptor its parent has not opened yet, so none of the
+    // VM's descriptors may be created first. A chain opens its members
+    // further down, where only a file can be, and needs no fetcher.
+    let single_input = if chain.is_some() {
+        None
+    } else {
+        Some(open_check_input(
+            &input_source,
+            &input_name,
+            args.repair.is_some(),
+            verbose,
+        )?)
+    };
+    if let Some(ref input) = single_input {
+        debug!(
+            "Input file: {} ({} bytes, {} sectors @ {} bytes/sector)",
+            input_name,
+            input.size,
+            input.size / args.sector_size as u64,
+            args.sector_size
+        );
+    }
 
     // Open KVM
     let kvm = Kvm::new()?;
@@ -17275,49 +17769,30 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
 
         // Write chain config to guest memory
         write_chain_config(&guest_mem, chain)?;
-    } else if args.repair.is_some() {
-        // Single-device repair mode: open the input read-write so the
-        // guest can reclaim leaked clusters in place. Mirrors
-        // run_snapshot_mutating_guest's read-write open
-        // (BackingStore::open_rw_existing + VirtioBlockDevice::new(..,
-        // false)). Leak reclamation only zeroes refcount entries in
-        // place and never grows the file, so the capacity hint is the
-        // current file size (the same value the read-only path passes
-        // as the device capacity).
-        let capacity_hint = input_size;
-        let input_backing =
-            BackingStore::open_rw_existing(Path::new(&args.input), Some(capacity_hint))?;
-        let input_mmio = device_mmio_base(0);
-        let input_vq = device_vq_base(0);
-        let input_device = VirtioBlockDevice::new(
-            input_backing,
-            capacity_hint,
-            args.sector_size as u64,
-            false, // read-write (repair)
-            input_mmio,
-            input_vq,
-        );
-        debug!(
-            "Created read-write virtio-block device at MMIO 0x{input_mmio:x}, VQ 0x{input_vq:x}"
-        );
-        debug!("  Sector size: {} bytes", input_device.sector_size());
-        let input_device = Arc::new(Mutex::new(input_device));
-        device_set.add_device(Arc::clone(&input_device), true);
-        io_events.push(IoEvent::new(input_mmio)?);
     } else {
-        // Single-device mode (original behavior)
-        let input_backing = BackingStore::open(Path::new(&args.input), true, None, false)?;
+        // Single-device mode: the input opened above, attached read-write
+        // for a repair and read-only for everything else.
+        let input =
+            single_input.ok_or("internal error: check discovered no chain and opened no input")?;
+        let read_only = !input.repair;
         let input_mmio = device_mmio_base(0);
         let input_vq = device_vq_base(0);
         let input_device = VirtioBlockDevice::new(
-            input_backing,
-            input_size,
+            input.backing,
+            input.size,
             args.sector_size as u64,
-            true, // read-only
+            read_only,
             input_mmio,
             input_vq,
         );
-        debug!("Created virtio-block device at MMIO 0x{input_mmio:x}, VQ 0x{input_vq:x}");
+        if read_only {
+            debug!("Created virtio-block device at MMIO 0x{input_mmio:x}, VQ 0x{input_vq:x}");
+        } else {
+            debug!(
+                "Created read-write virtio-block device at MMIO 0x{input_mmio:x}, \
+                 VQ 0x{input_vq:x}"
+            );
+        }
         debug!("  Sector size: {} bytes", input_device.sector_size());
         let input_device = Arc::new(Mutex::new(input_device));
         device_set.add_device(Arc::clone(&input_device), true);
@@ -17481,7 +17956,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
                                 {
                                     print_check_result(
                                         &msg,
-                                        &args.input,
+                                        &input_name,
                                         &args.output,
                                         args.unsafe_quirks,
                                     );
@@ -17947,52 +18422,67 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
         operation_path.display()
     );
 
-    // Discover backing chains for both images (includes format detection)
-    let security_config = config::load_config().config.security;
-    let chain1 = discover_backing_chain(
-        Path::new(&args.image1),
-        args.sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| match &e {
+    // What each argument is -- a path or a URL -- decides how its bytes are
+    // read, and both are settled before anything is opened, as `run_info`
+    // does it.
+    let source1 = fetch::classify_input(&args.image1)?;
+    let source2 = fetch::classify_input(&args.image2)?;
+    // The names the two images are reported under: a path for an input that
+    // has one, and the URL for an input that has not.
+    let name1 = fetch::input_display(&source1);
+    let name2 = fetch::input_display(&source2);
+
+    // Each input resolved on its own: a discovered backing chain for a file,
+    // or the one image an input with no path reduces to.
+    //
+    // Resolved before `/dev/kvm` is opened, which is the ordering that
+    // matters: a URL's fetcher is started by the resolve, and a child cannot
+    // inherit a descriptor its parent has not opened yet, so none of the
+    // VM's descriptors may be created first.
+    //
+    // Two URLs mean two fetchers alive together, which no other operation
+    // produces. They cannot collide over descriptor numbers: each child's
+    // socket is staged clear of the numbers it has to land on before the
+    // fork, and the staging is done per spawn against the parent's
+    // descriptor table as it is at that moment. Each fetcher is owned by the
+    // store it serves, and each store by the device it feeds, so both are
+    // reaped as those devices drop, on every way out of this function.
+    let input1 = resolve_image_input(&source1, &name1, args.sector_size, verbose, |e| match e {
         ChainError::UnsupportedInputFormat(_) => format!("compare: {e}"),
-        _ => format!("error discovering backing chain for {}: {}", args.image1, e),
+        _ => format!("error discovering backing chain for {name1}: {e}"),
     })?;
-    let chain2 = discover_backing_chain(
-        Path::new(&args.image2),
-        args.sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| match &e {
+    let input2 = resolve_image_input(&source2, &name2, args.sector_size, verbose, |e| match e {
         ChainError::UnsupportedInputFormat(_) => format!("compare: {e}"),
-        _ => format!("error discovering backing chain for {}: {}", args.image2, e),
+        _ => format!("error discovering backing chain for {name2}: {e}"),
     })?;
 
     if verbose {
-        debug!("Image 1 chain ({} image(s)):", chain1.len());
-        print_backing_chain(&chain1, false);
-        debug!("Image 2 chain ({} image(s)):", chain2.len());
-        print_backing_chain(&chain2, false);
+        // An input with no path has no chain to print, and says so where it
+        // was resolved rather than printing a chain of one here.
+        if let ImageInput::Chain(chain1) = &input1 {
+            debug!("Image 1 chain ({} image(s)):", chain1.len());
+            print_backing_chain(chain1, false);
+        }
+        if let ImageInput::Chain(chain2) = &input2 {
+            debug!("Image 2 chain ({} image(s)):", chain2.len());
+            print_backing_chain(chain2, false);
+        }
     }
 
-    let total_devices = chain1.total_devices() + chain2.total_devices();
+    let total_devices = input1.total_devices() + input2.total_devices();
     debug!(
         "Total devices: {} (image1: {} + image2: {})",
         total_devices,
-        chain1.total_devices(),
-        chain2.total_devices()
+        input1.total_devices(),
+        input2.total_devices()
     );
 
     if total_devices > MAX_CHAIN_DEVICES {
         return Err(format!(
             "combined chain depth {} (image1: {} + image2: {}) exceeds maximum of {} devices",
             total_devices,
-            chain1.total_devices(),
-            chain2.total_devices(),
+            input1.total_devices(),
+            input2.total_devices(),
             MAX_CHAIN_DEVICES
         )
         .into());
@@ -18081,11 +18571,11 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     // into a silently truncated comparison, which is the one answer
     // `compare` must never give.
     guest_mem.write_obj(
-        chain1.total_devices() as u32,
+        input1.total_devices() as u32,
         GuestAddress(OPERATION_CONFIG_ADDR + 8),
     )?;
     guest_mem.write_obj(
-        chain2.total_devices() as u32,
+        input2.total_devices() as u32,
         GuestAddress(OPERATION_CONFIG_ADDR + 12),
     )?;
 
@@ -18137,8 +18627,8 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
         "Wrote compare config at 0x{:x} (flags=0x{:x}, chain1={}, chain2={})",
         OPERATION_CONFIG_ADDR,
         compare_flags,
-        chain1.total_devices(),
-        chain2.total_devices()
+        input1.total_devices(),
+        input2.total_devices()
     );
 
     // Write ChainConfig with format metadata for all chain images
@@ -18159,10 +18649,10 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     // first's stopped.
     let mut extent_count = 0usize;
     let chain1_written =
-        write_chain_device_entries(&guest_mem, &chain1, devices_base, 0, &mut extent_count)?;
-    let chain2_written = write_chain_device_entries(
+        write_image_input_device_entries(&guest_mem, &input1, devices_base, 0, &mut extent_count)?;
+    let chain2_written = write_image_input_device_entries(
         &guest_mem,
-        &chain2,
+        &input2,
         devices_base,
         chain1_written,
         &mut extent_count,
@@ -18197,9 +18687,11 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     let mut device_set = DeviceSet::new();
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    // Set up devices for image1's chain (including data file if present)
-    let chain1_devs = open_chain_devices(
-        &chain1,
+    // Set up devices for image1 (its chain's data files included), then for
+    // image2 in the slots after them. Each input is moved in: a remote one
+    // hands its fetcher to the device, which is what reaps it.
+    let chain1_devs = open_image_input_devices(
+        input1,
         args.sector_size as u64,
         &mut device_set,
         &mut io_events,
@@ -18207,9 +18699,8 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
         "chain1",
     )?;
 
-    // Set up devices for image2's chain (including data file if present)
-    open_chain_devices(
-        &chain2,
+    open_image_input_devices(
+        input2,
         args.sector_size as u64,
         &mut device_set,
         &mut io_events,
@@ -18474,7 +18965,7 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
 
     // Any other failure the guest flagged on its result.
     if let Some((flags, offset)) = compare_failure {
-        return Err(compare_failure_error(&args, flags, offset));
+        return Err(compare_failure_error(&name1, &name2, flags, offset));
     }
 
     // Return error if no result was received
@@ -25805,16 +26296,21 @@ fn validate_create_args(args: &CreateArgs) -> Result<(), Box<dyn std::error::Err
 /// A setup failure has no offset and the guest does not say which
 /// image it was, so the message says only that nothing was compared;
 /// the guest's own reason is in its `--verbose` output.
+///
+/// The two names are the ones the inputs are reported under rather than the
+/// argument strings, so an input with no path is named by its URL and a
+/// `file://` URL by the path it reduces to.
 fn compare_failure_error(
-    args: &CompareArgs,
+    name1: &str,
+    name2: &str,
     flags: u32,
     offset: u64,
 ) -> Box<dyn std::error::Error> {
     if flags & shared::CompareResult::FLAG_READ_FAILED != 0 {
         let (which, path) = if flags & shared::CompareResult::FLAG_FAILED_IMAGE2 != 0 {
-            ("second", &args.image2)
+            ("second", name2)
         } else {
-            ("first", &args.image1)
+            ("first", name1)
         };
         Box::new(CompareReadError(format!(
             "compare: reading the {which} image, {}, failed at virtual offset {offset} \
