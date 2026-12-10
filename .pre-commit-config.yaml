@@ -112,6 +112,21 @@ repos:
         pass_filenames: false
         files: ^(src/crates/vmdk/src/lib\.rs|tests/golden/qemu-create-pins\.json|tools/ci/check-vmdk-split-pins\.py)$
 
+      # The sparse extent geometry literals, for the same reason: the
+      # crate's tests state each expected layout as a literal, and a
+      # geometry and its expectations written from one misreading of the
+      # pin agree with each other. Only a text comparison outside Rust
+      # can check that copy. It also checks that each pinned extent's
+      # recorded header fields still match the layout derived from its
+      # own capacity and grain, so a qemu that changed its layout is a
+      # failure here rather than a silent re-derivation.
+      - id: vmdk-sparse-geometry
+        name: Sparse VMDK geometry literals match the qemu pin
+        entry: ./tools/ci/check-vmdk-sparse-geometry.py
+        language: script
+        pass_filenames: false
+        files: ^(src/crates/vmdk/src/geometry/tests\.rs|tests/golden/qemu-create-pins\.json|tools/ci/check-vmdk-sparse-geometry\.py)$
+
       # Every mutation case in the differencing harness pins its target
       # to a byte-for-byte literal from src/, indentation included, so
       # any refactor of the code a case mutates leaves that case with

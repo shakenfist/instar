@@ -325,63 +325,151 @@ fn refuses_a_table_a_directory_entry_cannot_address() {
 // Internal consistency
 // ========================================================================
 
+/// Assert every invariant a layout holds whatever its grain or
+/// capacity: the four metadata regions tile the space between the
+/// descriptor and `metadata_end_sectors` without overlapping or leaving
+/// a gap, each directory addresses exactly the tables the capacity
+/// needs, and the overhead is the metadata rounded up by less than one
+/// grain.
+///
+/// Shared between the measured geometries below and the grain-and-span
+/// matrix at the end of this file, so that the invariants have one
+/// statement rather than one per caller: a cell of the matrix is held to
+/// the same rules as a geometry a real image was measured for.
+fn assert_layout_invariants(label: &str, geometry: &SparseGeometry) {
+    let grain = geometry.grain_size_sectors;
+    let capacity = geometry.capacity_sectors;
+    // The regions in file order, each as its start and its length, so
+    // that "they do not overlap" is asserted as the stronger property
+    // the format needs: each one begins exactly where the one before it
+    // ended, and the first begins after the header and the descriptor.
+    // A zero-length region would satisfy a non-overlap test while
+    // putting two regions at one offset, so each length is checked too.
+    let regions = [
+        (
+            "the redundant directory",
+            geometry.rgd_offset_sectors,
+            geometry.directory_sectors,
+        ),
+        (
+            "the redundant grain tables",
+            geometry.rgd_tables_offset_sectors,
+            geometry.grain_table_region_sectors,
+        ),
+        (
+            "the primary directory",
+            geometry.gd_offset_sectors,
+            geometry.directory_sectors,
+        ),
+        (
+            "the primary grain tables",
+            geometry.gd_tables_offset_sectors,
+            geometry.grain_table_region_sectors,
+        ),
+    ];
+    let mut region_end = HEADER_SECTORS + DESC_SECTORS;
+    for (name, start, length) in regions {
+        assert!(
+            length > 0,
+            "{label} {capacity}/{grain}: {name} occupies at least one sector"
+        );
+        assert_eq!(
+            start, region_end,
+            "{label} {capacity}/{grain}: {name} starts where the region before it ends"
+        );
+        region_end = start + length;
+    }
+    assert_eq!(
+        geometry.metadata_end_sectors, region_end,
+        "{label} {capacity}/{grain}: the metadata ends where the primary grain tables end"
+    );
+
+    // Each directory addresses exactly `grain_table_count` tables, and
+    // that count is exactly what the capacity needs: every grain has an
+    // entry, and dropping one table would leave a grain unaddressed.
+    let entries_per_table = u64::from(geometry.num_gtes_per_gt);
+    let addressable = geometry.grain_table_count * entries_per_table;
+    assert!(
+        addressable >= geometry.grain_count,
+        "{label} {capacity}/{grain}: every grain has a table entry"
+    );
+    assert!(
+        addressable - entries_per_table < geometry.grain_count,
+        "{label} {capacity}/{grain}: no table is addressed that no grain needs"
+    );
+    assert_eq!(
+        geometry.grain_table_region_sectors,
+        geometry.grain_table_count * geometry.grain_table_sectors,
+        "{label} {capacity}/{grain}: a table region is its tables laid end to end"
+    );
+    assert_eq!(
+        geometry.grain_table_sectors * crate::VMDK_SECTOR,
+        entries_per_table * DIRECTORY_ENTRY_LEN,
+        "{label} {capacity}/{grain}: a table is its entries rounded to whole sectors"
+    );
+    // And the directory is exactly as many sectors as those entries
+    // need: enough to hold them all, and not one sector more.
+    let slots = geometry.directory_sectors * crate::VMDK_SECTOR / DIRECTORY_ENTRY_LEN;
+    assert!(
+        slots >= geometry.grain_table_count,
+        "{label} {capacity}/{grain}: the directory region holds every entry"
+    );
+    assert!(
+        slots - crate::VMDK_SECTOR / DIRECTORY_ENTRY_LEN < geometry.grain_table_count,
+        "{label} {capacity}/{grain}: the directory region is no longer than its entries need"
+    );
+
+    // Every grain the capacity covers is counted, and no grain beyond
+    // it: a partial last grain is whole, and one more would be empty.
+    assert!(
+        geometry.grain_count * grain >= geometry.capacity_sectors,
+        "{label} {capacity}/{grain}: the grains cover the capacity"
+    );
+    assert!(
+        (geometry.grain_count - 1) * grain < geometry.capacity_sectors,
+        "{label} {capacity}/{grain}: no grain is counted that the capacity does not reach"
+    );
+
+    // `metadata_end_sectors` is inside the overhead, and the padding
+    // between them is the grain rounding and nothing more.
+    assert!(
+        geometry.overhead_sectors >= geometry.metadata_end_sectors,
+        "{label} {capacity}/{grain}: the overhead holds the metadata"
+    );
+    assert!(
+        geometry.overhead_sectors - geometry.metadata_end_sectors < grain,
+        "{label} {capacity}/{grain}: the padding past the metadata is less than one grain"
+    );
+    assert_eq!(
+        geometry.overhead_sectors % grain,
+        0,
+        "{label} {capacity}/{grain}: the first grain starts on a grain boundary"
+    );
+    assert_eq!(
+        geometry.metadata_len_bytes,
+        geometry.overhead_sectors * crate::VMDK_SECTOR,
+        "{label} {capacity}/{grain}: the metadata length is the overhead in bytes"
+    );
+}
+
 #[test]
 fn regions_are_contiguous_and_inside_the_overhead() {
+    // The measured geometries, plus two instar-only grains. The whole
+    // grain-and-span matrix is held to the same invariants at the end of
+    // this file; this case keeps the two measured `monolithicSparse`
+    // capacities, which no extent of a split image can reach, inside
+    // the same net.
     for (capacity, grain) in [
         (2048, 128),
         (2097152, 128),
         (4194304, 128),
         (10485760, 128),
+        (2147483648, 128),
         (4194304, 8),
         (2097152, 16),
     ] {
         let geometry = sparse_geometry(capacity, grain, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
-        assert_eq!(
-            geometry.rgd_tables_offset_sectors,
-            geometry.rgd_offset_sectors + geometry.directory_sectors,
-            "{capacity}/{grain}: redundant tables follow their directory"
-        );
-        assert_eq!(
-            geometry.gd_offset_sectors,
-            geometry.rgd_tables_offset_sectors + geometry.grain_table_region_sectors,
-            "{capacity}/{grain}: the primary directory follows the redundant tables"
-        );
-        assert_eq!(
-            geometry.gd_tables_offset_sectors,
-            geometry.gd_offset_sectors + geometry.directory_sectors,
-            "{capacity}/{grain}: primary tables follow their directory"
-        );
-        assert_eq!(
-            geometry.metadata_end_sectors,
-            geometry.gd_tables_offset_sectors + geometry.grain_table_region_sectors,
-            "{capacity}/{grain}: the metadata ends after the primary tables"
-        );
-        assert!(
-            geometry.overhead_sectors >= geometry.metadata_end_sectors,
-            "{capacity}/{grain}: the overhead holds the metadata"
-        );
-        assert_eq!(
-            geometry.overhead_sectors % grain,
-            0,
-            "{capacity}/{grain}: the first grain starts on a grain boundary"
-        );
-        // The directory addresses exactly the tables that exist: every
-        // grain the capacity covers has an entry, and no table is
-        // addressed that no grain needs.
-        let addressable = geometry.grain_table_count * u64::from(DEFAULT_NUM_GTES_PER_GT);
-        assert!(
-            addressable >= geometry.grain_count,
-            "{capacity}/{grain}: every grain has a table entry"
-        );
-        assert!(
-            addressable - u64::from(DEFAULT_NUM_GTES_PER_GT) < geometry.grain_count,
-            "{capacity}/{grain}: no table is addressed that no grain needs"
-        );
-        assert_eq!(
-            geometry.metadata_len_bytes,
-            geometry.overhead_sectors * crate::VMDK_SECTOR,
-            "{capacity}/{grain}: the metadata length is the overhead in bytes"
-        );
+        assert_layout_invariants("a measured geometry", &geometry);
     }
 }
 
@@ -793,6 +881,577 @@ fn errors_leave_the_buffer_untouched() {
         assert!(
             buf.iter().all(|byte| *byte == POISON),
             "{label} leaves the buffer untouched"
+        );
+    }
+}
+
+// ========================================================================
+// The grain and span matrix
+// ========================================================================
+//
+// Three grain sizes crossed with four extent spans, as twelve expected
+// geometries written out in full. The crossing is the point: a buffer or
+// bound sized for one geometry passes every test that only ever asks for
+// that geometry, and this repository has shipped exactly that defect --
+// a staging buffer sized for the default cluster refused every larger
+// one, and nothing noticed until a cluster-size matrix was written. So
+// this is a correctness criterion rather than extra coverage, and the
+// cell that does the work is the 4 KiB grain on a 2 GiB extent: 1024
+// grain tables and an eight-sector directory, the only cell where a fill
+// sized for a single sector shows up.
+//
+// The 64 KiB column is the only one with an oracle. It is the grain
+// every pinned qemu-img version produces, its numbers are the header
+// fields of real qemu-created extents, and
+// `tools/ci/check-vmdk-sparse-geometry.py` checks these literals against
+// every sparse extent of every pinned version -- which a Rust test
+// cannot do, having no JSON parser and no repository around it when the
+// suite runs from an installed package.
+//
+// The 4 KiB and 8 KiB columns are instar-only, and no pin for them can
+// ever exist: qemu-img exposes no grain or cluster size option for
+// `vmdk` at all, and refuses `grain_size` as an invalid parameter on all
+// 80 pinned versions, so there is no qemu-created image at those grains
+// to compare against and never will be -- nobody should go looking for
+// one. They are not invented geometries either, since the create planner
+// accepts any power of two from 4 KiB to 64 KiB, so what they are held
+// to is the formula and `assert_layout_invariants` above.
+//
+// The fourth span is the 1 MiB final extent of a 2049 MiB image, whose
+// geometry is a standalone 1 MiB extent's because an extent's geometry is
+// a function of that extent's own capacity and not of the image it
+// belongs to. The repetition in the table is the assertion, and the last
+// test in this file is what reads it that way.
+
+/// One cell of the matrix: a grain and a span, named as the matrix
+/// names them, and the geometry the crossing produces.
+struct Cell {
+    /// The grain, which names the column.
+    grain: &'static str,
+    /// The extent span, which names the row.
+    span: &'static str,
+    /// The geometry the two produce, stated in full so that the
+    /// compiler insists on every field.
+    expected: SparseGeometry,
+}
+
+const GRAIN_4K: &str = "4 KiB";
+const GRAIN_8K: &str = "8 KiB";
+const GRAIN_64K: &str = "64 KiB";
+
+const SPAN_1MIB: &str = "a 1 MiB extent";
+const SPAN_1GIB: &str = "a 1 GiB extent";
+const SPAN_2GIB: &str = "a 2 GiB extent";
+const SPAN_2049MIB_FINAL: &str = "the 1 MiB final extent of a 2049 MiB image";
+
+/// The matrix, grain by grain. A `static` rather than a `const` so a
+/// lookup can hand out a reference into it.
+static MATRIX: [Cell; 12] = [
+    // --- The 4 KiB grain: instar-only, no pin can exist ---------------
+    Cell {
+        grain: GRAIN_4K,
+        span: SPAN_1MIB,
+        expected: SparseGeometry {
+            capacity_sectors: 2048,
+            grain_size_sectors: 8,
+            num_gtes_per_gt: 512,
+            grain_count: 256,
+            grain_table_count: 1,
+            directory_sectors: 1,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 4,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 22,
+            gd_offset_sectors: 26,
+            gd_tables_offset_sectors: 27,
+            metadata_end_sectors: 31,
+            // The smallest overhead any geometry has: the metadata of
+            // the smallest extent, rounded up by the smallest grain.
+            overhead_sectors: 32,
+            metadata_len_bytes: 16384,
+        },
+    },
+    Cell {
+        grain: GRAIN_4K,
+        span: SPAN_1GIB,
+        expected: SparseGeometry {
+            capacity_sectors: 2097152,
+            grain_size_sectors: 8,
+            num_gtes_per_gt: 512,
+            grain_count: 262144,
+            grain_table_count: 512,
+            directory_sectors: 4,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 2048,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 25,
+            gd_offset_sectors: 2073,
+            gd_tables_offset_sectors: 2077,
+            metadata_end_sectors: 4125,
+            overhead_sectors: 4128,
+            metadata_len_bytes: 2113536,
+        },
+    },
+    Cell {
+        grain: GRAIN_4K,
+        span: SPAN_2GIB,
+        expected: SparseGeometry {
+            capacity_sectors: 4194304,
+            grain_size_sectors: 8,
+            num_gtes_per_gt: 512,
+            grain_count: 524288,
+            // The corner of the whole matrix: 1024 tables, so 2 MiB of
+            // tables per copy and an eight-sector directory.
+            grain_table_count: 1024,
+            directory_sectors: 8,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 4096,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 29,
+            gd_offset_sectors: 4125,
+            gd_tables_offset_sectors: 4133,
+            metadata_end_sectors: 8229,
+            overhead_sectors: 8232,
+            metadata_len_bytes: 4214784,
+        },
+    },
+    Cell {
+        grain: GRAIN_4K,
+        span: SPAN_2049MIB_FINAL,
+        expected: SparseGeometry {
+            capacity_sectors: 2048,
+            grain_size_sectors: 8,
+            num_gtes_per_gt: 512,
+            grain_count: 256,
+            grain_table_count: 1,
+            directory_sectors: 1,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 4,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 22,
+            gd_offset_sectors: 26,
+            gd_tables_offset_sectors: 27,
+            metadata_end_sectors: 31,
+            overhead_sectors: 32,
+            metadata_len_bytes: 16384,
+        },
+    },
+    // --- The 8 KiB grain: instar-only, no pin can exist ---------------
+    Cell {
+        grain: GRAIN_8K,
+        span: SPAN_1MIB,
+        expected: SparseGeometry {
+            capacity_sectors: 2048,
+            grain_size_sectors: 16,
+            num_gtes_per_gt: 512,
+            grain_count: 128,
+            grain_table_count: 1,
+            directory_sectors: 1,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 4,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 22,
+            gd_offset_sectors: 26,
+            gd_tables_offset_sectors: 27,
+            metadata_end_sectors: 31,
+            // 31 sectors of metadata rounds to 32 at the 4 KiB grain
+            // and to 32 at the 8 KiB grain as well, which is the one
+            // coincidence in this column.
+            overhead_sectors: 32,
+            metadata_len_bytes: 16384,
+        },
+    },
+    Cell {
+        grain: GRAIN_8K,
+        span: SPAN_1GIB,
+        expected: SparseGeometry {
+            capacity_sectors: 2097152,
+            grain_size_sectors: 16,
+            num_gtes_per_gt: 512,
+            grain_count: 131072,
+            grain_table_count: 256,
+            // Two sectors: the only directory size in the matrix that
+            // neither the measured column nor the 4 KiB column reaches.
+            directory_sectors: 2,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 1024,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 23,
+            gd_offset_sectors: 1047,
+            gd_tables_offset_sectors: 1049,
+            metadata_end_sectors: 2073,
+            overhead_sectors: 2080,
+            metadata_len_bytes: 1064960,
+        },
+    },
+    Cell {
+        grain: GRAIN_8K,
+        span: SPAN_2GIB,
+        expected: SparseGeometry {
+            capacity_sectors: 4194304,
+            grain_size_sectors: 16,
+            num_gtes_per_gt: 512,
+            grain_count: 262144,
+            grain_table_count: 512,
+            directory_sectors: 4,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 2048,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 25,
+            gd_offset_sectors: 2073,
+            gd_tables_offset_sectors: 2077,
+            metadata_end_sectors: 4125,
+            overhead_sectors: 4128,
+            metadata_len_bytes: 2113536,
+        },
+    },
+    Cell {
+        grain: GRAIN_8K,
+        span: SPAN_2049MIB_FINAL,
+        expected: SparseGeometry {
+            capacity_sectors: 2048,
+            grain_size_sectors: 16,
+            num_gtes_per_gt: 512,
+            grain_count: 128,
+            grain_table_count: 1,
+            directory_sectors: 1,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 4,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 22,
+            gd_offset_sectors: 26,
+            gd_tables_offset_sectors: 27,
+            metadata_end_sectors: 31,
+            overhead_sectors: 32,
+            metadata_len_bytes: 16384,
+        },
+    },
+    // --- The 64 KiB grain: measured, and guarded against the pin -----
+    Cell {
+        grain: GRAIN_64K,
+        span: SPAN_1MIB,
+        expected: SparseGeometry {
+            capacity_sectors: 2048,
+            grain_size_sectors: 128,
+            num_gtes_per_gt: 512,
+            grain_count: 16,
+            grain_table_count: 1,
+            directory_sectors: 1,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 4,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 22,
+            gd_offset_sectors: 26,
+            gd_tables_offset_sectors: 27,
+            metadata_end_sectors: 31,
+            overhead_sectors: 128,
+            metadata_len_bytes: 65536,
+        },
+    },
+    Cell {
+        grain: GRAIN_64K,
+        span: SPAN_1GIB,
+        expected: SparseGeometry {
+            capacity_sectors: 2097152,
+            grain_size_sectors: 128,
+            num_gtes_per_gt: 512,
+            grain_count: 16384,
+            grain_table_count: 32,
+            directory_sectors: 1,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 128,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 22,
+            gd_offset_sectors: 150,
+            gd_tables_offset_sectors: 151,
+            metadata_end_sectors: 279,
+            overhead_sectors: 384,
+            metadata_len_bytes: 196608,
+        },
+    },
+    Cell {
+        grain: GRAIN_64K,
+        span: SPAN_2GIB,
+        expected: SparseGeometry {
+            capacity_sectors: 4194304,
+            grain_size_sectors: 128,
+            num_gtes_per_gt: 512,
+            grain_count: 32768,
+            grain_table_count: 64,
+            directory_sectors: 1,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 256,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 22,
+            gd_offset_sectors: 278,
+            gd_tables_offset_sectors: 279,
+            metadata_end_sectors: 535,
+            overhead_sectors: 640,
+            metadata_len_bytes: 327680,
+        },
+    },
+    Cell {
+        grain: GRAIN_64K,
+        span: SPAN_2049MIB_FINAL,
+        expected: SparseGeometry {
+            capacity_sectors: 2048,
+            grain_size_sectors: 128,
+            num_gtes_per_gt: 512,
+            grain_count: 16,
+            grain_table_count: 1,
+            directory_sectors: 1,
+            grain_table_sectors: 4,
+            grain_table_region_sectors: 4,
+            rgd_offset_sectors: 21,
+            rgd_tables_offset_sectors: 22,
+            gd_offset_sectors: 26,
+            gd_tables_offset_sectors: 27,
+            metadata_end_sectors: 31,
+            overhead_sectors: 128,
+            metadata_len_bytes: 65536,
+        },
+    },
+];
+
+/// The matrix cell at `grain` crossed with `span`, by the names the
+/// table states, so a test naming a cell cannot silently read another.
+fn cell(grain: &str, span: &str) -> &'static SparseGeometry {
+    let found = MATRIX
+        .iter()
+        .find(|cell| cell.grain == grain && cell.span == span);
+    &found
+        .expect("every crossing of the matrix is in the table")
+        .expected
+}
+
+#[test]
+fn every_matrix_cell_is_the_geometry_it_states() {
+    for Cell {
+        grain,
+        span,
+        expected,
+    } in &MATRIX
+    {
+        assert_eq!(
+            sparse_geometry(
+                expected.capacity_sectors,
+                expected.grain_size_sectors,
+                expected.num_gtes_per_gt
+            ),
+            Ok(*expected),
+            "{grain} grain, {span}"
+        );
+    }
+}
+
+#[test]
+fn every_matrix_cell_is_internally_consistent() {
+    // What the instar-only columns are held to in place of a pin: the
+    // regions tile the metadata without overlapping, each directory
+    // addresses exactly the tables the capacity needs, the metadata ends
+    // inside the overhead, and the overhead is a whole number of grains.
+    for Cell {
+        grain,
+        span,
+        expected,
+    } in &MATRIX
+    {
+        assert_layout_invariants(grain, expected);
+        assert!(
+            expected.directory_sectors > 0 && expected.grain_table_count > 0,
+            "{grain} grain, {span}: the cell describes a real extent"
+        );
+    }
+}
+
+#[test]
+fn the_matrix_crosses_four_directory_sizes() {
+    // Without this the matrix could be twelve cells of one shape, and
+    // every test over it would prove as little as a single geometry
+    // does. The measured column cannot reach past a one-sector
+    // directory at all -- a 2 GiB extent at the 64 KiB grain needs 64
+    // entries -- so these four sizes are what makes a bound sized for
+    // the default geometry fail here.
+    for want in [1u64, 2, 4, 8] {
+        assert!(
+            MATRIX
+                .iter()
+                .any(|cell| cell.expected.directory_sectors == want),
+            "the matrix has no cell whose directory is {want} sectors"
+        );
+    }
+    // And the table counts span three orders of magnitude, so the
+    // table region is not one size either.
+    assert_eq!(
+        MATRIX
+            .iter()
+            .map(|cell| cell.expected.grain_table_count)
+            .min(),
+        Some(1)
+    );
+    assert_eq!(
+        MATRIX
+            .iter()
+            .map(|cell| cell.expected.grain_table_count)
+            .max(),
+        Some(1024)
+    );
+}
+
+#[test]
+fn the_largest_extent_geometry_has_scratch_headroom() {
+    // The guest reserves `GUEST_CREATE_SCRATCH_LIMIT` bytes of its
+    // scratch for a create's metadata plan, and the largest geometry an
+    // extent of a split image can have is the 4 KiB grain on a 2 GiB
+    // extent, since the subformat caps an extent at 2 GiB. That corner
+    // is 2.00 MiB of grain tables per copy and 4.02 MiB of metadata in
+    // all, which fits with very nearly as much again left over.
+    //
+    // Headroom, not a refusal: no geometry in the range an extent can
+    // be asked for exceeds the limit, so there is no over-scratch branch
+    // to test and a test written as though there were would be
+    // asserting something unreachable.
+    let limit = u64::try_from(shared::GUEST_CREATE_SCRATCH_LIMIT).expect("the limit fits a u64");
+    assert_eq!(limit, 8 * 1024 * 1024, "the limit this headroom is against");
+
+    let corner = cell(GRAIN_4K, SPAN_2GIB);
+    assert_eq!(corner.grain_table_count, 1024);
+    assert_eq!(
+        corner.grain_table_region_sectors * crate::VMDK_SECTOR,
+        2 * 1024 * 1024,
+        "2.00 MiB of grain tables per copy"
+    );
+    assert_eq!(corner.metadata_len_bytes, 4214784, "4.02 MiB in all");
+    assert!(
+        corner.metadata_len_bytes < limit,
+        "the largest geometry fits inside the guest's scratch"
+    );
+    // Room to spare rather than a near miss: what is left over is as
+    // large again as the metadata itself.
+    assert_eq!(
+        limit - corner.metadata_len_bytes,
+        4173824,
+        "bytes of headroom"
+    );
+
+    // And it really is the largest cell, so the headroom above is the
+    // matrix's worst case rather than one row's.
+    assert_eq!(
+        MATRIX
+            .iter()
+            .map(|cell| cell.expected.metadata_len_bytes)
+            .max(),
+        Some(corner.metadata_len_bytes)
+    );
+    for Cell {
+        grain,
+        span,
+        expected,
+    } in &MATRIX
+    {
+        assert!(
+            expected.metadata_len_bytes <= limit,
+            "{grain} grain, {span}: the metadata fits the guest's scratch"
+        );
+    }
+}
+
+#[test]
+fn every_matrix_cell_streams_both_directories_through_one_slot() {
+    // The fill is handed one sector at a time, as a guest writing
+    // through a bounded slot would, for all twelve geometries and both
+    // copies. A fill whose region bound, stride or base were sized for
+    // the default geometry passes this for the 64 KiB column and fails
+    // it for the 4 KiB one.
+    const SLOTS_PER_SECTOR: u64 = 128;
+    for Cell {
+        grain,
+        span,
+        expected,
+    } in &MATRIX
+    {
+        let geometry = sparse_geometry(
+            expected.capacity_sectors,
+            expected.grain_size_sectors,
+            expected.num_gtes_per_gt,
+        )
+        .expect("geometry");
+        for copy in [GrainDirectoryCopy::Redundant, GrainDirectoryCopy::Primary] {
+            let base = match copy {
+                GrainDirectoryCopy::Redundant => geometry.rgd_tables_offset_sectors,
+                GrainDirectoryCopy::Primary => geometry.gd_tables_offset_sectors,
+            };
+            for sector in 0..geometry.directory_sectors {
+                let first_entry = sector * SLOTS_PER_SECTOR;
+                let mut buf = [POISON; 512];
+                assert_eq!(
+                    fill_grain_directory(&geometry, copy, first_entry, &mut buf),
+                    Ok(()),
+                    "{grain} grain, {span}: sector {sector} of {copy:?}"
+                );
+                for slot in 0..SLOTS_PER_SECTOR {
+                    let index = first_entry + slot;
+                    let want = if index < geometry.grain_table_count {
+                        base + index * geometry.grain_table_sectors
+                    } else {
+                        0
+                    };
+                    assert_eq!(
+                        u64::from(entry_at(&buf, slot as usize)),
+                        want,
+                        "{grain} grain, {span}: entry {index} of {copy:?}"
+                    );
+                }
+            }
+            // The slot after the last sector of the region is refused,
+            // so the region bound tracks this geometry rather than the
+            // one sector the measured column needs.
+            let mut past = [POISON; 4];
+            assert_eq!(
+                fill_grain_directory(
+                    &geometry,
+                    copy,
+                    geometry.directory_sectors * SLOTS_PER_SECTOR,
+                    &mut past
+                ),
+                Err(GrainDirectoryFillError::PastRegion),
+                "{grain} grain, {span}: one entry past {copy:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_final_extent_of_a_2049_mib_image_is_an_extent_in_its_own_right() {
+    // A 2049 MiB image is two extents, measured: a full 2 GiB extent of
+    // 4194304 sectors with its overhead at 640, and a 1 MiB remainder of
+    // 2048 sectors with its overhead at 128, on every pinned version.
+    // The remainder is where a geometry that took the image's capacity
+    // instead of the extent's would show up -- it would put a 2049 MiB
+    // image's directory in both -- so the matrix states the final extent
+    // as its own row, and this is the test that reads the repetition as
+    // the assertion it is.
+    const IMAGE_SECTORS: u64 = 4196352;
+    let first = sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT)
+        .expect("the first extent");
+    let final_extent =
+        sparse_geometry(2048, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("the last");
+    assert_eq!(
+        first.capacity_sectors + final_extent.capacity_sectors,
+        IMAGE_SECTORS
+    );
+    assert_eq!(first.overhead_sectors, 640);
+    assert_eq!(final_extent.overhead_sectors, 128);
+    assert_ne!(first, final_extent);
+
+    // At every grain, including the two no qemu-created image can
+    // corroborate, the final extent's row and the standalone 1 MiB row
+    // hold the same numbers.
+    for grain in [GRAIN_4K, GRAIN_8K, GRAIN_64K] {
+        assert_eq!(
+            cell(grain, SPAN_2049MIB_FINAL),
+            cell(grain, SPAN_1MIB),
+            "{grain} grain: a final extent is just an extent of its own capacity"
         );
     }
 }
