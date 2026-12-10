@@ -703,7 +703,7 @@ this table whether it is merged.
 | 5. Host-only flat create | [PLAN-multi-extent-vmdk-phase-05-flat-create.md](PLAN-multi-extent-vmdk-phase-05-flat-create.md) | Complete | 31e8391c |
 | 6. ABI: the output extent table | [PLAN-multi-extent-vmdk-phase-06-abi.md](PLAN-multi-extent-vmdk-phase-06-abi.md) | Complete | 2709e7e7 |
 | 7. Guest-side output extent resolution | [PLAN-multi-extent-vmdk-phase-07-core.md](PLAN-multi-extent-vmdk-phase-07-core.md) | Complete | b675416a |
-| 8. VMM: extent lifecycle and safety | [PLAN-multi-extent-vmdk-phase-08-vmm.md](PLAN-multi-extent-vmdk-phase-08-vmm.md) | In progress | |
+| 8. VMM: extent lifecycle and safety | [PLAN-multi-extent-vmdk-phase-08-vmm.md](PLAN-multi-extent-vmdk-phase-08-vmm.md) | Complete | 12ec80d5 |
 | 9. Streaming grain tables | PLAN-multi-extent-vmdk-phase-09-grain-tables.md | Not started | |
 | 10. Sparse create | PLAN-multi-extent-vmdk-phase-10-sparse-create.md | Not started | |
 | 11. convert -O vmdk multi-extent | PLAN-multi-extent-vmdk-phase-11-convert.md | Not started | |
@@ -1245,6 +1245,29 @@ Filled in as the plan runs. Already known:
   it. Raised in phase 8's review and deferred there because the phase
   has no caller at all, so it is a signature decision rather than a
   live defect.
+
+* **The output extent layout and the `OutputConfig` page writer live in
+  `main.rs`.** `OutputExtentRequest`, `layout_output_extents`,
+  `output_device_capacity` and `write_output_config` were added to a
+  file that is already the largest in the VMM, and phase 8's first
+  review round judged that splitting them into a module of their own is
+  "worth doing as its own change" rather than inside a phase whose
+  diff was already host-wide. It was recorded in that phase's plan and
+  nowhere else, which is how it came to be written down here: the
+  check that phase 8 was genuinely finished found it had no landing
+  place. It is tidying rather than a defect, and
+  `tools/source-size-baseline` is the thing that will eventually force
+  it.
+
+* **A failed guest `FLUSH` is not sticky on a concatenated store.**
+  `BackingStore::sync` takes `&self`, so it cannot record a failure in
+  the `ConcatWrites` state the way a failed write does, which means a
+  flush that fails mid-run does not withhold the finalisation token
+  that `finish_extents` issues. Phase 8 measured this rather than
+  assuming it, and judged changing `sync`'s signature out of the step's
+  scope while the path had no caller. Phase 10 gives it one, and should
+  decide then whether a failed flush must poison the store. Recorded
+  here because phase 8's plan was its only home.
 
 ### Bugs fixed during this work
 
