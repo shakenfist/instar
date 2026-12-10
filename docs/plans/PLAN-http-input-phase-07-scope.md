@@ -441,7 +441,10 @@ Each item is checkable by a command or by reading a named file.
    `run_check`, `run_compare` or `compare_images`.
 4. `check`'s exit codes are still 0 clean, 2 errors, 3 leaks only, 63
    unsupported, and `compare`'s are still 0 identical, 1 different, 2
-   error — demonstrated by the named existing integration classes
+   error and **4 a read that failed mid-comparison** (`compare` has four
+   codes, not three; this item said three until step 7a found the fourth
+   in `COMPARE_EXIT_READ_ERROR`, and injecting it needs `blkdebug`, so it
+   is the one code carried by the suite rather than reproduced by hand) — demonstrated by the named existing integration classes
    passing, with the run classified by
    `tools/ci/check-stestr-run.sh` rather than by its totals block.
 5. `instar resize <URL> +1G`, `instar check --repair <URL>` and
@@ -552,6 +555,54 @@ implementer to trip over.
    serving a remote input returns its errors through `main`. Those two
    comments need no change; only the one at `main.rs:16122`, which
    argues the exit is safe, does.
+
+### Step 7a, 2026-12-10 AEDT
+
+Landed as planned, with three departures worth recording.
+
+**`compare` has four exit codes, not three.** The brief for this step,
+and done item 4, both enumerated 0, 1 and 2 and missed
+`COMPARE_EXIT_READ_ERROR`, which is 4 and is returned for a read that
+failed mid-comparison. The step handled it correctly anyway, because it
+routed every compare failure through `compare_error_exit_code` rather
+than enumerating codes at the call site, which is the reason that
+omission cost nothing. Done item 4 is corrected above. Injecting a read
+failure needs `blkdebug`, so 4 is the one code the suite verifies and
+hand testing does not.
+
+**Two constants and a function changed from `i32` to `u8`**:
+`COMPARE_EXIT_OPEN_ERROR`, `COMPARE_EXIT_READ_ERROR` and
+`compare_error_exit_code`. `std::process::ExitCode::from` takes a `u8`,
+so the alternative was a fallible cast at the one call site. Values are
+unchanged and the constants have no other consumer. Kept deliberately:
+an exit code is a `u8`, and saying so in the type is the correct fix
+rather than casting at the boundary.
+
+**One documentation page was wrong the moment `main` changed, and the
+step caught it.** `docs/output-formats.md` said a fatal error message is
+printed "with the same escaping by the Rust runtime". After this step
+`main` prints it, not the runtime, so the clause naming the runtime is
+gone. The escaping itself is unchanged, and deliberately so: `main`
+prints with `{:?}`, whose `String` Debug form escapes control
+characters, so a backing name quoted in an error still cannot drive the
+terminal. This was not in the brief; it is kept.
+
+`main.rs` grew 54 lines, so `tools/source-size-baseline` is raised from
+28,105 to 28,159 — checked against `wc -l` rather than taken on trust.
+
+Verified in the management session rather than from the step's report:
+all seven reachable codes reproduced by hand with the release binary
+(`check` 0, 2, 3, 63 against the `check-validation` fixtures and
+`format-coverage/vdi-simple.vdi`; `compare` 0, 1, 2), with `compare`'s
+exit 1 confirmed to write **exactly zero bytes** to stderr, which is the
+property most easily lost in this refactor. `grep process::exit
+src/vmm/src/main.rs` now matches only a doc comment, and both dispatch
+arms return straight into `run()`, so nothing between an operation and
+`main` can double-print a message.
+
+That the `Drop` now actually runs is still unproven, and cannot be
+proven until step 7e wires a URL into these two operations: done item 9
+is where it gets checked.
 
 ## Back brief
 

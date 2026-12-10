@@ -11197,12 +11197,58 @@ struct ConfigArgs {
     validate: bool,
 }
 
-// Returning the error, rather than printing it, is what escapes a fatal
-// error message: the runtime prints it with `{:?}`, and a `String`'s Debug
-// form escapes control characters, so a backing name quoted in the error
-// cannot drive the terminal. Printing it with `{}` before exiting would
-// lose that; docs/output-formats.md relies on it.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// A process exit code an operation has already decided, travelling out
+/// as an error so that it reaches `main` only once every frame has
+/// unwound and every `Drop` has run. `std::process::exit` would reach
+/// the same code without running a single destructor, which matters on
+/// any path holding an RAII resource — a child process reaped by its
+/// owner's `Drop`, say.
+///
+/// It is never shown to the user: [`main`] turns it into an exit status
+/// and prints nothing. An operation that wants a message prints it
+/// itself before returning this.
+#[derive(Debug)]
+struct ExitCodeError(u8);
+
+impl std::fmt::Display for ExitCodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "exit code {}", self.0)
+    }
+}
+
+impl std::error::Error for ExitCodeError {}
+
+/// Run the requested subcommand and turn its outcome into a process
+/// exit status.
+///
+/// Printing the error here, rather than letting the runtime print a
+/// returned `Err`, keeps a fatal error message escaped: it is printed
+/// with `{:?}`, and a `String`'s Debug form escapes control characters,
+/// so a backing name quoted in the error cannot drive the terminal.
+/// Printing it with `{}` would lose that; docs/output-formats.md relies
+/// on it. The wording matches what the runtime used to print, since
+/// scripts and tests read it.
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => match err.downcast::<ExitCodeError>() {
+            // An operation that chose its own exit code has already
+            // printed whatever the user needs to see, so the code
+            // leaves silently.
+            Ok(code) => std::process::ExitCode::from(code.0),
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                std::process::ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+/// Parse the command line and run the subcommand it names. Every
+/// failure, and every non-zero exit code an operation chooses for
+/// itself, leaves as an `Err` so that the stack unwinds before the
+/// process ends.
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     // This is exactly what `Cli::parse()` does internally, but keeping
     // the `ArgMatches` around lets `run_bitmap` recover the CLI order of
     // the repeatable `bitmap` action flags via `indices_of`. Every other
@@ -16936,12 +16982,11 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     }
 
     // Map the post-repair CheckResult to a qemu-img-parity process exit
-    // code. All cleanup above (I/O thread stop, stats display) has already
-    // run and there is no critical work left after this point — the
-    // function would otherwise just return — so std::process::exit here is
-    // safe (this mirrors run_compare, which exits the same way). Returning
-    // Err always maps to exit 1, so the 0/2/3 cases must use exit/Ok
-    // directly rather than Err.
+    // code. An ordinary `Err` always means exit 1, so the 0/2/3/63 cases
+    // cannot use one: they travel to `main` as an ExitCodeError instead,
+    // which carries the code out through every frame so that each `Drop`
+    // on the way — notably the one that reaps a remote input's fetcher —
+    // still runs. Exiting the process here would skip all of them.
     //
     // qemu-img check exit codes: 0 = clean, 2 = corruptions/errors,
     // 3 = leaks only. We compute these from the post-repair counts.
@@ -16953,17 +16998,17 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
             // (EXIT_NOT_SUPPORTED) with a "does not support checks"
             // message. The not-supported message is already rendered above.
             if exit.not_supported {
-                std::process::exit(63);
+                return Err(ExitCodeError(63).into());
             }
 
             let errors = exit.corruptions > 0 || exit.refcount_errors > 0 || exit.chain_errors > 0;
             if errors {
                 // Corruptions / refcount / chain errors => exit 2.
-                std::process::exit(2);
+                return Err(ExitCodeError(2).into());
             }
             if exit.leaks > 0 {
                 // Leaks only (no other error class) => exit 3.
-                std::process::exit(3);
+                return Err(ExitCodeError(3).into());
             }
 
             // Clean image => exit 0.
@@ -17214,9 +17259,9 @@ impl std::error::Error for CompareReadError {}
 
 /// qemu-img compare's exit code for an image it could not open, and
 /// instar's for every compare error that is not a read failure.
-const COMPARE_EXIT_OPEN_ERROR: i32 = 2;
+const COMPARE_EXIT_OPEN_ERROR: u8 = 2;
 /// qemu-img compare's exit code for a read that failed mid-comparison.
-const COMPARE_EXIT_READ_ERROR: i32 = 4;
+const COMPARE_EXIT_READ_ERROR: u8 = 4;
 
 /// The exit code for a compare that ended in `err`.
 ///
@@ -17227,7 +17272,7 @@ const COMPARE_EXIT_READ_ERROR: i32 = 4;
 /// reserves 1 for a difference and gives errors their own codes: 2 for
 /// an image it cannot open, 4 for a failed read (measured with qemu-img
 /// 10.0.13, the read error injected with blkdebug).
-fn compare_error_exit_code(err: &(dyn std::error::Error + 'static)) -> i32 {
+fn compare_error_exit_code(err: &(dyn std::error::Error + 'static)) -> u8 {
     if err.is::<CompareReadError>() {
         COMPARE_EXIT_READ_ERROR
     } else {
@@ -17238,17 +17283,23 @@ fn compare_error_exit_code(err: &(dyn std::error::Error + 'static)) -> i32 {
 fn run_compare(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     match compare_images(args, verbose) {
         Ok(()) => Ok(()),
+        // A verdict `compare_images` has already turned into an exit
+        // code — the images differ — is not an error to report, so it
+        // passes straight through to `main`.
+        Err(err) if err.is::<ExitCodeError>() => Err(err),
         Err(err) => {
             eprintln!("Error: {err:?}");
-            std::process::exit(compare_error_exit_code(err.as_ref()));
+            // The code travels to `main` rather than ending the process
+            // here, so that every frame unwinds and every `Drop` runs.
+            Err(ExitCodeError(compare_error_exit_code(err.as_ref())).into())
         }
     }
 }
 
 /// Compare two images and print the verdict. Returns `Ok` when they
-/// are identical, exits 1 when they differ, and returns `Err` for
-/// anything that is not a verdict; [`run_compare`] picks that error's
-/// exit code.
+/// are identical, an [`ExitCodeError`] of 1 when they differ, and
+/// returns `Err` for anything that is not a verdict; [`run_compare`]
+/// picks that error's exit code.
 #[expect(
     clippy::too_many_lines,
     reason = "every divergence between two images is its own verdict and exit code"
@@ -17827,9 +17878,12 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     }
 
     // Exit with code 1 if images differ (no error message, matching
-    // qemu-img compare which just prints the mismatch info to stdout)
+    // qemu-img compare which just prints the mismatch info to stdout).
+    // The code is carried out as an error so that it reaches `main`
+    // only after every frame has unwound and every `Drop` has run;
+    // nothing prints it.
     if !compare_identical {
-        std::process::exit(1);
+        return Err(ExitCodeError(1).into());
     }
 
     Ok(())
