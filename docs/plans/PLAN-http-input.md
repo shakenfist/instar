@@ -565,13 +565,20 @@ there is a confined process to put it in.
 | 3. Remote backing store | [PLAN-http-input-phase-03-backing.md](PLAN-http-input-phase-03-backing.md) | Complete | c43b08f1 |
 | 4. Confinement | [PLAN-http-input-phase-04-confinement.md](PLAN-http-input-phase-04-confinement.md) | Complete | ea619ceb |
 | 5. HTTP backend | [PLAN-http-input-phase-05-http.md](PLAN-http-input-phase-05-http.md) | Complete | ebad6a89 |
-| 6. Cache and prefetch | [PLAN-http-input-phase-06-prefetch.md](PLAN-http-input-phase-06-prefetch.md) | Complete | 4e579ebd |
+| 6. Cache and prefetch | [PLAN-http-input-phase-06-prefetch.md](PLAN-http-input-phase-06-prefetch.md) | Complete | 4e579ebd, df33a60a |
 | 7. Operation scope and the refusal policy | [PLAN-http-input-phase-07-scope.md](PLAN-http-input-phase-07-scope.md) | In progress | |
 | 8. Failure semantics and UX | PLAN-http-input-phase-08-failures.md | Not started | |
 | 9. Tests and fuzzing | PLAN-http-input-phase-09-tests.md | Not started | |
 | 10. Documentation and threat model | PLAN-http-input-phase-10-docs.md | Not started | |
 | 11. Chain fetcher reuse | PLAN-http-input-phase-11-reuse.md | Not started | |
 | 12. Push audit | - | Not started | |
+
+A `Merged` cell naming more than one commit means the phase landed in
+more than one pull request, and the push audit reads every commit it
+names. Phase 6 has two: `4e579ebd` is the phase itself (#1073), and
+`df33a60a` is #1076, a follow-up that corrected documentation claims
+the phase's own review had questioned. The follow-up is listed because
+an audit that read only the first commit would never see that diff.
 
 **1. Guest I/O wait.** Replace the iteration-counted spin in
 `src/core/src/virtio.rs` `do_request` with a wait that does not
