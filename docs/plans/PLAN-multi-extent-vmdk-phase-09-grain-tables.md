@@ -391,7 +391,7 @@ discover that item 2 asked for something unbuildable.
 | 9f | medium | sonnet | none | Fill phase 8's documented slot, per decision 8. Add a `metadata_length: u64` field to `OutputExtentRequest` (`src/vmm/src/main.rs:6057`) and have `layout_output_extents` (`:6099`) reserve `virtual_span + metadata_length` rounded up to the device sector size instead of the span alone. Read the doc comment at `:6040-6055` first and **rewrite it**: it currently says no geometry states this yet, which stops being true with this commit. Keep the existing refusals and their wording, keep `#[allow(dead_code)]` (phase 10 is the first caller), and keep the VMM computing no directory or table contents -- it reserves room, it does not know the layout. Extend the existing `layout_output_extents` unit tests with a sparse request carrying a non-zero metadata length, and one where the metadata pushes a run past a device-sector boundary, which is the case phase 8's rounding exists for. Commit subject: "Reserve a sparse extent's metadata room." |
 | 9g | medium | sonnet | none | Document the geometry. `docs/vmdk/vmdk-format.md` is where the on-disk layout belongs -- it already has a "Descriptor last" section at `:325`, so follow that register -- and it should carry the four-region order, the formula, and the fact that every grain table a create writes is zero. `docs/vmdk/vmdk-extents.md:345-351` currently says "No operation asks for one yet", which is still true after this phase and must stay true; add the geometry reference beside it without implying create works. State in both that the geometry is identical across all 80 pinned qemu versions, since a reader's first question is which version this matches. No `CHANGELOG.md`: it does not exist in this repository and a hook forbids creating one. Check `docs-line-references` and the `check-doc-links` script both pass, since this change adds line references and links. Commit subject: "Document a sparse extent's geometry." |
 | 9h | medium | sonnet | none | File the issues and record the phase. One issue for decision 6's `monolithicSparse` divergence, carrying step 9a's measurement verbatim and saying what the fix would be now that the header can express a redundant directory; add the missing `monolithicSparse` structure pin to the pin set, or if that needs regeneration machinery this phase does not have, file that too and say so. Update #1036's master-plan entry to record that the geometry now exists and the issue is no longer blocked on phase 9, per decision 7. Then write this plan's `## Execution notes` in the style of phase 8's (`PLAN-multi-extent-vmdk-phase-08-vmm.md:387-669`): departures from this plan, and what later phases need -- phase 10 inherits the reservation rule, the guest-side predicate decision, and the scratch-limit refusal from 9e; phase 11 inherits decision 10's open reuse question; phase 14 inherits whichever pins 9a found missing. Commit subject: "Record phase 9's findings." |
-| 9i | high | opus | none | Mutation-check the tests this phase added, using the `mutation-check` skill. The mutations that matter are the ones the phase's correctness turns on: swap the two directories so each points at the other's tables, drop the `round_up` to a grain boundary in `overhead`, use `floor` instead of `ceil` for the grain table count, make the directory stride a fixed 4 sectors so the 4 KiB grain breaks, omit `FLAG_USE_REDUNDANT_GD` while still writing `rgd_offset`, and make `layout_output_extents` ignore `metadata_length`. Each must fail a **named** test, and the right one -- a mutation caught only by a byte-identity test it was not aimed at is a gap, not a pass. Note that `make test-ci` and `make test-integration` must not be run on this machine; scope every run to the crate and host tests this phase touched. Record the results in this plan beside the measurements they are evidence about. Commit subject: "Prove phase 9's tests bite." |
+| 9i | high | opus | none | Mutation-check the tests this phase added, using the `mutation-check` skill. The mutations that matter are the ones the phase's correctness turns on: swap the two directories so each points at the other's tables, drop the `round_up` to a grain boundary in `overhead`, use `floor` instead of `ceil` for the grain table count, hardcode the directory sector count to 1, which is the defect the matrix exists for and the one the smaller grains catch (the step that built the matrix already measured it failing eight tests), and separately hardcode the grain-table stride to 4 -- that one is a no-op at the default entries per grain table, since the stride follows from the entries and not from the grain, so if no test fails it is because the mutation changes nothing: say so rather than inventing a test for it, omit `FLAG_USE_REDUNDANT_GD` while still writing `rgd_offset`, and make `layout_output_extents` ignore `metadata_length`. Each must fail a **named** test, and the right one -- a mutation caught only by a byte-identity test it was not aimed at is a gap, not a pass. Note that `make test-ci` and `make test-integration` must not be run on this machine; scope every run to the crate and host tests this phase touched. Record the results in this plan beside the measurements they are evidence about. Commit subject: "Prove phase 9's tests bite." |
 
 ## Measurements
 
@@ -652,6 +652,127 @@ One correction for step 9d's brief: the flag constant it asks for
 (`src/crates/vmdk/src/lib.rs:48`), so 9d should use it rather than add
 a `FLAG_USE_REDUNDANT_GD`. The measured `flags` of 3 is
 `FLAG_VALID_NEW_LINE | FLAG_USE_RGD`.
+
+### (v) The tests bite: step 9i's mutation results
+
+Each measurement above is only load-bearing if a test would notice it
+going wrong. Step 9i broke one part of the geometry at a time with the
+`mutation-check` helper and recorded which named tests failed. The
+runs were scoped to `make test-rust-one RUST_TEST_CRATE=vmdk` (129
+tests) and `RUST_TEST_CRATE=instar` (717 tests); neither `make
+test-ci` nor `make test-integration` was run. Every mutant was applied
+from and restored to a pristine copy outside the worktree, under
+`timeout`; nothing timed out, and `git diff` after the runs showed only
+this plan file.
+
+| # | Mutation | Verdict | Tests failed | The test it was aimed at |
+|---|---|---|---|---|
+| 1 | Swap the two directory copies in `fill_grain_directory`, so each addresses the far copy's tables | KILLED | 12 | `each_copy_addresses_the_tables_that_follow_it` |
+| 2 | Drop the round-up to a grain boundary in `overhead_sectors` | KILLED | 9 | `regions_are_contiguous_and_inside_the_overhead` |
+| 3 | Floor instead of ceiling for `grain_table_count` | KILLED | 7 | `measured_1mib_extent` |
+| 4 | Hardcode `directory_sectors` to 1 | KILLED | 8 | `measured_5gib_image_directory_spans_two_sectors` |
+| 5 | Hardcode `grain_table_sectors` to 4 | **SURVIVED (a no-op)** | 0 | none; see below |
+| 6 | Omit `FLAG_USE_RGD` in `build_sparse_header` while still writing `rgd_offset` | KILLED | 1 | `sparse_header_with_rgd_sets_flag_and_offset` |
+| 7 | `layout_output_extents` ignores `metadata_length` | KILLED | 3 | `layout_output_extents_reserves_a_sparse_extents_metadata_beside_its_span` |
+| 8 | Floor instead of ceiling for `grain_count` (step 9i's own choice) | survived the step, **killed after it** | 1 | `regions_are_contiguous_and_inside_the_overhead` |
+
+Each killed mutation failed the test it was aimed at, so none is a
+WRONG-TESTS pass. Two are worth stating in full.
+
+**Mutation 1, the one the arithmetic cannot settle.** The swap that
+measurement (ii) exists to exclude is caught by twelve tests, among
+them the four `*_directory_of_a_{1,2}gib_extent` literal-entry tests
+and `each_copy_addresses_the_tables_that_follow_it`, which is the one
+written for it. It also breaks
+`refuses_a_table_a_four_byte_entry_cannot_address`, because the bound
+the fill checks before writing is this copy's own last table.
+
+**Mutation 6 is caught by the right test and not by the byte-identity
+one.** `sparse_header_without_rgd_is_byte_identical` passes
+`rgd_offset_sectors` 0, where the flag is not set either way, so it
+cannot notice; the single failure is
+`sparse_header_with_rgd_sets_flag_and_offset`. The byte-identity test
+of step 9d is pinning the unchanged path, which is its job, and it is
+not standing in for a test of the flag.
+
+**Mutation 4 reproduces the count step 9e recorded: eight tests.**
+Named: `each_copy_addresses_the_tables_that_follow_it`,
+`every_matrix_cell_is_the_geometry_it_states`,
+`every_matrix_cell_streams_both_directories_through_one_slot`,
+`measured_1tib_image_directory_spans_many_sectors`,
+`measured_5gib_image_directory_spans_two_sectors`,
+`regions_are_contiguous_and_inside_the_overhead`,
+`smallest_grain_2gib_extent_is_instar_only`,
+`streams_a_multi_sector_directory_through_one_slot`. Step 9e's claim
+that three are its own is right, though only two are new tests of
+its own: the third is `regions_are_contiguous_and_inside_the_overhead`,
+which existed before 9e but whose body 9e replaced with
+`assert_layout_invariants`. The assertion that catches this mutation --
+the directory region holds every entry and is no longer than its
+entries need -- is 9e's; the test's pre-9e body asserted
+`directory_sectors` only against itself and would have passed. The two
+measured `monolithicSparse` rows of (iv), at 2 and 256 directory
+sectors, are what kill it without any instar-only geometry at all.
+
+**Mutation 5 is genuinely a no-op, and no test should be written for
+it.** `grain_table_sectors` is `num_gtes_per_gt * 4 / 512`, which is 4
+at the default 512 entries per table and so at every geometry in (i),
+(iii) and (iv) -- the quantity the smaller grains change is
+`directory_sectors` (mutation 4), not the stride. Checked rather than
+assumed: of the three entry counts any vmdk test asks for, 512 gives a
+stride of 4, 500 is refused as `InvalidEntriesPerTable` before a stride
+is computed, and 128 -- used only by
+`refuses_a_table_a_directory_entry_cannot_address`, at a 1 TiB capacity
+and a 4 KiB grain -- gives 1. That is the one case where the mutation
+changes a value, and it does not change the test's outcome: the last
+table lands at sector 4328521748 truly and 17213423633 mutated, both
+past what a 4-byte entry holds, so the call is refused as
+`TableUnaddressable` either way. Every geometry the suite actually
+asserts the fields of has `num_gtes_per_gt` 512, where the stride is 4.
+
+**Mutation 8 survived, and that is a gap worth recording.** Step 9i
+chose one further mutation: `grain_count` from
+`capacity_sectors.div_ceil(grain_size_sectors)` to a plain division.
+No test fails. `sparse_geometry`'s own doc comment says "The last grain
+is whole even when the capacity ends inside it", and
+`assert_layout_invariants` asserts exactly that -- `(grain_count - 1) *
+grain < capacity_sectors` -- but every capacity in the suite is an
+exact multiple of its grain (2048, 2097152, 4194304, 10485760 and
+2147483648 sectors, against grains of 8, 16 and 128), so floor and
+ceiling agree on all of them. The one capacity that is not a multiple,
+`u64::MAX` in
+`refuses_a_capacity_needing_more_tables_than_a_directory_counts`, is
+refused on the table count under either rounding. The gap is reachable
+rather than theoretical: a `monolithicSparse` capacity need not be a
+whole number of grains -- a 1,000,000-byte image is 1954 VMDK sectors,
+15.3 grains at the 64 KiB grain -- so a floor here would leave the
+image's last partial grain with no entry addressing it. No test was
+added for it in this step: the finding is reported rather than quietly
+closed, and the step proposed a one-line case for
+`regions_are_contiguous_and_inside_the_overhead`, `(1954, 128)`, to
+close it.
+
+**It was closed in review, on the step's own diagnosis.** The
+management session added that capacity and re-ran the mutation: it now
+fails one test, `regions_are_contiguous_and_inside_the_overhead`, which
+is the test aimed at it. Worth recording how the review nearly got this
+wrong. The reviewer first judged the proposed fix insufficient, on the
+reasoning that at 1954 sectors and a 128-sector grain only
+`grain_count` differs between the two roundings -- `grain_table_count`
+is 1 either way, so every other field of the structure is identical --
+and therefore added a covering assertion as well. The assertion already
+existed, further down `assert_layout_invariants` than the reviewer had
+read. It was removed again and the mutation re-run against the
+pre-existing invariant alone, which kills it. So the gap was never a
+missing invariant, only a missing capacity, exactly as the step said,
+and the change is the six lines it proposed.
+
+The mutant definitions and the two arithmetic checks behind mutation 5
+are in
+`/srv/nobackups/claude-tmp/claude-1000/s/827183446436/scratchpad/step-9i/`
+(`mutants-vmdk.json`, `mutants-instar.json`, `stride-noop.py`,
+`stride-case.py`), outside the worktree. No test, source file or
+baseline was changed by this step.
 
 ### Corrections to this plan's own text
 
@@ -942,6 +1063,32 @@ both directories' entries matching the formula. That is the case which
 proves the directory sector count is a real ceiling rather than a
 constant, since every extent a 2 GiB cap allows has a one-sector
 directory.
+
+### Step 9i's mutation list had a wrong entry, 2026-12-11
+
+This plan asked for a mutation making "the directory stride a fixed 4
+sectors so the 4 KiB grain breaks". The stride is the entries per grain
+table times four bytes over the sector size, so it is four sectors at
+every grain in the matrix and the mutation changes nothing at the
+default entries per table. The grain-dependent quantity is the
+directory sector count, which is what the smaller grains actually
+catch. The row is corrected to mutate that instead, and to keep the
+stride mutation only as a stated no-op rather than one with a test
+invented for it.
+
+### Step 9i, 2026-12-11
+
+Eight mutations, seven killed by the test each was aimed at and none by
+only the wrong one, recorded in `## Measurements` (v) beside the
+measurements they are evidence about. Two did not kill, for opposite
+reasons: the grain-table stride is a no-op as this plan's corrected row
+predicted, and the *grain* count's ceiling -- step 9i's own extra
+mutation -- has no test at all, because every capacity the suite asks
+for is an exact multiple of its grain. No test was added for either:
+the first has nothing to test and the second is a finding to carry
+forward. Phase 10 or 11, whichever first computes a geometry for a
+capacity it did not round itself, should add the partial-grain capacity
+case (v) names.
 
 ### What later phases inherit, 2026-12-11
 

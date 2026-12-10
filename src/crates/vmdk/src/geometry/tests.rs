@@ -467,6 +467,12 @@ fn regions_are_contiguous_and_inside_the_overhead() {
         (2147483648, 128),
         (4194304, 8),
         (2097152, 16),
+        // Not a whole number of grains: 1954 sectors is fifteen whole
+        // 128-sector grains and part of a sixteenth. Every other
+        // capacity here divides by every grain used, so this is the
+        // only case in which rounding the grain count down differs
+        // from rounding it up at all.
+        (1954, 128),
     ] {
         let geometry = sparse_geometry(capacity, grain, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
         assert_layout_invariants("a measured geometry", &geometry);
