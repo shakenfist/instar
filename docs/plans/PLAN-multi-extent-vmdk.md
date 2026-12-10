@@ -1182,7 +1182,11 @@ Filled in as the plan runs. Already known:
   short for its data. `locate_virtual` refuses such a byte at the point
   of use, so this is an open edge rather than a live defect. Only a
   newtype over the two `u64`s would catch a mix-up mechanically.
-  Deferred by phase 7.
+  Deferred by phase 7. Phase 9 added a geometry that makes the honest
+  rule expressible: a run must hold its span plus its metadata, and the
+  host already reserves on that rule. The issue is therefore no longer
+  blocked on that phase; the guest-side predicate decision lands in
+  phase 10 beside #1069, where the first caller computes both values.
 
 * Extending phase 4's pin-literal guard,
   `tools/ci/check-vmdk-split-pins.py`, to the VHDX literals in
@@ -1333,6 +1337,26 @@ Filled in as the plan runs. Already known:
   scope while the path had no caller. Phase 10 gives it one, and should
   decide then whether a failed flush must poison the store. Recorded
   here because phase 8's plan was its only home.
+
+* [#1082](https://github.com/shakenfist/instar/issues/1082),
+  `monolithicSparse` output differs from qemu-img. Measured on all 80
+  pinned builds while phase 9 settled the sparse geometry: qemu writes
+  `flags` 3, a redundant grain directory at sector 21 and zero-filled
+  grain tables for both copies, where instar writes `flags` 1, no
+  redundant directory and no grain tables at all, so its single
+  directory points at tables that were never allocated and its overhead
+  reserves no room for them. The header builder can express a redundant
+  directory from phase 9 onward and the geometry computes every offset,
+  so the fix is small, but it changes output instar has already written
+  and so needs its own change with its own baseline regeneration and a
+  decision about opening existing images. instar's side of the
+  comparison is read from source rather than from a run.
+
+* [#1081](https://github.com/shakenfist/instar/issues/1081), the qemu
+  create pin set has no `monolithicSparse` structure case, so nothing in
+  continuous integration can compare that subformat's header, directory
+  placement or overhead against qemu-img at all. Worth landing before
+  #1082, so that fix has an oracle. Phase 14 inherits the gap until then.
 
 ### Bugs fixed during this work
 

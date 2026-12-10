@@ -869,6 +869,97 @@ costs four one-line baseline bumps. The step brief is corrected and the
 parameter kept rather than defaulted, so that every writer states
 whether it wants a redundant directory.
 
+### Step 9b, 2026-12-11
+
+Three departures. The grain bounds the geometry publishes replaced
+bare literals in the create planner, so the two cannot drift. The
+geometry refuses a zero capacity as its own error. And the
+unaddressable-table refusal was split in two, separating a table count
+that will not fit a directory entry number from a table sitting past
+the offset such an entry can hold; the second is the bound reached
+first.
+
+### Step 9c, 2026-12-11
+
+The fill takes its own error type rather than extending the
+geometry's. Every geometry error refuses to compute a layout at all,
+and sharing one enum would make a caller holding a good geometry match
+arms that cannot happen to it. The fill also keeps a refusal for a
+self-contradictory geometry, which is reachable because the
+structure's fields are public.
+
+### Step 9d, 2026-12-11
+
+The byte-identity literal was captured by running the builder before
+it was changed, not derived from field offsets. The management session
+then re-derived it independently from the pre-change source and
+confirmed it byte for byte.
+
+Verification had to be the whole workspace rather than the crate: the
+qcow2 call site sits behind a feature that a bare crate test run does
+not enable, so a crate-scoped pass would have left it uncompiled while
+looking green. The full run compiled it under the feature set CI uses
+and passed 3671 tests.
+
+### Step 9e, 2026-12-11
+
+`src/crates/vmdk/src/geometry/tests.rs` is 1457 lines against the
+source size ratchet's 1500 threshold. It has 43 lines of headroom, so a
+later phase adding matrix cells will cross it and need either a
+reviewed baseline entry or a split.
+
+Hardcoding the directory sector count to 1, the defect the crossing
+exists for, fails eight tests, three of them added by this step.
+
+### Step 9f, 2026-12-11
+
+A test in the backing store also builds these requests, so a second
+file and a second baseline entry moved. This was found when that test
+failed to compile.
+
+### Step 9g, 2026-12-11
+
+The prose named the redundant-directory flag differently from the flags
+table in the same file, and now uses the table's name.
+
+### Step 9h, 2026-12-11
+
+The `monolithicSparse` divergence is filed as
+[#1082](https://github.com/shakenfist/instar/issues/1082), and the
+missing `monolithicSparse` structure pin as a second, separate issue,
+[#1081](https://github.com/shakenfist/instar/issues/1081): that is test
+infrastructure which may need regeneration machinery, changes no
+shipped output, and is worth landing first so the fix has an oracle to
+be judged against. #1036's entry in the master plan records that the
+geometry now exists and the issue is no longer blocked on this phase.
+
+The issues were drafted by the step and filed by the management session
+after their wording was reviewed and their largest measured row was
+re-measured here: a 1 TiB `monolithicSparse` image on both pin groups
+gives `flags` 3, the redundant directory at sector 21, a 256-sector
+directory, the primary directory at 131349 and overhead 262784, with
+both directories' entries matching the formula. That is the case which
+proves the directory sector count is a real ceiling rather than a
+constant, since every extent a 2 GiB cap allows has a one-sector
+directory.
+
+### What later phases inherit, 2026-12-11
+
+* **Phase 10** gets the reserved-run rule already applied on the host,
+  with the guest-side predicate decision still open (#1036 and #1069
+  together, where the first caller computes both values). It also gets
+  `plan_vmdk` still refusing the sparse multi-extent subformat, which it
+  must remove, and the `tests.rs` headroom above. One measured fact is
+  worth stating plainly: the pins show each freshly created sparse
+  extent's **file length equals its overhead times 512**, so a fresh
+  extent's true length is exactly its metadata length, which is what
+  `finish_extents` needs to be told.
+* **Phase 11** gets decision 10's open question: whether to reuse this
+  phase's per-index emitter or keep convert's existing data-driven
+  grain table placement, which is not a function of the index at all.
+  This phase did not decide it.
+* **Phase 14** gets the missing `monolithicSparse` structure pin.
+
 ## Back brief
 
 Before executing any step, back brief me on your understanding of this
