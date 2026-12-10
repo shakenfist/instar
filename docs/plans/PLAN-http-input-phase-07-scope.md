@@ -305,6 +305,14 @@ write. An output verdict is "refused, always": there is no accepting
 output anywhere in the table, and the table says so explicitly rather
 than by omission.
 
+Corrected at the back brief before any code was written: that phrasing
+("every output argument of every operation") badly overstates the set.
+Only **three** image outputs exist, `copy`'s, `convert`'s and `dd`'s
+`of=`, and the field named `output` on the other eleven subcommands is
+the *report format*, `human` or `json`. Gating on the field's name would
+therefore both refuse legitimate report formats and miss `dd` entirely.
+A verdict is keyed to the argument's role, never to its name.
+
 **6. The gate carries the operation; `classify_input` keeps its
 signature.** The `REFUSED_SCHEMES` doc comment anticipates wording
 refusals per operation and implies `classify_input` would grow an
@@ -400,9 +408,9 @@ benefit instead of measuring one.
 | Step | Effort | Model | Isolation | Brief for sub-agent |
 |------|--------|-------|-----------|---------------------|
 | 7a | high | opus | none | **Stop `check` and `compare` exiting the process.** Five call sites in `src/vmm/src/main.rs`: `:16137` (exit 63, unsupported), `:16143` (2, corruptions/refcount/chain errors), `:16147` (3, leaks only) in `run_check`; `:16424` in `run_compare`, which prints `Error: {err:?}` then exits `compare_error_exit_code(err)`; and `:17013` in `compare_images`, which exits 1 when images differ and prints nothing. Introduce one private error type in `main.rs` carrying a `u8`, implementing `std::error::Error` and `Display`; each site becomes `return Err(<that type>(code).into())`. Rename the current `fn main` (`:10386`) to a fallible inner function and add `fn main() -> std::process::ExitCode` that calls it, downcasts the boxed error to the new type to get a code, and otherwise prints `Error: {err:?}` and returns `ExitCode::FAILURE` — preserving today's message exactly, since the runtime currently prints a returned `Err` that way. The new type must never be printed: exit 1 from `compare` is silent today and must stay silent. Correct the comment at `:16122`, which argues the exit is safe because "there is no critical work left after this point"; that argument is about to stop being true, and the comment should say the code travels to `main` so that every `Drop` runs. Do not touch any other behaviour and do not wire any URL here. Verify the exit codes are unchanged by running the existing check and compare integration test classes (find them under `tests/`; `grep -rln "exit_code\|returncode" tests/ \| xargs grep -ln "check\|compare"`), not the whole suite — see AGENTS.md on never running the full suite locally. Commit subject: "Return check and compare exit codes through main." |
-| 7b | high | opus | none | **The scope table and the gate, refusing everything except `info`.** New module `src/vmm/src/fetch/scope.rs`. Define the verdict for each image-bearing argument of each subcommand as a `match` on `&Commands` (`main.rs:7083-7118`) with **no `_` arm and no `..` rest pattern**, so a new subcommand fails to compile until classified. Accept: `info` (as today), `copy`, `convert`, `dd`, `measure`, `map`, `bench`, `snapshot list`, `check` without `--repair`, and **both** of `compare`'s inputs. Refuse: every output argument of every operation, always; `resize`, `rebase`, `commit`, `amend`, `bitmap`, `snapshot`'s mutating modes; `check --repair`. `create` has no image input and `config` is not an image operation — both still need an explicit arm. Wire the gate into the dispatch at `main.rs:10404-10420`, after clap has parsed and after mode resolution (so `--repair` is visible), and before anything opens a file, starts a VM or spawns a fetcher. Refusal sentences follow decision 7: name the operation, give the permanent reason, no "yet". Use `fetch::classify_input` (`fetch/mod.rs:223`) to decide whether a string is a URL and **do not change its signature** (decision 6); correct the `REFUSED_SCHEMES` doc comment at `fetch/mod.rs:139` where it says a later phase will word refusals per operation. In this step **no new operation accepts a URL yet** — an accept verdict simply means the gate does not refuse, and the operation then fails as it does today; 7c to 7e wire the opens. Unit-test every pair: a plain relative path and a plain absolute path are accepted everywhere (a regression here breaks all seventeen operations), every refused pair renders its sentence, and `https://h/out.img` as `convert`'s output is refused before any open. Commit subject: "Classify every operation's URL scope." |
+| 7b | high | opus | none | **The scope table and the gate, refusing everything except `info`.** New module `src/vmm/src/fetch/scope.rs`. Define the verdict for each image-bearing argument of each subcommand as a `match` on `&Commands` (`main.rs:7083-7118`) with **no `_` arm and no `..` rest pattern**, so a new subcommand fails to compile until classified. Accept: `info` (as today), `copy`, `convert`, `dd`, `measure`, `map`, `bench`, `snapshot list`, `check` without `--repair`, and **both** of `compare`'s inputs. Refuse: every output argument of every operation, always; `resize`, `rebase`, `commit`, `amend`, `bitmap`, `snapshot`'s mutating modes; `check --repair`. `create` has no image input and `config` is not an image operation — both still need an explicit arm. Wire the gate into the dispatch at `main.rs:10404-10420`, after clap has parsed and after mode resolution (so `--repair` is visible), and before anything opens a file, starts a VM or spawns a fetcher. **The gate takes resolved arguments, not an args struct**, for two reasons found at the back brief: `DdArgs` carries `operands: Vec<String>` verbatim, so `dd`'s `if=` and `of=` exist only after `parse_dd_operands` (`main.rs:19616`), which the `dd` arm must call first (pure string parsing, so the before-anything-opens property holds); and the field named `output` is the report format on eleven subcommands and a path on only `copy` and `convert`, so a gate keyed to that name would refuse report formats and miss `dd`. Also: `BenchArgs.filename` is a `Vec<String>` and every element is an image, `MeasureArgs.input` is an `Option`, `snapshot`'s modes are flags on one struct rather than subcommands (accept only `list` with no `apply`, `create` or `delete`), and `BitmapArgs.source_file` is a second image path. Credential paths (`password_file`, `luks_passphrase_file`) are not image arguments and stay out of scope, authentication being excluded by open question 7. Refusal sentences follow decision 7: name the operation, give the permanent reason, no "yet". Use `fetch::classify_input` (`fetch/mod.rs:223`) to decide whether a string is a URL and **do not change its signature** (decision 6); correct the `REFUSED_SCHEMES` doc comment at `fetch/mod.rs:139` where it says a later phase will word refusals per operation. In this step **no new operation accepts a URL yet** — an accept verdict simply means the gate does not refuse, and the operation then fails as it does today; 7c to 7e wire the opens. Unit-test every pair: a plain relative path and a plain absolute path are accepted everywhere (a regression here breaks all seventeen operations), every refused pair renders its sentence, and `https://h/out.img` as `convert`'s output is refused before any open. Commit subject: "Classify every operation's URL scope." |
 | 7c | high | opus | none | **Wire the pure readers: `measure`, `map`, `bench`, `snapshot list`.** Their `Kvm::new()` sites are `main.rs:20080` (`run_measure`), `:20608` (`run_map`), `:8762` (`run_bench_guest`) and `:21395` (`run_snapshot_list`). Follow `run_info` exactly: `fetch::classify_input` on the argument, then `fetch::open_info_input` (`src/vmm/src/fetch/input.rs:159`) to get a `BackingStore`, which for a URL spawns the fetcher via `connect::spawn_remote_fetcher` (`fetch/connect.rs:450`) and is moved into the VM as `run_info` does at `:14709`. The non-obvious constraint: `InputSource::Url` carries no path, so any code in these preambles that stats the input, reads its apparent size, or derives a directory from it will not compile against it — that is deliberate (phase 3 built it that way) and each such site needs a decision, not a `local_path()` call. Where an operation genuinely needs a size, take it from the `BackingStore`, not the path. Note #948 and #1045 are pre-existing and will become more visible here: do not fix them, and do not let them block the step. Commit subject: "Let the read-only probes take a URL input." |
-| 7d | high | opus | none | **Wire the output-bearing readers: `convert`, `copy`, `dd`.** `Kvm::new()` at `main.rs:18236` (`execute_convert`, which serves both `convert` and `dd` — confirm that before relying on it) and `:15195` (`run_copy`). Same pattern as 7c for the input. The output stays a local path and is already refused by the 7b gate, so this step must **not** add a second refusal at the open; check that `BackingStore::open(path, false, ...)` (`src/vmm/src/backing.rs:114-128`) is now unreachable with a scheme-bearing string and say how you checked. This is the phase's headline case — `instar convert https://host/image.qcow2 local.raw` — so end the step by confirming by hand that it works against the phase 5 HTTP fixture, and record what you ran in the plan's execution notes. Commit subject: "Let convert, copy and dd read a remote input." |
+| 7d | high | opus | none | **Wire the output-bearing readers: `convert`, `copy`, `dd`.** `Kvm::new()` at `main.rs:18236` (`execute_convert`, which serves both `convert` and `dd` — confirm that before relying on it) and `:15195` (`run_copy`). Same pattern as 7c for the input, except for `dd`, whose input and output come off `parse_dd_operands` (`main.rs:19616`) rather than the args struct; 7b has already gated them there, so consume the parsed result and do not re-derive it. The output stays a local path and is already refused by the 7b gate, so this step must **not** add a second refusal at the open; check that `BackingStore::open(path, false, ...)` (`src/vmm/src/backing.rs:114-128`) is now unreachable with a scheme-bearing string and say how you checked. This is the phase's headline case — `instar convert https://host/image.qcow2 local.raw` — so end the step by confirming by hand that it works against the phase 5 HTTP fixture, and record what you ran in the plan's execution notes. Commit subject: "Let convert, copy and dd read a remote input." |
 | 7e | high | opus | none | **Wire `check` and `compare`.** Depends on 7a: do not start until it has landed, because until then the fetcher is never reaped on these paths. `Kvm::new()` at `main.rs:15699` (`run_check`) and `:16527` (`compare_images`). `compare` takes two inputs and either, neither or both may be a URL — which means two fetchers alive at once in the same process, each its own `RemoteSource` with its own `Drop`; confirm that the two spawns do not collide over descriptor numbers (phase 3 found the staging of descriptors clear of 3 and 4 before the fork is load-bearing, `PLAN-http-input.md:687-689`) and that both are reaped. `check --repair` is refused by the gate, so `run_check`'s repair path should be unreachable with a URL; assert that rather than assuming it. Commit subject: "Let check and compare read remote inputs." |
 | 7f | medium | sonnet | none | **Refuse an image-supplied backing reference that carries a scheme, and stop `info` fabricating a backing path.** In `src/vmm/src/chain.rs`, add an explicit refusal for a reference containing `://` to `validate_reference` (near `validate_backing_path` at `:933`), with a reason naming that a reference inside an image is attacker-controlled data; today such a reference is merely joined on as a relative path by `lexical_backing_candidate` (`:550`) and dies as not-found, so the refusal makes an accidental property deliberate. Add a unit test. Separately, fix the display bug: for a remote input `print_info_result` (`main.rs:3282`) falls back to the URL string when `canonicalize` fails, and `main.rs:4099-4107` then joins the image's backing name onto `Path::new(<the URL>).parent()`, printing a `full-backing-filename` that does not exist. Print no `full-backing-filename` for a remote input rather than inventing one. Nothing is fetched in either case — this is output correctness, not a security fix, and the existing VHD assertions at `src/crates/vhd/src/lib.rs:3550-3556` and `:3815` already cover the locator case. Commit subject: "Refuse a scheme in an image's backing reference." |
 | 7g | medium | sonnet | none | **Integration tests for the scope policy.** Extend the phase 5 HTTP fixture rather than building a new one — start from `tests/test_info_http.py` and the `file://` refusal tests in `tests/test_info_safe.py:806` (`TestInfoFileUrl`). Cover: one accepted operation end to end over HTTP that is not `info` (use `convert`, the headline case); one refusal per refused class, asserting the sentence and a non-zero exit — an in-place mutator (`resize`), `check --repair`, and an output URL; and that an output URL creates nothing on disk, which is the latent-write case from the survey (`https://h/x` is the relative path `https:/h/x`, so assert no `https:` directory appears). Read AGENTS.md first: do **not** run `make test-integration` or `make test-ci` on this host, run only the classes you add, and classify the run with `tools/ci/check-stestr-run.sh` rather than reading the totals block. Commit subject: "Test the URL scope policy end to end." |
@@ -471,6 +479,79 @@ Each item is checkable by a command or by reading a named file.
     land and why. The push audit reads that cell to know what to audit,
     so a comment-only follow-up that is missing from it is work the
     audit never sees.
+
+## Execution notes
+
+### The back brief, 2026-12-10 18:14 AEDT (+1100)
+
+Both gate questions answered as recommended, and the scope table agreed
+before any code was written.
+
+**Command-line backing references are refused permanently**, not as
+"not yet implemented". The question arose because open question 9's
+reasoning is about a reference read *out of an image* -- following one
+is server-side request forgery from the process an attacker is trying to
+reach -- and `create --backing <ref>` and `rebase <filename> <backing>`
+take a reference the user typed, where neither that argument nor "every
+writer seeks backwards" applies. The operator chose one rule for every
+backing reference whatever its origin: the only URL instar ever fetches
+is the input on the command line. So those two arguments refuse with a
+permanent reason and no "yet", and decision 7 stands unqualified. The
+Future work entry "Remote backing chains" remains the place this would
+be revisited.
+
+**The three contested rows stand as planned**: `check` accepts without
+`--repair` and refuses with it, `snapshot --list` accepts while the
+mutating flags refuse, and `bench` accepts with the documentation saying
+what it then measures.
+
+### The agreed scope table
+
+Accept, because the operation reads the bytes and never writes them:
+`info.input` (already wired), `copy.input`, `convert.input`, `dd`'s
+`if=`, `check.input` when `repair.is_none()`, `compare.image1` and
+`compare.image2`, `measure.input`, `map.input`, every element of
+`bench.filename`, and `snapshot.filename` when `list` is set and
+`apply`, `create` and `delete` are not.
+
+Refuse, with the reason given: `resize.filename`, `commit.filename`,
+`amend.filename`, `bitmap.filename`, `rebase.filename` and
+`snapshot.filename` in a mutating mode, because the operation modifies
+the image in place and that cannot be done over a network;
+`create.filename`, because the operation writes the image it names;
+`copy.output`, `convert.output` and `dd`'s `of=`, because instar never
+writes to a URL; `create.backing` and `rebase.backing`, because every
+backing reference stays local; `check.input` under `--repair`, because
+a repair writes to the image it checked. `config` has no image argument
+and takes an explicit arm so the match stays exhaustive.
+
+### Six things the plan's summary of that table got wrong
+
+Found while building it, all before step 7a ran, and corrected at source
+in decision 5 and the briefs for 7b and 7d rather than left for an
+implementer to trip over.
+
+1. **`dd`'s input and output are invisible to a gate that reads argument
+   structs.** `DdArgs` carries `operands: Vec<String>` captured
+   verbatim; `if=` and `of=` exist only once `parse_dd_operands`
+   (`main.rs:19616`) has run. The gate therefore takes resolved
+   arguments and the `dd` arm parses first.
+2. **The field named `output` is overloaded**, and gating on the name
+   would be wrong in both directions: it is the report format on eleven
+   subcommands and a path on only `copy` and `convert`. Decision 5's
+   "every output argument of every operation" overstated a set of three.
+3. `BenchArgs.filename` is a `Vec<String>`: `bench` takes several
+   images, so the verdict applies per element.
+4. `snapshot`'s modes are flags on a single argument struct, not
+   subcommands, so the read mode is `list` with no `apply`, `create` or
+   `delete` rather than a separate arm.
+5. `BitmapArgs.source_file` is a second image path, which no part of
+   the plan had named.
+6. The `std::process::exit` hazard is already documented correctly at
+   `src/vmm/src/fetch/mod.rs:60` and `:263`, which say an operation
+   serving a remote input returns its errors through `main`. Those two
+   comments need no change; only the one at `main.rs:16122`, which
+   argues the exit is safe, does.
 
 ## Back brief
 
