@@ -565,7 +565,7 @@ there is a confined process to put it in.
 | 3. Remote backing store | [PLAN-http-input-phase-03-backing.md](PLAN-http-input-phase-03-backing.md) | Complete | c43b08f1 |
 | 4. Confinement | [PLAN-http-input-phase-04-confinement.md](PLAN-http-input-phase-04-confinement.md) | Complete | ea619ceb |
 | 5. HTTP backend | [PLAN-http-input-phase-05-http.md](PLAN-http-input-phase-05-http.md) | Complete | ebad6a89 |
-| 6. Cache and prefetch | [PLAN-http-input-phase-06-prefetch.md](PLAN-http-input-phase-06-prefetch.md) | In progress | |
+| 6. Cache and prefetch | [PLAN-http-input-phase-06-prefetch.md](PLAN-http-input-phase-06-prefetch.md) | Complete | 4e579ebd |
 | 7. Operation scope and chain policy | PLAN-http-input-phase-07-scope.md | Not started | |
 | 8. Failure semantics and UX | PLAN-http-input-phase-08-failures.md | Not started | |
 | 9. Tests and fuzzing | PLAN-http-input-phase-09-tests.md | Not started | |
@@ -1420,6 +1420,19 @@ chosen to defer to here, so that we do not forget them.
   only the remote symptom. And the fetcher's `Source` seam has no
   per-read deadline, so a retry inside a decorator starts a fresh
   budget (#1072).
+* **The fetcher has no `RLIMIT_AS`, so the block cache's bound is the
+  only thing holding its memory down.** Phase 6 enforced the bound in
+  `CachingSource` and measured peak `VmRSS` at 35-40 MB across replays
+  that evict many times, and declined `RLIMIT_AS` because it would have
+  to be measured against `ureq` and `rustls` allocation first. That
+  decision was recorded in phase 6's risk table as "Recorded in Future
+  work" and was never actually written down here; it is now.
+* **The negotiated fetch block is 512-aligned but not necessarily a
+  power of two** (#1075). Reached when the socket datagram ceiling is
+  64 KiB or less, it costs one unasked-for block per straddling read, so
+  the over-fetch criterion phase 6 set holds by a property of the
+  shipping default rather than of the protocol. The fix that removes the
+  class is to round the negotiated block down to a power of two.
 * **Caching across invocations**, so that chain discovery and a
   following convert do not refetch the same headers in separate
   runs.
