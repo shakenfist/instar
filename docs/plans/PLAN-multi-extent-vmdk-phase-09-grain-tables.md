@@ -332,14 +332,35 @@ that into device-sector-aligned writes is `write_sector_aligned`'s job
 this now because it is the kind of mismatch that produces an image
 which is correct in a unit test and wrong on a disk.
 
+**12. New code goes in a new module, and `lib.rs` grows only where it
+must.** `src/crates/vmdk/src/lib.rs` is 4515 lines and
+`tools/source-size-baseline` pins it at exactly 4515, so the ratchet
+refuses any growth without a reviewed one-line edit to that baseline.
+The ratchet never forces a split, so a baseline bump would be
+legitimate -- but the crate is a single `lib.rs` with its tests inline,
+and adding a geometry module and a matrix of tests to it would add
+hundreds of lines to a file nobody reviews as a unit. So the geometry
+and the directory fill live in `src/crates/vmdk/src/geometry.rs` with
+their tests in `src/crates/vmdk/src/geometry/tests.rs`, which is the
+shape `src/fetch/src/cache.rs` and `src/fetch/src/cache/tests.rs`
+established. `lib.rs` still grows by the module declaration, the
+re-exports and step 9d's few lines inside `build_sparse_header`, so the
+baseline does get a one-line edit and the pull request body says why,
+which is what phase 8's step 8a asks of any file that grows rather than
+splits.
+
+This was found while briefing step 9b, after the plan had been written
+against `lib.rs`, and the plan is corrected here rather than left for
+the implementer to discover.
+
 ## Steps
 
 | Step | Effort | Model | Isolation | Brief for sub-agent |
 |------|--------|-------|-----------|---------------------|
 | 9a | high | opus | none | **Gated: report and stop.** Settle the four things the pins do not record, before any code is written. (i) Re-derive the geometry formula in `## What the survey found` finding (c) programmatically against every `vmdk-multi-sparse-*` case in `tests/golden/qemu-create-pins.json`, across all 80 version groups, and confirm it reproduces `rgd_offset_sectors`, `gd_offset_sectors`, `overhead_sectors` and `extent_lengths` for every extent of every case. Report any case it misses. (ii) Read the actual grain **directory bytes** out of a real qemu-created `twoGbMaxExtentSparse` image to settle finding (d): what each directory's entries contain, and whether the directory at `rgd_offset` points at the tables immediately following it or at the far copy. Use the static per-version `qemu-img` builds in `instar-testdata` (see the `testdata_baseline_generator` notes; do not regenerate any baseline, and do not commit anything to that repository). (iii) Measure whether `twoGbMaxExtentSparse` accepts a non-default `grain_size`, which decision 10 turns on: try 4 KiB and 8 KiB and record whether qemu refuses, silently ignores, or honours it. (iv) Measure `monolithicSparse`'s `flags` and `rgd_offset_sectors` for decision 6. Record all of it in this plan under a `## Measurements` heading, with the commands used. **Cite or measure every claim; do not assert a qemu behaviour you have not run.** Commit subject: "Measure a sparse extent's real geometry." |
-| 9b | high | opus | none | Add the geometry function to `src/crates/vmdk/src/lib.rs` per decisions 1 and 11, using the formula as step 9a confirmed it (not as this plan states it, if the two differ). A structure with named fields in **VMDK 512-byte sectors**, plus the metadata length in bytes. Reuse the existing constants rather than new literals: `DEFAULT_NUM_GTES_PER_GT` (`:80`), `DESC_SECTORS` (`:118`). All arithmetic checked, every error decided before anything is returned, `no_std` and panic-free like the rest of the crate. Refuse rather than saturate: a capacity or grain that overflows, a grain that is not a power of two in 4 KiB..=64 KiB (match `src/crates/create/src/lib.rs:869-875`), an entries-per-table that is not a whole number of sectors, and a grain table count above what a directory can address. Unit-test against the three rows of this plan's finding (c) table as literal expected values, and against every pinned case programmatically by parsing `tests/golden/qemu-create-pins.json` in the test. Commit subject: "Compute a sparse extent's metadata layout." |
-| 9c | high | opus | none | Add the per-index directory fill per decisions 3 and 4, mirroring `vhdx::fill_fixed_bat` (`src/crates/vhdx/src/lib.rs:4513-4575`) -- read it first, including its doc comment and its error enum `BatFillError` (`:4440`), and follow its contract exactly: unaligned buffer and past-region are distinct errors, every error is decided before a byte is written so a caller never holds a half-filled buffer, and no state carries between calls. Entries are 4 bytes little-endian here, not 8. Cover both copies, primary and redundant, as step 9a established they differ. Do **not** add a grain-table fill: decision 4 says the tables are a zero region, and the geometry from 9b already gives its position and length. Unit-test: the first and last entry of each copy, a fill starting mid-region, a buffer that is not a multiple of 4, a request that would reach past the region, and a single-table extent where the directory is one entry. Commit subject: "Fill a sparse extent's grain directories." |
-| 9d | medium | sonnet | none | Teach `vmdk::build_sparse_header` to express a redundant grain directory, per decision 5. It is at `src/crates/vmdk/src/lib.rs:124-147`; add an `rgd_offset_sectors: u64` parameter, write it to `RGD_OFFSET_OFFSET`, and set `FLAG_USE_REDUNDANT_GD` alongside `FLAG_VALID_NEW_LINE` exactly when it is non-zero. The flag constant already exists as `vmdk::FLAG_USE_RGD` (`1 << 1`), which step 9a found, so use it rather than adding one; `FLAG_USE_REDUNDANT_GD` above is this plan's draft name for it and not a name to introduce. Update every caller -- `src/crates/create/src/lib.rs` is the one that matters -- passing 0 so nothing changes. **The byte-identity test is the point of this step:** capture the current 512-byte header output for a `monolithicSparse` case as a literal byte array in the test, then assert the new code with `rgd_offset_sectors` 0 produces it byte for byte. Do not touch `build_streamoptimized_header`. Commit subject: "Let a sparse header name a redundant directory." |
+| 9b | high | opus | none | Add the geometry function in a **new module**, `src/crates/vmdk/src/geometry.rs`, with its tests in `src/crates/vmdk/src/geometry/tests.rs`, per decisions 1, 11 and 12. Not in `lib.rs`: that file is 4515 lines and `tools/source-size-baseline` pins it at exactly that, so a file already over the ratchet threshold may not grow without a reviewed baseline edit. `lib.rs` gains only the `mod geometry;` declaration and whatever `pub use` the crate's callers need, and the baseline entry is bumped by exactly those lines. Follow decisions 1 and 11, using the formula as step 9a confirmed it (not as this plan states it, if the two differ). A structure with named fields in **VMDK 512-byte sectors**, plus the metadata length in bytes. Reuse the existing constants rather than new literals: `DEFAULT_NUM_GTES_PER_GT` (`:80`), `DESC_SECTORS` (`:118`). All arithmetic checked, every error decided before anything is returned, `no_std` and panic-free like the rest of the crate. Refuse rather than saturate: a capacity or grain that overflows, a grain that is not a power of two in 4 KiB..=64 KiB (match `src/crates/create/src/lib.rs:869-875`), an entries-per-table that is not a whole number of sectors, and a grain table count above what a directory can address. Unit-test against the three rows of this plan's finding (c) table as literal expected values, and against every pinned case programmatically by parsing `tests/golden/qemu-create-pins.json` in the test. Commit subject: "Compute a sparse extent's metadata layout." |
+| 9c | high | opus | none | Add the per-index directory fill to the same `src/crates/vmdk/src/geometry.rs` module that step 9b created, with its tests beside it, per decisions 3, 4 and 12. Mirror `vhdx::fill_fixed_bat` (`src/crates/vhdx/src/lib.rs:4513-4575`) -- read it first, including its doc comment and its error enum `BatFillError` (`:4440`), and follow its contract exactly: unaligned buffer and past-region are distinct errors, every error is decided before a byte is written so a caller never holds a half-filled buffer, and no state carries between calls. Entries are 4 bytes little-endian here, not 8. Cover both copies, primary and redundant, as step 9a established they differ. Do **not** add a grain-table fill: decision 4 says the tables are a zero region, and the geometry from 9b already gives its position and length. Unit-test: the first and last entry of each copy, a fill starting mid-region, a buffer that is not a multiple of 4, a request that would reach past the region, and a single-table extent where the directory is one entry. Commit subject: "Fill a sparse extent's grain directories." |
+| 9d | medium | sonnet | none | Teach `vmdk::build_sparse_header` to express a redundant grain directory, per decision 5. It is at `src/crates/vmdk/src/lib.rs:124-147`, so unlike 9b and 9c this step does edit `lib.rs`, and decision 12 says what that costs: bump the `tools/source-size-baseline` entry by the lines it adds and say why in the pull request body. Add an `rgd_offset_sectors: u64` parameter, write it to `RGD_OFFSET_OFFSET`, and set `FLAG_USE_REDUNDANT_GD` alongside `FLAG_VALID_NEW_LINE` exactly when it is non-zero. The flag constant already exists as `vmdk::FLAG_USE_RGD` (`1 << 1`), which step 9a found, so use it rather than adding one; `FLAG_USE_REDUNDANT_GD` above is this plan's draft name for it and not a name to introduce. Update every caller -- `src/crates/create/src/lib.rs` is the one that matters -- passing 0 so nothing changes. **The byte-identity test is the point of this step:** capture the current 512-byte header output for a `monolithicSparse` case as a literal byte array in the test, then assert the new code with `rgd_offset_sectors` 0 produces it byte for byte. Do not touch `build_streamoptimized_header`. Commit subject: "Let a sparse header name a redundant directory." |
 | 9e | high | opus | none | Build the geometry matrix of decision 10: grains {4 KiB, 8 KiB, 64 KiB} crossed with spans {1 MiB, 1 GiB, 2 GiB, the 1 MiB last extent of a 2049 MiB image}. For the 64 KiB column assert against `tests/golden/qemu-create-pins.json`. For the other columns assert the formula and internal consistency -- regions do not overlap, the directory addresses exactly `ngt` tables, `metadata_end` is inside `overhead`, and `overhead` is a whole number of grains -- and mark them in the test's own comments as **instar-only**, which step 9a settled: qemu-img exposes no grain or cluster size option for `vmdk` at all and rejects `grain_size` as an invalid parameter on all 80 pinned versions, so no pin for those columns can ever exist. This is the step that would have caught the bitmap defect of finding (k), so the thing it must actually prove is that no buffer or bound in 9b or 9c is sized for one geometry: include the 4 KiB/2 GiB corner, which is the largest geometry in the supported range at 1024 grain tables, 2.00 MiB of tables per copy and 4.02 MiB of metadata in all. Assert that total against `GUEST_CREATE_SCRATCH_LIMIT` (`src/shared/src/lib.rs:773`) as **headroom**, not as a refusal: step 9a measured that it fits inside the 8 MiB limit with room to spare, so there is no over-scratch case to refuse, and a test written as though there were would be asserting a branch that cannot be reached. Commit subject: "Cross the sparse geometry with its matrix." |
 | 9f | medium | sonnet | none | Fill phase 8's documented slot, per decision 8. Add a `metadata_length: u64` field to `OutputExtentRequest` (`src/vmm/src/main.rs:6057`) and have `layout_output_extents` (`:6099`) reserve `virtual_span + metadata_length` rounded up to the device sector size instead of the span alone. Read the doc comment at `:6040-6055` first and **rewrite it**: it currently says no geometry states this yet, which stops being true with this commit. Keep the existing refusals and their wording, keep `#[allow(dead_code)]` (phase 10 is the first caller), and keep the VMM computing no directory or table contents -- it reserves room, it does not know the layout. Extend the existing `layout_output_extents` unit tests with a sparse request carrying a non-zero metadata length, and one where the metadata pushes a run past a device-sector boundary, which is the case phase 8's rounding exists for. Commit subject: "Reserve a sparse extent's metadata room." |
 | 9g | medium | sonnet | none | Document the geometry. `docs/vmdk/vmdk-format.md` is where the on-disk layout belongs -- it already has a "Descriptor last" section at `:325`, so follow that register -- and it should carry the four-region order, the formula, and the fact that every grain table a create writes is zero. `docs/vmdk/vmdk-extents.md:345-351` currently says "No operation asks for one yet", which is still true after this phase and must stay true; add the geometry reference beside it without implying create works. State in both that the geometry is identical across all 80 pinned qemu versions, since a reader's first question is which version this matches. No `CHANGELOG.md`: it does not exist in this repository and a hook forbids creating one. Check `docs-line-references` and the `check-doc-links` script both pass, since this change adds line references and links. Commit subject: "Document a sparse extent's geometry." |
@@ -744,6 +765,46 @@ rather than the belief.
 19. Step 9i's mutation results are recorded, every listed mutation
     fails a named test, and the test that catches each one is the test
     aimed at it.
+
+## Execution notes
+
+Departures from this plan and decisions taken while running it, in the
+order they happened. Dates are Australia/Sydney.
+
+### The back brief, 2026-12-10
+
+All four questions answered by the operator before any step ran.
+Decision 6 stands: `monolithicSparse` is measured and filed, not fixed.
+Decision 7 stands: #1036 stays open for phase 10. Both of this plan's
+gates are to be honoured rather than collapsed. This session may file
+the issues step 9h needs, push the branch, and open the pull request.
+
+### Gate 1, after step 9a, 2026-12-10
+
+Cleared. The measurements are in `## Measurements` and the three
+corrections they forced were made at their source rather than listed as
+errata.
+
+One design question the measurement created, which the plan could not
+have asked: since qemu-img has no grain-size option for `vmdk` at all,
+the 4 KiB and 8 KiB geometries can never be cross-validated against it,
+so the generality costs a code path no oracle can check. The operator
+chose on 2026-12-10 to **keep the grain general as planned**. The
+reasoning for that choice rather than pinning the geometry to the
+64 KiB grain qemu produces: `plan_vmdk` already accepts the whole
+4 KiB..=64 KiB range for `monolithicSparse`, so the geometry would have
+to express it anyway; and the cross-geometry matrix is the only thing in
+the phase that tests for a buffer sized to one geometry, which is the
+defect finding (k) records. Pinning would have removed the test along
+with the capability.
+
+### The source size ratchet, 2026-12-10
+
+Found while briefing step 9b, after the plan was written. Decision 12
+records it: the geometry and the directory fill go in a new
+`geometry.rs` module rather than into `lib.rs`, which the baseline pins
+at 4515 lines. Steps 9b, 9c and 9d were corrected accordingly before
+9b ran.
 
 ## Back brief
 
