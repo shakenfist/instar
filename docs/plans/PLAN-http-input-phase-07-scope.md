@@ -450,7 +450,13 @@ Each item is checkable by a command or by reading a named file.
 5. `instar resize <URL> +1G`, `instar check --repair <URL>` and
    `instar convert in.qcow2 <URL>` each print a refusal naming the
    operation and the reason, and exit non-zero.
-6. No refusal sentence anywhere contains the word "yet".
+6. No refusal the **scope policy** renders contains the word "yet", and
+   `fetch::scope` carries a test asserting it. This item said "anywhere"
+   until step 7b pointed out that the word is honest in two other
+   places: the `s3://` and `nbd://` scheme refusals, and `bitmap`'s
+   unimplemented `--image-opts` and cross-file merge, all of which
+   genuinely are waiting on work. Decision 7's reasoning was only ever
+   about scope refusals, where nothing is waiting on a later phase.
 7. `instar convert in.qcow2 https://h/out.img` creates no file and no
    directory: after the run, no `https:` entry exists in the working
    directory.
@@ -519,13 +525,16 @@ Accept, because the operation reads the bytes and never writes them:
 
 Refuse, with the reason given: `resize.filename`, `commit.filename`,
 `amend.filename`, `bitmap.filename`, `rebase.filename` and
-`snapshot.filename` in a mutating mode, because the operation modifies
-the image in place and that cannot be done over a network;
+`snapshot.filename` in a mutating mode, because the operation writes to
+the image and instar writes only to a local file;
 `create.filename`, because the operation writes the image it names;
 `copy.output`, `convert.output` and `dd`'s `of=`, because instar never
 writes to a URL; `create.backing` and `rebase.backing`, because every
 backing reference stays local; `check.input` under `--repair`, because
-a repair writes to the image it checked. `config` has no image argument
+a repair writes to the image it checked; and `commit.base`, which this
+table omitted when it was agreed and step 7b found -- it is the backing
+file `commit` commits into, so it refuses for the same reason
+`rebase.backing` does. `config` has no image argument
 and takes an explicit arm so the match stays exhaustive.
 
 ### Six things the plan's summary of that table got wrong
@@ -603,6 +612,72 @@ arms return straight into `run()`, so nothing between an operation and
 That the `Drop` now actually runs is still unproven, and cannot be
 proven until step 7e wires a URL into these two operations: done item 9
 is where it gets checked.
+
+### Step 7b, 2026-12-10 AEDT
+
+The gate and the table landed as designed: `src/vmm/src/fetch/scope.rs`
+holds `verdicts(&Commands)` as a seventeen-arm match, and
+`check_url_scope` runs in `run()` after the logger and before the
+dispatch. Five things are worth recording.
+
+**`commit --base` was missing from the table agreed at the gate**, and
+the step found it. `CommitArgs.base` is the backing file `commit`
+commits into; the table was built by extracting argument fields with a
+pattern that did not include `base`, so the omission was the planning
+session's and not the step's. It refuses as a backing reference. That
+one miss prompted a full sweep of every `String`, `Option<String>` and
+`Vec<String>` field on all seventeen argument structs, which found no
+further image argument: the remaining string fields are formats, sizes,
+counts, snapshot names, `--object` definitions, and credential paths,
+and credentials are excluded by open question 7.
+
+**`create -o backing_file=<URL>` is a second channel for a backing
+reference**, arriving through `option: Vec<String>` rather than the
+`backing` field the gate reads, and `parse_create_o_options` accepts
+that key for qcow2, vmdk, vpc and vhdx. Measured rather than assumed: it
+is refused today on both paths, by the accessibility check without `-u`
+("not accessible (pass -u to skip this check)") and by the open with
+`-u` ("open backing ... failed"), so no URL can become a backing
+reference this way. `measure -o backing_file` is rejected outright and
+`amend -o` takes only `compat` and `lazy_refcounts`. What is missing is
+a *named* refusal rather than a path-shaped one, which is message
+quality and not a policy gap; left for phase 8, which owns wording.
+
+**The in-place refusal said something false and was reworded in review.**
+It gave the reason as "an in-place modification cannot be done over a
+network", which is untrue for `file://` -- a URL with no network behind
+it, and the one scheme that resolves locally. It now says the operation
+writes to the image and instar writes only to a local file, which is
+true of every scheme. The first attempt at this ended "pass one" and
+broke two tests that assert every refusal ends in `pass a local path`;
+the tests were right, the uniform shape is deliberate, and the wording
+was changed again to keep it.
+
+**Done item 6 was too broad** and is narrowed above. It demanded that no
+refusal "anywhere" say "yet", which would have forced a false claim onto
+the `s3://` and `nbd://` scheme refusals and onto `bitmap`'s
+unimplemented `--image-opts` and cross-file merge. Those genuinely are
+waiting on work. `RemoteTarget::unsupported_here` did carry the word
+without cause and now says "here".
+
+**Exhaustiveness is proven structurally rather than by mutation.** The
+match has seventeen arms for seventeen `Commands` variants, no `_` arm,
+no `..` rest pattern, and no bare-identifier catch-all -- that last
+checked specifically, since `other =>` is a wildcard that a grep for
+`_ =>` would miss. Given those, a new variant cannot compile until it is
+classified by Rust's own exhaustiveness rule, so a mutation adding a
+variant would be testing the language rather than this code. The step
+separately mutated `resize` to accept, which fails four tests.
+
+Two deliberate narrowings, both kept. A `file://` URL is refused on a
+refused argument like any other scheme, because accepting it would mean
+wiring an open path for an operation whose verdict is refuse. And
+`snapshot` with no mode at all refuses, which follows the agreed rule
+literally. Also noted: `bitmap --source-file <URL>` now gets the scope
+refusal where it used to get "cross-file merge (-b/-F) is not yet
+supported". Both sentences are true, the user reaches the second one with
+a local path, and dropping the verdict to preserve the old message would
+have left a real gap in the table.
 
 ## Back brief
 

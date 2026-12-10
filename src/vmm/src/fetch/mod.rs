@@ -71,6 +71,7 @@ mod address;
 mod confine;
 mod connect;
 mod input;
+mod scope;
 mod spawn;
 mod url;
 
@@ -86,6 +87,10 @@ pub use spawn::spawn_file_fetcher;
 // The host-side reads of an input, which an operation asks for by name
 // rather than performing itself.
 pub use input::{input_display, open_info_input, vmdk_flat_preflight};
+
+// Which argument of which operation may name a URL. Consulted once, before
+// a subcommand runs, rather than by each operation for itself.
+pub use scope::check_url_scope;
 
 /// What an input argument turned out to be.
 #[derive(Debug, PartialEq, Eq)]
@@ -109,13 +114,14 @@ impl InputSource {
     /// The local path this input reduces to, or the refusal for one that has
     /// none.
     ///
-    /// `info` reads a remote input through the protocol and so does not ask
-    /// for this; every other operation still reads its input through a path,
-    /// so this is the one place that says what happens to an input that has
-    /// not got one. What it says is the sentence the scheme table gave before
-    /// this module could parse a URL at all, so a user who passes a
-    /// well-formed URL to an operation that cannot serve one sees exactly
-    /// what they saw before.
+    /// An operation that may serve a remote input reads it through the
+    /// protocol and so does not ask for this. What asks for it is a host-side
+    /// read that only a path can answer, and this is the one place that says
+    /// what happens to an input that has not got one. Which operations may be
+    /// given a URL in the first place is not decided here: the `scope` module
+    /// decides that for the whole command line before a subcommand runs, so
+    /// an argument that reaches this with a URL has already passed that
+    /// policy.
     pub fn local_path(&self) -> Result<&Path, String> {
         match self {
             Self::Path(path) | Self::FileUrl(path) => Ok(path),
@@ -126,14 +132,18 @@ impl InputSource {
 
 /// The sentence shown for each scheme that is recognised but not served,
 /// keyed by lowercase scheme. This is the one place that says which schemes
-/// exist, so enabling one, or wording it differently per operation, is an edit
-/// to this table and nowhere else.
+/// exist, so enabling one is an edit to this table and nowhere else.
 ///
-/// `http` and `https` were here and are not: they are parsed now, and the
-/// sentence for an input instar understands but cannot yet read is
-/// [`RemoteTarget::unsupported_here`], which is the same sentence. What
-/// changed for those two schemes is where the refusal comes from, not what it
-/// says.
+/// The table is keyed by scheme and nothing else, and [`classify_input`]
+/// takes no operation, deliberately: which operations may be given a URL is
+/// a separate question with a separate answer per argument, and it is
+/// answered by the `scope` module, which has the parsed command line. So a
+/// refusal worded for an operation is an edit there, not a parameter here.
+///
+/// `http` and `https` were here and are not: they are parsed now, and an
+/// input instar understands but has no local path for is refused by
+/// [`RemoteTarget::unsupported_here`]. What changed for those two schemes is
+/// where the refusal comes from, not that there is one.
 const REFUSED_SCHEMES: &[(&str, &str)] = &[
     (
         "s3",
@@ -649,18 +659,20 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_input_has_no_local_path_and_says_so_in_the_old_words() {
-        // An operation that reads its input through a path gets the sentence
-        // the scheme table used to give, unchanged, so understanding a URL has
-        // not yet changed what a user is told about one.
+    fn a_remote_input_has_no_local_path_and_says_so() {
+        // A host-side read that only a path can answer refuses a remote
+        // input by naming its scheme. It says "here" and not "yet": which
+        // operations may be given a URL at all is settled by the scope
+        // policy before any of them runs, so this sentence is not standing
+        // in for a feature that is on its way.
         for (arg, sentence) in [
             (
                 "https://example.com/x",
-                "instar does not accept https:// inputs yet; pass a local path",
+                "instar does not accept https:// inputs here; pass a local path",
             ),
             (
                 "http://example.com/x",
-                "instar does not accept http:// inputs yet; pass a local path",
+                "instar does not accept http:// inputs here; pass a local path",
             ),
         ] {
             let source = classify_input(arg).expect("a well-formed URL classifies");

@@ -11265,6 +11265,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // for the user to read.
     escape::init_logger(verbose);
 
+    // Whether each image-bearing argument may name a URL, decided for the
+    // whole command line in one place. It runs here, after clap has resolved
+    // the flags a verdict can depend on and before a subcommand has opened
+    // anything, because an argument instar will never read or write over a
+    // network has to be refused rather than opened as the path its text
+    // happens to make: `https://host/out.img` is the relative path
+    // `https:/host/out.img`, and an output is opened for truncation.
+    fetch::check_url_scope(&cli.command)?;
+
     match cli.command {
         Commands::Info(args) => run_info(args, verbose),
         Commands::Copy(args) => run_copy(args, verbose),

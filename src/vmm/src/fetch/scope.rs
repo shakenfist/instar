@@ -1,0 +1,908 @@
+//! Which argument of which operation may name a URL, and the refusal for
+//! every one that may not.
+//!
+//! [`classify_input`](super::classify_input) says what kind of thing a string
+//! is; this module says whether that kind is allowed where it was typed. The
+//! two questions are separate because the first has one answer for the whole
+//! tool and the second has a different answer for each of the seventeen
+//! subcommands -- and, for two of them, a different answer depending on which
+//! flags were given.
+//!
+//! # The axis is "does the operation write the bytes behind this argument"
+//!
+//! Not "is the operation read-only", which would exclude `convert` -- the
+//! case the whole remote feature exists for. An operation that reads an input
+//! and writes a *separate* local output accepts a URL on the input and
+//! refuses one on the output. What is refused is a URL instar would have to
+//! write to, and a URL naming an image some operation modifies in place.
+//!
+//! Three consequences are forced by the command line rather than chosen:
+//! `compare` takes two inputs, so a verdict belongs to an argument and not to
+//! an operation; `check` writes to the image it checked when `--repair` is
+//! given, so its verdict depends on a flag; and `snapshot`'s modes are flags
+//! on one argument struct, so the reading mode is `--list` with none of
+//! `--apply`, `--create` or `--delete`.
+//!
+//! # Why one exhaustive match
+//!
+//! [`verdicts`] matches on [`Commands`] with no `_` arm and no `..` rest
+//! pattern, so a subcommand added to that enum does not compile until
+//! somebody has said what its image arguments do with their bytes. The
+//! failure being designed out is the silent one: an operation that writes
+//! quietly accepting a URL because nobody remembered to classify it. A check
+//! in each operation's own input-opening preamble would be less code and
+//! would put that question in sixteen places to forget.
+//!
+//! The limit is worth stating: the match catches a new *subcommand*, not a
+//! new *flag*. A flag that makes a reading operation write has to pass
+//! through [`verdicts`] to be resolved, and whoever reviews it sees this
+//! table in the diff, but nothing here forces them to look.
+//!
+//! # Why the gate takes resolved arguments
+//!
+//! Two of the arguments classified here cannot be found by reading an
+//! argument struct. `dd` captures `operands: Vec<String>` verbatim, so its
+//! `if=` and `of=` exist only once the operands are parsed, which is why the
+//! `dd` arm parses them; the parse is pure string handling, so nothing is
+//! opened by it. And the field named `output` is the report format,
+//! `human` or `json`, on eleven subcommands and a path on only `copy` and
+//! `convert`, so a check keyed to the field's name would refuse legitimate
+//! report formats and miss `dd` altogether. Every verdict here is keyed to
+//! what the argument is for.
+//!
+//! # What an accepted argument means
+//!
+//! That this policy does not refuse it, and nothing more. Serving a URL is
+//! the operation's own work: it classifies its argument and opens it through
+//! a fetcher, as `run_info` does. An operation that has not been wired for a
+//! remote input still fails the way it always has when given one.
+
+use std::borrow::Cow;
+
+use super::{classify_input, InputSource};
+use crate::{parse_dd_operands, Commands};
+
+/// What an operation does with the bytes behind one of its image-bearing
+/// arguments.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Reads them and never writes them, so a URL names something a fetcher
+    /// can serve.
+    Accept,
+    /// Refuses a URL, for a reason that will not change.
+    Refuse(Refusal),
+}
+
+/// Why a URL is refused for one argument, and of which operation.
+///
+/// Every reason here is permanent. None of them is waiting on work elsewhere,
+/// so no sentence says a URL is not accepted "yet": instar never writes to a
+/// URL, an in-place modification writes to the image it names, and a backing
+/// reference stays local whatever its origin.
+///
+/// The in-place reason is deliberately about writing and not about a network.
+/// `file://` is a URL with no network behind it, so "an in-place modification
+/// cannot be done over a network" would be false for the one scheme that
+/// resolves locally, and a refusal has to be true of every URL it is shown
+/// for. Every sentence also ends in the same `pass a local path`, which the
+/// tests enforce: a refusal is read in a terminal beside the others, and the
+/// shape is what makes the set legible.
+#[derive(Debug, PartialEq, Eq)]
+enum Refusal {
+    /// The operation modifies, in place, the image the argument names.
+    InPlace { op: &'static str },
+    /// The operation writes the image the argument names into existence.
+    Creates { op: &'static str },
+    /// The argument says where the operation's output goes.
+    Output { op: &'static str, arg: &'static str },
+    /// The argument references a backing or base image.
+    Backing { op: &'static str, arg: &'static str },
+    /// The operation repairs the image the argument names.
+    Repair,
+    /// A second image, read beside the one the operation modifies in place.
+    SecondImage { op: &'static str, arg: &'static str },
+}
+
+impl Refusal {
+    /// The sentence shown to the user.
+    ///
+    /// Each one names the subcommand, in the `subcommand: message` shape the
+    /// rest of the tool uses, says what cannot be done and gives the reason
+    /// it cannot, and ends with what to pass instead.
+    fn sentence(&self) -> String {
+        match *self {
+            Self::InPlace { op } => format!(
+                "{op}: instar cannot modify an image given as a URL, because {op} writes \
+                 to the image and instar writes only to a local file; pass a local path"
+            ),
+            Self::Creates { op } => format!(
+                "{op}: instar cannot create an image at a URL, because {op} writes the image it \
+                 names and instar never writes to a URL; pass a local path"
+            ),
+            Self::Output { op, arg } => format!(
+                "{op}: instar cannot write {arg} to a URL, because instar never writes to a \
+                 URL; pass a local path"
+            ),
+            Self::Backing { op, arg } => format!(
+                "{op}: instar cannot use a URL as {arg}, because every backing reference stays \
+                 local whatever its origin; pass a local path"
+            ),
+            Self::Repair => "check: instar cannot repair an image over a URL, because a repair \
+                 writes to the image it checked; pass a local path"
+                .to_string(),
+            Self::SecondImage { op, arg } => format!(
+                "{op}: instar cannot read {arg} over a URL, because {op} modifies an image in \
+                 place and no argument of an in-place modification may name a URL; pass a local \
+                 path"
+            ),
+        }
+    }
+}
+
+/// One classified argument: the string the user typed, and its verdict.
+type Classified<'a> = (Cow<'a, str>, Verdict);
+
+/// An argument whose bytes the operation only reads.
+fn accept(arg: &str) -> Classified<'_> {
+    (Cow::Borrowed(arg), Verdict::Accept)
+}
+
+/// An argument that may not name a URL, with the refusal if it does.
+fn refuse(arg: &str, refusal: Refusal) -> Classified<'_> {
+    (Cow::Borrowed(arg), Verdict::Refuse(refusal))
+}
+
+/// Every image-bearing argument of one subcommand, with its verdict.
+///
+/// Arguments that name no image are absent: a report format, a size, a
+/// snapshot name, a bitmap name, a format override, and the credential paths
+/// (`--qcow2-password-file`, `--luks-passphrase-file`), which are not images
+/// and whose own handling is a separate question.
+///
+/// The value is a [`Cow`] because `dd`'s two arguments are produced by a
+/// parse rather than read out of its argument struct, so they are owned here
+/// while every other subcommand's are borrowed.
+fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
+    match command {
+        Commands::Info(args) => vec![accept(&args.input)],
+        Commands::Copy(args) => vec![
+            accept(&args.input),
+            refuse(
+                &args.output,
+                Refusal::Output {
+                    op: "copy",
+                    arg: "the output image",
+                },
+            ),
+        ],
+        // A repair writes to the image it checked, so the same argument is
+        // read-only or not depending on one flag.
+        Commands::Check(args) => vec![if args.repair.is_none() {
+            accept(&args.input)
+        } else {
+            refuse(&args.input, Refusal::Repair)
+        }],
+        Commands::Compare(args) => vec![accept(&args.image1), accept(&args.image2)],
+        Commands::Convert(args) => vec![
+            accept(&args.input),
+            refuse(
+                &args.output,
+                Refusal::Output {
+                    op: "convert",
+                    arg: "the output image",
+                },
+            ),
+        ],
+        // `if=` and `of=` are operands, not fields, so they exist only after
+        // the parse. Operands that do not parse name no image to classify,
+        // and `run_dd` parses them again and reports the error itself, so a
+        // failed parse here classifies nothing rather than speaking for it.
+        Commands::Dd(args) => match parse_dd_operands(
+            &args.operands,
+            args.input_format.clone(),
+            args.output_format.clone(),
+        ) {
+            Ok(parsed) => vec![
+                (Cow::Owned(parsed.input), Verdict::Accept),
+                (
+                    Cow::Owned(parsed.output),
+                    Verdict::Refuse(Refusal::Output {
+                        op: "dd",
+                        arg: "of=",
+                    }),
+                ),
+            ],
+            Err(_) => Vec::new(),
+        },
+        // `--size` measures a size with no image at all.
+        Commands::Measure(args) => match args.input.as_deref() {
+            Some(input) => vec![accept(input)],
+            None => Vec::new(),
+        },
+        Commands::Create(args) => {
+            let mut classified = vec![refuse(&args.filename, Refusal::Creates { op: "create" })];
+            if let Some(backing) = args.backing.as_deref() {
+                classified.push(refuse(
+                    backing,
+                    Refusal::Backing {
+                        op: "create",
+                        arg: "a backing reference",
+                    },
+                ));
+            }
+            classified
+        }
+        Commands::Resize(args) => vec![refuse(&args.filename, Refusal::InPlace { op: "resize" })],
+        Commands::Rebase(args) => vec![
+            refuse(&args.filename, Refusal::InPlace { op: "rebase" }),
+            refuse(
+                &args.backing,
+                Refusal::Backing {
+                    op: "rebase",
+                    arg: "a backing reference",
+                },
+            ),
+        ],
+        Commands::Commit(args) => {
+            // `--base` names the backing file the overlay is committed into,
+            // which `commit` writes to as well as reads.
+            let mut classified = vec![refuse(&args.filename, Refusal::InPlace { op: "commit" })];
+            if let Some(base) = args.base.as_deref() {
+                classified.push(refuse(
+                    base,
+                    Refusal::Backing {
+                        op: "commit",
+                        arg: "the base image",
+                    },
+                ));
+            }
+            classified
+        }
+        Commands::Amend(args) => vec![refuse(&args.filename, Refusal::InPlace { op: "amend" })],
+        Commands::Bitmap(args) => {
+            // `--merge` takes bitmap names in the same image, not paths;
+            // `--source-file` is the one second image `bitmap` names.
+            let mut classified = vec![refuse(&args.filename, Refusal::InPlace { op: "bitmap" })];
+            if let Some(source) = args.source_file.as_deref() {
+                classified.push(refuse(
+                    source,
+                    Refusal::SecondImage {
+                        op: "bitmap",
+                        arg: "the source image",
+                    },
+                ));
+            }
+            classified
+        }
+        // Several images, each read and none written.
+        Commands::Bench(args) => args.filename.iter().map(|f| accept(f)).collect(),
+        Commands::Map(args) => vec![accept(&args.input)],
+        Commands::Snapshot(args) => {
+            let lists_only =
+                args.list && args.apply.is_none() && args.create.is_none() && args.delete.is_none();
+            vec![if lists_only {
+                accept(&args.filename)
+            } else {
+                refuse(&args.filename, Refusal::InPlace { op: "snapshot" })
+            }]
+        }
+        // `config` reads and validates configuration files. It names no
+        // image, and takes an arm of its own so that this match stays
+        // exhaustive.
+        Commands::Config(_) => Vec::new(),
+    }
+}
+
+/// Whether an argument names a URL rather than a path.
+///
+/// [`classify_input`] returns a path for every argument without a
+/// `scheme://` prefix, so anything else is a URL here: a `file://` URL, an
+/// `http` or `https` URL, a scheme instar does not serve, and a URL whose own
+/// parse failed. A refused argument is refused whatever its scheme and
+/// whether or not the rest of it is well formed, so the parse's verdict is
+/// not consulted -- and an argument with no scheme at all reaches the
+/// operation exactly as it was typed.
+fn names_a_url(arg: &str) -> bool {
+    !matches!(classify_input(arg), Ok(InputSource::Path(_)))
+}
+
+/// Refuse the first argument of this subcommand that names a URL where a URL
+/// is not allowed.
+///
+/// Consulted once, after the command line has parsed, before anything is
+/// opened, any VM is started and any fetcher is spawned -- which is what
+/// makes an output URL refused rather than written to. `https://host/out.img`
+/// is the relative path `https:/host/out.img`, and the writers open their
+/// output with `create(true).truncate(true)`, so an output reaching an open
+/// would create a file the user never named.
+///
+/// The refusal is an ordinary error: it reaches the user as the `Error:` line
+/// and exit 1, like any other usage failure.
+pub fn check_url_scope(command: &Commands) -> Result<(), String> {
+    for (arg, verdict) in verdicts(command) {
+        if let Verdict::Refuse(refusal) = verdict {
+            if names_a_url(&arg) {
+                return Err(refusal.sentence());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The command line as clap resolves it, which is what the gate sees.
+    ///
+    /// Built by parsing an argv rather than by filling in an argument struct:
+    /// the structs have up to twenty-five fields, and more usefully, `dd`'s
+    /// operands and `snapshot`'s mode flags only mean what they mean after
+    /// clap has run.
+    fn command(argv: &[String]) -> Commands {
+        use clap::Parser;
+        crate::Cli::try_parse_from(argv)
+            .unwrap_or_else(|e| panic!("the test argv {argv:?} does not parse: {e}"))
+            .command
+    }
+
+    /// An argv with `IMAGE` replaced by `image` everywhere.
+    fn argv(template: &[&str], image: &str) -> Vec<String> {
+        template
+            .iter()
+            .map(|token| token.replace("IMAGE", image))
+            .collect()
+    }
+
+    /// Every subcommand, with every one of its image-bearing arguments set to
+    /// `IMAGE`, and every mode of the two subcommands whose verdict depends
+    /// on one.
+    ///
+    /// This is the inventory the whole-table tests iterate, so a subcommand
+    /// or an argument missing from it is untested. `covers_every_subcommand`
+    /// is what keeps the first half of that honest.
+    const EVERY_ARGUMENT: &[&[&str]] = &[
+        &["instar", "info", "IMAGE"],
+        &["instar", "copy", "IMAGE", "IMAGE"],
+        &["instar", "check", "IMAGE"],
+        &["instar", "check", "--repair", "leaks", "IMAGE"],
+        &["instar", "compare", "IMAGE", "IMAGE"],
+        &["instar", "convert", "IMAGE", "IMAGE"],
+        &["instar", "dd", "if=IMAGE", "of=IMAGE"],
+        &["instar", "measure", "IMAGE"],
+        &["instar", "measure", "--size", "1G"],
+        &["instar", "create", "IMAGE", "1G"],
+        &["instar", "create", "--backing", "IMAGE", "IMAGE", "1G"],
+        &["instar", "resize", "IMAGE", "+1G"],
+        &["instar", "rebase", "--backing", "IMAGE", "IMAGE"],
+        &["instar", "commit", "IMAGE"],
+        &["instar", "commit", "--base", "IMAGE", "IMAGE"],
+        &["instar", "amend", "IMAGE", "-o", "compat=1.1"],
+        &["instar", "bitmap", "--add", "IMAGE", "bmap"],
+        &[
+            "instar",
+            "bitmap",
+            "--merge",
+            "other",
+            "--source-file",
+            "IMAGE",
+            "IMAGE",
+            "bmap",
+        ],
+        &["instar", "bench", "IMAGE"],
+        &["instar", "bench", "IMAGE", "IMAGE", "IMAGE"],
+        &["instar", "map", "IMAGE"],
+        &["instar", "snapshot", "--list", "IMAGE"],
+        &["instar", "snapshot", "--apply", "snap", "IMAGE"],
+        &["instar", "snapshot", "--create", "snap", "IMAGE"],
+        &["instar", "snapshot", "--delete", "snap", "IMAGE"],
+        &["instar", "config"],
+    ];
+
+    /// The subcommand's name, as its `Debug` form opens.
+    fn subcommand_name(command: &Commands) -> String {
+        let debug = format!("{command:?}");
+        debug
+            .split('(')
+            .next()
+            .expect("a Debug form has a first field")
+            .to_string()
+    }
+
+    /// The gate's verdict on one argv, or the refusal it produced.
+    fn gate(template: &[&str], image: &str) -> Result<(), String> {
+        check_url_scope(&command(&argv(template, image)))
+    }
+
+    /// The refusal one argv produces, or a failure saying it produced none.
+    fn refusal(template: &[&str], image: &str) -> String {
+        match gate(template, image) {
+            Err(sentence) => sentence,
+            Ok(()) => panic!("{template:?} with {image} was not refused"),
+        }
+    }
+
+    /// Every argv in [`EVERY_ARGUMENT`], with every refused argument's
+    /// sentence.
+    fn every_refusal() -> Vec<String> {
+        let mut sentences = Vec::new();
+        for template in EVERY_ARGUMENT {
+            for image in ["https://host/image.qcow2", "file:///images/x.qcow2"] {
+                if let Err(sentence) = gate(template, image) {
+                    sentences.push(sentence);
+                }
+            }
+        }
+        assert!(
+            !sentences.is_empty(),
+            "the table refuses nothing, so the refusal tests prove nothing"
+        );
+        sentences
+    }
+
+    /// A string with no scheme reaches the operation untouched, for every
+    /// argument of every subcommand.
+    ///
+    /// This is the regression that would break all seventeen operations
+    /// rather than only the remote feature, so it is checked for the whole
+    /// table and not for a sample of it.
+    #[test]
+    fn a_plain_path_is_accepted_for_every_argument() {
+        for image in [
+            "disk.qcow2",
+            "./nested/disk.qcow2",
+            "../disk.qcow2",
+            "/var/lib/instar/disk.qcow2",
+            "weird:name.qcow2",
+            "c:disk.qcow2",
+        ] {
+            for template in EVERY_ARGUMENT {
+                assert_eq!(
+                    gate(template, image),
+                    Ok(()),
+                    "{template:?} refused the plain path {image}"
+                );
+            }
+        }
+    }
+
+    /// The inventory the other tests iterate names all seventeen
+    /// subcommands, so none of them is silently untested.
+    #[test]
+    fn covers_every_subcommand() {
+        let mut seen: Vec<String> = EVERY_ARGUMENT
+            .iter()
+            .map(|template| subcommand_name(&command(&argv(template, "image.qcow2"))))
+            .collect();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(
+            seen,
+            vec![
+                "Amend", "Bench", "Bitmap", "Check", "Commit", "Compare", "Config", "Convert",
+                "Copy", "Create", "Dd", "Info", "Map", "Measure", "Rebase", "Resize", "Snapshot",
+            ]
+        );
+    }
+
+    /// The agreed table, argument by argument: which arguments each
+    /// subcommand classifies, in order, and whether each is accepted.
+    #[test]
+    fn the_table_classifies_the_agreed_arguments() {
+        let cases: &[(&[&str], &[(&str, bool)])] = &[
+            (&["instar", "info", "in.img"], &[("in.img", true)]),
+            (
+                &["instar", "copy", "in.img", "out.img"],
+                &[("in.img", true), ("out.img", false)],
+            ),
+            (&["instar", "check", "in.img"], &[("in.img", true)]),
+            (
+                &["instar", "check", "--repair", "all", "in.img"],
+                &[("in.img", false)],
+            ),
+            (
+                &["instar", "compare", "one.img", "two.img"],
+                &[("one.img", true), ("two.img", true)],
+            ),
+            (
+                &["instar", "convert", "in.img", "out.img"],
+                &[("in.img", true), ("out.img", false)],
+            ),
+            (
+                &["instar", "dd", "bs=4k", "if=in.img", "of=out.img"],
+                &[("in.img", true), ("out.img", false)],
+            ),
+            (&["instar", "measure", "in.img"], &[("in.img", true)]),
+            (&["instar", "measure", "--size", "1G"], &[]),
+            (
+                &["instar", "create", "new.img", "1G"],
+                &[("new.img", false)],
+            ),
+            (
+                &["instar", "create", "--backing", "base.img", "new.img", "1G"],
+                &[("new.img", false), ("base.img", false)],
+            ),
+            (
+                &["instar", "resize", "disk.img", "+1G"],
+                &[("disk.img", false)],
+            ),
+            (
+                &["instar", "rebase", "--backing", "base.img", "over.img"],
+                &[("over.img", false), ("base.img", false)],
+            ),
+            (&["instar", "commit", "over.img"], &[("over.img", false)]),
+            (
+                &["instar", "commit", "--base", "base.img", "over.img"],
+                &[("over.img", false), ("base.img", false)],
+            ),
+            (
+                &["instar", "amend", "disk.img", "-o", "compat=1.1"],
+                &[("disk.img", false)],
+            ),
+            (
+                &["instar", "bitmap", "--add", "disk.img", "bmap"],
+                &[("disk.img", false)],
+            ),
+            (
+                &[
+                    "instar",
+                    "bitmap",
+                    "--merge",
+                    "other",
+                    "--source-file",
+                    "src.img",
+                    "disk.img",
+                    "bmap",
+                ],
+                &[("disk.img", false), ("src.img", false)],
+            ),
+            (
+                &["instar", "bench", "one.img", "two.img", "three.img"],
+                &[("one.img", true), ("two.img", true), ("three.img", true)],
+            ),
+            (&["instar", "map", "in.img"], &[("in.img", true)]),
+            (
+                &["instar", "snapshot", "--list", "disk.img"],
+                &[("disk.img", true)],
+            ),
+            (
+                &["instar", "snapshot", "--apply", "snap", "disk.img"],
+                &[("disk.img", false)],
+            ),
+            (
+                &["instar", "snapshot", "--create", "snap", "disk.img"],
+                &[("disk.img", false)],
+            ),
+            (
+                &["instar", "snapshot", "--delete", "snap", "disk.img"],
+                &[("disk.img", false)],
+            ),
+            (&["instar", "config"], &[]),
+        ];
+
+        for (template, expected) in cases {
+            let parsed = command(&argv(template, "unused"));
+            let actual: Vec<(String, bool)> = verdicts(&parsed)
+                .into_iter()
+                .map(|(arg, verdict)| (arg.into_owned(), verdict == Verdict::Accept))
+                .collect();
+            let expected: Vec<(String, bool)> = expected
+                .iter()
+                .map(|(arg, accept)| ((*arg).to_string(), *accept))
+                .collect();
+            assert_eq!(actual, expected, "{template:?}");
+        }
+    }
+
+    #[test]
+    fn an_in_place_modification_refuses_a_url_and_says_why() {
+        for (template, op) in [
+            (&["instar", "resize", "IMAGE", "+1G"][..], "resize"),
+            (
+                &["instar", "rebase", "--backing", "b.img", "IMAGE"][..],
+                "rebase",
+            ),
+            (&["instar", "commit", "IMAGE"][..], "commit"),
+            (
+                &["instar", "amend", "IMAGE", "-o", "compat=1.1"][..],
+                "amend",
+            ),
+            (
+                &["instar", "bitmap", "--add", "IMAGE", "bmap"][..],
+                "bitmap",
+            ),
+        ] {
+            let sentence = refusal(template, "https://host/image.qcow2");
+            assert!(
+                sentence.starts_with(&format!("{op}: ")),
+                "the refusal does not name {op}: {sentence}"
+            );
+            assert!(
+                sentence.contains("instar writes only to a local file"),
+                "the refusal does not give the reason: {sentence}"
+            );
+            assert!(sentence.ends_with("pass a local path"), "{sentence}");
+        }
+    }
+
+    /// Each of `snapshot`'s three mutating modes refuses, by name.
+    #[test]
+    fn each_mutating_snapshot_mode_refuses_a_url() {
+        for mode in ["--apply", "--create", "--delete"] {
+            let sentence = refusal(
+                &["instar", "snapshot", mode, "snap", "IMAGE"],
+                "https://h/x",
+            );
+            assert!(
+                sentence.starts_with("snapshot: ")
+                    && sentence.contains("instar writes only to a local file"),
+                "{mode}: {sentence}"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_list_accepts_a_url() {
+        assert_eq!(
+            gate(&["instar", "snapshot", "--list", "IMAGE"], "https://h/x"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn check_accepts_a_url_and_refuses_one_under_repair() {
+        assert_eq!(gate(&["instar", "check", "IMAGE"], "https://h/x"), Ok(()));
+        for mode in ["leaks", "all"] {
+            let sentence = refusal(
+                &["instar", "check", "--repair", mode, "IMAGE"],
+                "https://h/x",
+            );
+            assert_eq!(
+                sentence,
+                "check: instar cannot repair an image over a URL, because a repair writes to the \
+                 image it checked; pass a local path"
+            );
+        }
+        // `--repair` with no mode defaults to `leaks`, and has to be refused
+        // the same way: the flag's presence is what matters, not its value.
+        let sentence = refusal(&["instar", "check", "IMAGE", "--repair"], "https://h/x");
+        assert!(
+            sentence.starts_with("check: instar cannot repair"),
+            "{sentence}"
+        );
+    }
+
+    #[test]
+    fn create_refuses_the_image_it_writes() {
+        let sentence = refusal(&["instar", "create", "IMAGE", "1G"], "https://host/new.img");
+        assert_eq!(
+            sentence,
+            "create: instar cannot create an image at a URL, because create writes the image it \
+             names and instar never writes to a URL; pass a local path"
+        );
+    }
+
+    #[test]
+    fn a_backing_reference_on_the_command_line_refuses_a_url() {
+        for template in [
+            &["instar", "create", "--backing", "IMAGE", "new.img", "1G"][..],
+            &["instar", "rebase", "--backing", "IMAGE", "over.img"][..],
+        ] {
+            let sentence = refusal(template, "https://host/base.qcow2");
+            assert!(
+                sentence.contains("cannot use a URL as a backing reference")
+                    && sentence.contains("every backing reference stays local whatever its origin"),
+                "{sentence}"
+            );
+        }
+        let sentence = refusal(
+            &["instar", "commit", "--base", "IMAGE", "over.img"],
+            "https://host/base.qcow2",
+        );
+        assert!(
+            sentence.starts_with("commit: instar cannot use a URL as the base image"),
+            "{sentence}"
+        );
+    }
+
+    #[test]
+    fn bitmaps_source_image_refuses_a_url() {
+        let sentence = refusal(
+            &[
+                "instar",
+                "bitmap",
+                "--merge",
+                "other",
+                "--source-file",
+                "IMAGE",
+                "disk.img",
+                "bmap",
+            ],
+            "https://host/src.qcow2",
+        );
+        assert_eq!(
+            sentence,
+            "bitmap: instar cannot read the source image over a URL, because bitmap modifies an \
+             image in place and no argument of an in-place modification may name a URL; pass a \
+             local path"
+        );
+    }
+
+    /// An output URL is refused with the input accepted, which is the shape
+    /// the three image-writing operations share.
+    #[test]
+    fn an_output_url_is_refused_while_the_input_is_accepted() {
+        let sentence = check_url_scope(&command(&argv(
+            &["instar", "convert", "in.qcow2", "https://h/out.img"],
+            "unused",
+        )))
+        .expect_err("an output URL is refused");
+        assert_eq!(
+            sentence,
+            "convert: instar cannot write the output image to a URL, because instar never \
+             writes to a URL; pass a local path"
+        );
+
+        let sentence = check_url_scope(&command(&argv(
+            &["instar", "copy", "in.qcow2", "https://h/out.img"],
+            "unused",
+        )))
+        .expect_err("an output URL is refused");
+        assert!(
+            sentence.starts_with("copy: instar cannot write the output image"),
+            "{sentence}"
+        );
+
+        // `dd`'s operands are parsed by the gate, so `of=` is reached even
+        // though `DdArgs` holds nothing but a vector of strings.
+        let sentence = check_url_scope(&command(&argv(
+            &["instar", "dd", "if=in.qcow2", "of=https://h/out.img"],
+            "unused",
+        )))
+        .expect_err("an output URL is refused");
+        assert_eq!(
+            sentence,
+            "dd: instar cannot write of= to a URL, because instar never writes to a URL; pass a \
+             local path"
+        );
+    }
+
+    /// A URL as `dd`'s `if=` passes the gate while the same URL as `of=` does
+    /// not, which is the pair a gate reading `DdArgs` could not tell apart.
+    #[test]
+    fn dd_distinguishes_its_input_from_its_output() {
+        assert_eq!(
+            gate(
+                &["instar", "dd", "if=IMAGE", "of=out.img"],
+                "https://h/in.img"
+            ),
+            Ok(())
+        );
+        assert!(gate(
+            &["instar", "dd", "if=in.img", "of=IMAGE"],
+            "https://h/out.img"
+        )
+        .is_err());
+    }
+
+    /// Operands the gate cannot parse are left to `run_dd`, which parses them
+    /// again and reports the error itself.
+    #[test]
+    fn dd_with_unparsable_operands_is_left_to_the_operation() {
+        for operands in [
+            &["instar", "dd", "nonsense"][..],
+            &["instar", "dd", "if=in.img"][..],
+            &["instar", "dd", "if=in.img", "of=out.img", "bs=0"][..],
+        ] {
+            let argv: Vec<String> = operands.iter().map(|s| (*s).to_string()).collect();
+            assert_eq!(check_url_scope(&command(&argv)), Ok(()), "{operands:?}");
+        }
+    }
+
+    /// `bench` takes several images and accepts a URL in any position.
+    #[test]
+    fn bench_accepts_a_url_among_several_images() {
+        let argv: Vec<String> = [
+            "instar",
+            "bench",
+            "one.img",
+            "https://h/two.img",
+            "three.img",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        assert_eq!(check_url_scope(&command(&argv)), Ok(()));
+    }
+
+    /// The report format is not an image. Eleven subcommands have a field
+    /// called `output` that holds `human` or `json`, and a gate keyed to that
+    /// name would have refused them.
+    #[test]
+    fn a_report_format_is_not_classified() {
+        for template in [
+            &["instar", "check", "--output", "json", "IMAGE"][..],
+            &["instar", "map", "--output", "json", "IMAGE"][..],
+            &["instar", "resize", "--output", "json", "IMAGE", "+1G"][..],
+        ] {
+            let parsed = command(&argv(template, "disk.img"));
+            let args: Vec<String> = verdicts(&parsed)
+                .into_iter()
+                .map(|(arg, _)| arg.into_owned())
+                .collect();
+            assert_eq!(args, vec!["disk.img".to_string()], "{template:?}");
+        }
+    }
+
+    /// A `file://` URL classifies as it always has, and is accepted wherever
+    /// an image is read. It is still a URL, so it is refused wherever a URL
+    /// is: `resize` has never opened one, and saying so is better than the
+    /// missing-file error the literal string produces.
+    #[test]
+    fn a_file_url_is_accepted_as_an_input_and_refused_elsewhere() {
+        assert_eq!(
+            gate(&["instar", "info", "IMAGE"], "file:///images/x.qcow2"),
+            Ok(())
+        );
+        assert_eq!(
+            classify_input("file:///images/x.qcow2"),
+            Ok(InputSource::FileUrl(std::path::PathBuf::from(
+                "/images/x.qcow2"
+            )))
+        );
+        assert!(gate(
+            &["instar", "resize", "IMAGE", "+1G"],
+            "file:///images/x.qcow2"
+        )
+        .is_err());
+    }
+
+    /// A refused argument is refused whatever the scheme, including one the
+    /// tool does not serve and one whose own parse fails, because the verdict
+    /// does not depend on the URL being usable.
+    #[test]
+    fn a_refused_argument_refuses_every_scheme() {
+        for image in [
+            "https://host/x.img",
+            "http://host/x.img",
+            "file:///x.img",
+            "s3://bucket/x.img",
+            "nbd://host/x",
+            "http://",
+            "ftp://host/x.img",
+        ] {
+            let sentence = refusal(&["instar", "resize", "IMAGE", "+1G"], image);
+            assert!(sentence.starts_with("resize: "), "{image}: {sentence}");
+        }
+    }
+
+    /// Nothing here is waiting on work somewhere else, so no refusal says a
+    /// URL is not accepted "yet".
+    #[test]
+    fn no_refusal_defers_to_later_work() {
+        for sentence in every_refusal() {
+            assert!(!sentence.contains("yet"), "{sentence}");
+        }
+    }
+
+    /// Every refusal names its subcommand, gives a reason, and says what to
+    /// pass instead.
+    #[test]
+    fn every_refusal_names_the_operation_and_the_reason() {
+        for sentence in every_refusal() {
+            let (op, rest) = sentence
+                .split_once(": ")
+                .unwrap_or_else(|| panic!("the refusal names no operation: {sentence}"));
+            assert!(
+                [
+                    "amend", "bitmap", "check", "commit", "convert", "copy", "create", "dd",
+                    "rebase", "resize", "snapshot",
+                ]
+                .contains(&op),
+                "{op} is not a subcommand: {sentence}"
+            );
+            assert!(rest.contains("because "), "{sentence}");
+            assert!(sentence.ends_with("pass a local path"), "{sentence}");
+        }
+    }
+}
