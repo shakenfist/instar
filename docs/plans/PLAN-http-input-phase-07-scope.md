@@ -896,6 +896,55 @@ Incidentally, `check` now takes its device size from the shared open, so
 a block-device input gets a real length instead of zero. That is part of
 #1045 and was not sought here.
 
+### Step 7g, 2026-12-10 AEDT
+
+Six integration tests in `tests/test_scope_http.py` (`TestUrlScope`),
+and no production code. Run and classified in the management session:
+`cd tests && ./.venv/bin/stestr run --concurrency 4 TestUrlScope`, then
+`tools/ci/check-stestr-run.sh`, which reported "6 of 6 tests executed, 0
+skipped, against 6 discovered; no worker lost". The existing
+`TestInfoOverHttp` class still runs 17 of 17. The full suite was not
+run, per AGENTS.md.
+
+The accepted case is `convert` of a served cirros image to a local raw,
+asserted equal by size and sha256 to the same conversion from a path,
+with `server.requests > 0` so that a conversion that never read through
+the server cannot pass. Satisfies done item 8; the command is the one
+above. A second test runs `compare` over two servers at once, which is
+the two-fetcher case.
+
+**A timing worth recording, because it looked like a fault.** The six
+tests run in about 1.2 seconds, which read as far too fast for two
+VM-backed conversions of a 21 MB image, and the obvious suspicion was a
+test that skips and reports success -- the failure this project has met
+before. It is not: `check-stestr-run.sh` reports zero skipped, and a
+single local `convert` of that image to a 112 MB raw measures 0.394 s,
+so two conversions plus server overhead is about what it should be.
+instar is simply that fast.
+
+The three refusal tests and the output-URL test start no server at all,
+because the refusal lands before any connection; a test that needs no
+network is the better test. `_assert_refused` checks four things
+together -- non-zero exit, the reason on stderr, nothing on stdout, and
+an empty working directory. The output-URL test asserts the working
+directory is still *empty* rather than merely free of an `https:` entry,
+which is stronger than done item 7 asks.
+
+The loopback and trust-anchor environment moved to
+`range_server.fetch_environment`, which both test files now call rather
+than each building it. Its value is not the deduplication but that it
+*clears* both variables from the inherited environment first, so a
+variable set in the shell running the suite cannot make a refusal test
+pass for the wrong reason.
+
+**Done item 10's bite requirement is satisfied by measurement.** The
+item asks for a unit test that fails if the scheme refusal is removed.
+Proved in the management session: with the refusal block removed from
+`validate_reference`,
+`chain::tests::a_reference_carrying_a_scheme_is_refused_before_anything_is_probed`
+fails; `chain.rs` was then restored from a copy taken beforehand and is
+byte-identical to the committed version, and the test passes again.
+
 ## Back brief
 
 Before executing any step, back brief the operator on your understanding

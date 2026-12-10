@@ -145,13 +145,7 @@ class TestInfoOverHttp(InstarTestBase):
         bound, and a subprocess timeout is a non-zero exit like any other --
         which would make a hang and a refusal indistinguishable without it.
         """
-        env = dict(os.environ)
-        env.pop('INSTAR_FETCH_ALLOW_LOOPBACK', None)
-        env.pop('INSTAR_FETCH_TRUST_ANCHOR', None)
-        if allow_loopback:
-            env['INSTAR_FETCH_ALLOW_LOOPBACK'] = '1'
-        if anchor is not None:
-            env['INSTAR_FETCH_TRUST_ANCHOR'] = str(anchor)
+        env = range_server.fetch_environment(allow_loopback=allow_loopback, anchor=anchor)
 
         cmd = [str(self.get_instar_binary())]
         if verbose:

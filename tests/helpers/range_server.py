@@ -426,3 +426,23 @@ def mint_trust_chain(directory):
             encryption_algorithm=serialization.NoEncryption()))
 
     return anchor_der, leaf_chain, leaf_key_path
+
+
+def fetch_environment(allow_loopback=True, anchor=None):
+    """The environment an `instar` run needs to reach one of these servers.
+
+    Every address a server can bind on this machine is on the address policy's
+    deny list, so `INSTAR_FETCH_ALLOW_LOOPBACK` is what makes a permitted one
+    exist; `INSTAR_FETCH_TRUST_ANCHOR` names the one certificate that makes a
+    TLS server trustable. Both are removed from the inherited environment
+    first, so a variable set in the shell running the suite cannot make a test
+    that asserts a refusal pass for the wrong reason.
+    """
+    env = dict(os.environ)
+    env.pop('INSTAR_FETCH_ALLOW_LOOPBACK', None)
+    env.pop('INSTAR_FETCH_TRUST_ANCHOR', None)
+    if allow_loopback:
+        env['INSTAR_FETCH_ALLOW_LOOPBACK'] = '1'
+    if anchor is not None:
+        env['INSTAR_FETCH_TRUST_ANCHOR'] = str(anchor)
+    return env
