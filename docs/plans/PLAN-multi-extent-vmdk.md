@@ -704,7 +704,7 @@ this table whether it is merged.
 | 6. ABI: the output extent table | [PLAN-multi-extent-vmdk-phase-06-abi.md](PLAN-multi-extent-vmdk-phase-06-abi.md) | Complete | 2709e7e7 |
 | 7. Guest-side output extent resolution | [PLAN-multi-extent-vmdk-phase-07-core.md](PLAN-multi-extent-vmdk-phase-07-core.md) | Complete | b675416a |
 | 8. VMM: extent lifecycle and safety | [PLAN-multi-extent-vmdk-phase-08-vmm.md](PLAN-multi-extent-vmdk-phase-08-vmm.md) | Complete | 12ec80d5 |
-| 9. Streaming grain tables | PLAN-multi-extent-vmdk-phase-09-grain-tables.md | Not started | |
+| 9. Streaming grain tables | [PLAN-multi-extent-vmdk-phase-09-grain-tables.md](PLAN-multi-extent-vmdk-phase-09-grain-tables.md) | In progress | |
 | 10. Sparse create | PLAN-multi-extent-vmdk-phase-10-sparse-create.md | Not started | |
 | 11. convert -O vmdk multi-extent | PLAN-multi-extent-vmdk-phase-11-convert.md | Not started | |
 | 12. measure | PLAN-multi-extent-vmdk-phase-12-measure.md | Not started | |
@@ -887,6 +887,72 @@ the VHDX BAT: computed per index, streamed through one bounded buffer,
 never held in memory. The cluster-size and geometry matrix matters
 here -- a fixed staging buffer that only ever saw one geometry is
 exactly the defect the bitmap plan's phase 7 found.
+
+Planned 2026-12-10. Nothing of this phase had shipped, which phases 6,
+7 and 8 each confirm by naming geometry out of their own scope. The
+survey left four of this section's claims standing and corrected the
+rest.
+
+*There are four metadata regions, not two.* The section names "the
+per-extent grain directory and grain table". Measured from
+`tests/golden/qemu-create-pins.json`, qemu's `twoGbMaxExtentSparse`
+writes a **redundant** grain directory and its grain tables, then the
+primary directory and its grain tables, before any data: `flags` is 3
+-- valid-newline together with use-redundant-GD -- in every pinned
+case. `vmdk::build_sparse_header` writes `rgd_offset` 0 and sets only
+`FLAG_VALID_NEW_LINE`, so the redundant copy is a capability the crate
+does not have rather than a parameter it is not passed.
+
+*The geometry is one formula and it is version-independent.* Each
+region's position is a pure function of the extent's capacity, the
+grain size and the entries per grain table, and the arithmetic
+reproduces every pinned extent exactly: the redundant directory at
+sector 21, its grain tables immediately after, the primary directory
+after those, its grain tables after that, and the data rounded up to
+the next grain boundary. It is **identical across all 80 pinned qemu
+versions from 6.0.0 to 10.2.0**, and the grain is 128 sectors in every
+one of them, so there is no version boundary to find here -- which is
+worth stating, because this plan has had to measure version boundaries
+elsewhere rather than infer them.
+
+*Every grain table a create writes is zero, so the streaming is of a
+zero region.* Nothing is allocated when an image is created, so every
+grain table entry is `GTE_UNALLOCATED`. Only the two directories are
+computed per index, and at the default geometry they are 256 bytes
+each. What is actually large is the grain table region -- about 256 KiB
+at the default grain, and about 4 MiB per copy at the 4 KiB grain floor
+-- and it is all zeros. So the bounded-buffer discipline the section
+asks for is right, but it is protecting against writing a
+multi-megabyte zero region, not against holding a computed table in
+memory. `plan_vmdk` allocates no grain tables at all today
+(`src/crates/create/src/lib.rs`, "all zero entries -- no GTs allocated
+yet"), so this is new work rather than a rewrite.
+
+*The `PLAN-bat-population.md` shape fits the create path and not
+convert's.* `vhdx::fill_fixed_bat` is real and is the right precedent:
+a pure per-index fill into a caller-supplied buffer, in a `no_std`
+crate, with every error decided before a byte is written, driven by a
+guest loop through a bounded slot. But convert's existing single-extent
+sparse writer places each grain table where the data happened to land,
+so its entries are not functions of their index at all. Whether phase
+11 reuses this phase's emitter or keeps that data-driven writer is
+phase 11's decision, and this section should not be read as having made
+it.
+
+*One thing is unmeasured, and it is not this phase's to fix.* There is
+no pinned structure for `monolithicSparse` -- phase 1 pinned the flat
+and the multi-extent sparse cases only -- so whether instar's existing
+single-extent sparse header already diverges from qemu by omitting the
+redundant directory is unknown. This phase measures it and files what
+it finds; changing shipped single-extent output is not a multi-extent
+change.
+
+*Also corrected:* the bitmap plan has since been retired, so the
+reference above to "the bitmap plan's phase 7" no longer resolves to a
+file in `docs/plans/`. The defect was `stage_refblocks` staging a whole
+refcount table into a fixed 64 KiB buffer and so refusing every larger
+cluster, fixed in `165b94c3`, and the moral stands: the matrix is what
+found it.
 
 **10. Sparse create.** `create -f vmdk -o
 subformat=twoGbMaxExtentSparse` through the guest, on phases 6 to 9.
@@ -1253,11 +1319,10 @@ Filled in as the plan runs. Already known:
   review round judged that splitting them into a module of their own is
   "worth doing as its own change" rather than inside a phase whose
   diff was already host-wide. It was recorded in that phase's plan and
-  nowhere else, which is how it came to be written down here: the
-  check that phase 8 was genuinely finished found it had no landing
-  place. It is tidying rather than a defect, and
-  `tools/source-size-baseline` is the thing that will eventually force
-  it.
+  nowhere else, which is how it came to be written down here: phase 9's
+  completion check found it had no landing place. It is tidying rather
+  than a defect, and `tools/source-size-baseline` is the thing that
+  will eventually force it.
 
 * **A failed guest `FLUSH` is not sticky on a concatenated store.**
   `BackingStore::sync` takes `&self`, so it cannot record a failure in

@@ -1,0 +1,432 @@
+# Multi-extent VMDK phase 9: sparse extent geometry
+
+## Status: In progress
+
+## Planning effort
+
+**High.** The master plan's "In this project" note puts format-spec
+interpretation and new shared-crate work at high effort, and this phase
+is both. It also decides the one number every later phase depends on:
+how much room a sparse extent's file needs before its data starts.
+Phases 10 and 11 reserve that room, phase 12 measures it, and phase 14
+generates baselines against it, so a wrong geometry is not a local
+defect -- it is a wrong image that four later phases agree with.
+
+The implementation, by contrast, is small and has no caller. The effort
+is in deriving the layout from measurement rather than from the format
+documents, and in deciding what this phase is allowed to leave open.
+
+## Scope
+
+**In scope.**
+
+* A sparse-extent geometry function in `src/crates/vmdk/`: given an
+  extent's capacity, grain size and entries per grain table, where
+  every metadata region sits and how long the metadata is.
+* A pure per-index grain **directory** fill, in the shape
+  `vhdx::fill_fixed_bat` established, for both the primary and the
+  redundant copy.
+* Grain **table** emission, which at create time is a bounded zero
+  region rather than a computed table -- see decision 4.
+* Redundant-grain-directory support in `vmdk::build_sparse_header`,
+  which cannot express one today.
+* The geometry matrix: grain sizes and extent spans crossed, asserted
+  against the pins where pins exist.
+* A `metadata_length` field on the host's `OutputExtentRequest`, and
+  `layout_output_extents` reserving it, which is the slot phase 8
+  documented and left empty.
+* Measuring whether `monolithicSparse` diverges, and filing it.
+* Correcting, at source, the master plan claims the survey found
+  false. Done in this phase's close-out commit, which is the first
+  commit on this branch.
+
+**Out of scope, each for a stated reason.**
+
+* **Any operation accepting `twoGbMaxExtentSparse`.** `plan_vmdk`
+  refuses it at `src/crates/create/src/lib.rs:853-857` and this phase
+  does not remove that refusal. Phase 10 does. Decision 9 argues why
+  landing with no caller is right rather than merely convenient, and
+  phase 8's back brief asks for it in those words.
+* **Any call-table or ABI change.** `CallTable::VERSION` stays 21
+  (`src/shared/src/lib.rs:1759`). Decision 7.
+* **Tightening `extents_are_sound`** so that a run must hold its
+  extent's metadata as well as its span. That is #1036, and decision 7
+  leaves it open on purpose, for phase 10 alongside #1069.
+* **Changing `monolithicSparse`'s on-disk output.** Decision 6: it is
+  measured and filed here, not changed. Changing shipped single-extent
+  output is not a multi-extent change.
+* **Convert's sparse writer.** Its grain tables are placed where the
+  data landed, so they are not functions of their index at all
+  (`src/operations/convert/src/main.rs:3391-3496`). Whether phase 11
+  reuses this phase's emitter is phase 11's call. Decision 10.
+* **Splitting the output layout out of `main.rs`.** Raised in phase
+  8's review, now a master-plan Future work entry, and not made
+  cheaper by doing it here.
+
+## What the survey found
+
+The master plan's phase 9 section was written before any phase ran.
+Four of its claims hold and the rest needed correcting; the
+corrections are made in the master plan itself, in this branch's
+close-out commit, so the next reader meets the corrected text rather
+than this list.
+
+**(a) Nothing of this phase has shipped, and that is on the record
+three times.** Phases 6, 7 and 8 each name geometry out of their own
+scope: `PLAN-multi-extent-vmdk-phase-06-abi.md:44-48`,
+`-phase-07-core.md:41-42`, `-phase-08-vmm.md:44-47`. Phase 8's words
+are the sharpest -- "This phase reserves space; it does not decide how
+much a sparse extent wants."
+
+**(b) There are four metadata regions, not two.** The section names
+"the per-extent grain directory and grain table". Measured from
+`tests/golden/qemu-create-pins.json`, `flags` is **3** in every pinned
+`twoGbMaxExtentSparse` case -- `FLAG_VALID_NEW_LINE` together with
+use-redundant-GD -- and `rgd_offset_sectors` is 21 while
+`gd_offset_sectors` is further in. So qemu writes a redundant
+directory, its grain tables, the primary directory, and its grain
+tables, in that order, before any data.
+`vmdk::build_sparse_header` (`src/crates/vmdk/src/lib.rs:124-147`)
+writes `RGD_OFFSET_OFFSET` as a literal 0 with the comment "No
+redundant GD", and sets `FLAGS_OFFSET` to `FLAG_VALID_NEW_LINE` alone.
+The redundant copy is therefore a capability the crate lacks, not a
+parameter it is not passed.
+
+**(c) The geometry is one formula, and it is version-independent.**
+Each region's position follows from the extent's capacity, the grain
+size and the entries per grain table. Let `C` be capacity in 512-byte
+sectors, `g` the grain size in sectors and `E` the entries per grain
+table (`vmdk::DEFAULT_NUM_GTES_PER_GT` = 512,
+`src/crates/vmdk/src/lib.rs:80`):
+
+```
+grains      = ceil(C / g)
+ngt         = ceil(grains / E)          # grain tables, and directory entries
+dir_sectors = ceil(ngt * 4 / 512)
+gt_sectors  = E * 4 / 512               # one grain table: 4 sectors at E = 512
+gt_region   = ngt * gt_sectors
+rgd_offset   = 1 + DESC_SECTORS         # 21: header sector, then 20 descriptor
+rgd_gt_start = rgd_offset + dir_sectors
+gd_offset    = rgd_gt_start + gt_region
+gd_gt_start  = gd_offset + dir_sectors
+metadata_end = gd_gt_start + gt_region
+overhead     = round_up(metadata_end, g)
+```
+
+This was re-derived from the pins rather than taken from the format
+documents, and it reproduces every pinned extent exactly:
+
+| Pin case | `C` | `ngt` | derived `gd_offset` | pinned | derived `overhead` | pinned |
+|---|---|---|---|---|---|---|
+| `vmdk-multi-sparse-1M` | 2048 | 1 | 26 | 26 | 128 | 128 |
+| `vmdk-multi-sparse-2G` | 4194304 | 64 | 278 | 278 | 640 | 640 |
+| `-5G` extent 3 (1 GiB) | 2097152 | 32 | 150 | 150 | 384 | 384 |
+
+It is **identical across all 80 pinned qemu versions**, 6.0.0 through
+10.2.0, in all eight `vmdk-multi-sparse-*` cases including the 11-extent
+`21G` one, and the grain is 128 sectors in every one of them. There is
+no version boundary to find here. That is worth saying plainly, because
+this plan has had to measure version boundaries elsewhere rather than
+infer them, and a reader who expects one will otherwise go looking.
+
+**(d) The pins do not record directory *contents*.** They record header
+fields and file lengths. The sector arithmetic above implies
+`RGD[k] = rgd_gt_start + k * gt_sectors` and
+`GD[k] = gd_gt_start + k * gt_sectors`, but nothing measured says so,
+and which directory points at which copy of the tables is exactly the
+kind of thing it is easy to get backwards. Step 9a reads the bytes.
+
+**(e) Every grain table a create writes is zero, so the streaming
+protects a zero region.** Nothing is allocated when an image is
+created, so every entry is `GTE_UNALLOCATED`
+(`src/crates/vmdk/src/lib.rs:70`). Only the two directories are
+computed per index, and at the default geometry they are one sector
+each. What is large is the grain table region: about 256 KiB at the
+default grain and about 4 MiB **per copy** at the 4 KiB grain floor
+that `plan_vmdk` already accepts
+(`src/crates/create/src/lib.rs:869-875`), against a
+`GUEST_CREATE_SCRATCH_LIMIT` of 8 MiB
+(`src/shared/src/lib.rs:773`). So the section's instinct is right and
+its reason is wrong: the bounded buffer is protecting against writing a
+multi-megabyte zero region, not against holding a computed table in
+memory.
+
+**(f) `plan_vmdk` allocates no grain tables at all today.** It writes a
+header sector, 20 descriptor sectors, and a zero-filled grain
+directory -- `gd_region.fill(0)` with the comment "all zero entries --
+no GTs allocated yet" (`src/crates/create/src/lib.rs:970-971`). So this
+is new work rather than a rewrite, and the existing single-extent
+sparse image has a directory pointing at tables that do not exist.
+
+**(g) The `PLAN-bat-population.md` shape is real and is the right
+precedent.** `vhdx::fill_fixed_bat` is at
+`src/crates/vhdx/src/lib.rs:4513`: a pure fill into a caller-supplied
+buffer, `no_std`, with every error decided before a byte is written
+(`:4507-4512`), driven by the guest loop `emit_vhdx_fixed_bat`
+(`src/operations/create/src/main.rs:1344-1372`) through a slot of at
+most `MAX_SECTOR_SIZE` = 65536 (`src/shared/src/lib.rs:757`). That loop
+is `#[inline(never)]`, citing the codegen triple-fault. The plan is
+Complete, so the pattern is settled rather than in flight.
+
+**(h) It does not fit convert.** Convert's single-extent sparse writer
+holds its directory in memory and places each grain table at
+`next_free_byte`, wherever the data reached
+(`src/operations/convert/src/main.rs:3211-3238`, `:3391-3496`). Its
+entries are not functions of their index. The master plan's phase 9
+text should not be read as having decided phase 11's reuse question.
+
+**(i) Phase 8 left a documented, empty slot for this phase.** The
+doc comment on `OutputExtentRequest` (`src/vmm/src/main.rs:6040-6055`)
+says that how much more room than its span a sparse extent needs "is
+the sparse geometry's to say, and no geometry states it yet, so every
+extent's run is its span rounded up today. When one does, this is the
+structure that carries it, and no caller's call has to change shape for
+it." Phase 9 is the geometry that states it.
+
+**(j) There is no pinned structure for `monolithicSparse`.** Phase 1
+pinned the flat and multi-extent sparse cases; `prealloc-vmdk` records
+modes only and `vmdk-flat-64M` records no structure. So whether
+instar's existing single-extent header already diverges from qemu by
+omitting the redundant directory is **unmeasured**. Decision 6.
+
+**(k) The bitmap plan has been retired.** The section's reference to
+"the bitmap plan's phase 7" no longer resolves to a file in
+`docs/plans/`; it is permalinked from `docs/plans/index.md:42`. The
+defect was `stage_refblocks` staging a whole refcount table into a
+fixed 64 KiB buffer and so refusing every larger cluster
+(`src/operations/bitmap/src/main.rs:309-330`), fixed in `165b94c3`.
+The moral stands and this phase takes it: the matrix is what found it.
+
+## Decisions
+
+**1. The geometry is a function in `src/crates/vmdk/`, not in the
+create planner.** `plan_vmdk` is one caller; the host needs the same
+number to reserve an extent's run (decision 8), phase 12's `measure`
+needs it to answer without creating anything, and phase 14 needs it to
+generate baselines. A function in the crate both sides already use is
+the only home that serves all four. It returns a structure, not a
+tuple, for the same reason phase 8 made `OutputExtentRequest` a
+structure: the fields will be read by name in four phases.
+
+**2. The formula is derived from measurement, and step 9a re-derives it
+before anything is built.** The arithmetic in finding (c) reproduces
+every pinned extent, which is strong evidence, but two things it
+asserts are not measured: the directory contents (finding (d)) and
+which copy each directory points at. The step that re-derives it is
+gated -- it reports before any code is written -- because every later
+step and three later phases are built on its answer. This repository
+has been burned by plausible-but-unsourced qemu claims often enough
+that "the arithmetic matches six header fields" is not sufficient on
+its own.
+
+**3. The directory fill mirrors `fill_fixed_bat` exactly.** A pure
+`fill_grain_directory(geometry, which_copy, first_entry, out)`
+returning a `Result`, `no_std`, panic-free, every error decided before
+a byte is written, no state between calls. Not because consistency is
+pretty, but because that function's contract is what makes a guest loop
+over a bounded slot safe, and it has already survived a push audit.
+
+**4. Grain tables are a zero region, and the phase says so rather than
+building an emitter for them.** Finding (e). There is no computation to
+stream, so what the phase provides is the region's position and length,
+and the guest writes zeros through its existing bounded slot. Naming
+this is the single largest simplification available to the phase, and
+the alternative -- a `fill_grain_table` that writes 512 zeros per call
+-- would be a function whose every output is known in advance. If
+phase 11 ever allocates at create time, it needs a real emitter and
+should add one then.
+
+**5. `build_sparse_header` gains a redundant-directory parameter, and
+`monolithicSparse`'s bytes do not move.** The signature grows an
+`rgd_offset_sectors: u64`, and `FLAG_USE_REDUNDANT_GD` is set exactly
+when it is non-zero. Passing 0 must produce the byte-identical header
+it produces today, and a test asserts that against a captured copy of
+the current output rather than against a re-derivation of it. This is
+the one change in the phase that touches a shipped path, so it is the
+one place a regression could reach an existing user.
+
+**6. `monolithicSparse`'s divergence is measured and filed, not
+fixed.** Finding (j) leaves a real question: if qemu writes a redundant
+directory for `monolithicSparse` too, instar's single-extent sparse
+create has been diverging since it was written. The phase measures it
+with the static per-version builds and files what it finds, and adds
+the missing pin so phase 14 covers it. It does not change the output.
+Changing shipped single-extent bytes is a parity fix with its own blast
+radius -- baselines, the integration suite, and anyone reading an
+instar-written image -- and bundling it into a multi-extent phase would
+mean a reviewer could not tell which half broke something. **This is
+the decision most likely to be argued with**, and the counter-argument
+is decent: the fix is probably two lines once the header can express an
+RGD, and leaving a known divergence in the tree is a cost. I am
+choosing the narrow phase anyway, because "probably two lines" is
+exactly what a measurement is for, and because phase 9 having no
+caller is what keeps it off phase 10's critical path.
+
+**7. No ABI change, and #1036 stays open on purpose.** The geometry
+makes the honest rule expressible for the first time: an extent's
+reserved run must hold its span **and** its metadata. Enforcing that in
+the guest's `extents_are_sound` (`src/shared/src/lib.rs:6650`) would be
+an ABI-adjacent change in a phase with no caller, and it would be the
+second predicate change in two phases -- #1066 already routes a
+stricter rule through the host's `verify_output_config` without an ABI
+bump. So this phase supplies the rule and the host-side reservation
+(decision 8), and the guest-side predicate is deferred to phase 10
+alongside #1069, where the first caller computes both values and a
+signature change is cheap. #1036's entry is updated to say that the
+geometry now exists, so the issue is no longer blocked on this phase.
+
+**8. `OutputExtentRequest` gains `metadata_length`, and
+`layout_output_extents` reserves it.** This is the slot finding (i)
+quotes. A flat extent's metadata length is 0; a sparse extent's is
+`overhead * 512` from the geometry. `layout_output_extents`
+(`src/vmm/src/main.rs:6099`) then reserves `span + metadata_length`
+rounded up to the device sector size, instead of the span alone. The
+functions keep their `#[allow(dead_code)]` until phase 10 calls them.
+Doing this here rather than in phase 10 is deliberate: the rule is the
+geometry's to state, and phase 10 should inherit a reservation that is
+already right rather than discover the rule while wiring a caller.
+
+**9. The phase lands with no caller.** `plan_vmdk` keeps refusing
+`TwoGbMaxExtentSparse`. Phase 8 landed the same way and its back brief
+asks for it here in terms: "Phase 10's `create` wiring is not pulled
+forward, so phase 9's grain-table design stays off the critical path."
+The cost is that verification is unit-level and crate-level, with no
+integration test able to reach the new code, and the phase's definition
+of done is written to that: it claims crate-level correctness against
+the pins and claims nothing about an image instar can produce.
+
+**10. The matrix is grain crossed with span, and it is a correctness
+criterion.** Finding (k)'s moral, applied. The grains are 4 KiB, 8 KiB
+and 64 KiB -- the floor `plan_vmdk` accepts, one in between, and the
+default qemu uses -- and the spans are 1 MiB (a single grain table),
+1 GiB, a full 2 GiB extent, and 2049 MiB (whose last extent is 1 MiB).
+The 64 KiB column is asserted against the pins; the others are asserted
+against the formula and against internal consistency, since no pin
+exists for them. Which leads to the one thing step 9a must settle that
+the pins cannot: whether qemu's `twoGbMaxExtentSparse` honours a
+non-default grain at all. If it refuses one, instar refuses one too,
+and the matrix's other columns become instar-only territory that the
+plan must say is instar-only.
+
+**11. Sector sizes.** A VMDK counts in 512-byte sectors whatever the
+device it is read from, and the guest writes through a device whose
+sector size is 65536 by default. So every region boundary this phase
+computes is in VMDK sectors, and every write the guest eventually makes
+is in device sectors, and the two do not divide each other. The
+geometry stays in VMDK sectors and says so in its field names; turning
+that into device-sector-aligned writes is `write_sector_aligned`'s job
+(`src/operations/create/src/main.rs:1380-1403`) and phase 10's. Naming
+this now because it is the kind of mismatch that produces an image
+which is correct in a unit test and wrong on a disk.
+
+## Steps
+
+| Step | Effort | Model | Isolation | Brief for sub-agent |
+|------|--------|-------|-----------|---------------------|
+| 9a | high | opus | none | **Gated: report and stop.** Settle the four things the pins do not record, before any code is written. (i) Re-derive the geometry formula in `## What the survey found` finding (c) programmatically against every `vmdk-multi-sparse-*` case in `tests/golden/qemu-create-pins.json`, across all 80 version groups, and confirm it reproduces `rgd_offset_sectors`, `gd_offset_sectors`, `overhead_sectors` and `extent_lengths` for every extent of every case. Report any case it misses. (ii) Read the actual grain **directory bytes** out of a real qemu-created `twoGbMaxExtentSparse` image to settle finding (d): what each directory's entries contain, and whether the directory at `rgd_offset` points at the tables immediately following it or at the far copy. Use the static per-version `qemu-img` builds in `instar-testdata` (see the `testdata_baseline_generator` notes; do not regenerate any baseline, and do not commit anything to that repository). (iii) Measure whether `twoGbMaxExtentSparse` accepts a non-default `grain_size`, which decision 10 turns on: try 4 KiB and 8 KiB and record whether qemu refuses, silently ignores, or honours it. (iv) Measure `monolithicSparse`'s `flags` and `rgd_offset_sectors` for decision 6. Record all of it in this plan under a `## Measurements` heading, with the commands used. **Cite or measure every claim; do not assert a qemu behaviour you have not run.** Commit subject: "Measure a sparse extent's real geometry." |
+| 9b | high | opus | none | Add the geometry function to `src/crates/vmdk/src/lib.rs` per decisions 1 and 11, using the formula as step 9a confirmed it (not as this plan states it, if the two differ). A structure with named fields in **VMDK 512-byte sectors**, plus the metadata length in bytes. Reuse the existing constants rather than new literals: `DEFAULT_NUM_GTES_PER_GT` (`:80`), `DESC_SECTORS` (`:118`). All arithmetic checked, every error decided before anything is returned, `no_std` and panic-free like the rest of the crate. Refuse rather than saturate: a capacity or grain that overflows, a grain that is not a power of two in 4 KiB..=64 KiB (match `src/crates/create/src/lib.rs:869-875`), an entries-per-table that is not a whole number of sectors, and a grain table count above what a directory can address. Unit-test against the three rows of this plan's finding (c) table as literal expected values, and against every pinned case programmatically by parsing `tests/golden/qemu-create-pins.json` in the test. Commit subject: "Compute a sparse extent's metadata layout." |
+| 9c | high | opus | none | Add the per-index directory fill per decisions 3 and 4, mirroring `vhdx::fill_fixed_bat` (`src/crates/vhdx/src/lib.rs:4513-4575`) -- read it first, including its doc comment and its error enum `BatFillError` (`:4440`), and follow its contract exactly: unaligned buffer and past-region are distinct errors, every error is decided before a byte is written so a caller never holds a half-filled buffer, and no state carries between calls. Entries are 4 bytes little-endian here, not 8. Cover both copies, primary and redundant, as step 9a established they differ. Do **not** add a grain-table fill: decision 4 says the tables are a zero region, and the geometry from 9b already gives its position and length. Unit-test: the first and last entry of each copy, a fill starting mid-region, a buffer that is not a multiple of 4, a request that would reach past the region, and a single-table extent where the directory is one entry. Commit subject: "Fill a sparse extent's grain directories." |
+| 9d | medium | sonnet | none | Teach `vmdk::build_sparse_header` to express a redundant grain directory, per decision 5. It is at `src/crates/vmdk/src/lib.rs:124-147`; add an `rgd_offset_sectors: u64` parameter, write it to `RGD_OFFSET_OFFSET`, and set `FLAG_USE_REDUNDANT_GD` alongside `FLAG_VALID_NEW_LINE` exactly when it is non-zero. Find the flag constant in the crate; if it does not exist, add it with the value step 9a measured (`flags` is 3 in the pins, so the bit is 0x2) and a doc comment citing the measurement. Update every caller -- `src/crates/create/src/lib.rs` is the one that matters -- passing 0 so nothing changes. **The byte-identity test is the point of this step:** capture the current 512-byte header output for a `monolithicSparse` case as a literal byte array in the test, then assert the new code with `rgd_offset_sectors` 0 produces it byte for byte. Do not touch `build_streamoptimized_header`. Commit subject: "Let a sparse header name a redundant directory." |
+| 9e | high | opus | none | Build the geometry matrix of decision 10: grains {4 KiB, 8 KiB, 64 KiB} crossed with spans {1 MiB, 1 GiB, 2 GiB, the 1 MiB last extent of a 2049 MiB image}. For the 64 KiB column assert against `tests/golden/qemu-create-pins.json`. For the other columns assert the formula and internal consistency -- regions do not overlap, the directory addresses exactly `ngt` tables, `metadata_end` is inside `overhead`, and `overhead` is a whole number of grains -- and mark them in the test's own comments as instar-only if step 9a found qemu refuses a non-default grain. This is the step that would have caught the bitmap defect of finding (k), so the thing it must actually prove is that no buffer or bound in 9b or 9c is sized for one geometry: include the 4 KiB/2 GiB corner, which is the largest table region at about 4 MiB per copy, and assert the region length against `GUEST_CREATE_SCRATCH_LIMIT` (`src/shared/src/lib.rs:773`) so that a geometry needing more scratch than the guest has is a stated, tested refusal rather than a surprise in phase 10. Commit subject: "Cross the sparse geometry with its matrix." |
+| 9f | medium | sonnet | none | Fill phase 8's documented slot, per decision 8. Add a `metadata_length: u64` field to `OutputExtentRequest` (`src/vmm/src/main.rs:6057`) and have `layout_output_extents` (`:6099`) reserve `virtual_span + metadata_length` rounded up to the device sector size instead of the span alone. Read the doc comment at `:6040-6055` first and **rewrite it**: it currently says no geometry states this yet, which stops being true with this commit. Keep the existing refusals and their wording, keep `#[allow(dead_code)]` (phase 10 is the first caller), and keep the VMM computing no directory or table contents -- it reserves room, it does not know the layout. Extend the existing `layout_output_extents` unit tests with a sparse request carrying a non-zero metadata length, and one where the metadata pushes a run past a device-sector boundary, which is the case phase 8's rounding exists for. Commit subject: "Reserve a sparse extent's metadata room." |
+| 9g | medium | sonnet | none | Document the geometry. `docs/vmdk/vmdk-format.md` is where the on-disk layout belongs -- it already has a "Descriptor last" section at `:325`, so follow that register -- and it should carry the four-region order, the formula, and the fact that every grain table a create writes is zero. `docs/vmdk/vmdk-extents.md:345-351` currently says "No operation asks for one yet", which is still true after this phase and must stay true; add the geometry reference beside it without implying create works. State in both that the geometry is identical across all 80 pinned qemu versions, since a reader's first question is which version this matches. No `CHANGELOG.md`: it does not exist in this repository and a hook forbids creating one. Check `docs-line-references` and the `check-doc-links` script both pass, since this change adds line references and links. Commit subject: "Document a sparse extent's geometry." |
+| 9h | medium | sonnet | none | File the issues and record the phase. One issue for decision 6's `monolithicSparse` divergence, carrying step 9a's measurement verbatim and saying what the fix would be now that the header can express a redundant directory; add the missing `monolithicSparse` structure pin to the pin set, or if that needs regeneration machinery this phase does not have, file that too and say so. Update #1036's master-plan entry to record that the geometry now exists and the issue is no longer blocked on phase 9, per decision 7. Then write this plan's `## Execution notes` in the style of phase 8's (`PLAN-multi-extent-vmdk-phase-08-vmm.md:387-669`): departures from this plan, and what later phases need -- phase 10 inherits the reservation rule, the guest-side predicate decision, and the scratch-limit refusal from 9e; phase 11 inherits decision 10's open reuse question; phase 14 inherits whichever pins 9a found missing. Commit subject: "Record phase 9's findings." |
+| 9i | high | opus | none | Mutation-check the tests this phase added, using the `mutation-check` skill. The mutations that matter are the ones the phase's correctness turns on: swap the two directories so each points at the other's tables, drop the `round_up` to a grain boundary in `overhead`, use `floor` instead of `ceil` for the grain table count, make the directory stride a fixed 4 sectors so the 4 KiB grain breaks, omit `FLAG_USE_REDUNDANT_GD` while still writing `rgd_offset`, and make `layout_output_extents` ignore `metadata_length`. Each must fail a **named** test, and the right one -- a mutation caught only by a byte-identity test it was not aimed at is a gap, not a pass. Note that `make test-ci` and `make test-integration` must not be run on this machine; scope every run to the crate and host tests this phase touched. Record the results in this plan beside the measurements they are evidence about. Commit subject: "Prove phase 9's tests bite." |
+
+## Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| The geometry is subtly wrong and three later phases agree with it. | Step 9a is gated and reports before any code exists, and it re-derives against all 80 version groups rather than the three extents this plan checked. Step 9b's tests parse the pin file rather than restating its numbers, so a pin change breaks the test instead of silently diverging. |
+| Which directory points at which table copy is backwards. | Not derivable from the pins (finding (d)), so step 9a reads the bytes, and step 9i's first mutation is exactly this swap. |
+| Decision 5 moves `monolithicSparse`'s bytes by accident. | The byte-identity test in 9d, against a captured literal rather than a re-derivation, is that step's stated point. It is the only shipped path this phase touches. |
+| A buffer sized for the default geometry breaks at the 4 KiB grain. | This is finding (k)'s defect, repeated. Step 9e includes the 4 KiB/2 GiB corner deliberately, and 9i mutates the stride to prove the matrix bites. |
+| The phase has no caller, so nothing proves the geometry against a real image. | Accepted and stated in decision 9 and in the definition of done, which claims nothing about an image instar can produce. Phase 10 is the first phase that can make that claim, and it inherits the pins to make it against. |
+| `qemu` rejects a non-default grain and a third of the matrix is fiction. | Step 9a measures it before 9e is written, and decision 10 says what happens either way: the columns stay but are labelled instar-only. |
+| Scope creeps into phase 10 because the geometry makes `create` look close. | `plan_vmdk`'s refusal staying in place is a definition-of-done item, so removing it fails the phase rather than quietly widening it. |
+
+## Definition of done
+
+Each item is falsifiable, and the ones about qemu name the measurement
+rather than the belief.
+
+1. A geometry function exists in `src/crates/vmdk/`, is `no_std` and
+   panic-free, and returns every region's position in VMDK 512-byte
+   sectors plus the metadata length in bytes.
+2. Its unit tests parse `tests/golden/qemu-create-pins.json` and assert
+   the derived `rgd_offset_sectors`, `gd_offset_sectors`,
+   `overhead_sectors` and extent file length for **every** extent of
+   **every** `vmdk-multi-sparse-*` case in **every** version group. A
+   test that hard-codes the three rows from this plan and stops does
+   not meet this item.
+3. The geometry refuses, rather than saturating or panicking on: an
+   overflowing capacity, a grain outside 4 KiB..=64 KiB, a grain that
+   is not a power of two, and a table count a directory cannot address.
+   Each refusal has a test.
+4. A per-index directory fill exists for both copies, with
+   `fill_fixed_bat`'s contract: distinct errors for an unaligned buffer
+   and a past-region request, and no partial write on any error. A test
+   asserts the buffer is untouched after each error.
+5. Step 9a's reading of real directory bytes is recorded in
+   `## Measurements`, and the fill's entry values match what it found
+   -- not what this plan's finding (d) predicted, if they differ.
+6. No grain-table fill function was added. Decision 4.
+7. `vmdk::build_sparse_header` can express a redundant directory, and a
+   test asserts that passing 0 produces the byte-identical 512-byte
+   header it produced before this phase, against a captured literal.
+8. `make check-binary-sizes` passes, and the `create` operation's
+   measured `.bin` size is recorded in `## Measurements`. It is not
+   recorded anywhere in the repository today, which is why this phase
+   writes it down; core's is 70720 B after the nightly pin moved in
+   #1063 and should be unchanged, since this phase adds no guest code.
+9. The matrix of decision 10 is tested: three grains crossed with four
+   spans, the 64 KiB column asserted against the pins, and the
+   4 KiB/2 GiB corner present with its table region length asserted
+   against `GUEST_CREATE_SCRATCH_LIMIT`.
+10. `OutputExtentRequest` carries `metadata_length`,
+    `layout_output_extents` reserves it, and that function's doc
+    comment no longer says no geometry states this yet.
+11. `CallTable::VERSION` is still 21, and `git diff` shows no change
+    under `src/operations/`, `src/core/` or `src/shared/` except
+    `shared`'s own `OutputExtentRequest`-adjacent documentation if any
+    is needed. The guest is untouched by this phase.
+12. `plan_vmdk` still refuses `TwoGbMaxExtentSparse`, and a test
+    asserts the refusal. The phase has no caller.
+13. `extents_are_sound` is unchanged, and #1036's master-plan entry
+    records that the geometry now exists and names phase 10 as where
+    the predicate decision lands. Decision 7.
+14. An issue exists for the `monolithicSparse` divergence, carrying the
+    measurement, and the master plan's Future work points at it.
+15. `docs/vmdk/vmdk-format.md` states the four-region order, the
+    formula, that create's grain tables are all zero, and that the
+    geometry is identical across the 80 pinned versions.
+    `docs/vmdk/vmdk-extents.md` still says no operation asks for a
+    multi-extent output.
+16. No fact about the geometry is stated differently on two pages: the
+    master plan's phase 9 section, this plan, `vmdk-format.md` and the
+    crate doc comment agree on the region order and the formula.
+17. `make test-rust` passes, `make lint` is clean, and
+    `pre-commit run --all-files` passes with the new files `git add`ed
+    first, since the gate is blind to untracked files.
+18. `tools/source-size-baseline` is satisfied, or the growth is
+    explained in the pull request body as phase 8's step 8a requires.
+19. Step 9i's mutation results are recorded, every listed mutation
+    fails a named test, and the test that catches each one is the test
+    aimed at it.
+
+## Back brief
+
+Before executing any step, back brief me on your understanding of this
+plan and how the work you intend to do aligns with it.
+
+Two gates, both because the thing being gated is cheap to propose and
+expensive to redo:
+
+* **After step 9a, before 9b.** The measurement decides the formula,
+  the directory semantics, whether the matrix's non-default grains are
+  real, and decision 6's issue. Three later phases build on it. Report
+  the numbers and stop.
+* **After step 9b and 9c, before 9e.** The geometry structure's field
+  names and the fill's signature are what phases 10, 11, 12 and 14
+  compile against, which is the same reason phase 8 gated on its three
+  signatures. Agree the shape before the matrix is written against it.
