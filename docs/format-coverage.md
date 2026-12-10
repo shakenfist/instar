@@ -1094,7 +1094,7 @@ qcow2-luks).
     profiles regenerate from.
     Revisit criteria are recorded in the phase plan: a real user
     request to read QED, or QED images surfacing in a served workload.
-    See [docs/quirks.md](quirks.md#format-coverage-phase-6-qed-read-refusal-as-policy)
+    See [docs/quirks.md](quirks.md#qed-read-refusal-as-policy)
     for the full per-op divergence table and cosmetic-inconsistency
     record.
 

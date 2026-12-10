@@ -140,6 +140,13 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: python3 -I tools/source-size-ratchet.py
 
+      # Here rather than in ci-tooling because a docs-only pull request,
+      # the one most likely to break a link, skips ci-tooling. Its tests
+      # run there, with the other tools/ci Python helpers.
+      - name: Check documentation links and anchors
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: python3 -I tools/ci/check-doc-links.py
+
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
