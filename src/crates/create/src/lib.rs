@@ -862,8 +862,8 @@ pub fn plan_vmdk<'a>(
     }
     if opts.grain_size == 0
         || !opts.grain_size.is_power_of_two()
-        || opts.grain_size < 4096
-        || opts.grain_size > 65536
+        || u64::from(opts.grain_size) < vmdk::MIN_GRAIN_SIZE
+        || u64::from(opts.grain_size) > vmdk::MAX_GRAIN_SIZE
     {
         return Err(CreateError::InvalidGrainSize);
     }

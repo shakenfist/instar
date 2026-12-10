@@ -14,6 +14,16 @@ use shared::{
     MapExtent, MapExtentCoalescer, MapExtentState, VmdkInfo, MAX_SECTOR_SIZE,
 };
 
+// A sparse extent's metadata layout, in its own module: this file is
+// already past the source-size threshold, and the layout is a
+// self-contained piece of arithmetic with a matrix of tests behind it.
+mod geometry;
+
+pub use geometry::{
+    sparse_geometry, GeometryError, SparseGeometry, DIRECTORY_ENTRY_LEN, MAX_GRAIN_SIZE,
+    MIN_GRAIN_SIZE,
+};
+
 // ============================================================================
 // VMDK4 binary header offsets (all little-endian)
 // ============================================================================

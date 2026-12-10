@@ -24,7 +24,7 @@
 3280 src/crates/snapshot/src/qcow2.rs
 5545 src/crates/vhd/src/lib.rs
 9411 src/crates/vhdx/src/lib.rs
-4515 src/crates/vmdk/src/lib.rs
+4525 src/crates/vmdk/src/lib.rs
 1629 src/operations/bench/src/main.rs
 2009 src/operations/bitmap/src/main.rs
 4656 src/operations/check/src/main.rs
