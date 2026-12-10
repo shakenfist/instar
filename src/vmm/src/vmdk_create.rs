@@ -76,16 +76,16 @@ impl VmdkExtentNaming {
 /// `vmdk::build_split_descriptor` names its extents from; the split
 /// writer passes them straight through to it.
 #[derive(Debug)]
-struct VmdkExtentPaths {
+pub(super) struct VmdkExtentPaths {
     /// The output's base name up to its last `.`, without the
     /// directory.
-    prefix: Vec<u8>,
+    pub(super) prefix: Vec<u8>,
     /// The output's extension including its dot, or empty when the
     /// base name holds no dot.
-    postfix: Vec<u8>,
+    pub(super) postfix: Vec<u8>,
     /// One entry per extent in extent order: the path to write, and
     /// the name the descriptor records for it.
-    extents: Vec<(std::path::PathBuf, String)>,
+    pub(super) extents: Vec<(std::path::PathBuf, String)>,
 }
 
 /// Name the extent files of a flat VMDK the way qemu does.
@@ -260,6 +260,108 @@ fn vmdk_split_create_plan(
     Ok((layout, paths))
 }
 
+/// Why [`open_vmdk_split_extents`] stopped.
+#[derive(Debug)]
+#[allow(dead_code)] // No operation asks for a multi-extent output yet
+pub(super) enum SplitOpenError {
+    /// Refused before any file was opened, so nothing was made. The
+    /// message is ready to show.
+    ///
+    /// Which arm a failure of the store constructor becomes is decided
+    /// by the record of what was opened rather than by the error: the
+    /// constructor makes every refusal that needs no file before it
+    /// opens the first one, so an empty record means nothing was made.
+    /// That keeps the two arms meaning what they say however many
+    /// pre-open refusals the constructor grows, and it is not a thing
+    /// the error kind could answer -- a member's extension fails with
+    /// `EINVAL` on a FIFO, which is the same kind a refused argument
+    /// carries and happens only after a file has been created.
+    Refused(String),
+    /// A member's open or extension failed. The error is returned as it
+    /// came, errno included, because a caller that recognises `EFBIG`
+    /// reads it from there; files this call made are named in the
+    /// record the caller passed in.
+    Io(std::io::Error),
+}
+
+/// Open the extent files of a split VMDK output as one writable store,
+/// after refusing everything that would make opening one unsafe.
+///
+/// Every refusal `vmdk_split_create_plan` makes runs here, and runs to
+/// completion for every derived path before the first member is
+/// opened. That ordering is the point: `open_concatenated_rw` extends
+/// each member to its declared length, which shortens a file that was
+/// longer, so opening a derived extent that already exists destroys it.
+/// A loop that opened as it went would also leave the earlier members
+/// behind when it refused a later one, which nothing would then remove.
+///
+/// `reserved_lengths` is one entry per extent in layout order: the room
+/// each extent's file is given on the output device, which is not the
+/// extent's span. A list of the wrong length is a caller bug and is
+/// refused rather than truncated or padded, because the extents would
+/// then no longer be the ones the descriptor names.
+///
+/// Each member is recorded in `opened` as it is reached, so on `Io` the
+/// caller removes what this call made with `remove_created`. On
+/// `Refused` nothing was opened and nothing was recorded, and that
+/// holds for the store constructor's own refusals too: they are told
+/// apart from its I/O failures by whether the record grew, so a
+/// reserved length the extent table could not describe comes back as
+/// `Refused` with a message ready to show rather than as a raw errno.
+#[allow(dead_code)] // No operation asks for a multi-extent output yet
+pub(super) fn open_vmdk_split_extents(
+    output: &Path,
+    virtual_size: u64,
+    kind: vmdk::SplitKind,
+    reserved_lengths: &[u64],
+    op: &str,
+    opened: &mut CreatedOutputFiles,
+) -> Result<
+    (
+        vmdk::SplitLayout,
+        VmdkExtentPaths,
+        crate::backing::BackingStore,
+    ),
+    SplitOpenError,
+> {
+    let (layout, paths) =
+        vmdk_split_create_plan(output, virtual_size, kind, op).map_err(SplitOpenError::Refused)?;
+    if reserved_lengths.len() != paths.extents.len() {
+        return Err(SplitOpenError::Refused(format!(
+            "internal error: {op}: {} reserved lengths for {} extents",
+            reserved_lengths.len(),
+            paths.extents.len()
+        )));
+    }
+
+    let members: Vec<(std::path::PathBuf, u64)> = paths
+        .extents
+        .iter()
+        .map(|(path, _)| path.clone())
+        .zip(reserved_lengths.iter().copied())
+        .collect();
+    // The constructor's own refusals -- an empty list, a count past the
+    // table, a reserved length no extent table could describe -- all
+    // return before it opens anything, so they are refusals in this
+    // enum's sense and not I/O failures. What distinguishes them is the
+    // record: if it grew, a file was made and the caller has something
+    // to remove. Deciding it that way rather than by error kind is what
+    // keeps `Refused` true to its documentation as the constructor
+    // grows refusals, and the kind could not answer it anyway, since a
+    // member's extension fails `InvalidInput` on a FIFO after creating
+    // it.
+    let recorded_before = opened.opened.len();
+    let attempt = crate::backing::BackingStore::open_concatenated_rw(&members, opened);
+    let store = attempt.map_err(|e| {
+        if opened.opened.len() == recorded_before {
+            SplitOpenError::Refused(format!("{op}: {e}"))
+        } else {
+            SplitOpenError::Io(e)
+        }
+    })?;
+    Ok((layout, paths, store))
+}
+
 /// The monolithicFlat descriptor naming `extent_name`, for create and
 /// convert. The builder reports the length it needs whatever the buffer, so
 /// it is measured first and the buffer sized to fit.
@@ -285,6 +387,53 @@ fn vmdk_split_descriptor(layout: &vmdk::SplitLayout, prefix: &[u8], postfix: &[u
     let written = vmdk::build_split_descriptor(&mut text, 0, layout, prefix, postfix);
     debug_assert_eq!(written, needed);
     text
+}
+
+/// The split descriptor for an output whose extents are finished: the
+/// text to write once, and only once, every extent file is at its final
+/// length and on disk.
+///
+/// The token is the point of this door. A descriptor is the only part of
+/// a split image that says what the other parts are, so one that exists
+/// must never name a set of extents that is not there -- and that
+/// ordering is a compile-time matter here rather than a comment asking
+/// for discipline, because a [`FinalisedExtents`] can only come from a
+/// `finish_extents` that trimmed and synced every member of the output's
+/// store. An output whose extent write or whose finalise failed yields
+/// no token, so there is nothing to build a descriptor from, and what a
+/// failure leaves on disk is a set of files rather than an image.
+///
+/// The token is also read rather than merely required: an output that
+/// finished a different number of extents from the number this
+/// descriptor would name is a mistake no later check would catch, since
+/// both halves would be internally consistent.
+///
+/// The limit of the guarantee, stated once so it is not mistaken for
+/// more: a private field makes the token unforgeable, but nothing can
+/// make a function ask for one. `vmdk_split_descriptor` above is still
+/// callable directly, as the host-only flat writer calls it, so a
+/// descriptor written on this path without coming through here is
+/// something review has to catch rather than the compiler.
+///
+/// No operation asks for a multi-extent output yet, so nothing outside
+/// this module's tests calls this; the allowance comes off with the
+/// first caller.
+#[allow(dead_code)]
+pub(super) fn vmdk_split_descriptor_for_finished_extents(
+    layout: &vmdk::SplitLayout,
+    paths: &VmdkExtentPaths,
+    finished: &crate::backing::FinalisedExtents,
+    op: &str,
+) -> Result<Vec<u8>, String> {
+    if finished.extent_count() != paths.extents.len() {
+        return Err(format!(
+            "internal error: {op}: a descriptor naming {} extents for an output of {} \
+             finished extents",
+            paths.extents.len(),
+            finished.extent_count()
+        ));
+    }
+    Ok(vmdk_split_descriptor(layout, &paths.prefix, &paths.postfix))
 }
 
 /// Whether `args` (with `-o` applied) asks for a monolithicFlat VMDK.
@@ -748,6 +897,267 @@ mod vmdk_split_extent_paths_tests {
             vmdk::SplitKind::Flat,
             "create",
         )
+    }
+
+    /// The refusal that matters most: a derived extent that already
+    /// exists is refused, is left byte for byte as it was, and the
+    /// extents before it were never created, so the refusal ran for
+    /// every path before any member was opened.
+    #[test]
+    fn a_pre_existing_third_extent_refuses_before_the_first_is_opened() {
+        let dir = TempDir::new().unwrap();
+        let third = dir.path().join("out-f003.vmdk");
+        std::fs::write(
+            &third,
+            b"somebody else's data, longer than a sector would be shortened",
+        )
+        .unwrap();
+        let before = std::fs::read(&third).unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            2 * EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512, 512, 512],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("the open must be refused");
+
+        let SplitOpenError::Refused(message) = err else {
+            panic!("expected a refusal, got {err:?}");
+        };
+        assert!(message.contains("out-f003.vmdk"), "{message}");
+        assert!(message.contains("already exists"), "{message}");
+        assert_eq!(
+            std::fs::read(&third).unwrap(),
+            before,
+            "the existing extent was touched"
+        );
+        assert!(
+            !dir.path().join("out-f001.vmdk").exists(),
+            "the first extent must not have been created"
+        );
+        assert!(
+            !dir.path().join("out-f002.vmdk").exists(),
+            "the second extent must not have been created"
+        );
+        assert!(opened.opened.is_empty(), "nothing was recorded as opened");
+    }
+
+    #[test]
+    fn a_dangling_symlink_extent_refuses_before_any_member_is_opened() {
+        let dir = TempDir::new().unwrap();
+        let second = dir.path().join("out-f002.vmdk");
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &second).unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512, 512],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("the open must be refused");
+
+        assert!(matches!(err, SplitOpenError::Refused(_)), "{err:?}");
+        assert!(!dir.path().join("out-f001.vmdk").exists());
+        assert!(
+            !dir.path().join("nowhere").exists(),
+            "the link was written through"
+        );
+    }
+
+    #[test]
+    fn a_count_the_table_cannot_hold_is_refused_with_nothing_opened() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            MAX_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512; 65],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("the open must be refused");
+
+        assert!(matches!(err, SplitOpenError::Refused(_)), "{err:?}");
+        assert!(!dir.path().join("out-f001.vmdk").exists());
+    }
+
+    #[test]
+    fn a_reserved_length_list_of_the_wrong_length_is_refused_with_nothing_opened() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("the open must be refused");
+
+        assert!(matches!(err, SplitOpenError::Refused(_)), "{err:?}");
+        assert!(!dir.path().join("out-f001.vmdk").exists());
+    }
+
+    /// A refusal the store constructor makes is a `Refused`, with the
+    /// operation's name on it, because nothing was opened for it. The
+    /// enum's two arms say "nothing was made" and "a member's open or
+    /// extension failed", and a caller rendering the second shows a raw
+    /// errno, so a pre-open refusal arriving as `Io` would be the enum
+    /// contradicting its own documentation.
+    #[test]
+    fn a_reserved_length_no_extent_table_could_describe_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512, 0],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("a run of no bytes must be refused");
+
+        let SplitOpenError::Refused(message) = err else {
+            panic!("expected a refusal, got {err:?}");
+        };
+        assert!(message.starts_with("create: "), "{message}");
+        assert!(message.contains("reserves no bytes"), "{message}");
+        assert!(opened.opened.is_empty(), "nothing was recorded as opened");
+        assert!(!dir.path().join("out-f001.vmdk").exists());
+    }
+
+    /// The other side of the same decision: a failure once a member has
+    /// been reached is an `Io`, errno intact, and the record names the
+    /// member so the caller can clean up. Deciding the arm by the
+    /// record is what tells this apart from the refusal above, and the
+    /// error kind could not, because both are `InvalidInput` on some
+    /// path.
+    #[test]
+    fn a_member_that_cannot_be_opened_is_an_io_failure() {
+        let dir = TempDir::new().unwrap();
+        // A directory that does not exist, so no derived path is
+        // present to be refused and the failure happens at the open.
+        let output = dir.path().join("no-such-directory").join("out.vmdk");
+        let mut opened = CreatedOutputFiles::default();
+
+        let err = open_vmdk_split_extents(
+            &output,
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[512, 512],
+            "create",
+            &mut opened,
+        )
+        .err()
+        .expect("a member in a missing directory cannot be opened");
+
+        let SplitOpenError::Io(e) = err else {
+            panic!("expected an I/O failure, got {err:?}");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            opened.opened.len(),
+            1,
+            "the member reached is recorded, which is how the arm was chosen"
+        );
+    }
+
+    #[test]
+    fn a_clear_directory_opens_every_derived_extent_and_records_them() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let (layout, paths, store) = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[1024, 512],
+            "create",
+            &mut opened,
+        )
+        .expect("nothing is in the way");
+
+        assert_eq!(layout.extent_count, 2);
+        assert_eq!(store.size(), 1536);
+        let recorded: Vec<_> = opened.opened.iter().map(|(p, c)| (p.clone(), *c)).collect();
+        let expected: Vec<_> = paths
+            .extents
+            .iter()
+            .map(|(p, _)| (p.clone(), true))
+            .collect();
+        assert_eq!(recorded, expected);
+        assert_eq!(std::fs::metadata(&paths.extents[0].0).unwrap().len(), 1024);
+    }
+
+    /// The descriptor comes out of a finished output, and names the
+    /// extents that were finished. The ordering the token enforces is
+    /// what the test spells: there is no way to reach the text without
+    /// first having finalised the store.
+    #[test]
+    fn a_descriptor_for_finished_extents_names_them() {
+        let dir = TempDir::new().unwrap();
+        let mut opened = CreatedOutputFiles::default();
+
+        let (layout, paths, mut store) = open_vmdk_split_extents(
+            &dir.path().join("out.vmdk"),
+            EXTENT_BYTES + 1,
+            vmdk::SplitKind::Flat,
+            &[1024, 512],
+            "create",
+            &mut opened,
+        )
+        .expect("nothing is in the way");
+
+        let finished = store
+            .finish_extents(&[None, None])
+            .expect("two members finalise");
+        let text = vmdk_split_descriptor_for_finished_extents(&layout, &paths, &finished, "create")
+            .expect("the token counts the extents the descriptor names");
+
+        let text = String::from_utf8(text).expect("a descriptor is text");
+        assert!(text.contains("out-f001.vmdk"), "{text}");
+        assert!(text.contains("out-f002.vmdk"), "{text}");
+    }
+
+    /// A token from an output of a different size cannot be used to
+    /// vouch for this descriptor, so the one thing the token carries is
+    /// read rather than merely demanded.
+    #[test]
+    fn a_descriptor_naming_more_extents_than_were_finished_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let (layout, paths) = plan(dir.path(), EXTENT_BYTES + 1).expect("two extents");
+
+        let mut elsewhere = crate::backing::BackingStore::open_concatenated_rw(
+            &[(dir.path().join("elsewhere"), 512)],
+            &mut CreatedOutputFiles::default(),
+        )
+        .expect("one member opens");
+        let finished = elsewhere
+            .finish_extents(&[None])
+            .expect("one member finalises");
+
+        let err = vmdk_split_descriptor_for_finished_extents(&layout, &paths, &finished, "create")
+            .unwrap_err();
+        assert!(err.starts_with("internal error: create: "), "{err}");
+        assert!(err.contains('1') && err.contains('2'), "{err}");
     }
 
     #[test]
