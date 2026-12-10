@@ -999,6 +999,42 @@ This phase also clears the obstacle recorded in Future work below:
 `std::process::exit`, which runs no `Drop`, so until the exit codes
 travel to `main` the fetcher on those paths would never be reaped.
 
+*What it did.* The policy is one exhaustive `match` over `Commands` in
+`src/vmm/src/fetch/scope.rs`, consulted once after the command line parses.
+Ten operations now read a URL -- `info`, `copy`, `convert`, `dd`, `compare`,
+`measure`, `map`, `bench`, `check` and `snapshot --list` -- and every write is
+refused by a sentence that names the operation and ends `pass a local path`.
+No refusal says "yet": instar never writes to a URL, and a backing reference
+stays local whatever its origin, so a command-line `create --backing`,
+`rebase` and `commit --base` refuse a URL as well. User-facing scope is in
+`docs/remote-input.md`, which phase 10 extends rather than creates.
+
+Four things changed the plan's own premises, and are recorded where they
+bite:
+
+* **`bench -w` writes in place**, and the table agreed at the gate accepted
+  `bench` unconditionally. The verdict is flag-dependent, as `check
+  --repair`'s is, and `bench -w` is refused at the gate. Three of the
+  seventeen subcommands now have a flag-dependent verdict.
+* **`dd` discovered its input's backing chain twice**, once for the window's
+  virtual size and once inside `execute_convert`. It now resolves once.
+  `bench`, `convert` and `dd` share one input-resolution path, so the
+  double open of a remote level 0 is also `bench`'s and `dd`'s, not only
+  `convert`'s, `check`'s and `compare`'s; that is phase 11's to collapse.
+* **`check --chain` over a URL is refused**, following `info --chain` and for
+  the same reason: a URL has no directory to resolve a backing reference
+  against, and a chain check that read only the top image would look
+  supported when it was not. `bench`, `convert` and `dd` read a remote image
+  standalone and refuse one whose header names a backing or external data
+  file, or that is a VMDK descriptor, rather than report numbers for the
+  wrong image.
+* **`copy --verify` is accepted and does nothing**; see Future work. Phase 7
+  found it and did not change it.
+
+The `std::process::exit` obstacle is cleared: the fetcher is reaped on every
+`check` and `compare` path, measured by sampling `/proc` rather than
+asserted.
+
 **8. Failure semantics and UX.** Progress reporting, deadlines and
 caps, the `--spool` fallback, resumption, and error messages that
 report a failure without echoing a signed URL.
@@ -1010,9 +1046,11 @@ change mid-transfer, 429 and a stall; a confinement test that reads
 a `cargo-fuzz` target for the framing parser, which is the only new
 untrusted parse in the privileged process.
 
-**10. Documentation and threat model.** `docs/remote-input.md`, the
-partition section of `docs/security.md` including what it does not
-cover, `ARCHITECTURE.md`'s component inventory -- a second process
+**10. Documentation and threat model.** `docs/remote-input.md`, which
+phase 7 created once nine more operations accepted a URL and there was
+a cross-cutting fact with nowhere to live, so phase 10 extends it
+rather than writing it; the partition section of `docs/security.md`
+including what it does not cover, `ARCHITECTURE.md`'s component inventory -- a second process
 is a change in the shape of the system -- and the README's
 documentation links.
 
@@ -1740,8 +1778,8 @@ chosen to defer to here, so that we do not forget them.
   put the wording in the VMM. Phase 8 owns failure semantics and
   should treat that sentence, including the claim that `SIGSYS` is
   instar's bug, as the starting point and not as settled wording.
-* **`run_check` and `compare_images` call `std::process::exit`, which
-  blocks phase 7.** The fetcher is reaped by a `Drop`, and a `Drop`
+* **`run_check` and `compare_images` called `std::process::exit`, which
+  blocked phase 7; phase 7 removed it.** The fetcher is reaped by a `Drop`, and a `Drop`
   does not run on `exit`. `info` returns its errors through `main`, so
   phase 3 is unaffected, but a URL cannot be wired into `check` or
   `compare` until each returns its errors through `main` instead.
@@ -1778,6 +1816,17 @@ chosen to defer to here, so that we do not forget them.
   rather than anything to do with where its input comes from. Worth an
   issue of its own; the fix is guest-side, in the copy operation's read
   loop.
+
+* **`copy` has no page in `docs/`.** Every other subcommand has one --
+  `info`, `convert`, `dd`, `check`, `compare`, `measure`, `map`,
+  `bench`, `snapshot`, `create`, `resize`, `rebase`, `commit`, `amend`
+  and `bitmap` -- and `copy` has neither a page nor a row in
+  `docs/index.md`. Found in phase 7 while adding a line and a link to
+  each page for an operation that now accepts a URL: `copy` was the one
+  operation with nowhere to put it, so it appears in
+  `docs/remote-input.md`'s table without a link. Writing a command's
+  first user guide is not this plan's work, which is why it is here
+  rather than done.
 
 ### Bugs fixed during this work
 

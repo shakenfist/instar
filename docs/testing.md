@@ -256,7 +256,7 @@ it forgives a loopback denial and nothing else.
 process and passed to the fetcher over the protocol because the fetcher can
 open no path. Both print a line saying they were honoured, so that line is
 part of what a test reads on stderr rather than noise to filter out. See
-`docs/info.md` for what they mean to a user.
+`docs/remote-input.md` for what they mean to a user.
 
 **A remote report differs from a local one in exactly two ways**, and a
 comparison that allows more than that is not asserting much: the name, which

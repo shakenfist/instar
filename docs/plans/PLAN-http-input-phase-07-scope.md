@@ -945,6 +945,60 @@ Proved in the management session: with the refusal block removed from
 fails; `chain.rs` was then restored from a copy taken beforehand and is
 byte-identical to the committed version, and the test passes again.
 
+### Step 7h, 2026-12-10 AEDT
+
+Documentation only; nothing under `src/` or `tests/` changed.
+
+**The step's row placed this in `docs/info.md`, and that was right when
+`info` was the only operation accepting a URL and wrong by the time the
+step ran.** A reader of `docs/convert.md` would never have learnt that
+`convert` takes one, and copying the facts onto ten per-command pages
+is what manufactures the contradictions done item 13 forbids. So the
+decision taken in the management session was one authoritative page,
+`docs/remote-input.md`, holding the accept and refuse table, what a
+refusal says and why it is permanent, the two environment variables and
+the limits; a row in `docs/index.md`; and one sentence and a link on
+each per-command page. `docs/info.md` keeps what is true of `info` and
+points at the page for the rest.
+
+The master plan had already assigned `docs/remote-input.md` to phase
+10. Phase 10's section now says it extends the page rather than writing
+it, and the reason the page arrived early is recorded there: phase 7 is
+what made the fact cross-cutting.
+
+**The brief said nine operations accept a URL. Ten do.** The sub-agent
+derived the set from `verdicts()` in `fetch/scope.rs`, as the brief told
+it to, and found the number disagreed. Nine is the count of operations
+*newly* wired by this phase; `info` was already one, so ten accept. The
+docs say ten. `Commands::Config` returns no verdicts at all, being no
+image operation, which is why a crude count of accepting arms gives
+eleven.
+
+**`copy` has no page in `docs/`, and is the only subcommand without
+one.** Found by trying to add a link to it. It appears in the new
+page's table with no link, and the gap is recorded in the master plan's
+Future work rather than filled here.
+
+Two false statements fixed: `docs/crates/fetch-protocol.md` said a URL
+reaches `info` and "no other operation does yet", at `:32` and `:842`.
+A Future work entry that described the `std::process::exit` obstacle as
+blocking this phase now records that step 7a removed it.
+
+Two corrections made in the management session. The protocol spec's
+status section, once its "no other operation does yet" clause was
+removed, read "as do the other operations that only read their input",
+which quietly excluded `convert`, `copy` and `dd` -- the three that
+read a URL *and* write a local output, and so do start a fetcher. And
+`docs/info.md` links a plan file from user-facing documentation at
+`:371`; that is pre-existing on `develop`, not introduced here, and the
+new page cites no plan at all.
+
+`ARCHITECTURE.md` has one retargeted link, because it sent
+environment-variable questions to `info.md`. Its component inventory is
+untouched: a second process was already in it from phase 2, and this
+phase changed which operations use it rather than the shape of the
+system. `AGENTS.md` is untouched, no convention having changed.
+
 ## Back brief
 
 Before executing any step, back brief the operator on your understanding

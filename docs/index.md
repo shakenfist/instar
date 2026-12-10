@@ -52,6 +52,7 @@ that do not exist in qemu-img.
 | [Chain Discovery](chain-discovery.md) | `instar info --chain` - secure backing chain discovery |
 | [Chain Config Protocol](chain-config.md) | Chain config structure layout and VMM-to-guest data flow |
 | [Info](info.md) | `instar info` - image format information and version-profile output |
+| [Remote Input](remote-input.md) | Which operations accept an `http://` or `https://` input, what is refused and why, and the two environment variables |
 | [Check](check.md) | `instar check` - structural validation and qcow2 repair |
 | [Compare](compare.md) | `instar compare` - content comparison across formats |
 | [Convert](convert.md) | `instar convert` - format conversion, compression, encryption |

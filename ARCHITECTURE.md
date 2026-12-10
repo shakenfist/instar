@@ -58,8 +58,9 @@ A `file://` input uses the same fetcher process and the same protocol, with a
 descriptor the privileged side opened; the network case is the one that moves
 the boundary, because it is the one where the bytes come from somewhere else.
 The protocol is [docs/crates/fetch-protocol.md](docs/crates/fetch-protocol.md),
-the address policy, the environment variables and what each failure says are
-in [docs/info.md](docs/info.md#an-http-or-https-input).
+which operations accept a URL, and the environment variables, are in
+[docs/remote-input.md](docs/remote-input.md); the address policy and what each
+failure says are in [docs/info.md](docs/info.md#an-http-or-https-input).
 
 ### Auditing the unsafe code
 
