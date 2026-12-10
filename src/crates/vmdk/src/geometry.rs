@@ -24,7 +24,8 @@
 //! nothing is allocated at create time. So there is no table to
 //! compute: a caller writes `grain_table_region_sectors` of zeros
 //! twice, and the only per-index content in the metadata is the two
-//! directories.
+//! directories, which [`fill_grain_directory`] computes one bounded
+//! buffer at a time.
 //!
 //! # Sectors
 //!
@@ -314,6 +315,195 @@ pub fn sparse_geometry(
         overhead_sectors,
         metadata_len_bytes,
     })
+}
+
+// ============================================================================
+// The grain directories' contents
+// ============================================================================
+
+/// Which of a sparse extent's two grain directories to fill.
+///
+/// The two copies hold different values -- each addresses the grain
+/// tables immediately following itself -- so which copy a buffer is
+/// destined for is not something the fill can work out from the
+/// geometry, and not a detail a caller can leave unstated. It is named
+/// with an enum rather than a flag because a `bool` at a call site says
+/// nothing about which copy `true` is, and this is a public API the
+/// create planner, the host's extent layout, `measure` and the baseline
+/// generator all reach for; a selector they will each read years apart
+/// should read as what it selects. The variants carry the format's own
+/// vocabulary, the one the header fields `rgdOffset` and `gdOffset`
+/// use, so code and a header dump can be compared without translating
+/// between two sets of names.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GrainDirectoryCopy {
+    /// The redundant grain directory, at
+    /// [`SparseGeometry::rgd_offset_sectors`]: the first metadata
+    /// region in the extent, whose presence the header declares with
+    /// [`crate::FLAG_USE_RGD`].
+    Redundant,
+    /// The primary grain directory, at
+    /// [`SparseGeometry::gd_offset_sectors`]: the copy a reader walks,
+    /// which sits after the redundant directory and the tables that
+    /// directory addresses.
+    Primary,
+}
+
+/// Why [`fill_grain_directory`] wrote nothing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GrainDirectoryFillError {
+    /// The output buffer's length is not a multiple of
+    /// [`DIRECTORY_ENTRY_LEN`], so it cannot hold a whole number of
+    /// entries.
+    UnalignedBuffer,
+    /// The buffer would hold an entry at or past the directory
+    /// region's capacity, `directory_sectors * 512 / 4`. The region is
+    /// whole sectors, so its capacity is larger than the extent's
+    /// table count and this is not the same bound as the last
+    /// meaningful entry.
+    PastRegion,
+    /// The geometry has no grain tables, a grain table of no sectors,
+    /// or more tables than its own directory region has slots for.
+    /// [`sparse_geometry`] produces none of those, but
+    /// [`SparseGeometry`]'s fields are public, so a caller can hand
+    /// over a layout it assembled itself -- and a directory whose
+    /// entries all address one table, or whose entries run off the end
+    /// of the region that holds them, is a corrupt image rather than an
+    /// unusual one.
+    DegenerateGeometry,
+    /// A grain table sits at a sector offset a 4-byte directory entry
+    /// cannot hold. [`sparse_geometry`] refuses such a layout as
+    /// [`GeometryError::TableUnaddressable`], so this too is only
+    /// reachable through a hand-assembled geometry; truncating the
+    /// offset instead would write a directory pointing into the
+    /// extent's own metadata.
+    TableUnaddressable,
+    /// A count or offset did not fit `u64`. With a geometry from
+    /// [`sparse_geometry`] the bounds above are reached first, so this
+    /// is a backstop that keeps the arithmetic checked rather than an
+    /// answer any real extent gets.
+    Overflow,
+}
+
+/// Fill one buffer's worth of a sparse extent's grain directory.
+///
+/// `out` receives `out.len() / 4` little-endian 32-bit entries, the
+/// ones at directory indices `first_entry` onwards, for the copy `copy`
+/// names. A directory entry is half the width of a qcow2 or VHDX table
+/// entry, so a buffer holds twice as many. Every entry is a pure
+/// function of its index, `copy` and `geometry`, so a caller streams a
+/// directory of any size through one bounded buffer by advancing
+/// `first_entry` by the buffer's entry count, and the function neither
+/// allocates nor keeps state between calls. The buffer's own place in
+/// the extent file is the caller's to track: index `first_entry` sits
+/// in this copy's region -- `rgd_offset_sectors` or
+/// `gd_offset_sectors` -- at `first_entry` divided by the 128 entries
+/// a VMDK sector holds.
+///
+/// It takes the geometry rather than computing one because a directory
+/// sized by one layout and declared by another is an image a reader
+/// refuses: the header a caller writes and the entries it fills here
+/// have to come from the same [`SparseGeometry`].
+///
+/// Each index `k` is one of two things:
+///
+/// * `k < geometry.grain_table_count` holds the sector offset of grain
+///   table `k`, `D + directory_sectors + k * grain_table_sectors`,
+///   where `D` is **this copy's own** offset. Each directory addresses
+///   the tables immediately following itself rather than the far copy,
+///   which is measured: read back out of real qemu-created extents on
+///   every pinned version, the primary directory's entries never match
+///   the redundant tables' addresses, nor the reverse. The stride is
+///   `grain_table_sectors`, which is a function of the entries per
+///   grain table and not the constant 4 it happens to be at the
+///   default 512.
+/// * Any higher index is padding, which is 0. A directory occupies
+///   whole sectors and so has 128 slots per sector, of which only
+///   `grain_table_count` mean anything; qemu zero-fills the rest, and
+///   writing the formula into them would address grain tables that do
+///   not exist.
+///
+/// A buffer whose length is not a multiple of [`DIRECTORY_ENTRY_LEN`]
+/// is [`GrainDirectoryFillError::UnalignedBuffer`], and one that would
+/// reach an index at or past the region's capacity is
+/// [`GrainDirectoryFillError::PastRegion`]. Every error is decided
+/// before anything is written, so a caller never has a half-filled
+/// buffer to write out: the checked operations inside the loop cannot
+/// fail, because the furthest offset the call can produce is bounded
+/// before the first byte. Nothing indexes past the buffer and nothing
+/// panics.
+pub fn fill_grain_directory(
+    geometry: &SparseGeometry,
+    copy: GrainDirectoryCopy,
+    first_entry: u64,
+    out: &mut [u8],
+) -> Result<(), GrainDirectoryFillError> {
+    const ENTRY_LEN: usize = DIRECTORY_ENTRY_LEN as usize;
+    if !out.len().is_multiple_of(ENTRY_LEN) {
+        return Err(GrainDirectoryFillError::UnalignedBuffer);
+    }
+    let count =
+        u64::try_from(out.len() / ENTRY_LEN).map_err(|_| GrainDirectoryFillError::Overflow)?;
+    // The region is whole sectors, so it holds more slots than the
+    // extent has grain tables, and the slack is part of the region.
+    let region_bytes = geometry
+        .directory_sectors
+        .checked_mul(VMDK_SECTOR)
+        .ok_or(GrainDirectoryFillError::Overflow)?;
+    let capacity = region_bytes / DIRECTORY_ENTRY_LEN;
+    let end = first_entry
+        .checked_add(count)
+        .ok_or(GrainDirectoryFillError::Overflow)?;
+    if end > capacity {
+        return Err(GrainDirectoryFillError::PastRegion);
+    }
+    if geometry.grain_table_count == 0
+        || geometry.grain_table_sectors == 0
+        || geometry.grain_table_count > capacity
+    {
+        return Err(GrainDirectoryFillError::DegenerateGeometry);
+    }
+
+    // Each copy addresses the tables that immediately follow it, so
+    // the first table's sector is this directory's own offset plus the
+    // directory's length -- and the two copies therefore hold entirely
+    // different values.
+    let directory_offset_sectors = match copy {
+        GrainDirectoryCopy::Redundant => geometry.rgd_offset_sectors,
+        GrainDirectoryCopy::Primary => geometry.gd_offset_sectors,
+    };
+    let first_table_sectors = directory_offset_sectors
+        .checked_add(geometry.directory_sectors)
+        .ok_or(GrainDirectoryFillError::Overflow)?;
+    // The last table of this copy is the furthest offset any entry can
+    // hold, so if it fits a 4-byte entry every entry does, and no
+    // check inside the loop can fail after a byte has been written.
+    geometry
+        .grain_table_count
+        .checked_sub(1)
+        .and_then(|last| last.checked_mul(geometry.grain_table_sectors))
+        .and_then(|from_first| first_table_sectors.checked_add(from_first))
+        .ok_or(GrainDirectoryFillError::Overflow)
+        .and_then(|last_table_sectors| {
+            u32::try_from(last_table_sectors)
+                .map_err(|_| GrainDirectoryFillError::TableUnaddressable)
+        })?;
+
+    for (slot, index) in out.chunks_exact_mut(ENTRY_LEN).zip(first_entry..end) {
+        let entry: u32 = if index >= geometry.grain_table_count {
+            // Padding: a slot the region has room for and the extent
+            // has no table for.
+            0
+        } else {
+            let sectors = index
+                .checked_mul(geometry.grain_table_sectors)
+                .and_then(|from_first| first_table_sectors.checked_add(from_first))
+                .ok_or(GrainDirectoryFillError::Overflow)?;
+            u32::try_from(sectors).map_err(|_| GrainDirectoryFillError::TableUnaddressable)?
+        };
+        slot.copy_from_slice(&entry.to_le_bytes());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

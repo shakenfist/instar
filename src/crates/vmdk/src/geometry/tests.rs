@@ -19,6 +19,14 @@
 //! images, which a 2 GiB extent cap cannot reach, and they are here
 //! because they are the only measured cases whose directory spans more
 //! than one sector.
+//!
+//! The directory-fill tests hold measured entries too, as literal
+//! sector offsets: the entries below were read back out of real
+//! qemu-created extents, byte for byte, on every pinned version, and
+//! they are written here as the numbers they were rather than as the
+//! formula that produces them. Each fill writes into a buffer
+//! poisoned with `0xAA`, so an entry the fill leaves alone fails
+//! rather than reading as a plausible zero.
 
 use super::*;
 use crate::DEFAULT_NUM_GTES_PER_GT;
@@ -373,6 +381,418 @@ fn regions_are_contiguous_and_inside_the_overhead() {
             geometry.metadata_len_bytes,
             geometry.overhead_sectors * crate::VMDK_SECTOR,
             "{capacity}/{grain}: the metadata length is the overhead in bytes"
+        );
+    }
+}
+
+// ========================================================================
+// The grain directories' contents
+// ========================================================================
+
+/// One directory sector's worth of buffer, poisoned so that an entry a
+/// fill fails to write is a failure rather than a plausible zero.
+const POISON: u8 = 0xAA;
+
+/// The directory entry at `index`, as the sector offset it holds.
+fn entry_at(buf: &[u8], index: usize) -> u32 {
+    let start = index * 4;
+    u32::from_le_bytes([buf[start], buf[start + 1], buf[start + 2], buf[start + 3]])
+}
+
+/// The first `N` entries of a filled buffer, for comparing against a
+/// measured literal run.
+fn prefix<const N: usize>(buf: &[u8]) -> [u32; N] {
+    let mut entries = [0u32; N];
+    for (index, slot) in entries.iter_mut().enumerate() {
+        *slot = entry_at(buf, index);
+    }
+    entries
+}
+
+/// Assert that every entry from `from` to the end of `buf` is zero,
+/// which is what a directory's slots past its last grain table hold.
+fn assert_zero_tail(buf: &[u8], from: usize) {
+    let slots = buf.len() / 4;
+    for index in from..slots {
+        assert_eq!(entry_at(buf, index), 0, "slot {index} is padding");
+    }
+}
+
+#[test]
+fn redundant_directory_of_a_2gib_extent() {
+    // Measured: the redundant directory of a 2 GiB extent starts
+    // 22, 26, 30, 34 and ends at 274, on every pinned version. The
+    // whole 512-byte region is filled in one call, so this also
+    // asserts that a buffer which exactly fills the region is
+    // accepted.
+    let geometry =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut buf = [POISON; 512];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Redundant, 0, &mut buf),
+        Ok(())
+    );
+    assert_eq!(prefix::<4>(&buf), [22, 26, 30, 34]);
+    assert_eq!(entry_at(&buf, 63), 274);
+    // 64 grain tables, and 128 slots in the sector that holds them.
+    assert_zero_tail(&buf, 64);
+}
+
+#[test]
+fn primary_directory_of_a_2gib_extent() {
+    // Measured: 279, 283, 287, 291 ... 531. Nothing here matches the
+    // redundant copy above, which is the point -- each directory
+    // addresses the tables immediately following itself.
+    let geometry =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut buf = [POISON; 512];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 0, &mut buf),
+        Ok(())
+    );
+    assert_eq!(prefix::<4>(&buf), [279, 283, 287, 291]);
+    assert_eq!(entry_at(&buf, 63), 531);
+    assert_zero_tail(&buf, 64);
+}
+
+#[test]
+fn redundant_directory_of_a_1gib_extent() {
+    // Measured, from the third extent of a 5 GiB split image: 22, 26
+    // ... 146. The first entry is the same 22 as the 2 GiB extent --
+    // a one-sector directory always starts at sector 22 -- and the
+    // last is where the smaller table count puts it.
+    let geometry =
+        sparse_geometry(2097152, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut buf = [POISON; 512];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Redundant, 0, &mut buf),
+        Ok(())
+    );
+    assert_eq!(prefix::<2>(&buf), [22, 26]);
+    assert_eq!(entry_at(&buf, 31), 146);
+    assert_zero_tail(&buf, 32);
+}
+
+#[test]
+fn primary_directory_of_a_1gib_extent() {
+    // Measured: 151, 155 ... 275.
+    let geometry =
+        sparse_geometry(2097152, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut buf = [POISON; 512];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 0, &mut buf),
+        Ok(())
+    );
+    assert_eq!(prefix::<2>(&buf), [151, 155]);
+    assert_eq!(entry_at(&buf, 31), 275);
+    assert_zero_tail(&buf, 32);
+}
+
+#[test]
+fn single_table_extent_has_one_entry_and_a_zero_tail() {
+    // Measured on every one of the 320 sparse extent files the version
+    // sweep produced: a 1 MiB extent needs one grain table, so its
+    // redundant directory is the single entry 22, its primary
+    // directory the single entry 27, and the remaining 127 slots of
+    // each sector are zero. A fill that wrote the formula into them
+    // would address 127 grain tables that do not exist.
+    let geometry =
+        sparse_geometry(2048, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    assert_eq!(geometry.grain_table_count, 1);
+
+    let mut redundant = [POISON; 512];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Redundant, 0, &mut redundant),
+        Ok(())
+    );
+    assert_eq!(entry_at(&redundant, 0), 22);
+    assert_zero_tail(&redundant, 1);
+
+    let mut primary = [POISON; 512];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 0, &mut primary),
+        Ok(())
+    );
+    assert_eq!(entry_at(&primary, 0), 27);
+    assert_zero_tail(&primary, 1);
+}
+
+#[test]
+fn fill_starting_mid_region() {
+    // No state carries between calls, so a caller can start anywhere:
+    // entry 32 of the 2 GiB extent's primary directory is 279 + 32 * 4
+    // whether or not entries 0 to 31 were ever asked for.
+    let geometry =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut buf = [POISON; 64];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 32, &mut buf),
+        Ok(())
+    );
+    assert_eq!(prefix::<4>(&buf), [407, 411, 415, 419]);
+    // Sixteen entries, so the last is entry 47.
+    assert_eq!(entry_at(&buf, 15), 467);
+}
+
+#[test]
+fn fill_spanning_the_last_table_and_the_padding() {
+    // A slot that straddles the end of the meaningful entries: the
+    // last four tables, then four zero slots. This is the boundary a
+    // fill gets wrong by one in either direction.
+    let geometry =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut buf = [POISON; 32];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 60, &mut buf),
+        Ok(())
+    );
+    assert_eq!(prefix::<4>(&buf), [519, 523, 527, 531]);
+    assert_zero_tail(&buf, 4);
+}
+
+#[test]
+fn streams_a_multi_sector_directory_through_one_slot() {
+    // Instar-only, and the geometry the 64 KiB grain cannot reach: a
+    // 2 GiB extent at the 4 KiB grain has 1024 grain tables and so an
+    // eight-sector directory, which is the only way a fill sized for a
+    // single sector shows up. Streamed a sector at a time, as a guest
+    // writing through a bounded slot would.
+    let geometry = sparse_geometry(4194304, 8, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    assert_eq!(geometry.directory_sectors, 8);
+    assert_eq!(geometry.grain_table_count, 1024);
+
+    for sector in 0..geometry.directory_sectors {
+        let first_entry = sector * 128;
+        let mut buf = [POISON; 512];
+        assert_eq!(
+            fill_grain_directory(
+                &geometry,
+                GrainDirectoryCopy::Primary,
+                first_entry,
+                &mut buf
+            ),
+            Ok(())
+        );
+        for index in 0..128u64 {
+            let table = first_entry + index;
+            let expected = geometry.gd_tables_offset_sectors + table * geometry.grain_table_sectors;
+            assert_eq!(
+                u64::from(entry_at(&buf, index as usize)),
+                expected,
+                "sector {sector}, entry {table}"
+            );
+        }
+    }
+    // Every slot of this region is a real grain table, so the eighth
+    // sector ends on the last one and there is no padding.
+    let mut buf = [POISON; 512];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 7 * 128, &mut buf),
+        Ok(())
+    );
+    assert_eq!(entry_at(&buf, 127), 8225);
+}
+
+#[test]
+fn each_copy_addresses_the_tables_that_follow_it() {
+    // The one thing the arithmetic alone does not settle, asserted
+    // structurally rather than against a literal: every entry of the
+    // redundant copy lands inside the redundant table region, every
+    // entry of the primary copy inside the primary one, the stride is
+    // the geometry's own `grain_table_sectors`, and the two copies
+    // agree at no index at all. A fill that took the far copy's base
+    // fails all four.
+    for (capacity, grain) in [(2048, 128), (2097152, 128), (4194304, 128), (4194304, 8)] {
+        let geometry = sparse_geometry(capacity, grain, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+        let region_bytes = (geometry.directory_sectors * 512) as usize;
+        let mut redundant = [POISON; 4096];
+        let mut primary = [POISON; 4096];
+        let redundant = &mut redundant[..region_bytes];
+        let primary = &mut primary[..region_bytes];
+        assert_eq!(
+            fill_grain_directory(&geometry, GrainDirectoryCopy::Redundant, 0, redundant),
+            Ok(())
+        );
+        assert_eq!(
+            fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 0, primary),
+            Ok(())
+        );
+
+        for table in 0..geometry.grain_table_count {
+            let index = table as usize;
+            let in_redundant = u64::from(entry_at(redundant, index));
+            let in_primary = u64::from(entry_at(primary, index));
+            assert_eq!(
+                in_redundant,
+                geometry.rgd_tables_offset_sectors + table * geometry.grain_table_sectors,
+                "{capacity}/{grain}: redundant entry {table}"
+            );
+            assert_eq!(
+                in_primary,
+                geometry.gd_tables_offset_sectors + table * geometry.grain_table_sectors,
+                "{capacity}/{grain}: primary entry {table}"
+            );
+            assert!(
+                in_redundant >= geometry.rgd_tables_offset_sectors
+                    && in_redundant < geometry.gd_offset_sectors,
+                "{capacity}/{grain}: redundant entry {table} is inside the redundant tables"
+            );
+            assert!(
+                in_primary >= geometry.gd_tables_offset_sectors
+                    && in_primary < geometry.metadata_end_sectors,
+                "{capacity}/{grain}: primary entry {table} is inside the primary tables"
+            );
+            assert_ne!(
+                in_redundant, in_primary,
+                "{capacity}/{grain}: the copies differ at entry {table}"
+            );
+        }
+        assert_zero_tail(redundant, geometry.grain_table_count as usize);
+        assert_zero_tail(primary, geometry.grain_table_count as usize);
+    }
+}
+
+// ========================================================================
+// What the directory fill refuses
+// ========================================================================
+
+#[test]
+fn refuses_a_buffer_that_is_not_a_multiple_of_four() {
+    // An entry is four bytes, so ten bytes is two entries and a
+    // fragment, and a fragment is an entry some other call would have
+    // to finish.
+    let geometry =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut buf = [POISON; 10];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 0, &mut buf),
+        Err(GrainDirectoryFillError::UnalignedBuffer)
+    );
+}
+
+#[test]
+fn refuses_a_request_reaching_past_the_region() {
+    // The region is one sector, so it has 128 slots: a call that would
+    // write slot 128 is refused whether it starts inside the region or
+    // at its end, and the directory's own table count is not the bound
+    // -- the slots past it are the region's padding and may be asked
+    // for.
+    let geometry =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut buf = [POISON; 64];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 120, &mut buf),
+        Err(GrainDirectoryFillError::PastRegion)
+    );
+    let mut one_entry = [POISON; 4];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 128, &mut one_entry),
+        Err(GrainDirectoryFillError::PastRegion)
+    );
+    // The last slot the region does hold is accepted.
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 127, &mut one_entry),
+        Ok(())
+    );
+}
+
+#[test]
+fn refuses_a_geometry_with_no_grain_table_to_address() {
+    // `sparse_geometry` returns neither of these -- a zero capacity is
+    // refused outright and a table is always whole sectors -- but
+    // `SparseGeometry`'s fields are public, so a caller can assemble
+    // one. A zero stride would give every entry the same value, which
+    // is a directory pointing 64 times at one table.
+    let valid =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut buf = [POISON; 512];
+
+    let mut no_tables = valid;
+    no_tables.grain_table_count = 0;
+    assert_eq!(
+        fill_grain_directory(&no_tables, GrainDirectoryCopy::Primary, 0, &mut buf),
+        Err(GrainDirectoryFillError::DegenerateGeometry)
+    );
+
+    let mut no_stride = valid;
+    no_stride.grain_table_sectors = 0;
+    assert_eq!(
+        fill_grain_directory(&no_stride, GrainDirectoryCopy::Primary, 0, &mut buf),
+        Err(GrainDirectoryFillError::DegenerateGeometry)
+    );
+}
+
+#[test]
+fn refuses_a_geometry_with_more_tables_than_its_region_holds() {
+    // 129 tables and one sector of directory: the 129th entry has
+    // nowhere to live, so the region does not describe the extent it
+    // claims to.
+    let mut geometry =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    geometry.grain_table_count = 129;
+    let mut buf = [POISON; 512];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 0, &mut buf),
+        Err(GrainDirectoryFillError::DegenerateGeometry)
+    );
+}
+
+#[test]
+fn refuses_a_table_a_four_byte_entry_cannot_address() {
+    // A geometry whose primary tables sit past `u32::MAX`:
+    // `sparse_geometry` refuses to produce one, and a fill handed one
+    // refuses rather than truncating the offset into the extent's own
+    // metadata. The bound is each copy's own, so the redundant copy of
+    // the same geometry is still filled.
+    let mut geometry =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    geometry.gd_offset_sectors = u64::from(u32::MAX);
+    let mut buf = [POISON; 512];
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Primary, 0, &mut buf),
+        Err(GrainDirectoryFillError::TableUnaddressable)
+    );
+    assert_eq!(
+        fill_grain_directory(&geometry, GrainDirectoryCopy::Redundant, 0, &mut buf),
+        Ok(())
+    );
+}
+
+#[test]
+fn errors_leave_the_buffer_untouched() {
+    // Every refusal is decided before a byte is written, so a caller
+    // that ignores the error and writes the buffer out writes what it
+    // already had rather than a directory half addressing its tables.
+    let valid =
+        sparse_geometry(4194304, DEFAULT_GRAIN_SECTORS, DEFAULT_NUM_GTES_PER_GT).expect("geometry");
+    let mut degenerate = valid;
+    degenerate.grain_table_sectors = 0;
+    let mut unaddressable = valid;
+    unaddressable.gd_offset_sectors = u64::from(u32::MAX);
+
+    // An unaligned buffer is a length the others cannot have, so it
+    // carries its own case.
+    let mut unaligned = [POISON; 10];
+    assert!(fill_grain_directory(&valid, GrainDirectoryCopy::Primary, 0, &mut unaligned).is_err());
+    assert!(
+        unaligned.iter().all(|byte| *byte == POISON),
+        "an unaligned buffer is untouched"
+    );
+
+    for (label, geometry, first_entry) in [
+        ("past the region", &valid, 120u64),
+        ("a degenerate geometry", &degenerate, 0),
+        ("an unaddressable table", &unaddressable, 0),
+    ] {
+        let mut buf = [POISON; 64];
+        assert!(
+            fill_grain_directory(geometry, GrainDirectoryCopy::Primary, first_entry, &mut buf)
+                .is_err(),
+            "{label} is an error"
+        );
+        assert!(
+            buf.iter().all(|byte| *byte == POISON),
+            "{label} leaves the buffer untouched"
         );
     }
 }

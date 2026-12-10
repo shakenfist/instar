@@ -20,8 +20,8 @@ use shared::{
 mod geometry;
 
 pub use geometry::{
-    sparse_geometry, GeometryError, SparseGeometry, DIRECTORY_ENTRY_LEN, MAX_GRAIN_SIZE,
-    MIN_GRAIN_SIZE,
+    fill_grain_directory, sparse_geometry, GeometryError, GrainDirectoryCopy,
+    GrainDirectoryFillError, SparseGeometry, DIRECTORY_ENTRY_LEN, MAX_GRAIN_SIZE, MIN_GRAIN_SIZE,
 };
 
 // ============================================================================
