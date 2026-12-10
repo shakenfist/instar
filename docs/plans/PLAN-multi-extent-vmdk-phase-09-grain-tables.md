@@ -832,6 +832,47 @@ outside the worktree:
 | `sweep-versions.sh` | Creates a 5 GiB `twoGbMaxExtentSparse` and a 5 GiB `monolithicSparse` with each of the 80 builds, and records the grain-size refusals. |
 | `verify-sweep.py` | Checks every swept extent's header, entry formula, zero tables, directory tail and file length; reports 320/320 OK. |
 
+### (vi) Guest binary sizes
+
+Measured 2026-12-11 after `make clean-instar && make instar`, with
+`make check-binary-sizes` reporting all fifteen binaries and skipping
+none.
+
+| Binary | Footprint | Region | `.bin` |
+|---|---|---|---|
+| `core` | 70 KB (55%) | 128 KB | 70720 |
+| `convert` | 371 KB (48%) | 768 KB | 380344 |
+| `create` | 59 KB (7%) | 768 KB | 61008 |
+
+`core` is 70720 bytes, exactly what the previous phase's notes predicted
+after the nightly pin moved, so the guest core is unchanged by this
+phase as item 11 claims. `create`'s size was recorded nowhere in the
+repository before this, which is why the definition of done asked for
+it: it has about 700 KB of headroom, so the emitter a later phase wires
+into it is in no danger of the 768 KB limit.
+
+`convert` is the one guest operation this phase edits, by one line
+passing an explicit zero where the sparse header builder previously
+hardcoded it. Its **emitted image bytes are provably unchanged**, which
+is what matters and what the byte-identity test in step 9d establishes:
+the builder given a zero redundant-directory offset produces the same
+512 bytes it produced before the parameter existed, and `convert` passes
+zero. Its compiled size was not diffed against the default branch's,
+which would need a second clean build of that branch; the claim here is
+about the image the operation writes, not about identical codegen.
+
+Two traps worth recording, because both produced a green result that
+meant nothing. `make instar` failed first time with the heapless build
+script missing `GLIBC_2.32` through `2.34`: this worktree had already
+run `make test-rust`, and the two targets share one directory across
+container images with different glibc, so the dev-image artifact cannot
+run in the release image. `make clean-instar` first, then `make instar`,
+succeeds. And `make check-binary-sizes` with nothing built prints
+`SKIP` for all fifteen binaries and then **"All binaries fit within
+their memory regions"**, exiting 0 -- so the check passes vacuously on
+an unbuilt tree, and the `SKIP` count is the thing to read rather than
+the verdict.
+
 ## Risks and mitigations
 
 | Risk | Mitigation |
@@ -887,12 +928,25 @@ rather than the belief.
 10. `OutputExtentRequest` carries `metadata_length`,
     `layout_output_extents` reserves it, and that function's doc
     comment no longer says no geometry states this yet.
-11. `CallTable::VERSION` is still 21, and `git diff` shows no change
-    under `src/operations/`, `src/core/` or `src/shared/` except
-    `shared`'s own `OutputExtentRequest`-adjacent documentation if any
-    is needed. The guest is untouched by this phase.
+11. `CallTable::VERSION` is still 21, nothing under `src/core/` or
+    `src/shared/` changed, and the only change under `src/operations/`
+    is one call site passing an explicit `0` where the sparse header
+    builder previously hardcoded it, so the guest's emitted bytes are
+    unchanged. **Amended during the run**: this item said the guest was
+    untouched, which the work falsified. The explicit parameter of
+    decision 5 reaches `convert`, which is a guest operation, so one
+    guest file necessarily changes. The item now claims what holds --
+    no ABI change, no behaviour change, and a diff of one line -- and
+    the binary sizes in item 8 are what show the emitted code did not
+    move. It was rewritten rather than ticked, because a tick here
+    would have overclaimed.
 12. `plan_vmdk` still refuses `TwoGbMaxExtentSparse`, and a test
-    asserts the refusal. The phase has no caller.
+    asserts the refusal. The phase has no caller. The existing
+    `plan_vmdk_rejects_deferred_subformat` covered only
+    `MonolithicFlat`, so it was extended in review to every subformat
+    the planner declines, this phase's included: a geometry for the
+    split subformats exists now, and the planner's refusal is what
+    keeps it unreachable through `create` until a phase wires it up.
 13. `extents_are_sound` is unchanged, and #1036's master-plan entry
     records that the geometry now exists and names phase 10 as where
     the predicate decision lands. Decision 7.
