@@ -764,6 +764,72 @@ matches is a mutation case that silently stops applying. The
 `source-size-ratchet` baselines were re-checked against `wc -l` rather
 than taken on trust.
 
+### Step 7d, 2026-12-10 AEDT
+
+`convert`, `copy` and `dd` read a remote input and write a local output.
+No output handling was touched: the gate already refuses all three
+outputs, and that was re-checked rather than assumed -- `convert -O raw
+<local> https://h/out.img` is refused and **no `https:` directory is
+created**, which is the latent write the survey found at
+`src/vmm/src/backing.rs:114-128`.
+
+Verified in the management session against `tests/helpers/range_server`
+on loopback: `convert -O raw`, `convert -O qcow2`, `copy` and `dd`
+each produce output byte-identical by sha256 to the same operation run
+from a local path.
+
+**The three were not one job.** `copy` discovers no chain and parses no
+header, so it took the same change `snapshot --list` took. `convert` and
+`dd` both discover the input's backing chain, which is the case step 7c
+met in `bench`: a backing reference is resolved against the directory of
+the image that named it, and a URL has no directory.
+
+**So 7c's machinery was lifted rather than copied a third time.**
+`BenchInput` became `ImageInput`, and `resolve_image_input` and
+`attach_image_input_read_only` are now what `bench`, `convert` and `dd`
+all call. Worth recording that this collapse is behaviour-preserving:
+all three call sites passed `ChainUse::Compose` with
+`DifferencingComposition::Supported`, identically, so the policy the
+shared function states is the policy each one already had. Each keeps
+its own chain-error wording, through a closure, because the message
+names the operation.
+
+**`dd` was discovering the chain twice**, once in `run_dd` for the
+window's virtual size and again in `execute_convert`. On a path that
+costs a second walk; on a URL it would have cost four opens against
+`convert`'s two. It now resolves once and hands the result over, so a
+remote `dd` costs what a remote `convert` costs.
+
+**A fault in step 7c's own code, found here.** `describe_standalone_image`
+did not test whether a pathless input is a VMDK descriptor. A
+descriptor names its extents as siblings of itself, so it is the same
+case as an external data file, and read standalone its *text* would be
+read as the image's bytes. It is now refused by name, asked of the bytes
+rather than of what the URL ends in, and `bench` inherits the refusal.
+
+**The double open is measured, not predicted.** `convert` and `dd` open
+a URL twice -- once for the sandboxed parse, once for the operation's VM
+-- and `copy` once, because it needs no parse. On a small image that is
+7 requests against 5; the two fetchers are what phase 11 exists to
+collapse.
+
+**`copy --verify` does nothing, and is not this phase's to fix.** The
+host sets `COPY_CONFIG_FLAG_VERIFY` in the guest config
+(`src/vmm/src/main.rs:15892`), and the guest operation reads
+`should_skip_zeros()` and never `should_verify()`
+(`src/operations/copy/src/main.rs:44-49`;
+`src/shared/src/lib.rs:1866` has no caller anywhere). So `--verify`,
+documented as "read back and compare", is accepted and silently
+ignored. It predates this plan, no issue covers it, and it is recorded
+in the master plan's Future work. The sub-agent reported it as "re-reads
+nothing at all", which is right about the effect; the flag *is* set,
+which is why the defect is invisible from the host side.
+
+`convert -n` into a flat VMDK is refused inside `execute_convert`, after
+the input is resolved, so for a bad input the input's error now wins the
+race to be reported. Both are refusals of the same command and neither
+is wrong; noted rather than reordered.
+
 ## Back brief
 
 Before executing any step, back brief the operator on your understanding

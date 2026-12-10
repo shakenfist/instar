@@ -9456,6 +9456,9 @@ struct BenchRunResult {
 struct StandaloneImage {
     /// The bytes, and for a remote input the fetcher serving them.
     opened: fetch::OpenedInput,
+    /// The name the image is reported under, which for an input with no path
+    /// is the only thing a message about it can name.
+    name: String,
     /// The format the sandboxed info parse detected.
     format: ImageFormat,
     /// The image's virtual size, as the chain config states it.
@@ -9490,8 +9493,21 @@ fn describe_standalone_image(
     sector_size: u32,
     verbose: bool,
 ) -> Result<StandaloneImage, Box<dyn std::error::Error>> {
-    let probe = fetch::open_info_input(source, verbose)?;
+    let mut probe = fetch::open_info_input(source, verbose)?;
     let probe_length = probe.device_size;
+    // A VMDK descriptor names its extents as siblings of itself, so it is the
+    // same case as an external data file and is refused for the same reason:
+    // the extent is a second object, named relative to a descriptor that has
+    // no directory. Asked of the bytes rather than of the request target,
+    // because what the URL ends in is a guess about somebody else's naming.
+    if fetch::reads_as_vmdk_descriptor(&mut probe.backing) {
+        return Err(format!(
+            "instar cannot read {name} because it is a VMDK descriptor, whose extents are \
+             sibling files named relative to the descriptor, and so further objects a URL \
+             cannot name; pass a local path"
+        )
+        .into());
+    }
     let described =
         execute_info_operation_on(probe.backing, probe_length, name, sector_size, false)
             .map_err(|e| format!("error describing {name}: {e}"))?;
@@ -9559,6 +9575,7 @@ fn describe_standalone_image(
 
     Ok(StandaloneImage {
         opened,
+        name: name.to_string(),
         format,
         virtual_size,
         actual_size,
@@ -9566,13 +9583,286 @@ fn describe_standalone_image(
     })
 }
 
-/// Where a bench run's bytes come from.
-enum BenchInput {
+/// Where the bytes an operation reads come from.
+///
+/// One shape for every operation that reads an image and may be given one
+/// with no path: the two cases are a chain of files on this machine and one
+/// image that is not a file, and which one an argument is decides nothing
+/// else about how the operation runs.
+enum ImageInput {
     /// A local image and the backing chain discovered behind it.
     Chain(BackingChain),
     /// One image with no chain behind it, already open. What an input with
     /// no path reduces to: see [`describe_standalone_image`].
     Standalone(StandaloneImage),
+}
+
+impl ImageInput {
+    /// How many virtio devices the input occupies, counting a chain member's
+    /// data devices. An input with no path is always exactly one.
+    fn total_devices(&self) -> usize {
+        match self {
+            Self::Chain(chain) => chain.total_devices(),
+            Self::Standalone(_) => 1,
+        }
+    }
+
+    /// The format of the image the user named, which for a chain is its top.
+    fn top_format(&self) -> ImageFormat {
+        match self {
+            Self::Chain(chain) => chain.images()[0].format,
+            Self::Standalone(image) => image.format,
+        }
+    }
+
+    /// The virtual size of the image the user named: the size a conversion
+    /// of the whole input produces.
+    fn top_virtual_size(&self) -> u64 {
+        match self {
+            Self::Chain(chain) => chain.images()[0].virtual_size,
+            Self::Standalone(image) => image.virtual_size,
+        }
+    }
+
+    /// Every image the input holds, as the name it is reported under, its
+    /// format and the cluster size the parse reported.
+    ///
+    /// For a host-side check that has to hold for each member of a chain and
+    /// equally for an input that is one image, so that the check is written
+    /// once rather than once per shape.
+    fn members(&self) -> Vec<(String, ImageFormat, u32)> {
+        match self {
+            Self::Chain(chain) => chain
+                .images()
+                .iter()
+                .map(|image| {
+                    (
+                        image.path.display().to_string(),
+                        image.format,
+                        image.cluster_size,
+                    )
+                })
+                .collect(),
+            Self::Standalone(image) => {
+                vec![(image.name.clone(), image.format, image.cluster_size)]
+            }
+        }
+    }
+}
+
+/// Resolve an input argument to the images an operation will read.
+///
+/// A path takes chain discovery, which walks the backing references and is
+/// the only way a chain is ever read. Anything else -- an `http` URL, and a
+/// `file://` URL too, which is served through a fetcher exactly as a remote
+/// one is -- has no directory to resolve a backing reference against, so it
+/// is read as one image or refused: see [`describe_standalone_image`].
+///
+/// `chain_error` words a discovery failure, because each operation words it
+/// as its own and two of them single out an unsupported input format with a
+/// prefix the user has seen on every other message from that subcommand.
+///
+/// The fetcher a URL needs is started here, which is before `/dev/kvm` is
+/// opened in every caller: a child cannot inherit a descriptor its parent
+/// has not opened yet, so no VM descriptor may be created first.
+fn resolve_image_input(
+    source: &fetch::InputSource,
+    name: &str,
+    sector_size: u32,
+    verbose: bool,
+    chain_error: impl FnOnce(&ChainError) -> String,
+) -> Result<ImageInput, Box<dyn std::error::Error>> {
+    match source {
+        fetch::InputSource::Path(path) => {
+            let security_config = config::load_config().config.security;
+            let chain = discover_backing_chain(
+                path,
+                sector_size,
+                &security_config,
+                ChainUse::Compose,
+                DifferencingComposition::Supported,
+            )
+            .map_err(|e| chain_error(&e))?;
+            Ok(ImageInput::Chain(chain))
+        }
+        fetch::InputSource::FileUrl(_) | fetch::InputSource::Url(_) => Ok(ImageInput::Standalone(
+            describe_standalone_image(source, name, sector_size, verbose)?,
+        )),
+    }
+}
+
+/// Attach a resolved input read-only, and write the chain config describing
+/// it.
+///
+/// The read-only attach every reading operation makes, for both shapes of
+/// input: the discovered chain, or the one image that is not a file. Slot 0
+/// upwards, so an operation with an output device places it after this.
+///
+/// `label` names the slots in the debug log, where an operation with more
+/// than one set of devices distinguishes them.
+fn attach_image_input_read_only(
+    input: ImageInput,
+    guest_mem: &GuestMemoryMmap,
+    device_set: &mut DeviceSet,
+    io_events: &mut Vec<IoEvent>,
+    sector_size: u32,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match input {
+        ImageInput::Chain(chain) => {
+            open_chain_devices(&chain, sector_size as u64, device_set, io_events, 0, label)?;
+            write_chain_config(guest_mem, &chain)?;
+        }
+        ImageInput::Standalone(image) => {
+            let mmio = device_mmio_base(0);
+            let vq = device_vq_base(0);
+            let capacity = image.opened.device_size;
+            // Moved by value into the device, as `run_info` does: the store
+            // owns the fetcher, so the child is waited for when the device
+            // is dropped, whichever way this function returns.
+            let device = VirtioBlockDevice::new(
+                image.opened.backing,
+                capacity,
+                sector_size as u64,
+                true, // read-only
+                mmio,
+                vq,
+            );
+            debug!(
+                "Created {label} device [0] at MMIO 0x{mmio:x} (0 extent(s), {capacity} bytes): \
+                 a source with no path"
+            );
+            let device = Arc::new(Mutex::new(device));
+            device_set.add_device(Arc::clone(&device), true);
+            io_events.push(IoEvent::new(mmio)?);
+            write_single_image_chain_config(
+                guest_mem,
+                image.format,
+                image.virtual_size,
+                image.actual_size,
+                image.cluster_size,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod image_input_tests {
+    //! What an operation reads, answered the same way for a chain of files
+    //! and for one image that is not a file. Every assertion here is about
+    //! the second case having no path: nothing an operation asks of its
+    //! input may be answered by inventing one.
+    use super::*;
+    use tempfile::TempDir;
+
+    /// An image with no path, open, described as the parse would describe it.
+    fn standalone(name: &str, format: ImageFormat, cluster_size: u32) -> (TempDir, ImageInput) {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("image");
+        std::fs::write(&path, vec![0u8; 4096]).expect("write image");
+        let opened =
+            fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
+        (
+            dir,
+            ImageInput::Standalone(StandaloneImage {
+                opened,
+                name: name.to_string(),
+                format,
+                virtual_size: 1 << 20,
+                actual_size: 4096,
+                cluster_size,
+            }),
+        )
+    }
+
+    fn chain_member(path: &str, format: ImageFormat, cluster_size: u32) -> ChainImage {
+        ChainImage {
+            path: PathBuf::from(path),
+            format,
+            virtual_size: 1 << 20,
+            actual_size: 4096,
+            cluster_size,
+            backing_file_raw: None,
+            flags: 0,
+            external_data_files: Vec::new(),
+        }
+    }
+
+    /// One image is one device, whatever is behind the chain that is not
+    /// there: the figure the serial config and an output slot's index are
+    /// both taken from.
+    #[test]
+    fn an_input_with_no_path_is_one_device() {
+        let (_dir, input) = standalone("https://host/image.qcow2", ImageFormat::Qcow2, 65536);
+        assert_eq!(input.total_devices(), 1);
+        assert_eq!(input.top_format(), ImageFormat::Qcow2);
+        assert_eq!(input.top_virtual_size(), 1 << 20);
+    }
+
+    /// The one member is named by the name the input is reported under --
+    /// the URL -- because a host-side refusal has to name the image the
+    /// user asked for and there is no path to name instead.
+    #[test]
+    fn an_input_with_no_path_is_its_own_only_member() {
+        let (_dir, input) = standalone("https://host/image.qcow2", ImageFormat::Qcow2, 4 << 20);
+        assert_eq!(
+            input.members(),
+            vec![(
+                "https://host/image.qcow2".to_string(),
+                ImageFormat::Qcow2,
+                4 << 20
+            )],
+            "a member of an input with no path was not named by its URL"
+        );
+    }
+
+    /// A chain answers for every image in it, top first, so a check written
+    /// against `members` covers a parent as it always did.
+    #[test]
+    fn a_chain_answers_for_every_image_in_it() {
+        let input = ImageInput::Chain(BackingChain {
+            images: vec![
+                chain_member("/images/top.qcow2", ImageFormat::Qcow2, 65536),
+                chain_member("/images/base.raw", ImageFormat::Raw, 0),
+            ],
+        });
+        assert_eq!(input.total_devices(), 2);
+        assert_eq!(input.top_format(), ImageFormat::Qcow2);
+        assert_eq!(
+            input.members(),
+            vec![
+                ("/images/top.qcow2".to_string(), ImageFormat::Qcow2, 65536),
+                ("/images/base.raw".to_string(), ImageFormat::Raw, 0),
+            ]
+        );
+    }
+
+    /// A VMDK descriptor read standalone is refused by name. Its extents
+    /// are siblings named relative to a descriptor that has no directory,
+    /// so a conversion of one would read the descriptor's text as the
+    /// image's bytes. The refusal is asked of the bytes, which is why a
+    /// file holding them proves it without a URL.
+    #[test]
+    fn a_descriptor_with_no_chain_behind_it_is_refused_by_name() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("flat.vmdk");
+        std::fs::write(&path, b"# Disk DescriptorFile\nversion=1\n").expect("write descriptor");
+        let described = describe_standalone_image(
+            &fetch::InputSource::Path(path),
+            "https://host/flat.vmdk",
+            MAX_SECTOR_SIZE,
+            false,
+        );
+        let message = match described {
+            Ok(_) => panic!("a descriptor was described as a standalone image"),
+            Err(err) => err.to_string(),
+        };
+        assert!(
+            message.contains("VMDK descriptor") && message.contains("https://host/flat.vmdk"),
+            "the descriptor refusal does not name the image and why: {message}"
+        );
+    }
 }
 
 /// Map a `BenchResult::ERROR_*` code to a user-facing message.
@@ -9668,21 +9958,15 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
     let input_source = fetch::classify_input(&invocation.filename)?;
     let input_name = fetch::input_display(&input_source);
 
-    let (bench_input, top_format) = if matches!(input_source, fetch::InputSource::Path(_)) {
-        // Discover the input backing chain (convert's idiom, incl. the
-        // security config). Bench takes no format hint: discovery walks
-        // backing files by running the sandboxed info op per image and
-        // auto-detects each format. An open/discovery failure propagates.
-        let security_config = config::load_config().config.security;
-        let chain = discover_backing_chain(
-            input_source.local_path()?,
-            sector_size,
-            &security_config,
-            ChainUse::Compose,
-            DifferencingComposition::Supported,
-        )
-        .map_err(|e| format!("error discovering backing chain for {input_name}: {e}"))?;
+    // Bench takes no format hint: discovery walks backing files by running
+    // the sandboxed info op per image and auto-detects each format, and an
+    // input with no path is read as the one image it is or refused. An
+    // open/discovery failure propagates.
+    let bench_input = resolve_image_input(&input_source, &input_name, sector_size, verbose, |e| {
+        format!("error discovering backing chain for {input_name}: {e}")
+    })?;
 
+    if let ImageInput::Chain(chain) = &bench_input {
         // Refuse an over-deep chain before run_bench_guest ever opens KVM.
         // bench attaches every discovered device read-only and no output
         // device, so unlike convert there is no extra slot to reserve — the
@@ -9703,27 +9987,20 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
             )
             .into());
         }
+    }
 
-        // The discovered top-of-chain format is authoritative; `-f` is only
-        // a hint.
-        //
-        // Deliberately `format` and not `read_format`: this is the image the
-        // user named, and a headerless raw file -- one the secure-mode info
-        // gate names `unknown` for want of a partition table -- is refused
-        // as an input rather than benched. That refusal is instar's
-        // registered posture for a named input (the `secure-raw-detection`
-        // entry in `tests/test_bench.py`'s divergence table), not an
-        // accident of this value, so it stays. What `read_format` settles is
-        // how a *backing* member's bytes are read once the posture has
-        // already let the chain be opened.
-        let top_format = chain.images()[0].format;
-        (BenchInput::Chain(chain), top_format)
-    } else {
-        let described =
-            describe_standalone_image(&input_source, &input_name, sector_size, verbose)?;
-        let format = described.format;
-        (BenchInput::Standalone(described), format)
-    };
+    // The input's own format is authoritative; `-f` is only a hint.
+    //
+    // Deliberately `format` and not `read_format`: this is the image the
+    // user named, and a headerless raw file -- one the secure-mode info
+    // gate names `unknown` for want of a partition table -- is refused
+    // as an input rather than benched. That refusal is instar's
+    // registered posture for a named input (the `secure-raw-detection`
+    // entry in `tests/test_bench.py`'s divergence table), not an
+    // accident of this value, so it stays. What `read_format` settles is
+    // how a *backing* member's bytes are read once the posture has
+    // already let the chain be opened.
+    let top_format = bench_input.top_format();
     let top_format_name = top_format.to_string();
 
     // `-f` posture: dd's warn-then-ignore, but only when the hint
@@ -9818,8 +10095,8 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
 /// Attach a bench run's input devices and write the chain config for them.
 ///
 /// Split out of [`run_bench_guest`] to keep that function inside the line
-/// budget the lint enforces; the two halves it holds are a chain of files
-/// and one image that is not a file, and each is a block of its own.
+/// budget the lint enforces, and reduced to what bench does that no other
+/// reader does: a read test is the shared read-only attach.
 ///
 /// Read tests open the whole discovered chain read-only (convert's
 /// read-only attach). Write tests (-w) need the TOP image writable so the
@@ -9828,81 +10105,54 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
 /// parents -- for raw this is just the single RW device). This mirrors
 /// commit's mixed attach via `open_chain_devices_rw` with the top slot RW.
 fn attach_bench_input(
-    input: BenchInput,
+    input: ImageInput,
     params: &BenchParams,
     guest_mem: &GuestMemoryMmap,
     device_set: &mut DeviceSet,
     io_events: &mut Vec<IoEvent>,
     sector_size: u32,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    match input {
-        BenchInput::Chain(ref chain) => {
-            if params.is_write {
-                // qcow2 `-w` allocates fresh data / L2 / refcount clusters
-                // past the current EOF, so the RW top slot needs a capacity
-                // window above the file's current size. Mirror resize's
-                // generous hint (2× the larger of the file/virtual size,
-                // floored at 1 GiB); the refcount-table-growth gate bounds
-                // real growth well below it, and the file still grows
-                // sparsely on demand. raw writes stay in place and never
-                // grow the file, so raw gets no hint.
-                let top = &chain.images()[0];
-                let rw_capacity_hint = if matches!(top.format, ImageFormat::Qcow2) {
-                    let on_disk = std::fs::metadata(&top.path).map(|m| m.len()).unwrap_or(0);
-                    Some(on_disk.max(top.virtual_size).saturating_mul(2).max(1 << 30))
-                } else {
-                    None
-                };
-                open_chain_devices_rw(
-                    chain,
-                    sector_size as u64,
-                    device_set,
-                    io_events,
-                    0,
-                    "chain",
-                    &[0], // top image (input slot 0) read-write; parents read-only
-                    rw_capacity_hint,
-                )?;
-            } else {
-                open_chain_devices(chain, sector_size as u64, device_set, io_events, 0, "chain")?;
-            }
-            write_chain_config(guest_mem, chain)?;
-        }
-        // One device, read-only, already open. A write test cannot arrive
-        // here: the scope policy refuses a URL under `-w`, and only an
-        // input with no path takes this arm.
-        BenchInput::Standalone(image) => {
-            let mmio = device_mmio_base(0);
-            let vq = device_vq_base(0);
-            let capacity = image.opened.device_size;
-            // Moved by value into the device, as `run_info` does: the store
-            // owns the fetcher, so the child is waited for when the device
-            // is dropped, whichever way this function returns.
-            let device = VirtioBlockDevice::new(
-                image.opened.backing,
-                capacity,
-                sector_size as u64,
-                true, // read-only
-                mmio,
-                vq,
-            );
-            debug!(
-                "Created chain device [0] at MMIO 0x{mmio:x} (0 extent(s), {capacity} bytes): \
-                 a source with no path"
-            );
-            let device = Arc::new(Mutex::new(device));
-            device_set.add_device(Arc::clone(&device), true);
-            io_events.push(IoEvent::new(mmio)?);
-            write_single_image_chain_config(
-                guest_mem,
-                image.format,
-                image.virtual_size,
-                image.actual_size,
-                image.cluster_size,
-            )?;
-        }
+    // A write test over a chain is the one attach bench does not share with
+    // every other reader, and only a chain can take one: the scope policy
+    // refuses a URL under `-w`, so an input with no path is always read-only
+    // and always goes through the shared attach below.
+    if let (ImageInput::Chain(chain), true) = (&input, params.is_write) {
+        // qcow2 `-w` allocates fresh data / L2 / refcount clusters
+        // past the current EOF, so the RW top slot needs a capacity
+        // window above the file's current size. Mirror resize's
+        // generous hint (2x the larger of the file/virtual size,
+        // floored at 1 GiB); the refcount-table-growth gate bounds
+        // real growth well below it, and the file still grows
+        // sparsely on demand. raw writes stay in place and never
+        // grow the file, so raw gets no hint.
+        let top = &chain.images()[0];
+        let rw_capacity_hint = if matches!(top.format, ImageFormat::Qcow2) {
+            let on_disk = std::fs::metadata(&top.path).map(|m| m.len()).unwrap_or(0);
+            Some(on_disk.max(top.virtual_size).saturating_mul(2).max(1 << 30))
+        } else {
+            None
+        };
+        open_chain_devices_rw(
+            chain,
+            sector_size as u64,
+            device_set,
+            io_events,
+            0,
+            "chain",
+            &[0], // top image (input slot 0) read-write; parents read-only
+            rw_capacity_hint,
+        )?;
+        write_chain_config(guest_mem, chain)?;
+        return Ok(());
     }
-    Ok(())
+    attach_image_input_read_only(
+        input,
+        guest_mem,
+        device_set,
+        io_events,
+        sector_size,
+        "chain",
+    )
 }
 
 /// Launch the read-only bench guest (core.bin + bench.bin) over the
@@ -9919,7 +10169,7 @@ fn attach_bench_input(
 /// HLT, so post-result teardown vmexits stay outside the measured
 /// window.
 fn run_bench_guest(
-    input: BenchInput,
+    input: ImageInput,
     params: &BenchParams,
     target_format: u32,
     sector_size: u32,
@@ -10051,10 +10301,7 @@ fn run_bench_guest(
     // Read before the attach moves the input: the serial config below needs
     // it, and a chain's count is the chain's own while an input with no
     // path is always exactly one device.
-    let device_count = match &input {
-        BenchInput::Chain(chain) => chain.total_devices(),
-        BenchInput::Standalone(_) => 1,
-    };
+    let device_count = input.total_devices();
     attach_bench_input(
         input,
         params,
@@ -16360,11 +16607,25 @@ fn run_copy(args: CopyArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
         operation_path.display()
     );
 
-    // Get input file size
-    let input_size = std::fs::metadata(&args.input)?.len();
+    // What the argument is -- a path or a URL -- decides how the input's
+    // bytes are read, and it is settled before anything is opened, as
+    // `run_info` does it. `copy` copies sectors verbatim and parses no
+    // header, so it has no chain to discover and nothing about the input
+    // beyond its length to learn: one open answers it.
+    let input_source = fetch::classify_input(&args.input)?;
+    let input_name = fetch::input_display(&input_source);
+
+    // One open, one measurement, and the fetcher a URL needs started before
+    // `/dev/kvm` is opened below: a child cannot inherit a descriptor its
+    // parent has not opened yet. `device_size` is both the length the input
+    // is reported at and the capacity its device advertises, so the two
+    // cannot disagree -- and it is the only length an input that is not a
+    // file on this machine has.
+    let input = fetch::open_info_input(&input_source, verbose)?;
+    let input_size = input.device_size;
     debug!(
         "Input file: {} ({} bytes, {} sectors @ {} bytes/sector)",
-        args.input,
+        input_name,
         input_size,
         input_size / args.input_sector_size as u64,
         args.input_sector_size
@@ -16373,8 +16634,9 @@ fn run_copy(args: CopyArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // Determine output capacity (default to input size)
     let output_capacity = args.max_output_size.unwrap_or(input_size);
 
-    // Open backing stores
-    let input_backing = BackingStore::open(Path::new(&args.input), true, None, false)?;
+    // Open the output. The input is already open above, so a remote input
+    // that cannot be reached fails before this creates anything.
+    let input_backing = input.backing;
     let output_backing = BackingStore::open(
         Path::new(&args.output),
         false,
@@ -16738,7 +17000,7 @@ fn run_copy(args: CopyArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                 "copy",
                 &IoFailureContext {
                     input: IoFailureSide {
-                        path: &args.input,
+                        path: &input_name,
                         sector_size: args.input_sector_size,
                         reason: device_set.io_error_for(true),
                     },
@@ -18245,7 +18507,17 @@ struct LuksEncryptParams {
 /// operands. Every field mirrors a value `run_convert` previously
 /// threaded inline, so convert behaviour is preserved bit-for-bit.
 struct ConvertExecution {
-    /// Input image path (top of the discovered backing chain).
+    /// The images the conversion reads, already resolved: the discovered
+    /// backing chain, or the one image an input with no path reduces to.
+    ///
+    /// Resolved by the caller rather than here, because `dd` needs the
+    /// input's virtual size to compute its window before it can describe the
+    /// conversion at all. Resolving once and passing the result is what
+    /// keeps `dd` from walking the chain twice -- and, for a URL, from
+    /// opening it twice as many times as `convert` does.
+    images: ImageInput,
+    /// The name the input is reported under: its path, or the URL the
+    /// request was built from.
     input: String,
     /// Output image path (or VMDK descriptor path for monolithicFlat).
     output: String,
@@ -18670,8 +18942,28 @@ fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         iterations: args.luks_encrypt_iterations,
     });
 
+    // What the input argument is -- a path or a URL -- decides how its bytes
+    // are read, and it is settled before anything is opened, as `run_info`
+    // does it. The resolve is here rather than inside `execute_convert`
+    // because `dd` has to resolve before it can describe the conversion,
+    // and one resolve for both subcommands is one fetcher for a URL.
+    let input_source = fetch::classify_input(&args.input)?;
+    let input_name = fetch::input_display(&input_source);
+    let images =
+        resolve_image_input(
+            &input_source,
+            &input_name,
+            args.sector_size,
+            verbose,
+            |e| match e {
+                ChainError::UnsupportedInputFormat(_) => format!("convert: {e}"),
+                _ => format!("error discovering backing chain for {input_name}: {e}"),
+            },
+        )?;
+
     let exec = ConvertExecution {
-        input: args.input,
+        images,
+        input: input_name,
         output: args.output,
         target_format,
         flags,
@@ -19069,29 +19361,17 @@ fn execute_convert(
         operation_path.display()
     );
 
-    // Discover input backing chain
-    let security_config = config::load_config().config.security;
-    let chain = discover_backing_chain(
-        Path::new(&exec.input),
-        exec.sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| match &e {
-        // `execute_convert` is shared by convert and dd, but dd runs
-        // its own chain discovery first (and refuses there with a
-        // `dd:` prefix), so a refusal reaching this point is convert's.
-        ChainError::UnsupportedInputFormat(_) => format!("convert: {e}"),
-        _ => format!("error discovering backing chain for {}: {}", exec.input, e),
-    })?;
-
+    // The input was resolved by the caller: `run_convert` and `run_dd` each
+    // discover the chain, or describe the one image an input with no path
+    // reduces to, and word a failure as their own subcommand.
     if verbose {
-        debug!("Input chain ({} image(s)):", chain.len());
-        print_backing_chain(&chain, false);
+        if let ImageInput::Chain(chain) = &exec.images {
+            debug!("Input chain ({} image(s)):", chain.len());
+            print_backing_chain(chain, false);
+        }
     }
 
-    let input_device_count = chain.total_devices();
+    let input_device_count = exec.images.total_devices();
     // Reserve one device slot for the output device to prevent its VQ
     // memory from colliding with DMA_POOL_BASE.
     if input_device_count + 1 > MAX_CHAIN_DEVICES {
@@ -19107,15 +19387,15 @@ fn execute_convert(
     // VHD and VHDX report their block_size in cluster_size which can
     // be much larger (up to 256MB for VHDX) — these formats use their
     // own block_lookup path that handles large blocks correctly.
-    for image in chain.images() {
-        if matches!(image.format, ImageFormat::Vhd | ImageFormat::Vhdx) {
+    for (name, format, cluster_size) in exec.images.members() {
+        if matches!(format, ImageFormat::Vhd | ImageFormat::Vhdx) {
             continue;
         }
-        if image.cluster_size as usize > MAX_CLUSTER_SIZE {
+        if cluster_size as usize > MAX_CLUSTER_SIZE {
             return Err(format!(
                 "cluster size {}KB in {} exceeds maximum supported {}KB",
-                image.cluster_size / 1024,
-                image.path.display(),
+                cluster_size / 1024,
+                name,
                 MAX_CLUSTER_SIZE / 1024
             )
             .into());
@@ -19126,7 +19406,7 @@ fn execute_convert(
     // the input's virtual size; dd overrides it with its windowed
     // out_vsize (output_vsize_override). The input virtual size is still
     // needed for chain semantics, so keep both.
-    let virtual_size = chain.images()[0].virtual_size;
+    let virtual_size = exec.images.top_virtual_size();
     if virtual_size == 0 {
         return Err("input image has zero virtual size".into());
     }
@@ -19672,20 +19952,18 @@ fn execute_convert(
         argon2_mem_size,
     );
 
-    // Write ChainConfig for input chain
-    write_chain_config(&guest_mem, &chain)?;
-
-    // Create device set: input chain devices + output device
+    // Create device set: input devices + output device
     let mut device_set = DeviceSet::new();
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    // Set up input chain devices (read-only), including data file if present
-    open_chain_devices(
-        &chain,
-        exec.sector_size as u64,
+    // Set up the input devices (read-only), including a data file if
+    // present, and write the ChainConfig describing them.
+    attach_image_input_read_only(
+        exec.images,
+        &guest_mem,
         &mut device_set,
         &mut io_events,
-        0,
+        exec.sector_size,
         "input",
     )?;
 
@@ -20950,22 +21228,26 @@ fn run_dd(args: DdArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>>
             fmt
         );
     }
-    let security_config = config::load_config().config.security;
-    let chain = discover_backing_chain(
-        Path::new(&parsed.input),
+
+    // What the `if=` operand is -- a path or a URL -- decides how its bytes
+    // are read, and it is settled before anything is opened. The resolved
+    // input is handed to `execute_convert` rather than discovered again
+    // there: `dd` needs the virtual size here to compute its window, and a
+    // second resolve would walk the chain twice and, for a URL, open it
+    // twice over.
+    let input_source = fetch::classify_input(&parsed.input)?;
+    let input_name = fetch::input_display(&input_source);
+    let images = resolve_image_input(
+        &input_source,
+        &input_name,
         sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| match &e {
-        ChainError::UnsupportedInputFormat(_) => format!("dd: {e}"),
-        _ => format!(
-            "error discovering backing chain for {}: {}",
-            parsed.input, e
-        ),
-    })?;
-    let virtual_size = chain.images()[0].virtual_size;
+        verbose,
+        |e| match e {
+            ChainError::UnsupportedInputFormat(_) => format!("dd: {e}"),
+            _ => format!("error discovering backing chain for {input_name}: {e}"),
+        },
+    )?;
+    let virtual_size = images.top_virtual_size();
 
     let win = compute_dd_window(virtual_size, parsed.bs, parsed.count, parsed.skip);
 
@@ -20983,7 +21265,8 @@ fn run_dd(args: DdArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>>
     };
 
     let exec = ConvertExecution {
-        input: parsed.input,
+        images,
+        input: input_name,
         output: parsed.output,
         target_format,
         flags,

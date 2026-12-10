@@ -1758,6 +1758,20 @@ chosen to defer to here, so that we do not forget them.
   assume it covers which TLS stack runs inside the sandbox, and it
   does not.
 
+* **`copy --verify` is accepted and silently does nothing.** The host
+  sets `COPY_CONFIG_FLAG_VERIFY` in the guest config
+  (`src/vmm/src/main.rs:15892`), and the copy operation reads
+  `should_skip_zeros()` and never `should_verify()`
+  (`src/operations/copy/src/main.rs:44-49`); the helper at
+  `src/shared/src/lib.rs:1866` has no caller anywhere in the tree. The
+  flag is written and never read, so a user who asks for the read-back
+  that `--help` promises gets none and no warning. Found while wiring
+  `copy`'s remote input in phase 7, unrelated to this plan and not
+  fixed in it, because a read-back is the operation's own behaviour
+  rather than anything to do with where its input comes from. Worth an
+  issue of its own; the fix is guest-side, in the copy operation's read
+  loop.
+
 ### Bugs fixed during this work
 
 This section should list any bugs we encounter during development
