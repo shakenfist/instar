@@ -378,6 +378,13 @@ pub enum ChainError {
     /// name (issue #899). Carries the image that records it and the
     /// reference as recorded, which is untrusted text.
     WindowsAbsoluteReference { image: PathBuf, reference: String },
+    /// A reference read from an image's header or descriptor carries a
+    /// URL scheme (`http://host/base.qcow2`). A reference inside an
+    /// image is attacker-controlled data, so a scheme there is never a
+    /// request instar honours; only the operator's own input is ever
+    /// fetched. Carries the image that records it and the reference as
+    /// recorded, which is untrusted text.
+    SchemeReference { image: PathBuf, reference: String },
     /// A differencing VHD or VHDX child's parent resolved to an image
     /// of a different format. Both specifications require the parent
     /// to be the same format as the child, and a reader that composes
@@ -443,6 +450,17 @@ impl std::fmt::Display for ChainError {
                      names no file on this host; qemu-img refuses it as an unknown \
                      protocol and instar will not open a POSIX file of that literal \
                      name instead",
+                    terminal_safe(&image.to_string_lossy()),
+                    terminal_safe(reference)
+                )
+            }
+            ChainError::SchemeReference { image, reference } => {
+                write!(
+                    f,
+                    "{} records a reference carrying a URL scheme ({}); a reference \
+                     inside an image is attacker-controlled data, so it is never \
+                     fetched or opened, and only an input the operator names on the \
+                     command line may be a URL",
                     terminal_safe(&image.to_string_lossy()),
                     terminal_safe(reference)
                 )
@@ -1025,6 +1043,21 @@ fn validate_reference(
         });
     }
 
+    // A reference containing `://` is refused outright. It is data the
+    // image's author chose, so a scheme in it is never a request
+    // instar should honour, whoever wrote it. Left alone it would be
+    // joined onto the image's directory as though it were a relative
+    // path and die as not-found, which is safe only by accident: a
+    // later change to how references are joined or probed would remove
+    // that silently. Refusing it here makes the property deliberate,
+    // and names the real reason rather than a missing file.
+    if backing_path.contains("://") {
+        return Err(ChainError::SchemeReference {
+            image: parent_image.to_path_buf(),
+            reference: backing_path.to_string(),
+        });
+    }
+
     // The image's directory is canonicalised, so that both `$IMAGE_DIR`
     // and the base relative references are joined to are physical paths
     // whose lexical form means what it says. As spelled, a `..` after a
@@ -1406,11 +1439,26 @@ pub fn peek_is_qcow2_v3(path: &str) -> bool {
     if file.read(&mut buf).unwrap_or(0) < 8 {
         return false;
     }
-    // QCOW2 magic: "QFI\xfb" = 0x51_46_49_FB.
-    if buf[..4] != [0x51, 0x46, 0x49, 0xfb] {
+    head_is_qcow2_v3(&buf)
+}
+
+/// Whether `head`, the first bytes of an image, are a qcow2 v3 header's.
+///
+/// Split out of [`peek_is_qcow2_v3`] so that an input with no path can be
+/// asked the same question of the same bytes: a remote input's head arrives
+/// through the fetcher serving it, and a second copy of the magic and the
+/// version test here is how the two answers would come to disagree. A head
+/// shorter than the eight bytes the test needs is not a v3 image, which is
+/// the reading the path-based peek gives a short file.
+pub fn head_is_qcow2_v3(head: &[u8]) -> bool {
+    if head.len() < 8 {
         return false;
     }
-    let version = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    // QCOW2 magic: "QFI\xfb" = 0x51_46_49_FB.
+    if head[..4] != [0x51, 0x46, 0x49, 0xfb] {
+        return false;
+    }
+    let version = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
     version == 3
 }
 
@@ -1457,6 +1505,41 @@ mod tests {
             message.contains("only supported on the top image of a chain"),
             "{message}"
         );
+        assert!(!message.contains('\x1b'), "{message:?}");
+    }
+
+    #[test]
+    fn a_reference_carrying_a_scheme_is_refused_before_anything_is_probed() {
+        // Even a file whose name is the literal reference, sitting
+        // beside the image, must not be opened for it.
+        let dir = TempDir::new().unwrap();
+        let parent = dir.path().join("top.qcow2");
+        std::fs::write(&parent, b"").unwrap();
+        for reference in [
+            "http://127.0.0.1:1/base.qcow2",
+            "https://h/b",
+            "file:///etc/passwd",
+        ] {
+            let result = validate_backing_path(&parent, reference, &default_security_config());
+            match result {
+                Err(ChainError::SchemeReference { reference: r, .. }) => {
+                    assert_eq!(r, reference)
+                }
+                other => panic!("{reference}: expected SchemeReference, got {other:?}"),
+            }
+            let written =
+                validate_backing_write_target(&parent, reference, &default_security_config());
+            assert!(
+                matches!(written, Err(ChainError::SchemeReference { .. })),
+                "{reference}: {written:?}"
+            );
+        }
+        let message = ChainError::SchemeReference {
+            image: parent.clone(),
+            reference: "http://h/b\x1b[2J".to_string(),
+        }
+        .to_string();
+        assert!(message.contains("attacker-controlled"), "{message}");
         assert!(!message.contains('\x1b'), "{message:?}");
     }
 
@@ -2339,6 +2422,29 @@ mod tests {
         buf[0..4].copy_from_slice(&[0x51, 0x46, 0x49, 0xfb]); // "QFI\xfb"
         buf[4..8].copy_from_slice(&version.to_be_bytes());
         buf
+    }
+
+    /// The head test gives the same answers as the path-based peek, for
+    /// the bytes an input with no path can only hand over as bytes.
+    ///
+    /// Each case here is the same case the path tests below cover, so a
+    /// change to one that is not made to the other shows up as a
+    /// disagreement about the same image rather than as a divergence
+    /// nobody notices until `measure -O qcow2` emits the `bitmaps` field
+    /// for one input and not for the identical one named by a URL.
+    #[test]
+    fn head_is_qcow2_v3_matches_the_path_based_peek() {
+        assert!(head_is_qcow2_v3(&qcow2_magic_bytes(3)));
+        assert!(!head_is_qcow2_v3(&qcow2_magic_bytes(2)));
+        assert!(!head_is_qcow2_v3(b"NOPE\x00\x00\x00\x03"));
+        // Four bytes cannot encode the magic and the version pair.
+        assert!(!head_is_qcow2_v3(b"QFI\xfb"));
+        assert!(!head_is_qcow2_v3(&[]));
+        // A longer head is read by its first eight bytes, which is what a
+        // caller reading a whole block through a fetcher hands over.
+        let mut block = vec![0u8; 4096];
+        block[..8].copy_from_slice(&qcow2_magic_bytes(3));
+        assert!(head_is_qcow2_v3(&block));
     }
 
     #[test]

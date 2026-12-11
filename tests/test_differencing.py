@@ -185,10 +185,10 @@ ADVERSARIAL_LOCATOR_FIXTURES = (
 #   allowlist is never probed, and a `..` escape is judged from its
 #   spelling before anything is looked at. An image must not be able to
 #   learn whether a host path exists from the reason it is given.
-# * the UNC path is classified as a Windows absolute path before the
-#   allowlist is even consulted.
-# * the URL and conflicting-name fixtures name something that plain path
-#   resolution never finds beside the child, so they end at "was not
+# * the UNC path (a Windows absolute path) and the URL (a scheme, never
+#   fetched from inside an image) are classified before the allowlist.
+# * the conflicting-name fixture names something that plain path
+#   resolution never finds beside the child, so it ends at "was not
 #   found" -- inside the allowlist, where that is a fact about the
 #   image's own directory.
 #
@@ -201,7 +201,7 @@ ADVERSARIAL_LOCATOR_REASONS = {
         "parent '\\\\attacker\\share\\probe' is a Windows absolute path and cannot be "
         "resolved on this host"
     ),
-    'vhd-diff-locator-url': "parent 'http://attacker.example/probe' was not found",
+    'vhd-diff-locator-url': "parent 'http://attacker.example/probe' carries a URL scheme",
     'vhd-diff-locator-overlong': 'is outside the backing file allowlist',
     'vhd-diff-locator-conflicting': "parent 'conflict-parent-name.vhd' was not found",
 }
@@ -210,14 +210,14 @@ ADVERSARIAL_LOCATOR_REASONS = {
 # `convert` resolves a differencing parent now, so a hostile locator is
 # declined by `validate_backing_path` during chain discovery rather than
 # by the guest -- one step earlier, before any device is attached. These
-# strings are the allowlist's and the filesystem's, measured against the
-# built binary rather than assumed.
+# strings are the scope policy's, the allowlist's and the filesystem's,
+# measured against the built binary rather than assumed.
 #
 # As in the reporting walk there is one answer per fixture, independent
 # of the host. The three that are absolute or `..`-escaping references
 # (`/etc/passwd`, the traversal and the overlong name) are outside the
-# allowlist and are refused before the filesystem is consulted. The rest
-# are "not found" inside the allowlist.
+# allowlist and are refused before the filesystem is consulted. The
+# conflicting-name fixture is "not found" inside the allowlist.
 #
 # The UNC fixture is classified, like the reporting walk's answer and
 # for the same reason (#899): a reference in Windows convention names no
@@ -225,14 +225,14 @@ ADVERSARIAL_LOCATOR_REASONS = {
 # reporting what was or was not there made the refusal depend on a file
 # instar was never going to open. It is now refused before the
 # filesystem is consulted, which is also the oracle property this
-# directory's fixtures exist to protect. The URL fixture is not
-# classified -- `http://` has no drive letter and no `\\` root -- so it
-# stays "not found" inside the allowlist.
+# directory's fixtures exist to protect. The URL fixture is classified
+# the same way, as a reference carrying a URL scheme: a reference inside
+# an image is never fetched, only the operator's own input is.
 COMPOSING_LOCATOR_REASONS = {
     'vhd-diff-locator-etc-passwd': "Backing file '/etc/passwd' is outside allowed paths",
     'vhd-diff-locator-dotdot': 'is outside allowed paths',
     'vhd-diff-locator-unc': 'records a reference in Windows convention',
-    'vhd-diff-locator-url': 'Backing file not found',
+    'vhd-diff-locator-url': 'records a reference carrying a URL scheme (http://attacker.example/probe)',
     'vhd-diff-locator-overlong': 'is outside allowed paths',
     'vhd-diff-locator-conflicting': 'Backing file not found',
 }

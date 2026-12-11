@@ -2400,6 +2400,32 @@ mod differencing_parent_classification_tests {
         assert!(!backing_reference_is_absolute("C:relative"));
     }
 
+    #[test]
+    fn a_remote_input_resolves_no_backing_filename() {
+        let url = "http://127.0.0.1:8080/top.qcow2";
+        // The fault: joining onto the URL printed a plausible URL that
+        // instar neither fetches nor resolves.
+        assert_eq!(resolved_backing_filename("base.qcow2", url, true), None);
+        assert_eq!(
+            resolved_backing_filename("../b/base.qcow2", url, true),
+            None
+        );
+        // An absolute reference is a fact about the image, remote or not.
+        assert_eq!(
+            resolved_backing_filename("/abs/base.qcow2", url, true),
+            Some("/abs/base.qcow2".to_string())
+        );
+        // A local input still resolves beside itself.
+        assert_eq!(
+            resolved_backing_filename("base.qcow2", "/images/top.qcow2", false),
+            Some("/images/base.qcow2".to_string())
+        );
+        assert_eq!(
+            resolved_backing_filename(r"C:\images\base.qcow2", "/images/top.qcow2", false),
+            Some(r"C:\images\base.qcow2".to_string())
+        );
+    }
+
     // --- resolve_reported_parent: Windows-absolute classification ------
 
     #[test]
@@ -2415,6 +2441,31 @@ mod differencing_parent_classification_tests {
         let result = resolve_reported_parent(&child, r"C:\images\parent.vhdx", &config, 0, &[]);
 
         assert_eq!(result, Err(UnresolvedParent::WindowsAbsolutePath));
+    }
+
+    /// A scheme-carrying reference is classified as such, not as a
+    /// missing file.
+    ///
+    /// The refusal that produces this knows exactly why it refused, and
+    /// `info` reports the classification rather than the error, so a
+    /// mapping that fell through to `Unresolvable` would report "could
+    /// not be resolved" for a reference whose problem is named. The
+    /// reference also names no file on this host, so a classification
+    /// by filesystem check would say `NotFound` instead.
+    #[test]
+    fn scheme_carrying_parent_is_classified_as_a_scheme_not_missing() {
+        let tmp = TempDir::new().unwrap();
+        let child = tmp.path().join("child.qcow2");
+        std::fs::write(&child, b"").unwrap();
+        let config = default_security_config();
+
+        let result = resolve_reported_parent(&child, "http://host/base.qcow2", &config, 0, &[]);
+
+        assert_eq!(result, Err(UnresolvedParent::SchemeReference));
+        assert_eq!(
+            UnresolvedParent::SchemeReference.describe(),
+            "carries a URL scheme, which instar never fetches from inside an image"
+        );
     }
 
     #[test]
@@ -2504,6 +2555,7 @@ mod differencing_parent_classification_tests {
     fn describe_strings_are_distinct_and_nonempty() {
         let variants = [
             UnresolvedParent::WindowsAbsolutePath,
+            UnresolvedParent::SchemeReference,
             UnresolvedParent::OutsideAllowlist,
             UnresolvedParent::NotFound,
             UnresolvedParent::TooDeep,
@@ -3278,6 +3330,7 @@ fn print_info_result(
     profile: &version::OutputProfile,
     output_format: &str,
     vmdk_flat: Option<&crate::chain::ResolvedVmdkDescriptor>,
+    remote_input: bool,
 ) {
     if let Some(guest_::GuestMessage_::Payload::InfoResult(info)) = &msg.payload {
         // Get absolute path for filename
@@ -3325,6 +3378,7 @@ fn print_info_result(
                 extra_detail,
                 profile,
                 vmdk_flat,
+                remote_input,
             );
             return;
         }
@@ -3397,22 +3451,17 @@ fn print_info_result(
             // If backing file is relative, show both the stored name and actual path
             // (qemu-img shows "backing file: <name> (actual path: <resolved>)").
             // A Windows absolute reference is not relative, whatever POSIX says.
-            if !backing_reference_is_absolute(backing_file_str) {
-                // Resolve relative to image's directory
-                let image_dir = std::path::Path::new(&abs_path)
-                    .parent()
-                    .unwrap_or(std::path::Path::new("/"));
-                let actual_path = image_dir
-                    .join(backing_file_str)
-                    .to_string_lossy()
-                    .to_string();
-                println!(
+            // A remote input has no directory to resolve against, so only
+            // the recorded name is printed for it.
+            match resolved_backing_filename(backing_file_str, &abs_path, remote_input)
+                .filter(|_| !backing_reference_is_absolute(backing_file_str))
+            {
+                Some(actual_path) => println!(
                     "backing file: {} (actual path: {})",
                     terminal_safe(backing_file_str),
                     terminal_safe(&actual_path)
-                );
-            } else {
-                println!("backing file: {}", terminal_safe(backing_file_str));
+                ),
+                None => println!("backing file: {}", terminal_safe(backing_file_str)),
             }
             // Show backing file format if available
             if !info.qcow2_info.backing_format.is_empty() {
@@ -3633,6 +3682,7 @@ fn print_info_result(
     clippy::too_many_lines,
     reason = "one statement per field of qemu-img's info JSON, in output order"
 )]
+#[allow(clippy::too_many_arguments)]
 fn print_info_result_json(
     info: &guest_::InfoResultMessage,
     abs_path: &str,
@@ -3641,6 +3691,7 @@ fn print_info_result_json(
     extra_detail: bool,
     profile: &version::OutputProfile,
     vmdk_flat: Option<&crate::chain::ResolvedVmdkDescriptor>,
+    remote_input: bool,
 ) {
     // Build JSON output to match qemu-img's format exactly
     // qemu-img uses 4-space indentation
@@ -4098,22 +4149,16 @@ fn print_info_result_json(
         // full-backing-filename is the resolved absolute path
         // If backing_file is relative, resolve it relative to the image's directory
         let backing_file_str = info.backing_file.as_str();
-        let full_backing_filename = if backing_reference_is_absolute(backing_file_str) {
-            backing_file_str.to_string()
-        } else {
-            // Get the directory containing the image file
-            let image_dir = std::path::Path::new(abs_path)
-                .parent()
-                .unwrap_or(std::path::Path::new("/"));
-            image_dir
-                .join(backing_file_str)
-                .to_string_lossy()
-                .to_string()
-        };
-        println!(
-            "    \"full-backing-filename\": \"{}\",",
-            json_escape(&full_backing_filename)
-        );
+        // A remote input resolves nothing, so the key is left out
+        // rather than given an invented value.
+        if let Some(full_backing_filename) =
+            resolved_backing_filename(backing_file_str, abs_path, remote_input)
+        {
+            println!(
+                "    \"full-backing-filename\": \"{}\",",
+                json_escape(&full_backing_filename)
+            );
+        }
         println!(
             "    \"backing-filename\": \"{}\",",
             json_escape(backing_file_str)
@@ -4198,6 +4243,41 @@ fn execute_info_operation(
     sector_size: u32,
     unsafe_quirks: bool,
 ) -> Result<InfoOperationResult, Box<dyn std::error::Error>> {
+    // Get input file metadata
+    let input_metadata = std::fs::metadata(input_path)?;
+    let input_size = input_metadata.len();
+
+    // Open backing store (input only, read-only)
+    let input_backing = BackingStore::open(input_path, true, None, false)?;
+
+    execute_info_operation_on(
+        input_backing,
+        input_size,
+        &input_path.display().to_string(),
+        sector_size,
+        unsafe_quirks,
+    )
+}
+
+/// Execute the info operation over an input that is already open.
+///
+/// Split from [`execute_info_operation`] so that an input with no path can
+/// be described at all: the format a chain config declares for a device has
+/// to come from the sandboxed parse, and for a remote input the only way to
+/// reach its bytes is the fetcher already serving them. The caller passes
+/// the store it opened, the length the protocol reported for it, and the
+/// name a failure should be reported under.
+///
+/// The split is deliberately not a widening of the path-based entry point:
+/// the length it takes is still the stat's, so chain discovery measures a
+/// block-device member exactly as it did (issue #1045).
+fn execute_info_operation_on(
+    input_backing: BackingStore,
+    input_size: u64,
+    input_name: &str,
+    sector_size: u32,
+    unsafe_quirks: bool,
+) -> Result<InfoOperationResult, Box<dyn std::error::Error>> {
     // Auto-discover binaries in same directory as executable
     let core_path = get_binary_path("core.bin");
     let operation_path = get_binary_path("info.bin");
@@ -4215,13 +4295,6 @@ fn execute_info_operation(
             .to_str()
             .ok_or("operation binary path is not valid UTF-8")?,
     )?;
-
-    // Get input file metadata
-    let input_metadata = std::fs::metadata(input_path)?;
-    let input_size = input_metadata.len();
-
-    // Open backing store (input only, read-only)
-    let input_backing = BackingStore::open(input_path, true, None, false)?;
 
     // Open KVM
     let kvm = Kvm::new()?;
@@ -4438,9 +4511,7 @@ fn execute_info_operation(
         thread.stop();
     }
 
-    captured_result.ok_or_else(|| {
-        info_without_a_result(&serial_decoder, &input_path.display().to_string()).into()
-    })
+    captured_result.ok_or_else(|| info_without_a_result(&serial_decoder, input_name).into())
 }
 
 /// What the caller will do with the chain it asks for.
@@ -4519,6 +4590,15 @@ enum UnresolvedParent {
     /// path and then hand that invention to the allowlist check, so
     /// the walk stops instead.
     WindowsAbsolutePath,
+    /// The reference carries a URL scheme. A reference inside an image
+    /// is data its author chose, so a scheme there is never a request
+    /// instar honours: only an input the operator names on the command
+    /// line is ever fetched. Named rather than left as
+    /// [`UnresolvedParent::Unresolvable`] because the refusal knows
+    /// exactly why, and reporting it as a generic failure would throw
+    /// that away -- the same reasoning as
+    /// [`UnresolvedParent::WindowsAbsolutePath`].
+    SchemeReference,
     /// The reference resolved to a path outside the backing file
     /// allowlist. The check ran and rejected it; nothing was opened.
     OutsideAllowlist,
@@ -4546,6 +4626,9 @@ impl UnresolvedParent {
             UnresolvedParent::WindowsAbsolutePath => {
                 "is a Windows absolute path and cannot be resolved on this host"
             }
+            UnresolvedParent::SchemeReference => {
+                "carries a URL scheme, which instar never fetches from inside an image"
+            }
             UnresolvedParent::OutsideAllowlist => "is outside the backing file allowlist",
             UnresolvedParent::NotFound => "was not found",
             UnresolvedParent::TooDeep => "would exceed the maximum backing chain depth",
@@ -4553,6 +4636,31 @@ impl UnresolvedParent {
             UnresolvedParent::Unresolvable => "could not be resolved",
         }
     }
+}
+
+/// Where a backing reference resolves, for `info` to print beside the
+/// name the image records, or `None` when there is nothing true to say.
+///
+/// An absolute reference is reported as recorded. A relative one is
+/// joined onto the image's directory, as qemu-img does. A remote input
+/// has no directory: its "path" is the URL, and joining onto that
+/// printed a plausible-looking URL that instar neither fetches nor
+/// resolves, implying a remote backing chain it refuses to follow. So a
+/// remote input resolves nothing, and `info` prints the recorded name
+/// alone (compare issue #658, the same fault for a Windows reference).
+fn resolved_backing_filename(
+    reference: &str,
+    image_path: &str,
+    remote_input: bool,
+) -> Option<String> {
+    if backing_reference_is_absolute(reference) {
+        return Some(reference.to_string());
+    }
+    if remote_input {
+        return None;
+    }
+    let image_dir = Path::new(image_path).parent().unwrap_or(Path::new("/"));
+    Some(image_dir.join(reference).to_string_lossy().to_string())
 }
 
 /// Is this backing reference absolute, in either convention?
@@ -4624,6 +4732,9 @@ fn resolve_reported_parent(
         validate_backing_path(child, reference, security_config).map_err(|e| match e {
             ChainError::BackingFileNotAllowed { .. } => UnresolvedParent::OutsideAllowlist,
             ChainError::BackingFileNotFound(_) => UnresolvedParent::NotFound,
+            // Mapped from the refusal rather than re-tested here, so the
+            // one place that decides what a scheme is stays the one place.
+            ChainError::SchemeReference { .. } => UnresolvedParent::SchemeReference,
             _ => UnresolvedParent::Unresolvable,
         })?;
     if check_circular_reference(&resolved, seen_paths).is_err() {
@@ -6432,6 +6543,93 @@ fn write_output_config(
     Ok(())
 }
 
+/// Write the device entry for one image with no chain behind it, in slot
+/// `idx`.
+///
+/// One slot, nothing behind it, and no extent-table entries. Its own function
+/// because an operation that attaches two inputs puts one of these in a slot
+/// that is not slot 0, so the slot cannot be the writer's own assumption.
+///
+/// The field offsets and the entry stride come from the shared type for the
+/// reason [`write_chain_device_entries`] takes them from there: a field added
+/// to `ChainDeviceInfo` moves the entries after the first, and a literal here
+/// would write at the old stride while the guest read at the new one.
+fn write_standalone_device_entry(
+    guest_mem: &GuestMemoryMmap,
+    devices_base: u64,
+    idx: usize,
+    format: ImageFormat,
+    virtual_size: u64,
+    actual_size: u64,
+    cluster_size: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    const ENTRY_SIZE: u64 = core::mem::size_of::<shared::ChainDeviceInfo>() as u64;
+
+    let dev_offset = devices_base + (idx as u64 * ENTRY_SIZE);
+    // `read_format`, not `format`: the guest is being told how to read
+    // these bytes, not what to call them.
+    guest_mem.write_obj(
+        format.read_format().to_shared_format_u32(),
+        GuestAddress(dev_offset),
+    )?;
+    // No flags: the info parse's flags describe features the chain reader
+    // does not consult for a single device, and the data-device mark is the
+    // host's statement about a slot's role, which this slot does not have.
+    guest_mem.write_obj(0u32, GuestAddress(dev_offset + 4))?;
+    guest_mem.write_obj(virtual_size, GuestAddress(dev_offset + 8))?;
+    guest_mem.write_obj(actual_size, GuestAddress(dev_offset + 16))?;
+    guest_mem.write_obj(cluster_size, GuestAddress(dev_offset + 24))?;
+    // Its data is in itself, it owns no extent-table entries.
+    guest_mem.write_obj(0u32, GuestAddress(dev_offset + 28))?;
+    guest_mem.write_obj(0u32, GuestAddress(dev_offset + 32))?;
+    guest_mem.write_obj(0u32, GuestAddress(dev_offset + 36))?;
+
+    Ok(())
+}
+
+/// Write a ChainConfig describing one standalone image in slot 0.
+///
+/// For a source that is not a file on this machine, and so has no
+/// [`ChainImage`] to describe it: a `ChainImage` is a path plus what the
+/// info parse said about it, and an input that has no path cannot have one
+/// without inventing a path that names nothing.
+///
+/// There is one device and nothing behind it. An image whose header names a
+/// backing file is not one of these -- the caller refuses that before it
+/// gets here -- because declaring a backing chain of one for a differencing
+/// image would have the guest read the child's unwritten clusters as the
+/// child's own bytes, and report the result as a success.
+///
+/// The slot itself is written by [`write_standalone_device_entry`], which an
+/// operation attaching two inputs reaches for its own slots.
+fn write_single_image_chain_config(
+    guest_mem: &GuestMemoryMmap,
+    format: ImageFormat,
+    virtual_size: u64,
+    actual_size: u64,
+    cluster_size: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    write_standalone_device_entry(
+        guest_mem,
+        chain_devices_base(),
+        0,
+        format,
+        virtual_size,
+        actual_size,
+        cluster_size,
+    )?;
+
+    let segments = [shared::ChainSegment { first: 0, count: 1 }];
+    write_chain_config_header(guest_mem, 1, &segments, 0)?;
+
+    debug!(
+        "Wrote chain config at 0x{CHAIN_CONFIG_ADDR:x} (1 device, 1 chain, 0 extents, \
+         format={format})"
+    );
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod output_config_writer_tests {
     //! The output extent table the host writes for an output made of
@@ -7268,6 +7466,58 @@ mod chain_config_writer_tests {
         chain
     }
 
+    /// The config for one image that is not a file describes exactly one
+    /// device, in one chain, with nothing behind it.
+    ///
+    /// The guest's own soundness rules are what this is checked against,
+    /// because they are what refuses a config: a declared device the
+    /// segmentation does not cover, or a data-device index pointing at a
+    /// slot that was never written, is a config the guest rejects and a run
+    /// that fails with nothing said about the image.
+    #[test]
+    fn a_single_image_config_declares_one_device_and_no_chain_behind_it() {
+        let guest_mem = config_memory();
+        write_single_image_chain_config(&guest_mem, ImageFormat::Qcow2, 1 << 30, 1 << 20, 65536)
+            .expect("one image");
+
+        let config = read_back(&guest_mem);
+        assert!(config.is_valid());
+        assert_eq!(config.device_count, 1);
+        assert_eq!(config.segment_count, 1);
+        assert_eq!(config.extent_count, 0);
+        assert_eq!(config.devices[0].virtual_size, 1 << 30);
+        assert_eq!(config.devices[0].actual_size, 1 << 20);
+        assert_eq!(config.devices[0].cluster_size, 65536);
+        assert_eq!(config.devices[0].extent_count, 0);
+        // Its data is in itself: a non-zero index here would send the
+        // guest to a slot nothing was written to.
+        assert_eq!(config.devices[0].data_device_idx, 0);
+        assert!(!config.devices[0].is_data_device());
+        assert!(config.segmentation_covers(1));
+        assert!(config.data_devices_are_owned(1));
+        assert!(config.extents_are_sound(1));
+    }
+
+    /// The format the guest is told to read the bytes with is the read
+    /// format, not the name the image is reported under.
+    ///
+    /// The two differ for exactly the member whose format the secure-mode
+    /// info gate could not name, which the guest's chain reader reads
+    /// through its raw arm. Writing the display format instead would hand
+    /// the guest a format it has no reader for, and the run would fail as
+    /// an unsupported format for an image instar can read.
+    #[test]
+    fn a_single_image_config_states_the_read_format() {
+        let guest_mem = config_memory();
+        write_single_image_chain_config(&guest_mem, ImageFormat::Unknown, 1 << 20, 1 << 20, 0)
+            .expect("one image");
+        let config = read_back(&guest_mem);
+        assert_eq!(
+            config.devices[0].format,
+            ImageFormat::Unknown.read_format().to_shared_format_u32()
+        );
+    }
+
     // Unit-level because there is nothing reachable to drive: every
     // caller refuses an over-budget chain before the writer sees one
     // (see write_chain_device_entries), so an end-to-end case would be
@@ -7855,6 +8105,177 @@ mod chain_config_writer_tests {
         assert!(
             message.contains(&shared::MAX_CHAIN_EXTENTS.to_string()) && message.contains("40"),
             "message must name the bound and what was already laid out: {message}"
+        );
+    }
+
+    /// An input with no path, open, described as the parse would describe
+    /// it. Opened from a file because an `OpenedInput` is the real thing in
+    /// either case; what is being tested is the config written for an input
+    /// that has no chain, not where its bytes come from.
+    fn standalone(format: ImageFormat, cluster_size: u32) -> (tempfile::TempDir, ImageInput) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("image");
+        std::fs::write(&path, vec![0u8; 4096]).expect("write image");
+        let opened =
+            fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
+        (
+            dir,
+            ImageInput::Standalone(StandaloneImage {
+                opened,
+                name: "https://host/image".to_string(),
+                format,
+                virtual_size: 1 << 20,
+                actual_size: 4096,
+                cluster_size,
+            }),
+        )
+    }
+
+    /// Two inputs with no path sit in successive slots, each its own chain.
+    ///
+    /// The shape `compare` writes when both of its images are URLs, which
+    /// nothing else produces. The guest's own soundness rules are what it
+    /// is checked against: a segmentation that does not tile the device
+    /// array, or a second input declared as the first's backing file, is
+    /// either refused by the guest or answered against the wrong bytes.
+    #[test]
+    fn two_inputs_with_no_path_each_get_their_own_slot_and_segment() {
+        let guest_mem = config_memory();
+        let devices_base = chain_devices_base();
+        let (_dir1, input1) = standalone(ImageFormat::Qcow2, 65536);
+        let (_dir2, input2) = standalone(ImageFormat::Raw, 0);
+        let mut extent_count = 0usize;
+
+        let first = write_image_input_device_entries(
+            &guest_mem,
+            &input1,
+            devices_base,
+            0,
+            &mut extent_count,
+        )
+        .expect("the first input");
+        let second = write_image_input_device_entries(
+            &guest_mem,
+            &input2,
+            devices_base,
+            first,
+            &mut extent_count,
+        )
+        .expect("the second input");
+        assert_eq!((first, second), (1, 1));
+        write_chain_config_header(
+            &guest_mem,
+            first + second,
+            &[
+                shared::ChainSegment {
+                    first: 0,
+                    count: first as u32,
+                },
+                shared::ChainSegment {
+                    first: first as u32,
+                    count: second as u32,
+                },
+            ],
+            extent_count,
+        )
+        .expect("two chains of one");
+
+        let config = read_back(&guest_mem);
+        assert!(config.is_valid());
+        assert_eq!(config.device_count, 2);
+        assert_eq!(config.segment_count, 2);
+        assert_eq!((config.segments[0].first, config.segments[0].count), (0, 1));
+        assert_eq!((config.segments[1].first, config.segments[1].count), (1, 1));
+        // Each slot describes its own image, so the second input is not
+        // read with the first's format.
+        assert_eq!(
+            config.devices[0].format,
+            ImageFormat::Qcow2.to_shared_format_u32()
+        );
+        assert_eq!(
+            config.devices[1].format,
+            ImageFormat::Raw.to_shared_format_u32()
+        );
+        assert!(config.segmentation_covers(2));
+        assert!(config.data_devices_are_owned(2));
+        assert!(config.extents_are_sound(2));
+    }
+
+    /// A chain and an input with no path pack into one device array: the
+    /// slot an input starts at is the caller's, so the mixed case needs no
+    /// arm of its own.
+    #[test]
+    fn a_chain_and_an_input_with_no_path_pack_into_successive_slots() {
+        let guest_mem = config_memory();
+        let devices_base = chain_devices_base();
+        let chained = ImageInput::Chain(chain(vec![
+            image(ImageFormat::Qcow2, 0, &[]),
+            image(ImageFormat::Raw, 0, &[]),
+        ]));
+        let (_dir, standalone_input) = standalone(ImageFormat::Qcow2, 65536);
+        let mut extent_count = 0usize;
+
+        let first = write_image_input_device_entries(
+            &guest_mem,
+            &chained,
+            devices_base,
+            0,
+            &mut extent_count,
+        )
+        .expect("the chain");
+        let second = write_image_input_device_entries(
+            &guest_mem,
+            &standalone_input,
+            devices_base,
+            first,
+            &mut extent_count,
+        )
+        .expect("the input with no path");
+        assert_eq!((first, second), (2, 1));
+        write_chain_config_header(
+            &guest_mem,
+            first + second,
+            &[
+                shared::ChainSegment {
+                    first: 0,
+                    count: first as u32,
+                },
+                shared::ChainSegment {
+                    first: first as u32,
+                    count: second as u32,
+                },
+            ],
+            extent_count,
+        )
+        .expect("a chain beside one image");
+
+        let config = read_back(&guest_mem);
+        assert!(config.is_valid());
+        assert_eq!(config.device_count, 3);
+        assert_eq!((config.segments[1].first, config.segments[1].count), (2, 1));
+        assert!(config.segmentation_covers(3));
+        assert!(config.data_devices_are_owned(3));
+    }
+
+    /// An input with no path is refused a slot past the device array, the
+    /// bound the chain writer enforces for itself: a slot the guest cannot
+    /// hold is a write into whatever follows the entries.
+    #[test]
+    fn an_input_with_no_path_is_refused_a_slot_past_the_device_array() {
+        let guest_mem = config_memory();
+        let (_dir, input) = standalone(ImageFormat::Qcow2, 65536);
+        let mut extent_count = 0usize;
+        let err = write_image_input_device_entries(
+            &guest_mem,
+            &input,
+            chain_devices_base(),
+            MAX_CHAIN_DEVICES,
+            &mut extent_count,
+        )
+        .expect_err("slot 16 is past the device array");
+        assert!(
+            err.to_string().contains(&MAX_CHAIN_DEVICES.to_string()),
+            "message must name the bound: {err}"
         );
     }
 }
@@ -9314,6 +9735,522 @@ struct BenchRunResult {
     error_detail: u64,
 }
 
+/// One standalone image, open, with what the sandboxed parse said about it.
+///
+/// What a [`ChainImage`] holds for an image that is a file, for an image
+/// that is not one: the fields a chain config entry needs, and the store
+/// its bytes come from. There is no path, because the input this describes
+/// has none, and a path invented for it would name nothing.
+struct StandaloneImage {
+    /// The bytes, and for a remote input the fetcher serving them.
+    opened: fetch::OpenedInput,
+    /// The name the image is reported under, which for an input with no path
+    /// is the only thing a message about it can name.
+    name: String,
+    /// The format the sandboxed info parse detected.
+    format: ImageFormat,
+    /// The image's virtual size, as the chain config states it.
+    virtual_size: u64,
+    /// What the image occupies, as the chain config states it: the figure a
+    /// format reader locates end-relative structures against, such as a
+    /// streamOptimized VMDK's footer.
+    actual_size: u64,
+    /// The cluster size the parse reported, 0 for a format with none.
+    cluster_size: u32,
+}
+
+/// Describe an image that has no path, and no chain behind it.
+///
+/// Chain discovery cannot be asked: it canonicalises the top image and runs
+/// the sandboxed info parse once per level, resolving each backing
+/// reference against the directory of the image that named it. An input
+/// with no path has no directory, so the walk has no second step -- which
+/// is why an input that *names* a backing file is refused here rather than
+/// read as though it had none. Read standalone, a differencing image's
+/// unwritten clusters would be reported as its own bytes, and the run would
+/// exit 0 on numbers measured against the wrong image.
+///
+/// The format comes from the same sandboxed parse chain discovery uses, and
+/// for the same reason: the host does not read image headers. That costs a
+/// second fetcher for the same URL -- one for the parse, one for the
+/// operation's own VM -- which is the price of keeping the parse inside the
+/// partition. The first is reaped when the probe's device is dropped.
+fn describe_standalone_image(
+    source: &fetch::InputSource,
+    name: &str,
+    sector_size: u32,
+    verbose: bool,
+) -> Result<StandaloneImage, Box<dyn std::error::Error>> {
+    let mut probe = fetch::open_info_input(source, verbose)?;
+    let probe_length = probe.device_size;
+    // A VMDK descriptor names its extents as siblings of itself, so it is the
+    // same case as an external data file and is refused for the same reason:
+    // the extent is a second object, named relative to a descriptor that has
+    // no directory. Asked of the bytes rather than of the request target,
+    // because what the URL ends in is a guess about somebody else's naming.
+    if fetch::reads_as_vmdk_descriptor(&mut probe.backing) {
+        return Err(format!(
+            "instar cannot read {name} because it is a VMDK descriptor, whose extents are \
+             sibling files named relative to the descriptor, and so further objects a URL \
+             cannot name; pass a local path"
+        )
+        .into());
+    }
+    let described =
+        execute_info_operation_on(probe.backing, probe_length, name, sector_size, false)
+            .map_err(|e| format!("error describing {name}: {e}"))?;
+
+    if let Some(backing) = described.backing_file.as_deref() {
+        return Err(format!(
+            "instar cannot read {name} because its header names the backing file '{}', and a \
+             backing reference is resolved against the directory of the image that named it, \
+             which a URL has not got; pass a local path",
+            terminal_safe(backing)
+        )
+        .into());
+    }
+    if let Some(data_file) = described.external_data_file.as_deref() {
+        return Err(format!(
+            "instar cannot read {name} because its header names the external data file '{}', \
+             which is a sibling of the image and so a second object a URL cannot name; pass a \
+             local path",
+            terminal_safe(data_file)
+        )
+        .into());
+    }
+
+    // A detected-but-unsupported format is refused rather than read as raw,
+    // the rule chain discovery applies at every level, tested against the
+    // format string before `from_str` collapses it so that a future
+    // detect-only format is refused without an edit here. `iso` is exempt
+    // for qemu parity and `raw`/`unknown` pass through to keep the
+    // secure-mode partition gate's behaviour.
+    if matches!(
+        ImageFormat::from_str(&described.format),
+        ImageFormat::Unknown
+    ) && !matches!(described.format.as_str(), "raw" | "unknown" | "iso")
+    {
+        return Err(format!(
+            "instar cannot read {name} because it is {}, a format detected but not supported \
+             for reading",
+            terminal_safe(&described.format)
+        )
+        .into());
+    }
+
+    let format = ImageFormat::from_str(&described.format);
+    // A second fetcher, for the operation's own VM. The probe's store has
+    // been dropped with its device by now, so its fetcher is already reaped.
+    let opened = fetch::open_info_input(source, verbose)?;
+    // A raw or unknown image has no header stating a virtual size, so the
+    // guest reports the capacity of the device it was handed; the length
+    // rounded up to a 512-byte sector is what qemu-img reports, the same
+    // rule chain discovery applies to a raw member.
+    let virtual_size = if matches!(format, ImageFormat::Raw | ImageFormat::Unknown) {
+        sector_rounded_length(opened.apparent_size)
+    } else {
+        described.virtual_size
+    };
+    // The parse reports 0 for most non-qcow2 formats by design, and the
+    // chain config needs a real figure. For an image that is a file that
+    // is its length on disk; for one that is not, the only length anybody
+    // has is the capacity the fetcher's probe measured.
+    let actual_size = if described.actual_size > 0 {
+        described.actual_size
+    } else {
+        opened.apparent_size
+    };
+
+    Ok(StandaloneImage {
+        opened,
+        name: name.to_string(),
+        format,
+        virtual_size,
+        actual_size,
+        cluster_size: described.cluster_size,
+    })
+}
+
+/// Where the bytes an operation reads come from.
+///
+/// One shape for every operation that reads an image and may be given one
+/// with no path: the two cases are a chain of files on this machine and one
+/// image that is not a file, and which one an argument is decides nothing
+/// else about how the operation runs.
+enum ImageInput {
+    /// A local image and the backing chain discovered behind it.
+    Chain(BackingChain),
+    /// One image with no chain behind it, already open. What an input with
+    /// no path reduces to: see [`describe_standalone_image`].
+    Standalone(StandaloneImage),
+}
+
+impl ImageInput {
+    /// How many virtio devices the input occupies, counting a chain member's
+    /// data devices. An input with no path is always exactly one.
+    fn total_devices(&self) -> usize {
+        match self {
+            Self::Chain(chain) => chain.total_devices(),
+            Self::Standalone(_) => 1,
+        }
+    }
+
+    /// The format of the image the user named, which for a chain is its top.
+    fn top_format(&self) -> ImageFormat {
+        match self {
+            Self::Chain(chain) => chain.images()[0].format,
+            Self::Standalone(image) => image.format,
+        }
+    }
+
+    /// The virtual size of the image the user named: the size a conversion
+    /// of the whole input produces.
+    fn top_virtual_size(&self) -> u64 {
+        match self {
+            Self::Chain(chain) => chain.images()[0].virtual_size,
+            Self::Standalone(image) => image.virtual_size,
+        }
+    }
+
+    /// Every image the input holds, as the name it is reported under, its
+    /// format and the cluster size the parse reported.
+    ///
+    /// For a host-side check that has to hold for each member of a chain and
+    /// equally for an input that is one image, so that the check is written
+    /// once rather than once per shape.
+    fn members(&self) -> Vec<(String, ImageFormat, u32)> {
+        match self {
+            Self::Chain(chain) => chain
+                .images()
+                .iter()
+                .map(|image| {
+                    (
+                        image.path.display().to_string(),
+                        image.format,
+                        image.cluster_size,
+                    )
+                })
+                .collect(),
+            Self::Standalone(image) => {
+                vec![(image.name.clone(), image.format, image.cluster_size)]
+            }
+        }
+    }
+}
+
+/// Resolve an input argument to the images an operation will read.
+///
+/// A path takes chain discovery, which walks the backing references and is
+/// the only way a chain is ever read. Anything else -- an `http` URL, and a
+/// `file://` URL too, which is served through a fetcher exactly as a remote
+/// one is -- has no directory to resolve a backing reference against, so it
+/// is read as one image or refused: see [`describe_standalone_image`].
+///
+/// `chain_error` words a discovery failure, because each operation words it
+/// as its own and two of them single out an unsupported input format with a
+/// prefix the user has seen on every other message from that subcommand.
+///
+/// The fetcher a URL needs is started here, which is before `/dev/kvm` is
+/// opened in every caller: a child cannot inherit a descriptor its parent
+/// has not opened yet, so no VM descriptor may be created first.
+fn resolve_image_input(
+    source: &fetch::InputSource,
+    name: &str,
+    sector_size: u32,
+    verbose: bool,
+    chain_error: impl FnOnce(&ChainError) -> String,
+) -> Result<ImageInput, Box<dyn std::error::Error>> {
+    match source {
+        fetch::InputSource::Path(path) => {
+            let security_config = config::load_config().config.security;
+            let chain = discover_backing_chain(
+                path,
+                sector_size,
+                &security_config,
+                ChainUse::Compose,
+                DifferencingComposition::Supported,
+            )
+            .map_err(|e| chain_error(&e))?;
+            Ok(ImageInput::Chain(chain))
+        }
+        fetch::InputSource::FileUrl(_) | fetch::InputSource::Url(_) => Ok(ImageInput::Standalone(
+            describe_standalone_image(source, name, sector_size, verbose)?,
+        )),
+    }
+}
+
+/// Attach a resolved input read-only, and write the chain config describing
+/// it.
+///
+/// The read-only attach every reading operation makes, for both shapes of
+/// input: the discovered chain, or the one image that is not a file. Slot 0
+/// upwards, so an operation with an output device places it after this.
+///
+/// `label` names the slots in the debug log, where an operation with more
+/// than one set of devices distinguishes them.
+fn attach_image_input_read_only(
+    input: ImageInput,
+    guest_mem: &GuestMemoryMmap,
+    device_set: &mut DeviceSet,
+    io_events: &mut Vec<IoEvent>,
+    sector_size: u32,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match input {
+        ImageInput::Chain(chain) => {
+            open_chain_devices(&chain, sector_size as u64, device_set, io_events, 0, label)?;
+            write_chain_config(guest_mem, &chain)?;
+        }
+        ImageInput::Standalone(image) => {
+            // Read off before the store is moved into the device: the
+            // config describes the image the device was built from, and
+            // after the move there is nothing left to ask.
+            let (format, virtual_size, actual_size, cluster_size) = (
+                image.format,
+                image.virtual_size,
+                image.actual_size,
+                image.cluster_size,
+            );
+            open_standalone_device(image, sector_size as u64, device_set, io_events, 0, label)?;
+            write_single_image_chain_config(
+                guest_mem,
+                format,
+                virtual_size,
+                actual_size,
+                cluster_size,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Attach one image with no chain behind it read-only, in slot `idx`.
+///
+/// Split out of [`attach_image_input_read_only`] because an operation that
+/// attaches two inputs puts the second one in a slot that is not slot 0, and
+/// because that operation writes its own chain config: two inputs are two
+/// segments, and this function describes no segmentation.
+fn open_standalone_device(
+    image: StandaloneImage,
+    sector_size: u64,
+    device_set: &mut DeviceSet,
+    io_events: &mut Vec<IoEvent>,
+    idx: usize,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mmio = device_mmio_base(idx);
+    let vq = device_vq_base(idx);
+    let capacity = image.opened.device_size;
+    // Moved by value into the device, as `run_info` does: the store owns
+    // the fetcher, so the child is waited for when the device is dropped,
+    // whichever way this function returns.
+    let device = VirtioBlockDevice::new(
+        image.opened.backing,
+        capacity,
+        sector_size,
+        true, // read-only
+        mmio,
+        vq,
+    );
+    debug!(
+        "Created {label} device [{idx}] at MMIO 0x{mmio:x} (0 extent(s), {capacity} bytes): \
+         a source with no path"
+    );
+    let device = Arc::new(Mutex::new(device));
+    device_set.add_device(Arc::clone(&device), true);
+    io_events.push(IoEvent::new(mmio)?);
+    Ok(())
+}
+
+/// Open the devices a resolved input is read through, from slot `start_idx`,
+/// and return how many slots it took.
+///
+/// For an operation that attaches two unrelated inputs: the slot an input
+/// starts at is the caller's to decide, and so is the chain config, because
+/// the guest has to be told that the second input is beside the first and not
+/// behind it. An operation with one input calls
+/// [`attach_image_input_read_only`], which settles both.
+fn open_image_input_devices(
+    input: ImageInput,
+    sector_size: u64,
+    device_set: &mut DeviceSet,
+    io_events: &mut Vec<IoEvent>,
+    start_idx: usize,
+    label: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    match input {
+        ImageInput::Chain(chain) => {
+            open_chain_devices(&chain, sector_size, device_set, io_events, start_idx, label)
+        }
+        ImageInput::Standalone(image) => {
+            open_standalone_device(image, sector_size, device_set, io_events, start_idx, label)?;
+            Ok(1)
+        }
+    }
+}
+
+/// Write the device entries describing a resolved input, from slot
+/// `start_idx`, and return how many slots were written.
+///
+/// The counterpart of [`open_image_input_devices`] on the config side, and
+/// the figure a caller's segment is sized from: it is what the entry writer
+/// reports it wrote rather than a count derived from the input, because a
+/// chain's writer inserts a slot per external data file.
+fn write_image_input_device_entries(
+    guest_mem: &GuestMemoryMmap,
+    input: &ImageInput,
+    devices_base: u64,
+    start_idx: usize,
+    extent_cursor: &mut usize,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    match input {
+        ImageInput::Chain(chain) => {
+            write_chain_device_entries(guest_mem, chain, devices_base, start_idx, extent_cursor)
+        }
+        ImageInput::Standalone(image) => {
+            // The bound the chain writer enforces for itself, enforced here
+            // for the same reason: a slot past the array is a write into
+            // whatever follows the device entries in guest memory.
+            if start_idx >= MAX_CHAIN_DEVICES {
+                return Err(format!(
+                    "an image needs a device slot at {start_idx}, which exceeds the \
+                     maximum of {MAX_CHAIN_DEVICES} devices; refusing to pass a \
+                     truncated input to the guest"
+                )
+                .into());
+            }
+            write_standalone_device_entry(
+                guest_mem,
+                devices_base,
+                start_idx,
+                image.format,
+                image.virtual_size,
+                image.actual_size,
+                image.cluster_size,
+            )?;
+            Ok(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod image_input_tests {
+    //! What an operation reads, answered the same way for a chain of files
+    //! and for one image that is not a file. Every assertion here is about
+    //! the second case having no path: nothing an operation asks of its
+    //! input may be answered by inventing one.
+    use super::*;
+    use tempfile::TempDir;
+
+    /// An image with no path, open, described as the parse would describe it.
+    fn standalone(name: &str, format: ImageFormat, cluster_size: u32) -> (TempDir, ImageInput) {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("image");
+        std::fs::write(&path, vec![0u8; 4096]).expect("write image");
+        let opened =
+            fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
+        (
+            dir,
+            ImageInput::Standalone(StandaloneImage {
+                opened,
+                name: name.to_string(),
+                format,
+                virtual_size: 1 << 20,
+                actual_size: 4096,
+                cluster_size,
+            }),
+        )
+    }
+
+    fn chain_member(path: &str, format: ImageFormat, cluster_size: u32) -> ChainImage {
+        ChainImage {
+            path: PathBuf::from(path),
+            format,
+            virtual_size: 1 << 20,
+            actual_size: 4096,
+            cluster_size,
+            backing_file_raw: None,
+            flags: 0,
+            external_data_files: Vec::new(),
+        }
+    }
+
+    /// One image is one device, whatever is behind the chain that is not
+    /// there: the figure the serial config and an output slot's index are
+    /// both taken from.
+    #[test]
+    fn an_input_with_no_path_is_one_device() {
+        let (_dir, input) = standalone("https://host/image.qcow2", ImageFormat::Qcow2, 65536);
+        assert_eq!(input.total_devices(), 1);
+        assert_eq!(input.top_format(), ImageFormat::Qcow2);
+        assert_eq!(input.top_virtual_size(), 1 << 20);
+    }
+
+    /// The one member is named by the name the input is reported under --
+    /// the URL -- because a host-side refusal has to name the image the
+    /// user asked for and there is no path to name instead.
+    #[test]
+    fn an_input_with_no_path_is_its_own_only_member() {
+        let (_dir, input) = standalone("https://host/image.qcow2", ImageFormat::Qcow2, 4 << 20);
+        assert_eq!(
+            input.members(),
+            vec![(
+                "https://host/image.qcow2".to_string(),
+                ImageFormat::Qcow2,
+                4 << 20
+            )],
+            "a member of an input with no path was not named by its URL"
+        );
+    }
+
+    /// A chain answers for every image in it, top first, so a check written
+    /// against `members` covers a parent as it always did.
+    #[test]
+    fn a_chain_answers_for_every_image_in_it() {
+        let input = ImageInput::Chain(BackingChain {
+            images: vec![
+                chain_member("/images/top.qcow2", ImageFormat::Qcow2, 65536),
+                chain_member("/images/base.raw", ImageFormat::Raw, 0),
+            ],
+        });
+        assert_eq!(input.total_devices(), 2);
+        assert_eq!(input.top_format(), ImageFormat::Qcow2);
+        assert_eq!(
+            input.members(),
+            vec![
+                ("/images/top.qcow2".to_string(), ImageFormat::Qcow2, 65536),
+                ("/images/base.raw".to_string(), ImageFormat::Raw, 0),
+            ]
+        );
+    }
+
+    /// A VMDK descriptor read standalone is refused by name. Its extents
+    /// are siblings named relative to a descriptor that has no directory,
+    /// so a conversion of one would read the descriptor's text as the
+    /// image's bytes. The refusal is asked of the bytes, which is why a
+    /// file holding them proves it without a URL.
+    #[test]
+    fn a_descriptor_with_no_chain_behind_it_is_refused_by_name() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("flat.vmdk");
+        std::fs::write(&path, b"# Disk DescriptorFile\nversion=1\n").expect("write descriptor");
+        let described = describe_standalone_image(
+            &fetch::InputSource::Path(path),
+            "https://host/flat.vmdk",
+            MAX_SECTOR_SIZE,
+            false,
+        );
+        let message = match described {
+            Ok(_) => panic!("a descriptor was described as a standalone image"),
+            Err(err) => err.to_string(),
+        };
+        assert!(
+            message.contains("VMDK descriptor") && message.contains("https://host/flat.vmdk"),
+            "the descriptor refusal does not name the image and why: {message}"
+        );
+    }
+}
+
 /// Map a `BenchResult::ERROR_*` code to a user-facing message.
 ///
 /// `ERROR_IO_READ` renders as the **bare** qemu text `Failed request:
@@ -9400,47 +10337,45 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
     // read path.
     let sector_size = MAX_SECTOR_SIZE; // 65536
 
-    // Discover the input backing chain (convert's idiom, incl. the
-    // security config). Bench takes no format hint: discovery walks
-    // backing files by running the sandboxed info op per image and
-    // auto-detects each format. An open/discovery failure propagates.
-    let security_config = config::load_config().config.security;
-    let chain = discover_backing_chain(
-        Path::new(&invocation.filename),
-        sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| {
-        format!(
-            "error discovering backing chain for {}: {}",
-            invocation.filename, e
-        )
+    // What the argument is -- a path or a URL -- decides how the image's
+    // bytes are read, and it is settled before anything is opened, as
+    // `run_info` does it. The scope policy has already refused a URL under
+    // `-w`, so a URL reaching here benches a read.
+    let input_source = fetch::classify_input(&invocation.filename)?;
+    let input_name = fetch::input_display(&input_source);
+
+    // Bench takes no format hint: discovery walks backing files by running
+    // the sandboxed info op per image and auto-detects each format, and an
+    // input with no path is read as the one image it is or refused. An
+    // open/discovery failure propagates.
+    let bench_input = resolve_image_input(&input_source, &input_name, sector_size, verbose, |e| {
+        format!("error discovering backing chain for {input_name}: {e}")
     })?;
 
-    // Refuse an over-deep chain before run_bench_guest ever opens KVM.
-    // bench attaches every discovered device read-only and no output
-    // device, so unlike convert there is no extra slot to reserve — the
-    // chain's own device count is the whole budget. Measured against a
-    // pre-guard binary, a 17-device chain did not corrupt anything: the
-    // 17th device hit DeviceSet::add_device's own defensive assert and
-    // panicked with exit 101, after KVM and the VM had already been
-    // created. What this guard closes is therefore an unhandled crash
-    // mid-launch, not a memory-safety hole. The assert it keeps the
-    // user from ever reaching exists because src/shared/src/lib.rs
-    // sizes VQ_BASE_START..DMA_POOL_BASE for exactly 16 virtqueues, so
-    // a 17th would land on the DMA pool.
-    let chain_device_count = chain.total_devices();
-    if chain_device_count > MAX_CHAIN_DEVICES {
-        return Err(format!(
-            "bench: chain depth {chain_device_count} exceeds maximum of {MAX_CHAIN_DEVICES} devices"
-        )
-        .into());
+    if let ImageInput::Chain(chain) = &bench_input {
+        // Refuse an over-deep chain before run_bench_guest ever opens KVM.
+        // bench attaches every discovered device read-only and no output
+        // device, so unlike convert there is no extra slot to reserve — the
+        // chain's own device count is the whole budget. Measured against a
+        // pre-guard binary, a 17-device chain did not corrupt anything: the
+        // 17th device hit DeviceSet::add_device's own defensive assert and
+        // panicked with exit 101, after KVM and the VM had already been
+        // created. What this guard closes is therefore an unhandled crash
+        // mid-launch, not a memory-safety hole. The assert it keeps the
+        // user from ever reaching exists because src/shared/src/lib.rs
+        // sizes VQ_BASE_START..DMA_POOL_BASE for exactly 16 virtqueues, so
+        // a 17th would land on the DMA pool.
+        let chain_device_count = chain.total_devices();
+        if chain_device_count > MAX_CHAIN_DEVICES {
+            return Err(format!(
+                "bench: chain depth {chain_device_count} exceeds maximum of \
+                 {MAX_CHAIN_DEVICES} devices"
+            )
+            .into());
+        }
     }
 
-    // The discovered top-of-chain format is authoritative; `-f` is only
-    // a hint.
+    // The input's own format is authoritative; `-f` is only a hint.
     //
     // Deliberately `format` and not `read_format`: this is the image the
     // user named, and a headerless raw file -- one the secure-mode info
@@ -9451,7 +10386,7 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
     // accident of this value, so it stays. What `read_format` settles is
     // how a *backing* member's bytes are read once the posture has
     // already let the chain be opened.
-    let top_format = chain.images()[0].format;
+    let top_format = bench_input.top_format();
     let top_format_name = top_format.to_string();
 
     // `-f` posture: dd's warn-then-ignore, but only when the hint
@@ -9505,7 +10440,7 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
     // Launch the read-only bench guest and harvest the result plus the
     // host half of the timing bracket.
     let (result, elapsed) = run_bench_guest(
-        &chain,
+        bench_input,
         &invocation.params,
         top_format.to_shared_format_u32(),
         sector_size,
@@ -9532,7 +10467,7 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
             "{}",
             render_bench_json(
                 &invocation.params,
-                &invocation.filename,
+                &input_name,
                 &top_format_name,
                 result.flushes_issued as u32,
                 elapsed_secs,
@@ -9541,6 +10476,69 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
     }
 
     Ok(())
+}
+
+/// Attach a bench run's input devices and write the chain config for them.
+///
+/// Split out of [`run_bench_guest`] to keep that function inside the line
+/// budget the lint enforces, and reduced to what bench does that no other
+/// reader does: a read test is the shared read-only attach.
+///
+/// Read tests open the whole discovered chain read-only (convert's
+/// read-only attach). Write tests (-w) need the TOP image writable so the
+/// guest's `write_input_sector(0, ..)` / `fsync_input(0)` reach the file;
+/// every parent stays read-only (writes through a backing chain never touch
+/// parents -- for raw this is just the single RW device). This mirrors
+/// commit's mixed attach via `open_chain_devices_rw` with the top slot RW.
+fn attach_bench_input(
+    input: ImageInput,
+    params: &BenchParams,
+    guest_mem: &GuestMemoryMmap,
+    device_set: &mut DeviceSet,
+    io_events: &mut Vec<IoEvent>,
+    sector_size: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A write test over a chain is the one attach bench does not share with
+    // every other reader, and only a chain can take one: the scope policy
+    // refuses a URL under `-w`, so an input with no path is always read-only
+    // and always goes through the shared attach below.
+    if let (ImageInput::Chain(chain), true) = (&input, params.is_write) {
+        // qcow2 `-w` allocates fresh data / L2 / refcount clusters
+        // past the current EOF, so the RW top slot needs a capacity
+        // window above the file's current size. Mirror resize's
+        // generous hint (2x the larger of the file/virtual size,
+        // floored at 1 GiB); the refcount-table-growth gate bounds
+        // real growth well below it, and the file still grows
+        // sparsely on demand. raw writes stay in place and never
+        // grow the file, so raw gets no hint.
+        let top = &chain.images()[0];
+        let rw_capacity_hint = if matches!(top.format, ImageFormat::Qcow2) {
+            let on_disk = std::fs::metadata(&top.path).map(|m| m.len()).unwrap_or(0);
+            Some(on_disk.max(top.virtual_size).saturating_mul(2).max(1 << 30))
+        } else {
+            None
+        };
+        open_chain_devices_rw(
+            chain,
+            sector_size as u64,
+            device_set,
+            io_events,
+            0,
+            "chain",
+            &[0], // top image (input slot 0) read-write; parents read-only
+            rw_capacity_hint,
+        )?;
+        write_chain_config(guest_mem, chain)?;
+        return Ok(());
+    }
+    attach_image_input_read_only(
+        input,
+        guest_mem,
+        device_set,
+        io_events,
+        sector_size,
+        "chain",
+    )
 }
 
 /// Launch the read-only bench guest (core.bin + bench.bin) over the
@@ -9557,7 +10555,7 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
 /// HLT, so post-result teardown vmexits stay outside the measured
 /// window.
 fn run_bench_guest(
-    chain: &BackingChain,
+    input: ImageInput,
     params: &BenchParams,
     target_format: u32,
     sector_size: u32,
@@ -9684,51 +10682,20 @@ fn run_bench_guest(
     );
 
     // --- Attach the input backing chain (no output device) --------------
-    // Read tests open the whole discovered chain read-only (convert's
-    // read-only attach). Write tests (-w) need the TOP image writable so
-    // the guest's `write_input_sector(0, ..)` / `fsync_input(0)` reach
-    // the file; every parent stays read-only (writes through a backing
-    // chain never touch parents — for raw this is just the single RW
-    // device). This mirrors commit's mixed attach via
-    // `open_chain_devices_rw` with the top slot RW.
     let mut device_set = DeviceSet::new();
     let mut io_events: Vec<IoEvent> = Vec::new();
-    if params.is_write {
-        // qcow2 `-w` allocates fresh data / L2 / refcount clusters past
-        // the current EOF, so the RW top slot needs a capacity window
-        // above the file's current size. Mirror resize's generous hint
-        // (2× the larger of the file/virtual size, floored at 1 GiB);
-        // the refcount-table-growth gate bounds real growth well below
-        // it, and the file still grows sparsely on demand. raw writes
-        // stay in place and never grow the file, so raw gets no hint.
-        let top = &chain.images()[0];
-        let rw_capacity_hint = if matches!(top.format, ImageFormat::Qcow2) {
-            let on_disk = std::fs::metadata(&top.path).map(|m| m.len()).unwrap_or(0);
-            Some(on_disk.max(top.virtual_size).saturating_mul(2).max(1 << 30))
-        } else {
-            None
-        };
-        open_chain_devices_rw(
-            chain,
-            sector_size as u64,
-            &mut device_set,
-            &mut io_events,
-            0,
-            "chain",
-            &[0], // top image (input slot 0) read-write; parents read-only
-            rw_capacity_hint,
-        )?;
-    } else {
-        open_chain_devices(
-            chain,
-            sector_size as u64,
-            &mut device_set,
-            &mut io_events,
-            0,
-            "chain",
-        )?;
-    }
-    write_chain_config(&guest_mem, chain)?;
+    // Read before the attach moves the input: the serial config below needs
+    // it, and a chain's count is the chain's own while an input with no
+    // path is always exactly one device.
+    let device_count = input.total_devices();
+    attach_bench_input(
+        input,
+        params,
+        &guest_mem,
+        &mut device_set,
+        &mut io_events,
+        sector_size,
+    )?;
 
     let guest_mem = Arc::new(guest_mem);
     let vmm_stats = Arc::new(Mutex::new(VmmStats::new()));
@@ -9781,8 +10748,8 @@ fn run_bench_guest(
     // guest's sector-size cross-check + chain reader see the full set
     // (mirrors check's read-only chain attach). No output device either
     // way.
-    let config = if chain.total_devices() > 1 {
-        vmm_config_chain(sector_size, chain.total_devices())
+    let config = if device_count > 1 {
+        vmm_config_chain(sector_size, device_count)
     } else {
         vmm_config_input_only(sector_size)
     };
@@ -11197,12 +12164,58 @@ struct ConfigArgs {
     validate: bool,
 }
 
-// Returning the error, rather than printing it, is what escapes a fatal
-// error message: the runtime prints it with `{:?}`, and a `String`'s Debug
-// form escapes control characters, so a backing name quoted in the error
-// cannot drive the terminal. Printing it with `{}` before exiting would
-// lose that; docs/output-formats.md relies on it.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// A process exit code an operation has already decided, travelling out
+/// as an error so that it reaches `main` only once every frame has
+/// unwound and every `Drop` has run. `std::process::exit` would reach
+/// the same code without running a single destructor, which matters on
+/// any path holding an RAII resource — a child process reaped by its
+/// owner's `Drop`, say.
+///
+/// It is never shown to the user: [`main`] turns it into an exit status
+/// and prints nothing. An operation that wants a message prints it
+/// itself before returning this.
+#[derive(Debug)]
+struct ExitCodeError(u8);
+
+impl std::fmt::Display for ExitCodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "exit code {}", self.0)
+    }
+}
+
+impl std::error::Error for ExitCodeError {}
+
+/// Run the requested subcommand and turn its outcome into a process
+/// exit status.
+///
+/// Printing the error here, rather than letting the runtime print a
+/// returned `Err`, keeps a fatal error message escaped: it is printed
+/// with `{:?}`, and a `String`'s Debug form escapes control characters,
+/// so a backing name quoted in the error cannot drive the terminal.
+/// Printing it with `{}` would lose that; docs/output-formats.md relies
+/// on it. The wording matches what the runtime used to print, since
+/// scripts and tests read it.
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => match err.downcast::<ExitCodeError>() {
+            // An operation that chose its own exit code has already
+            // printed whatever the user needs to see, so the code
+            // leaves silently.
+            Ok(code) => std::process::ExitCode::from(code.0),
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                std::process::ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+/// Parse the command line and run the subcommand it names. Every
+/// failure, and every non-zero exit code an operation chooses for
+/// itself, leaves as an `Err` so that the stack unwinds before the
+/// process ends.
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     // This is exactly what `Cli::parse()` does internally, but keeping
     // the `ArgMatches` around lets `run_bitmap` recover the CLI order of
     // the repeatable `bitmap` action flags via `indices_of`. Every other
@@ -11218,6 +12231,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // the logger still carries warnings and errors, which are written
     // for the user to read.
     escape::init_logger(verbose);
+
+    // Whether each image-bearing argument may name a URL, decided for the
+    // whole command line in one place. It runs here, after clap has resolved
+    // the flags a verdict can depend on and before a subcommand has opened
+    // anything, because an argument instar will never read or write over a
+    // network has to be refused rather than opened as the path its text
+    // happens to make: `https://host/out.img` is the relative path
+    // `https:/host/out.img`, and an output is opened for truncation.
+    fetch::check_url_scope(&cli.command)?;
 
     match cli.command {
         Commands::Info(args) => run_info(args, verbose),
@@ -15811,6 +16833,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                                     &profile,
                                     &args.output,
                                     vmdk_flat_resolved.as_ref(),
+                                    matches!(input_source, fetch::InputSource::Url(_)),
                                 );
                             } else {
                                 debug!("{}", format_message(&msg));
@@ -15971,11 +16994,25 @@ fn run_copy(args: CopyArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
         operation_path.display()
     );
 
-    // Get input file size
-    let input_size = std::fs::metadata(&args.input)?.len();
+    // What the argument is -- a path or a URL -- decides how the input's
+    // bytes are read, and it is settled before anything is opened, as
+    // `run_info` does it. `copy` copies sectors verbatim and parses no
+    // header, so it has no chain to discover and nothing about the input
+    // beyond its length to learn: one open answers it.
+    let input_source = fetch::classify_input(&args.input)?;
+    let input_name = fetch::input_display(&input_source);
+
+    // One open, one measurement, and the fetcher a URL needs started before
+    // `/dev/kvm` is opened below: a child cannot inherit a descriptor its
+    // parent has not opened yet. `device_size` is both the length the input
+    // is reported at and the capacity its device advertises, so the two
+    // cannot disagree -- and it is the only length an input that is not a
+    // file on this machine has.
+    let input = fetch::open_info_input(&input_source, verbose)?;
+    let input_size = input.device_size;
     debug!(
         "Input file: {} ({} bytes, {} sectors @ {} bytes/sector)",
-        args.input,
+        input_name,
         input_size,
         input_size / args.input_sector_size as u64,
         args.input_sector_size
@@ -15984,8 +17021,9 @@ fn run_copy(args: CopyArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // Determine output capacity (default to input size)
     let output_capacity = args.max_output_size.unwrap_or(input_size);
 
-    // Open backing stores
-    let input_backing = BackingStore::open(Path::new(&args.input), true, None, false)?;
+    // Open the output. The input is already open above, so a remote input
+    // that cannot be reached fails before this creates anything.
+    let input_backing = input.backing;
     let output_backing = BackingStore::open(
         Path::new(&args.output),
         false,
@@ -16349,7 +17387,7 @@ fn run_copy(args: CopyArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                 "copy",
                 &IoFailureContext {
                     input: IoFailureSide {
-                        path: &args.input,
+                        path: &input_name,
                         sector_size: args.input_sector_size,
                         reason: device_set.io_error_for(true),
                     },
@@ -16380,6 +17418,146 @@ struct CheckExit {
     chain_errors: u32,
     leaks: u32,
     not_supported: bool,
+}
+
+/// The one image `check` reads when it discovered no chain: its bytes, the
+/// capacity the device advertises, and whether it was opened to be written.
+struct CheckInput {
+    /// Where the bytes come from. For a URL this owns the fetcher, so the
+    /// child is waited for when the device holding it is dropped.
+    backing: BackingStore,
+    /// The capacity the virtio device advertises, which is also the capacity
+    /// hint a repair's open was given.
+    size: u64,
+    /// True when the image was opened read-write for `--repair`.
+    repair: bool,
+}
+
+/// Open the single image `check` was given.
+///
+/// Two opens, not one, because a repair writes to the image it checked: it
+/// needs the file read-write and the scope policy refuses a URL for it. That
+/// refusal is asserted here rather than assumed -- a repair that reached this
+/// with an input it cannot write would otherwise fall through to a read-only
+/// open and report a repair it never made.
+///
+/// A read goes through the shared input open, so a path, a `file://` URL and
+/// an `http` URL are opened the one way and the device's capacity is the
+/// length the protocol reported rather than a second measurement of it.
+fn open_check_input(
+    source: &fetch::InputSource,
+    name: &str,
+    repair: bool,
+    verbose: bool,
+) -> Result<CheckInput, Box<dyn std::error::Error>> {
+    if repair {
+        let fetch::InputSource::Path(path) = source else {
+            return Err(format!(
+                "check: instar cannot repair {name}, because a repair writes to the image it \
+                 checked and instar writes only to a local file; pass a local path"
+            )
+            .into());
+        };
+        // Leak reclamation only zeroes refcount entries in place and never
+        // grows the file, so the capacity hint is the current file size (the
+        // same value the read path passes as the device capacity). Mirrors
+        // run_snapshot_mutating_guest's read-write open
+        // (BackingStore::open_rw_existing + VirtioBlockDevice::new(..,
+        // false)).
+        let size = std::fs::metadata(path)?.len();
+        return Ok(CheckInput {
+            backing: BackingStore::open_rw_existing(path, Some(size))?,
+            size,
+            repair: true,
+        });
+    }
+
+    let mut opened = fetch::open_info_input(source, verbose)?;
+    // A VMDK monolithicFlat descriptor names its extents as siblings of
+    // itself, and a path-shaped input reaches the chain path above for
+    // exactly that reason. An input with no path cannot: nobody can resolve
+    // a sibling of a URL, so it is refused by name rather than checked as
+    // though the descriptor text were the image's own bytes. Asked of the
+    // bytes rather than of the request target, because what a URL ends in is
+    // a guess about somebody else's naming.
+    if !matches!(source, fetch::InputSource::Path(_))
+        && fetch::reads_as_vmdk_descriptor(&mut opened.backing)
+    {
+        return Err(format!(
+            "check: instar cannot check {name} because it is a VMDK descriptor, whose extents \
+             are sibling files named relative to the descriptor, and so further objects a URL \
+             cannot name; pass a local path"
+        )
+        .into());
+    }
+    Ok(CheckInput {
+        backing: opened.backing,
+        size: opened.device_size,
+        repair: false,
+    })
+}
+
+#[cfg(test)]
+mod check_input_tests {
+    //! How `check` opens the one image it was given. The repair cases are
+    //! the ones worth asserting: a repair writes to the image it checked,
+    //! so an input it cannot write to must never reach a read-only open and
+    //! be reported as repaired.
+    use super::*;
+
+    /// A repair of an input with no path is refused where the open happens,
+    /// not left to the scope policy that already refused it on the command
+    /// line. Both of the URL shapes are refused, `file://` included: it is
+    /// served through a fetcher like any other URL, so it is not a file
+    /// this process can open read-write either.
+    #[test]
+    fn a_repair_of_an_input_with_no_path_is_refused_by_name() {
+        for arg in ["https://host/image.qcow2", "file:///images/image.qcow2"] {
+            let source = fetch::classify_input(arg).expect("a URL instar serves");
+            // Matched rather than unwrapped: the success value owns an open
+            // store and is not printable, and a repair that opened one is
+            // the failure this asserts against.
+            let message = match open_check_input(&source, arg, true, false) {
+                Ok(_) => panic!("a repair opened an input it cannot write to: {arg}"),
+                Err(err) => err.to_string(),
+            };
+            assert!(
+                message.starts_with("check: instar cannot repair"),
+                "the refusal does not say a repair is what was refused: {message}"
+            );
+            assert!(
+                message.ends_with("pass a local path"),
+                "the refusal does not say what to pass instead: {message}"
+            );
+        }
+    }
+
+    /// A repair of a file opens it read-write, with the file's own length as
+    /// the capacity: leak reclamation zeroes refcount entries in place and
+    /// never grows the image.
+    #[test]
+    fn a_repair_of_a_file_opens_it_read_write_at_its_own_length() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("image.qcow2");
+        std::fs::write(&path, vec![0u8; 8192]).expect("write image");
+        let input = open_check_input(&fetch::InputSource::Path(path), "image.qcow2", true, false)
+            .expect("a repair of a file");
+        assert!(input.repair, "a repair must be marked as one");
+        assert_eq!(input.size, 8192);
+    }
+
+    /// A read takes the shared input open, so the device's capacity is the
+    /// length the protocol reported rather than a second measurement.
+    #[test]
+    fn a_read_of_a_file_opens_it_read_only_at_the_reported_length() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("image.qcow2");
+        std::fs::write(&path, vec![0u8; 4096]).expect("write image");
+        let input = open_check_input(&fetch::InputSource::Path(path), "image.qcow2", false, false)
+            .expect("a read of a file");
+        assert!(!input.repair);
+        assert_eq!(input.size, 4096);
+    }
 }
 
 /// Run the check operation (image integrity validation)
@@ -16447,6 +17625,36 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         operation_path.display()
     );
 
+    // What the argument is -- a path or a URL -- decides how the image's
+    // bytes are read, and it is settled before anything is opened, as
+    // `run_info` does it.
+    let input_source = fetch::classify_input(&args.input)?;
+    // The name the input is reported under: the path for an input that has
+    // one, and the URL for an input that has not.
+    let input_name = fetch::input_display(&input_source);
+
+    // An input with no path has no chain, and `--chain` is refused for one
+    // rather than answered about the top image alone. A backing reference is
+    // resolved against the directory of the image that named it, so with a
+    // URL naming a local file the walk would succeed while never reading a
+    // byte through the fetcher -- a feature that looks supported and is not.
+    // `info --chain` refuses it for the same reason, and `bench` reads such
+    // an input as the one image it is.
+    let input_path = match &input_source {
+        fetch::InputSource::Path(path) => Some(path.as_path()),
+        fetch::InputSource::FileUrl(_) | fetch::InputSource::Url(_) => {
+            if args.chain {
+                return Err(format!(
+                    "check: instar cannot check the backing chain of {input_name}, because a \
+                     backing reference is resolved against the directory of the image that \
+                     named it, which a URL has not got; pass a local path"
+                )
+                .into());
+            }
+            None
+        }
+    };
+
     // Handle --chain flag: discover backing chain before launching guest.
     //
     // Chain discovery is also forced when the top input is a VMDK
@@ -16455,32 +17663,39 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // path below can't represent it. The chain machinery then
     // treats the descriptor as a terminal chain node with an
     // external data file pointing at the flat extent.
-    let input_path = Path::new(&args.input);
-    let force_chain_for_descriptor = peek_is_vmdk_descriptor(input_path).unwrap_or(false);
-    let chain = if args.chain || force_chain_for_descriptor {
-        let security_config = config::load_config().config.security;
-        // `check` refuses a differencing VHD or VHDX source by name,
-        // with its own typed refusal, so it must not resolve a parent
-        // it is never going to validate.
-        match discover_backing_chain(
-            input_path,
-            args.sector_size,
-            &security_config,
-            ChainUse::Compose,
-            DifferencingComposition::Unsupported,
-        ) {
-            Ok(chain) => {
-                if verbose {
-                    print_backing_chain(&chain, false);
+    //
+    // Only an input that is a file reaches either path. A descriptor with
+    // no path is refused by name as the input is opened below -- its
+    // extents are siblings of the descriptor and a URL names no siblings --
+    // so nothing reaches the forced chain without a directory to resolve
+    // those extents against.
+    let force_chain_for_descriptor =
+        input_path.is_some_and(|path| peek_is_vmdk_descriptor(path).unwrap_or(false));
+    let chain = match input_path {
+        Some(input_path) if args.chain || force_chain_for_descriptor => {
+            let security_config = config::load_config().config.security;
+            // `check` refuses a differencing VHD or VHDX source by name,
+            // with its own typed refusal, so it must not resolve a parent
+            // it is never going to validate.
+            match discover_backing_chain(
+                input_path,
+                args.sector_size,
+                &security_config,
+                ChainUse::Compose,
+                DifferencingComposition::Unsupported,
+            ) {
+                Ok(chain) => {
+                    if verbose {
+                        print_backing_chain(&chain, false);
+                    }
+                    Some(chain)
                 }
-                Some(chain)
-            }
-            Err(e) => {
-                return Err(format!("error discovering backing chain: {e}").into());
+                Err(e) => {
+                    return Err(format!("error discovering backing chain: {e}").into());
+                }
             }
         }
-    } else {
-        None
+        _ => None,
     };
 
     // Refuse an over-deep chain before KVM is opened below. check attaches
@@ -16503,16 +17718,32 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         }
     }
 
-    // Get input file metadata
-    let input_metadata = std::fs::metadata(&args.input)?;
-    let input_size = input_metadata.len();
-    debug!(
-        "Input file: {} ({} bytes, {} sectors @ {} bytes/sector)",
-        args.input,
-        input_size,
-        input_size / args.sector_size as u64,
-        args.sector_size
-    );
+    // The one image to check, opened here when no chain was discovered.
+    //
+    // Before `/dev/kvm` is opened, which is the ordering that matters: the
+    // open starts the fetcher a URL is served by, and a child cannot
+    // inherit a descriptor its parent has not opened yet, so none of the
+    // VM's descriptors may be created first. A chain opens its members
+    // further down, where only a file can be, and needs no fetcher.
+    let single_input = if chain.is_some() {
+        None
+    } else {
+        Some(open_check_input(
+            &input_source,
+            &input_name,
+            args.repair.is_some(),
+            verbose,
+        )?)
+    };
+    if let Some(ref input) = single_input {
+        debug!(
+            "Input file: {} ({} bytes, {} sectors @ {} bytes/sector)",
+            input_name,
+            input.size,
+            input.size / args.sector_size as u64,
+            args.sector_size
+        );
+    }
 
     // Open KVM
     let kvm = Kvm::new()?;
@@ -16624,49 +17855,30 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
 
         // Write chain config to guest memory
         write_chain_config(&guest_mem, chain)?;
-    } else if args.repair.is_some() {
-        // Single-device repair mode: open the input read-write so the
-        // guest can reclaim leaked clusters in place. Mirrors
-        // run_snapshot_mutating_guest's read-write open
-        // (BackingStore::open_rw_existing + VirtioBlockDevice::new(..,
-        // false)). Leak reclamation only zeroes refcount entries in
-        // place and never grows the file, so the capacity hint is the
-        // current file size (the same value the read-only path passes
-        // as the device capacity).
-        let capacity_hint = input_size;
-        let input_backing =
-            BackingStore::open_rw_existing(Path::new(&args.input), Some(capacity_hint))?;
-        let input_mmio = device_mmio_base(0);
-        let input_vq = device_vq_base(0);
-        let input_device = VirtioBlockDevice::new(
-            input_backing,
-            capacity_hint,
-            args.sector_size as u64,
-            false, // read-write (repair)
-            input_mmio,
-            input_vq,
-        );
-        debug!(
-            "Created read-write virtio-block device at MMIO 0x{input_mmio:x}, VQ 0x{input_vq:x}"
-        );
-        debug!("  Sector size: {} bytes", input_device.sector_size());
-        let input_device = Arc::new(Mutex::new(input_device));
-        device_set.add_device(Arc::clone(&input_device), true);
-        io_events.push(IoEvent::new(input_mmio)?);
     } else {
-        // Single-device mode (original behavior)
-        let input_backing = BackingStore::open(Path::new(&args.input), true, None, false)?;
+        // Single-device mode: the input opened above, attached read-write
+        // for a repair and read-only for everything else.
+        let input =
+            single_input.ok_or("internal error: check discovered no chain and opened no input")?;
+        let read_only = !input.repair;
         let input_mmio = device_mmio_base(0);
         let input_vq = device_vq_base(0);
         let input_device = VirtioBlockDevice::new(
-            input_backing,
-            input_size,
+            input.backing,
+            input.size,
             args.sector_size as u64,
-            true, // read-only
+            read_only,
             input_mmio,
             input_vq,
         );
-        debug!("Created virtio-block device at MMIO 0x{input_mmio:x}, VQ 0x{input_vq:x}");
+        if read_only {
+            debug!("Created virtio-block device at MMIO 0x{input_mmio:x}, VQ 0x{input_vq:x}");
+        } else {
+            debug!(
+                "Created read-write virtio-block device at MMIO 0x{input_mmio:x}, \
+                 VQ 0x{input_vq:x}"
+            );
+        }
         debug!("  Sector size: {} bytes", input_device.sector_size());
         let input_device = Arc::new(Mutex::new(input_device));
         device_set.add_device(Arc::clone(&input_device), true);
@@ -16830,7 +18042,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
                                 {
                                     print_check_result(
                                         &msg,
-                                        &args.input,
+                                        &input_name,
                                         &args.output,
                                         args.unsafe_quirks,
                                     );
@@ -16936,12 +18148,11 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     }
 
     // Map the post-repair CheckResult to a qemu-img-parity process exit
-    // code. All cleanup above (I/O thread stop, stats display) has already
-    // run and there is no critical work left after this point — the
-    // function would otherwise just return — so std::process::exit here is
-    // safe (this mirrors run_compare, which exits the same way). Returning
-    // Err always maps to exit 1, so the 0/2/3 cases must use exit/Ok
-    // directly rather than Err.
+    // code. An ordinary `Err` always means exit 1, so the 0/2/3/63 cases
+    // cannot use one: they travel to `main` as an ExitCodeError instead,
+    // which carries the code out through every frame so that each `Drop`
+    // on the way — notably the one that reaps a remote input's fetcher —
+    // still runs. Exiting the process here would skip all of them.
     //
     // qemu-img check exit codes: 0 = clean, 2 = corruptions/errors,
     // 3 = leaks only. We compute these from the post-repair counts.
@@ -16953,17 +18164,17 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
             // (EXIT_NOT_SUPPORTED) with a "does not support checks"
             // message. The not-supported message is already rendered above.
             if exit.not_supported {
-                std::process::exit(63);
+                return Err(ExitCodeError(63).into());
             }
 
             let errors = exit.corruptions > 0 || exit.refcount_errors > 0 || exit.chain_errors > 0;
             if errors {
                 // Corruptions / refcount / chain errors => exit 2.
-                std::process::exit(2);
+                return Err(ExitCodeError(2).into());
             }
             if exit.leaks > 0 {
                 // Leaks only (no other error class) => exit 3.
-                std::process::exit(3);
+                return Err(ExitCodeError(3).into());
             }
 
             // Clean image => exit 0.
@@ -17214,9 +18425,9 @@ impl std::error::Error for CompareReadError {}
 
 /// qemu-img compare's exit code for an image it could not open, and
 /// instar's for every compare error that is not a read failure.
-const COMPARE_EXIT_OPEN_ERROR: i32 = 2;
+const COMPARE_EXIT_OPEN_ERROR: u8 = 2;
 /// qemu-img compare's exit code for a read that failed mid-comparison.
-const COMPARE_EXIT_READ_ERROR: i32 = 4;
+const COMPARE_EXIT_READ_ERROR: u8 = 4;
 
 /// The exit code for a compare that ended in `err`.
 ///
@@ -17227,7 +18438,7 @@ const COMPARE_EXIT_READ_ERROR: i32 = 4;
 /// reserves 1 for a difference and gives errors their own codes: 2 for
 /// an image it cannot open, 4 for a failed read (measured with qemu-img
 /// 10.0.13, the read error injected with blkdebug).
-fn compare_error_exit_code(err: &(dyn std::error::Error + 'static)) -> i32 {
+fn compare_error_exit_code(err: &(dyn std::error::Error + 'static)) -> u8 {
     if err.is::<CompareReadError>() {
         COMPARE_EXIT_READ_ERROR
     } else {
@@ -17238,17 +18449,23 @@ fn compare_error_exit_code(err: &(dyn std::error::Error + 'static)) -> i32 {
 fn run_compare(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     match compare_images(args, verbose) {
         Ok(()) => Ok(()),
+        // A verdict `compare_images` has already turned into an exit
+        // code — the images differ — is not an error to report, so it
+        // passes straight through to `main`.
+        Err(err) if err.is::<ExitCodeError>() => Err(err),
         Err(err) => {
             eprintln!("Error: {err:?}");
-            std::process::exit(compare_error_exit_code(err.as_ref()));
+            // The code travels to `main` rather than ending the process
+            // here, so that every frame unwinds and every `Drop` runs.
+            Err(ExitCodeError(compare_error_exit_code(err.as_ref())).into())
         }
     }
 }
 
 /// Compare two images and print the verdict. Returns `Ok` when they
-/// are identical, exits 1 when they differ, and returns `Err` for
-/// anything that is not a verdict; [`run_compare`] picks that error's
-/// exit code.
+/// are identical, an [`ExitCodeError`] of 1 when they differ, and
+/// returns `Err` for anything that is not a verdict; [`run_compare`]
+/// picks that error's exit code.
 #[expect(
     clippy::too_many_lines,
     reason = "every divergence between two images is its own verdict and exit code"
@@ -17291,52 +18508,67 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
         operation_path.display()
     );
 
-    // Discover backing chains for both images (includes format detection)
-    let security_config = config::load_config().config.security;
-    let chain1 = discover_backing_chain(
-        Path::new(&args.image1),
-        args.sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| match &e {
+    // What each argument is -- a path or a URL -- decides how its bytes are
+    // read, and both are settled before anything is opened, as `run_info`
+    // does it.
+    let source1 = fetch::classify_input(&args.image1)?;
+    let source2 = fetch::classify_input(&args.image2)?;
+    // The names the two images are reported under: a path for an input that
+    // has one, and the URL for an input that has not.
+    let name1 = fetch::input_display(&source1);
+    let name2 = fetch::input_display(&source2);
+
+    // Each input resolved on its own: a discovered backing chain for a file,
+    // or the one image an input with no path reduces to.
+    //
+    // Resolved before `/dev/kvm` is opened, which is the ordering that
+    // matters: a URL's fetcher is started by the resolve, and a child cannot
+    // inherit a descriptor its parent has not opened yet, so none of the
+    // VM's descriptors may be created first.
+    //
+    // Two URLs mean two fetchers alive together, which no other operation
+    // produces. They cannot collide over descriptor numbers: each child's
+    // socket is staged clear of the numbers it has to land on before the
+    // fork, and the staging is done per spawn against the parent's
+    // descriptor table as it is at that moment. Each fetcher is owned by the
+    // store it serves, and each store by the device it feeds, so both are
+    // reaped as those devices drop, on every way out of this function.
+    let input1 = resolve_image_input(&source1, &name1, args.sector_size, verbose, |e| match e {
         ChainError::UnsupportedInputFormat(_) => format!("compare: {e}"),
-        _ => format!("error discovering backing chain for {}: {}", args.image1, e),
+        _ => format!("error discovering backing chain for {name1}: {e}"),
     })?;
-    let chain2 = discover_backing_chain(
-        Path::new(&args.image2),
-        args.sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| match &e {
+    let input2 = resolve_image_input(&source2, &name2, args.sector_size, verbose, |e| match e {
         ChainError::UnsupportedInputFormat(_) => format!("compare: {e}"),
-        _ => format!("error discovering backing chain for {}: {}", args.image2, e),
+        _ => format!("error discovering backing chain for {name2}: {e}"),
     })?;
 
     if verbose {
-        debug!("Image 1 chain ({} image(s)):", chain1.len());
-        print_backing_chain(&chain1, false);
-        debug!("Image 2 chain ({} image(s)):", chain2.len());
-        print_backing_chain(&chain2, false);
+        // An input with no path has no chain to print, and says so where it
+        // was resolved rather than printing a chain of one here.
+        if let ImageInput::Chain(chain1) = &input1 {
+            debug!("Image 1 chain ({} image(s)):", chain1.len());
+            print_backing_chain(chain1, false);
+        }
+        if let ImageInput::Chain(chain2) = &input2 {
+            debug!("Image 2 chain ({} image(s)):", chain2.len());
+            print_backing_chain(chain2, false);
+        }
     }
 
-    let total_devices = chain1.total_devices() + chain2.total_devices();
+    let total_devices = input1.total_devices() + input2.total_devices();
     debug!(
         "Total devices: {} (image1: {} + image2: {})",
         total_devices,
-        chain1.total_devices(),
-        chain2.total_devices()
+        input1.total_devices(),
+        input2.total_devices()
     );
 
     if total_devices > MAX_CHAIN_DEVICES {
         return Err(format!(
             "combined chain depth {} (image1: {} + image2: {}) exceeds maximum of {} devices",
             total_devices,
-            chain1.total_devices(),
-            chain2.total_devices(),
+            input1.total_devices(),
+            input2.total_devices(),
             MAX_CHAIN_DEVICES
         )
         .into());
@@ -17425,11 +18657,11 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     // into a silently truncated comparison, which is the one answer
     // `compare` must never give.
     guest_mem.write_obj(
-        chain1.total_devices() as u32,
+        input1.total_devices() as u32,
         GuestAddress(OPERATION_CONFIG_ADDR + 8),
     )?;
     guest_mem.write_obj(
-        chain2.total_devices() as u32,
+        input2.total_devices() as u32,
         GuestAddress(OPERATION_CONFIG_ADDR + 12),
     )?;
 
@@ -17481,8 +18713,8 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
         "Wrote compare config at 0x{:x} (flags=0x{:x}, chain1={}, chain2={})",
         OPERATION_CONFIG_ADDR,
         compare_flags,
-        chain1.total_devices(),
-        chain2.total_devices()
+        input1.total_devices(),
+        input2.total_devices()
     );
 
     // Write ChainConfig with format metadata for all chain images
@@ -17503,10 +18735,10 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     // first's stopped.
     let mut extent_count = 0usize;
     let chain1_written =
-        write_chain_device_entries(&guest_mem, &chain1, devices_base, 0, &mut extent_count)?;
-    let chain2_written = write_chain_device_entries(
+        write_image_input_device_entries(&guest_mem, &input1, devices_base, 0, &mut extent_count)?;
+    let chain2_written = write_image_input_device_entries(
         &guest_mem,
-        &chain2,
+        &input2,
         devices_base,
         chain1_written,
         &mut extent_count,
@@ -17541,9 +18773,11 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     let mut device_set = DeviceSet::new();
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    // Set up devices for image1's chain (including data file if present)
-    let chain1_devs = open_chain_devices(
-        &chain1,
+    // Set up devices for image1 (its chain's data files included), then for
+    // image2 in the slots after them. Each input is moved in: a remote one
+    // hands its fetcher to the device, which is what reaps it.
+    let chain1_devs = open_image_input_devices(
+        input1,
         args.sector_size as u64,
         &mut device_set,
         &mut io_events,
@@ -17551,9 +18785,8 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
         "chain1",
     )?;
 
-    // Set up devices for image2's chain (including data file if present)
-    open_chain_devices(
-        &chain2,
+    open_image_input_devices(
+        input2,
         args.sector_size as u64,
         &mut device_set,
         &mut io_events,
@@ -17818,7 +19051,7 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
 
     // Any other failure the guest flagged on its result.
     if let Some((flags, offset)) = compare_failure {
-        return Err(compare_failure_error(&args, flags, offset));
+        return Err(compare_failure_error(&name1, &name2, flags, offset));
     }
 
     // Return error if no result was received
@@ -17827,9 +19060,12 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     }
 
     // Exit with code 1 if images differ (no error message, matching
-    // qemu-img compare which just prints the mismatch info to stdout)
+    // qemu-img compare which just prints the mismatch info to stdout).
+    // The code is carried out as an error so that it reaches `main`
+    // only after every frame has unwound and every `Drop` has run;
+    // nothing prints it.
     if !compare_identical {
-        std::process::exit(1);
+        return Err(ExitCodeError(1).into());
     }
 
     Ok(())
@@ -17848,7 +19084,17 @@ struct LuksEncryptParams {
 /// operands. Every field mirrors a value `run_convert` previously
 /// threaded inline, so convert behaviour is preserved bit-for-bit.
 struct ConvertExecution {
-    /// Input image path (top of the discovered backing chain).
+    /// The images the conversion reads, already resolved: the discovered
+    /// backing chain, or the one image an input with no path reduces to.
+    ///
+    /// Resolved by the caller rather than here, because `dd` needs the
+    /// input's virtual size to compute its window before it can describe the
+    /// conversion at all. Resolving once and passing the result is what
+    /// keeps `dd` from walking the chain twice -- and, for a URL, from
+    /// opening it twice as many times as `convert` does.
+    images: ImageInput,
+    /// The name the input is reported under: its path, or the URL the
+    /// request was built from.
     input: String,
     /// Output image path (or VMDK descriptor path for monolithicFlat).
     output: String,
@@ -18273,8 +19519,28 @@ fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         iterations: args.luks_encrypt_iterations,
     });
 
+    // What the input argument is -- a path or a URL -- decides how its bytes
+    // are read, and it is settled before anything is opened, as `run_info`
+    // does it. The resolve is here rather than inside `execute_convert`
+    // because `dd` has to resolve before it can describe the conversion,
+    // and one resolve for both subcommands is one fetcher for a URL.
+    let input_source = fetch::classify_input(&args.input)?;
+    let input_name = fetch::input_display(&input_source);
+    let images =
+        resolve_image_input(
+            &input_source,
+            &input_name,
+            args.sector_size,
+            verbose,
+            |e| match e {
+                ChainError::UnsupportedInputFormat(_) => format!("convert: {e}"),
+                _ => format!("error discovering backing chain for {input_name}: {e}"),
+            },
+        )?;
+
     let exec = ConvertExecution {
-        input: args.input,
+        images,
+        input: input_name,
         output: args.output,
         target_format,
         flags,
@@ -18672,29 +19938,17 @@ fn execute_convert(
         operation_path.display()
     );
 
-    // Discover input backing chain
-    let security_config = config::load_config().config.security;
-    let chain = discover_backing_chain(
-        Path::new(&exec.input),
-        exec.sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| match &e {
-        // `execute_convert` is shared by convert and dd, but dd runs
-        // its own chain discovery first (and refuses there with a
-        // `dd:` prefix), so a refusal reaching this point is convert's.
-        ChainError::UnsupportedInputFormat(_) => format!("convert: {e}"),
-        _ => format!("error discovering backing chain for {}: {}", exec.input, e),
-    })?;
-
+    // The input was resolved by the caller: `run_convert` and `run_dd` each
+    // discover the chain, or describe the one image an input with no path
+    // reduces to, and word a failure as their own subcommand.
     if verbose {
-        debug!("Input chain ({} image(s)):", chain.len());
-        print_backing_chain(&chain, false);
+        if let ImageInput::Chain(chain) = &exec.images {
+            debug!("Input chain ({} image(s)):", chain.len());
+            print_backing_chain(chain, false);
+        }
     }
 
-    let input_device_count = chain.total_devices();
+    let input_device_count = exec.images.total_devices();
     // Reserve one device slot for the output device to prevent its VQ
     // memory from colliding with DMA_POOL_BASE.
     if input_device_count + 1 > MAX_CHAIN_DEVICES {
@@ -18710,15 +19964,15 @@ fn execute_convert(
     // VHD and VHDX report their block_size in cluster_size which can
     // be much larger (up to 256MB for VHDX) — these formats use their
     // own block_lookup path that handles large blocks correctly.
-    for image in chain.images() {
-        if matches!(image.format, ImageFormat::Vhd | ImageFormat::Vhdx) {
+    for (name, format, cluster_size) in exec.images.members() {
+        if matches!(format, ImageFormat::Vhd | ImageFormat::Vhdx) {
             continue;
         }
-        if image.cluster_size as usize > MAX_CLUSTER_SIZE {
+        if cluster_size as usize > MAX_CLUSTER_SIZE {
             return Err(format!(
                 "cluster size {}KB in {} exceeds maximum supported {}KB",
-                image.cluster_size / 1024,
-                image.path.display(),
+                cluster_size / 1024,
+                name,
                 MAX_CLUSTER_SIZE / 1024
             )
             .into());
@@ -18729,7 +19983,7 @@ fn execute_convert(
     // the input's virtual size; dd overrides it with its windowed
     // out_vsize (output_vsize_override). The input virtual size is still
     // needed for chain semantics, so keep both.
-    let virtual_size = chain.images()[0].virtual_size;
+    let virtual_size = exec.images.top_virtual_size();
     if virtual_size == 0 {
         return Err("input image has zero virtual size".into());
     }
@@ -19275,20 +20529,18 @@ fn execute_convert(
         argon2_mem_size,
     );
 
-    // Write ChainConfig for input chain
-    write_chain_config(&guest_mem, &chain)?;
-
-    // Create device set: input chain devices + output device
+    // Create device set: input devices + output device
     let mut device_set = DeviceSet::new();
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    // Set up input chain devices (read-only), including data file if present
-    open_chain_devices(
-        &chain,
-        exec.sector_size as u64,
+    // Set up the input devices (read-only), including a data file if
+    // present, and write the ChainConfig describing them.
+    attach_image_input_read_only(
+        exec.images,
+        &guest_mem,
         &mut device_set,
         &mut io_events,
-        0,
+        exec.sector_size,
         "input",
     )?;
 
@@ -20553,22 +21805,26 @@ fn run_dd(args: DdArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>>
             fmt
         );
     }
-    let security_config = config::load_config().config.security;
-    let chain = discover_backing_chain(
-        Path::new(&parsed.input),
+
+    // What the `if=` operand is -- a path or a URL -- decides how its bytes
+    // are read, and it is settled before anything is opened. The resolved
+    // input is handed to `execute_convert` rather than discovered again
+    // there: `dd` needs the virtual size here to compute its window, and a
+    // second resolve would walk the chain twice and, for a URL, open it
+    // twice over.
+    let input_source = fetch::classify_input(&parsed.input)?;
+    let input_name = fetch::input_display(&input_source);
+    let images = resolve_image_input(
+        &input_source,
+        &input_name,
         sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )
-    .map_err(|e| match &e {
-        ChainError::UnsupportedInputFormat(_) => format!("dd: {e}"),
-        _ => format!(
-            "error discovering backing chain for {}: {}",
-            parsed.input, e
-        ),
-    })?;
-    let virtual_size = chain.images()[0].virtual_size;
+        verbose,
+        |e| match e {
+            ChainError::UnsupportedInputFormat(_) => format!("dd: {e}"),
+            _ => format!("error discovering backing chain for {input_name}: {e}"),
+        },
+    )?;
+    let virtual_size = images.top_virtual_size();
 
     let win = compute_dd_window(virtual_size, parsed.bs, parsed.count, parsed.skip);
 
@@ -20586,7 +21842,8 @@ fn run_dd(args: DdArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>>
     };
 
     let exec = ConvertExecution {
-        input: parsed.input,
+        images,
+        input: input_name,
         output: parsed.output,
         target_format,
         flags,
@@ -20854,12 +22111,32 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         check_vhdx_virtual_size("measure", virtual_size_override)?;
     }
 
+    // What the argument is -- a path or a URL -- decides how the device's
+    // bytes are read, and it is settled before anything is opened, as
+    // `run_info` does it. `None` is `--size` mode, which names no source at
+    // all and attaches a stub device instead.
+    let input_source = match args.input {
+        Some(ref input_str) => Some(fetch::classify_input(input_str)?),
+        None => None,
+    };
+    // The name a refusal reports the source under: the path for a source
+    // that has one, the URL for one that has not, and the empty string in
+    // `--size` mode, where there is no source.
+    let input_display = input_source
+        .as_ref()
+        .map(fetch::input_display)
+        .unwrap_or_default();
+
     // --- VMDK descriptor source rejection (FILENAME mode only) ----------
     // Every descriptor-driven source is refused, monolithicFlat and both
     // twoGbMaxExtent subformats, so the message names the descriptor
     // rather than one of the subformats it may be.
-    if let Some(ref input_str) = args.input {
-        let input_path = Path::new(input_str);
+    //
+    // For a source with a path the question is put to the path, before
+    // anything is opened. A source with no path is asked the same question
+    // of its bytes, once the fetcher serving them is running: that is the
+    // only way to read a byte of it.
+    if let Some(input_path) = input_source.as_ref().and_then(|s| s.local_path().ok()) {
         if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
             return Err(
                 "measure: VMDK descriptor source images are not yet supported \
@@ -20894,6 +22171,94 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         operation_code.len(),
         operation_path.display()
     );
+
+    // --- Open the source, or stand a stub in for it ---------------------
+    // Before `/dev/kvm` is opened, because a URL is served by a fetcher
+    // started here: a child cannot inherit a descriptor its parent has not
+    // opened yet, so none of the VM's descriptors can cross the `exec`. The
+    // store is moved into the device further down, and a remote one owns
+    // the fetcher, so the child is waited for when the device is dropped.
+    //
+    // Keep the stub file (if any) alive for the duration of the run so the
+    // backing path remains valid until the VM exits. SizeModeStub deletes
+    // its backing path on drop.
+    struct SizeModeStub(std::path::PathBuf);
+    impl Drop for SizeModeStub {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _size_mode_stub: Option<SizeModeStub>;
+
+    // The source's own length in bytes, for the raw arm's virtual size
+    // (#907): a raw image has no header stating one, and the virtio
+    // capacity the guest would otherwise use is counted in input
+    // sectors. Zero in `--size` mode, which has no input file and
+    // never reads the device.
+    let source_length: u64;
+    // Whether the source is a qcow2 v3 image, which decides whether
+    // `measure -O qcow2` emits the `bitmaps` field: qemu-img emits it only
+    // for a v3 source, persistent bitmaps being a v3 feature. Answered here
+    // rather than at the point the field is rendered, because by then the
+    // store has moved into the device and a source with no path can only be
+    // read through it.
+    let source_is_qcow2_v3: bool;
+    let input_backing: BackingStore;
+    let input_size: u64;
+
+    if let Some(ref source) = input_source {
+        // One open, one measurement: the length the config states and the
+        // capacity the device advertises cannot disagree. A device node
+        // carries no length in its stat, and a source with no path has only
+        // the capacity the fetcher's probe measured; `device_size` is both.
+        let mut opened = fetch::open_info_input(source, verbose)?;
+        source_length = opened.device_size;
+        // The descriptor question put to the bytes, for a source with no
+        // path to put it to; the path-based peek above has already answered
+        // it for every other source.
+        if source.local_path().is_err() && fetch::reads_as_vmdk_descriptor(&mut opened.backing) {
+            return Err(
+                "measure: VMDK descriptor source images are not yet supported \
+                 (use convert -f / qemu-img instead)"
+                    .into(),
+            );
+        }
+        source_is_qcow2_v3 = match source.local_path() {
+            Ok(path) => path.to_str().is_some_and(peek_is_qcow2_v3),
+            // The same eight bytes the path-based peek reads, read through
+            // the fetcher because that is the only way to reach them.
+            Err(_) => {
+                let mut head = [0u8; 8];
+                opened.backing.read_at(0, &mut head).is_ok() && chain::head_is_qcow2_v3(&head)
+            }
+        };
+        _size_mode_stub = None;
+        input_size = source_length;
+        input_backing = opened.backing;
+    } else {
+        // --size mode: create a 1-sector stub file as device 0. The guest's
+        // measure binary short-circuits the scan path on
+        // virtual_size_override != 0, so the device is never read; core's
+        // boot path only needs the device to exist with a valid capacity.
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!("instar-measure-stub-{}-{}", pid, nanos));
+        let f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&p)?;
+        f.set_len(args.sector_size as u64)?;
+        drop(f);
+        source_length = 0;
+        source_is_qcow2_v3 = false;
+        input_size = args.sector_size as u64;
+        input_backing = BackingStore::open(&p, true, None, false)?;
+        _size_mode_stub = Some(SizeModeStub(p));
+    }
 
     // --- KVM / VM / guest memory setup ----------------------------------
     let kvm = Kvm::new()?;
@@ -20939,18 +22304,6 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 
     guest_mem.write_slice(&operation_code, GuestAddress(OPERATION_LOAD_ADDR))?;
     debug!("Loaded operation binary at 0x{OPERATION_LOAD_ADDR:x}");
-
-    // The source's own length in bytes, for the raw arm's virtual size
-    // (#907): a raw image has no header stating one, and the virtio
-    // capacity the guest would otherwise use is counted in input
-    // sectors. Zero in `--size` mode, which has no input file and
-    // never reads the device.
-    let source_length: u64 = match args.input {
-        // A device node carries no length in its stat; see
-        // `input_byte_length`.
-        Some(ref input_str) => input_byte_length(Path::new(input_str))?,
-        None => 0,
-    };
 
     // --- Write MeasureConfig (per-field at known offsets) ---------------
     // Layout (must match shared::MeasureConfig exactly, 64 bytes total):
@@ -21011,55 +22364,14 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     );
 
     // --- Set up source device 0 -----------------------------------------
-    // For FILENAME mode the source is the user's image. For --size mode
-    // the guest short-circuits the scan path on virtual_size_override != 0
-    // and never reads the device, but core's boot path still expects
-    // device 0 to be present, so we attach a tiny tempfile as a stub.
+    // For FILENAME mode the source is the user's image, opened above. For
+    // --size mode the guest short-circuits the scan path on
+    // virtual_size_override != 0 and never reads the device, but core's
+    // boot path still expects device 0 to be present, so the stub opened
+    // above stands in for it.
     let mut device_set = DeviceSet::new();
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    // Keep the stub file (if any) alive for the duration of the run so the
-    // backing path remains valid until the VM exits. SizeModeStub deletes
-    // its backing path on drop.
-    struct SizeModeStub(std::path::PathBuf);
-    impl Drop for SizeModeStub {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-    let _size_mode_stub: Option<SizeModeStub>;
-
-    let (input_path_buf, input_size) = if let Some(ref input_str) = args.input {
-        let p = std::path::PathBuf::from(input_str);
-        // The length stat'd for the config above: one stat, one answer,
-        // so the device capacity and the guest's view of the file
-        // cannot disagree.
-        _size_mode_stub = None;
-        (p, source_length)
-    } else {
-        // --size mode: create a 1-sector stub file as device 0. The guest's
-        // measure binary short-circuits the scan path on
-        // virtual_size_override != 0, so the device is never read; core's
-        // boot path only needs the device to exist with a valid capacity.
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let p = std::env::temp_dir().join(format!("instar-measure-stub-{}-{}", pid, nanos));
-        let f = std::fs::OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&p)?;
-        f.set_len(args.sector_size as u64)?;
-        drop(f);
-        let sz = args.sector_size as u64;
-        _size_mode_stub = Some(SizeModeStub(p.clone()));
-        (p, sz)
-    };
-
-    let input_backing = BackingStore::open(&input_path_buf, true, None, false)?;
     let input_mmio = device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
@@ -21183,9 +22495,8 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
                                 // is qcow2 v3 (persistent bitmaps are a v3
                                 // feature; qcow2 v2 sources do not emit the
                                 // field even though they share the magic).
-                                let target_qcow2_with_qcow2v3_source = args.target_format
-                                    == "qcow2"
-                                    && args.input.as_deref().is_some_and(peek_is_qcow2_v3);
+                                let target_qcow2_with_qcow2v3_source =
+                                    args.target_format == "qcow2" && source_is_qcow2_v3;
                                 // A refused differencing source reports
                                 // ERROR_INVALID_SIZE, which renders as
                                 // "source image is unsupported format" --
@@ -21314,8 +22625,7 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         // A VHD refused for its footer checksum reports no usable code
         // -- the scan never ran -- so the generic detail would say the
         // format is unsupported. Prefer what qemu says about the image.
-        let source = args.input.as_deref().unwrap_or_default();
-        if let Some(refusal) = vhd_footer_checksum_error(&serial_decoder, source) {
+        if let Some(refusal) = vhd_footer_checksum_error(&serial_decoder, &input_display) {
             return Err(refusal.into());
         }
         return Err(format!("measure failed: {}", measure_error_detail(measure_error)).into());
@@ -21353,6 +22663,14 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
         .into());
     }
 
+    // What the argument is -- a path or a URL -- decides how the device's
+    // bytes are read, and it is settled before anything is opened, as
+    // `run_info` does it.
+    let input_source = fetch::classify_input(&args.input)?;
+    // The name the result is reported under: the path for an input that has
+    // one, and the URL for an input that has not.
+    let input_display = fetch::input_display(&input_source);
+
     // --- VMDK descriptor source rejection --------------------------------
     // A policy refusal, and the only thing standing between `map` and a
     // descriptor it would otherwise read: the guest learned to read one
@@ -21363,11 +22681,18 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // named as the escape hatch. Every descriptor-driven source is
     // refused, monolithicFlat and both twoGbMaxExtent subformats, so the
     // message names the descriptor rather than one of the subformats.
-    let input_path = Path::new(&args.input);
-    if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
-        return Err("map: VMDK descriptor source images are not yet supported \
-             (use qemu-img map instead)"
-            .into());
+    //
+    // For an input with a path the question is put to the path, before
+    // anything is opened. An input with no path is asked the same question
+    // of its bytes, below, once the fetcher serving them is running: that is
+    // the only way to read a byte of it, and refusing on what the request
+    // target looks like would be a guess about somebody else's naming.
+    if let Ok(input_path) = input_source.local_path() {
+        if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
+            return Err("map: VMDK descriptor source images are not yet supported \
+                 (use qemu-img map instead)"
+                .into());
+        }
     }
 
     // --- Resolve window bytes --------------------------------------------
@@ -21381,21 +22706,6 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     } else {
         0
     };
-
-    // Read the source file metadata to size the virtio device,
-    // but do NOT pre-check start_offset against the file size:
-    // for sparse qcow2 the on-disk file size is smaller than the
-    // virtual size that start_offset is measured against. The
-    // guest's clip_to_window silently emits nothing if
-    // start_offset >= virtual_size, and the renderer then writes the
-    // one zero-length entry at start_offset that qemu-img map prints
-    // for an empty window (verified against qemu-img 10.0.13:
-    // past-EOF start-offset returns rc=0 with just the header in
-    // human mode, and that single entry in JSON).
-    //
-    // Not the stat's own length: a device node carries none, which is
-    // what `input_byte_length` is for.
-    let input_size = input_byte_length(input_path)?;
 
     // --- Load guest binaries --------------------------------------------
     let core_path = get_binary_path("core.bin");
@@ -21422,6 +22732,37 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
         operation_code.len(),
         operation_path.display()
     );
+
+    // Open the source. This sizes the virtio device, but deliberately does
+    // NOT pre-check start_offset against the length: for a sparse qcow2 the
+    // on-disk size is smaller than the virtual size start_offset is measured
+    // against. The guest's clip_to_window silently emits nothing if
+    // start_offset >= virtual_size, and the renderer then writes the one
+    // zero-length entry at start_offset that qemu-img map prints for an
+    // empty window (verified against qemu-img 10.0.13: past-EOF
+    // start-offset returns rc=0 with just the header in human mode, and
+    // that single entry in JSON).
+    //
+    // Not the stat's own length: a device node carries none, which is what
+    // `input_byte_length` is for, and an input with no path at all has only
+    // the capacity the fetcher's probe measured. `device_size` is both.
+    //
+    // Before `/dev/kvm` is opened, because a URL is served by a fetcher
+    // started here and a child cannot inherit a descriptor its parent has
+    // not opened yet.
+    let mut input = fetch::open_info_input(&input_source, verbose)?;
+    let input_size = input.device_size;
+
+    // The descriptor question put to the bytes, for an input that has no
+    // path to put it to. After the open for the reason `run_info`'s
+    // preflight is: telling a descriptor from any other image means reading
+    // its first bytes, and for a remote input the only way to read a byte is
+    // through the fetcher.
+    if input_source.local_path().is_err() && fetch::reads_as_vmdk_descriptor(&mut input.backing) {
+        return Err("map: VMDK descriptor source images are not yet supported \
+             (use qemu-img map instead)"
+            .into());
+    }
 
     // --- KVM / VM / guest memory setup ----------------------------------
     let kvm = Kvm::new()?;
@@ -21491,11 +22832,13 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     let mut device_set = DeviceSet::new();
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    let input_backing = BackingStore::open(input_path, true, None, false)?;
+    // Moved by value into the device, as `run_info` does: a remote store
+    // owns the fetcher, so the child is waited for when the device is
+    // dropped, whichever way this function returns.
     let input_mmio = device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
-        input_backing,
+        input.backing,
         input_size,
         args.sector_size as u64,
         true, // read-only
@@ -21578,7 +22921,7 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // the streaming path clean (documented in docs/quirks.md).
     let stdout = std::io::stdout();
     let mut writer = std::io::BufWriter::new(stdout.lock());
-    let mut renderer = MapRenderer::new(&mut writer, &args.output, args.input.clone(), &profile);
+    let mut renderer = MapRenderer::new(&mut writer, &args.output, input_display.clone(), &profile);
     renderer.begin()?;
 
     let mut map_result: Option<guest_::MapResultMessage> = None;
@@ -21727,7 +23070,7 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // before the walk starts, so the result carries only
     // `ERROR_INVALID_SOURCE` -- "source format unrecognised", when the
     // format was recognised and then refused. Prefer what qemu says.
-    if let Some(refusal) = vhd_footer_checksum_error(&serial_decoder, &args.input) {
+    if let Some(refusal) = vhd_footer_checksum_error(&serial_decoder, &input_display) {
         return Err(refusal.into());
     }
 
@@ -22180,9 +23523,12 @@ fn run_snapshot_list(
     profile: &version::OutputProfile,
     verbose: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let input_path = Path::new(&args.filename);
-    let input_meta = std::fs::metadata(input_path)?;
-    let input_size = input_meta.len();
+    // What the argument is -- a path or a URL -- decides how the device's
+    // bytes are read, and it is settled before anything is opened, as
+    // `run_info` does it. Only the listing mode arrives here with a URL: the
+    // scope policy refuses one for every mutating mode before the dispatch,
+    // and `run_snapshot_mutating_guest` is a function of its own.
+    let input_source = fetch::classify_input(&args.filename)?;
 
     // --- Load guest binaries --------------------------------------------
     let core_path = get_binary_path("core.bin");
@@ -22209,6 +23555,14 @@ fn run_snapshot_list(
         operation_code.len(),
         operation_path.display()
     );
+
+    // Opened before `/dev/kvm` is, because a URL is served by a fetcher
+    // started here: a child cannot inherit a descriptor its parent has not
+    // opened yet, so none of the VM's descriptors can cross the `exec`. The
+    // size is the one the protocol reports for every input a fetcher serves,
+    // which for a local file is its own length.
+    let input = fetch::open_info_input(&input_source, verbose)?;
+    let input_size = input.device_size;
 
     // --- KVM / VM / guest memory setup ----------------------------------
     let kvm = Kvm::new()?;
@@ -22290,11 +23644,13 @@ fn run_snapshot_list(
     let mut device_set = DeviceSet::new();
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    let input_backing = BackingStore::open(input_path, true, None, false)?;
+    // Moved by value into the device, as `run_info` does: a remote store
+    // owns the fetcher, so the child is waited for when the device is
+    // dropped, whichever way this function returns.
     let input_mmio = device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
-        input_backing,
+        input.backing,
         input_size,
         args.sector_size as u64,
         true, // read-only
@@ -25026,16 +26382,21 @@ fn validate_create_args(args: &CreateArgs) -> Result<(), Box<dyn std::error::Err
 /// A setup failure has no offset and the guest does not say which
 /// image it was, so the message says only that nothing was compared;
 /// the guest's own reason is in its `--verbose` output.
+///
+/// The two names are the ones the inputs are reported under rather than the
+/// argument strings, so an input with no path is named by its URL and a
+/// `file://` URL by the path it reduces to.
 fn compare_failure_error(
-    args: &CompareArgs,
+    name1: &str,
+    name2: &str,
     flags: u32,
     offset: u64,
 ) -> Box<dyn std::error::Error> {
     if flags & shared::CompareResult::FLAG_READ_FAILED != 0 {
         let (which, path) = if flags & shared::CompareResult::FLAG_FAILED_IMAGE2 != 0 {
-            ("second", &args.image2)
+            ("second", name2)
         } else {
-            ("first", &args.image1)
+            ("first", name1)
         };
         Box::new(CompareReadError(format!(
             "compare: reading the {which} image, {}, failed at virtual offset {offset} \

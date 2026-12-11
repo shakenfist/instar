@@ -133,16 +133,19 @@ impl RemoteTarget {
         )
     }
 
-    /// The refusal for an operation that cannot read a remote input yet.
+    /// The refusal for a place that needs a local path for an input that has
+    /// none.
     ///
-    /// The parse and the address policy are in place before any operation
-    /// reads a byte over them, so there is a window in which a URL is
-    /// understood and still cannot be served. The sentence is the one the
-    /// scheme table gave before the parse existed, so what a user sees for a
-    /// well-formed URL does not change until an operation can honour it.
+    /// Which operations may be given a URL at all is decided before any of
+    /// them runs, by the scope policy in `fetch::scope`, and that refusal
+    /// names the operation and its reason. This one is what is left: a
+    /// host-side read that only a path can answer, reached with an input that
+    /// is a URL. It says "here" rather than "yet" because there is nothing
+    /// left for it to be waiting on -- the operations that may serve a remote
+    /// input read it through the protocol instead of through a path.
     pub fn unsupported_here(&self) -> String {
         format!(
-            "instar does not accept {}:// inputs yet; pass a local path",
+            "instar does not accept {}:// inputs here; pass a local path",
             scheme_name(self.scheme)
         )
     }
@@ -556,13 +559,13 @@ mod tests {
     fn the_refusal_for_an_input_that_cannot_be_served_names_the_scheme() {
         assert_eq!(
             parsed("example.com/x").unsupported_here(),
-            "instar does not accept http:// inputs yet; pass a local path"
+            "instar does not accept http:// inputs here; pass a local path"
         );
         assert_eq!(
             parse_http_url(Scheme::Https, "example.com/x")
                 .expect("a well-formed URL")
                 .unsupported_here(),
-            "instar does not accept https:// inputs yet; pass a local path"
+            "instar does not accept https:// inputs here; pass a local path"
         );
     }
 }

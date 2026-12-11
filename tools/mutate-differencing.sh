@@ -2288,25 +2288,27 @@ REBASE_DETACH="${REBASE_COMPOSES}.test_rebase_detach_composes_the_differencing_b
 REBASE_REFUSAL="${REBASE_COMPOSES}.test_rebase_old_chain_refusal_is_the_typed_message"
 REBASE_TWO_CHAINS="${REBASE_COMPOSES}.test_rebase_onto_a_new_backing_keeps_the_two_chains_apart"
 
-# `run_bench`'s own discovery call reverted to `Unsupported`: a
+# The shared input resolve's discovery call reverted to `Unsupported`: a
 # differencing source refuses in the host walk before the guest ever
-# runs, so the full-virtual-size range probe sees a refusal rather
-# than a reading.
+# runs, so bench's full-virtual-size range probe sees a refusal rather
+# than a reading. The call is shared by every reading operation that
+# composes a chain, so bench is the one that catches it, not the only one
+# the mutation reaches.
 integration_case 'bench-host-capability-reverted-to-unsupported' "${VMM_MAIN}" \
-    '    let chain = discover_backing_chain(
-        Path::new(&invocation.filename),
-        sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Supported,
-    )' \
-    '    let chain = discover_backing_chain(
-        Path::new(&invocation.filename),
-        sector_size,
-        &security_config,
-        ChainUse::Compose,
-        DifferencingComposition::Unsupported, // MUTATED
-    )' \
+    '            let chain = discover_backing_chain(
+                path,
+                sector_size,
+                &security_config,
+                ChainUse::Compose,
+                DifferencingComposition::Supported,
+            )' \
+    '            let chain = discover_backing_chain(
+                path,
+                sector_size,
+                &security_config,
+                ChainUse::Compose,
+                DifferencingComposition::Unsupported, // MUTATED
+            )' \
     "${BENCH_END}"
 
 # rebase's own Cargo.toml never gained the `vhd-input` / `vhdx-input`
@@ -2711,11 +2713,11 @@ BENCH_DEVICE_COUNT="${DEVICE_COUNT_TESTS}.test_bench_chain_device_count_17_refus
 CHECK_DEVICE_COUNT="${DEVICE_COUNT_TESTS}.test_check_chain_device_count_17_refused"
 
 integration_case 'bench-chain-device-count-guard-removed' "${VMM_MAIN}" \
-    '    let chain_device_count = chain.total_devices();
-    if chain_device_count > MAX_CHAIN_DEVICES {' \
-    '    let chain_device_count = chain.total_devices();
-    if false {
-        // MUTATED: bench no longer refuses an over-deep chain' \
+    '        let chain_device_count = chain.total_devices();
+        if chain_device_count > MAX_CHAIN_DEVICES {' \
+    '        let chain_device_count = chain.total_devices();
+        if false {
+            // MUTATED: bench no longer refuses an over-deep chain' \
     "${BENCH_DEVICE_COUNT}"
 
 integration_case 'check-chain-device-count-guard-removed' "${VMM_MAIN}" \
