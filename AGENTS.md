@@ -10,9 +10,11 @@ Instar is a safe, sandboxed disk image format converter. It replaces
 unsafe `qemu-img` calls with conversions performed inside a KVM sandbox.
 The core principle is **never parse untrusted data with host
 privileges**: format parsing happens inside the guest, and an exploit in
-a format parser is contained there. The host's only exceptions are
-fixed-offset magic checks and the VMDK descriptor and extent header
-fields it reads to find extent files; ARCHITECTURE.md lists them.
+a format parser is contained there. The host's exceptions are magic
+checks, the VMDK descriptor and extent headers it reads to find extent
+files, and the header fields the in-place operations (resize, rebase,
+amend, bitmap) probe before launch; ARCHITECTURE.md lists them. A new
+host-side read of image bytes belongs in that list.
 
 ## Where the documentation lives
 

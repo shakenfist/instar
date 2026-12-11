@@ -2,7 +2,9 @@
 
 ## Design Goals
 
-1. **Security first** - Untrusted image data never touches host-privileged code
+1. **Security first** - Untrusted image data is parsed in the sandbox, not
+   by host-privileged code, apart from the bounded reads listed under
+   [Instar's Approach](#instars-approach)
 2. **Format fidelity** - Accurate conversion between raw, qcow2, vmdk, vpc
    (VHD) and vhdx, with LUKS, vdi, parallels, qcow and dmg readable as inputs
 3. **Performance** - Minimize overhead from sandboxing
@@ -28,7 +30,7 @@ and [CVE-2014-0222](https://nvd.nist.gov/vuln/detail/CVE-2014-0222) and
 ```mermaid
 flowchart LR
     subgraph host["Host system"]
-        client["Instar client<br/>(handles I/O only)"]
+        client["Instar client<br/>(handles I/O)"]
         subgraph sandbox["KVM sandbox"]
             engine["Conversion engine<br/>(parses formats,<br/>performs conversion)"]
         end
@@ -42,10 +44,21 @@ The host-side client:
   files and VMDK extents an image names once each passes the backing path
   allowlist ([docs/chain-discovery.md](docs/chain-discovery.md))
 - Streams raw bytes to/from the sandbox
-- Leaves format parsing to the guest, with narrow exceptions: fixed-offset
-  magic checks, and for a VMDK descriptor, the descriptor's text and each
-  sparse extent's header, which it reads to find the extent files and their
-  grain size (`resolve_vmdk_flat_descriptor` in `src/vmm/src/chain.rs`)
+- Leaves format parsing to the guest, with these exceptions, each a read of
+  a bounded region of the file before the guest launches:
+  - magic checks at fixed offsets, to pick a format
+    (`shared::format_detection`)
+  - for a VMDK descriptor, the descriptor's text and each sparse extent's
+    header, to find the extent files and their grain size
+    (`resolve_vmdk_flat_descriptor` in `src/vmm/src/chain.rs`)
+  - for the in-place operations, the header fields they size their work
+    from, parsed with the same format crates the guest links, all in
+    `src/vmm/src/main.rs`: `rebase` reads a qcow2 or VMDK4 header
+    (`probe_rebase_target`); `resize` a qcow2 or VMDK4 header, a VHD
+    footer, or a VHDX's headers, region table and metadata region
+    (`probe_resize_target`, `probe_vhdx_virtual_size`); `amend` a qcow2
+    header (`probe_amend_target`); and `bitmap` a qcow2 header and its
+    header extensions (`probe_bitmap_target`)
 
 The sandboxed conversion engine:
 - Runs inside a minimal KVM guest

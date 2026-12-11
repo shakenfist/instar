@@ -187,7 +187,10 @@ for entry in "${DOC_COUNTS[@]}"; do
         FAILURES=$((FAILURES + 1))
         continue
     fi
-    stated="$(printf '%s\n' "${HITS[0]}" | grep -oE '[0-9]+' | head -n 1)"
+    stated=''
+    if [[ ${HITS[0]} =~ [0-9]+ ]]; then
+        stated="${BASH_REMATCH[0]}"
+    fi
     if [ "${stated}" != "${#FS_LIST[@]}" ]; then
         echo "ERROR: ${doc} says ${stated} fuzz targets, but" \
             "${FUZZ_TARGETS_DIR}/ has ${#FS_LIST[@]}" >&2

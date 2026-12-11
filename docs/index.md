@@ -45,8 +45,11 @@ Confused about how `instar` does these things? Perhaps read the
 
 ## Per-Command Guides and Instar-Specific Features
 
-The user guide for each subcommand, plus instar's configuration and its
-backing chain discovery.
+The user guide for each qemu-img-compatible subcommand, plus instar's
+configuration (which documents `instar config` too) and its backing
+chain discovery. `instar copy`, which copies an image's bytes through
+the sandbox without parsing a format, has no guide of its own;
+`instar copy --help` is its reference.
 
 | Document | Description |
 |----------|-------------|
@@ -248,7 +251,7 @@ guest binary. `src/crates/` also holds the planner crates (`amend`, `bench`,
 |-------|-------------|---------|
 | `qcow2` | QCOW2 header parsing, L1/L2 cluster lookup, decompression (feature-gated), refcount reading, backing file extraction | amend, bench, bitmap, check, commit, compare, convert, create, info, map, measure, rebase, resize, snapshot |
 | `raw` | MBR/GPT partition table detection | create, info, map, measure, resize |
-| `vmdk` | VMDK4 binary header parsing, descriptor I/O and text parsing, grain directory/table reading, streamOptimized footer/marker handling, write helpers | check, commit, convert, create, info, map, measure, rebase, resize |
+| `vmdk` | VMDK4 binary header parsing, descriptor I/O and text parsing, grain directory/table reading, streamOptimized footer/marker handling, write helpers | bench, check, commit, compare, convert, create, info, map, measure, rebase, resize |
 | `vhd` | VHD/VPC footer and dynamic header parsing, BAT reading with sector-cached lookups, block-level data access, write helpers (footer, dynamic header, geometry) | bench, check, compare, convert, create, info, map, measure, rebase, resize |
 | `vhdx` | VHDX header/region table/metadata parsing with CRC-32C validation, GUID-based metadata lookup, 64-bit BAT reading with interleaved SB entries, output builders (file identifier, headers, region table, metadata, BAT) | bench, check, compare, convert, create, info, map, measure, rebase, resize |
 | `luks` | LUKS v1/v2 header parsing and key derivation | compare, convert, info |

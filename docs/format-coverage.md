@@ -1114,10 +1114,9 @@ None currently outstanding. All VMDK safety checks are now implemented.
 
 ### Reporting Enhancements
 
-1. **Security warnings** - Flag images with security-relevant features in output
-
-`--output json` for `--chain` is done; see
-[chain-discovery.md](chain-discovery.md#json-output).
+**Security warnings** - Flag images with security-relevant features in
+output. (`--output json` for `--chain`, once listed here, is done; see
+[chain-discovery.md](chain-discovery.md#json-output).)
 
 ---
 

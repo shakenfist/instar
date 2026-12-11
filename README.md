@@ -3,10 +3,14 @@
 A safe, sandboxed disk image format converter.
 
 Instar is a replacement for `qemu-img` that moves image parsing into a
-sandbox. A minimal KVM guest parses and converts untrusted disk images;
-the host reads only fixed-offset magic numbers and, for a VMDK, the
-descriptor and extent header fields it needs to find the extent files.
-Any vulnerability in format parsing is contained within the sandbox. It will mostly be of interest to cloud and virtualization
+sandbox. A minimal KVM guest parses and converts untrusted disk images.
+The host reads only what it needs before launching the guest: magic
+numbers, a VMDK descriptor and its extents' headers to find the extent
+files, and the header fields the in-place operations (`resize`,
+`rebase`, `amend` and `bitmap`) size their work from.
+[ARCHITECTURE.md](ARCHITECTURE.md#instars-approach) lists each one.
+Any vulnerability in the guest's format parsing is contained within the
+sandbox. It will mostly be of interest to cloud and virtualization
 platforms (OpenStack, oVirt, Proxmox and similar) that process disk
 images uploaded by users.
 
@@ -17,11 +21,11 @@ arbitrary file as a raw image; `--ignore-quirks` also drops qemu-img's
 size rounding. Operations include `info`, `check`, `compare`,
 `convert`, `dd`, `measure`, `create`, `resize`, `rebase`, `commit`,
 `map`, `snapshot`, `amend`, `bitmap`, and `bench`, plus instar's own
-`copy` and `config`. Supported formats
-include qcow2, raw, vmdk, vpc (VHD), vhdx, and LUKS containers, with
-read-only input support for vdi, parallels, qcow (v1), and dmg — see
-[docs/format-coverage.md](docs/format-coverage.md)
-for the full op × format matrix.
+`copy` and `config`. Supported formats include qcow2, raw, vmdk, vpc
+(VHD), vhdx, and LUKS containers, with read-only input support for vdi,
+parallels, qcow (v1), and dmg — see
+[docs/format-coverage.md](docs/format-coverage.md) for the full op ×
+format matrix.
 
 Confused about how instar does these things? Perhaps read the
 [technology primer](docs/technology-primer.md).
@@ -52,7 +56,7 @@ instar convert -O qcow2 in.raw out.qcow2   # format conversion
 instar snapshot -l disk.qcow2              # internal snapshots
 ```
 
-Each subcommand has a full reference under docs/:
+Each qemu-img-compatible subcommand has a full reference under docs/:
 [info](docs/info.md),
 [check](docs/check.md),
 [compare](docs/compare.md),
@@ -68,6 +72,9 @@ Each subcommand has a full reference under docs/:
 [amend](docs/amend.md),
 [bitmap](docs/bitmap.md), and
 [bench](docs/bench.md).
+`instar config` is covered by
+[docs/configuration.md](docs/configuration.md), and `instar copy --help`
+is the reference for `copy`.
 
 ## Security
 

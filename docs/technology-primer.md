@@ -770,8 +770,11 @@ Instar's insight is to separate the concerns:
 
 1. **Untrusted code** (image format parsing) runs inside a KVM sandbox
    with no access to host resources
-2. **Trusted code** (actual file I/O) runs on the host, never interpreting
-   image format structures
+2. **Trusted code** (actual file I/O) runs on the host, which interprets
+   no more of an image than it needs to start the guest: magic numbers,
+   a VMDK descriptor's extent list, and the header fields the in-place
+   operations size their work from
+   ([ARCHITECTURE.md](../ARCHITECTURE.md#instars-approach) lists them)
 
 Even if an attacker completely compromises the guest through a parser bug,
 they're trapped in a sandbox with no filesystem access, no network, no
@@ -988,7 +991,7 @@ contain vulnerabilities.
 ```mermaid
 flowchart TB
     subgraph hostbox["Host"]
-        vmm["VMM (Virtual Machine Monitor)<br/>Opens source and destination files on host<br/>Exposes them as virtio-block devices to guest<br/>Handles virtqueue requests (reads raw bytes)<br/>Never interprets image format structures"]
+        vmm["VMM (Virtual Machine Monitor)<br/>Opens source and destination files on host<br/>Exposes them as virtio-block devices to guest<br/>Handles virtqueue requests (reads raw bytes)<br/>Leaves image format parsing to the guest"]
         subgraph sandbox["KVM sandbox (isolated VM)"]
             guest["Guest (bare-metal Rust, no kernel)<br/>Parses image formats (qcow2, raw, vmdk)<br/>Performs conversions<br/>Any exploit is contained - no escape possible"]
         end
