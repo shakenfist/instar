@@ -2554,10 +2554,17 @@ Rather than splitting the budget evenly, the run plan is computed by
 `tools/ci/fuzz-tier.sh plan`: the fast-saturating targets (pure window
 math, CHS rounding, and the planner/emitter crates) take a short fixed
 slice (300s — they reach steady coverage in well under a minute), and
-the deep parser/format targets split the remainder. With the current
-45 targets (19 fast, 26 deep) and the full 450 minutes, that gives the
-26 deep targets ~14 min each versus ~10 min under an even split
-(27000 / 45). A plan never sums to more than its budget: a budget too
+the deep parser/format targets split the remainder. To see what that
+gives each target today, for the full 450 minutes, ask the script
+rather than this page:
+
+```bash
+tools/ci/fuzz-tier.sh plan 27000 300 $(ls src/fuzz/fuzz_targets | sed 's/\.rs$//')
+```
+
+It prints one `<target> <seconds>` line per target: 300 for each
+fast-tier target, and an equal share of the rest for each deep one. A
+plan never sums to more than its budget: a budget too
 small for every target's fast slice is shared equally instead, with a
 warning. `tools/ci/test-fuzz-tier.sh` asserts both, in `ci-tooling`.
 
@@ -2632,10 +2639,14 @@ legitimately defaults to the deep tier. The guard needs no docker, no
 cargo and no testdata, and `tools/ci/test-check-fuzz-targets.sh` proves
 it still fails when one list loses an entry.
 
-Two prose counts of the same set are not checked by anything and have
-to be updated by hand with the table above: "N fuzz targets cover all
-parser crates" in [development.md](development.md) and "has grown to
-**N targets**" in [security-audits.md](security-audits.md).
+The same guard checks the three sentences that state how many targets
+there are against the `.rs` files: "N targets across the parser, planner
+and protocol crates" above, "N fuzz targets cover all parser crates" in
+[development.md](development.md) and "has grown to **N targets**" in
+[security-audits.md](security-audits.md). Reword one and the guard fails
+until its pattern in `DOC_COUNTS` is updated too. The `fuzz-target-counts`
+pre-commit hook runs it as well, because the `ci-tooling` job skips a
+docs-only pull request.
 
 #### Crash reporting
 
