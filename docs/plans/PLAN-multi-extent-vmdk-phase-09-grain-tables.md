@@ -1078,10 +1078,13 @@ and passed 3671 tests.
 
 ### Step 9e, 2026-12-11
 
-`src/crates/vmdk/src/geometry/tests.rs` is 1457 lines against the
-source size ratchet's 1500 threshold. It has 43 lines of headroom, so a
-later phase adding matrix cells will cross it and need either a
-reviewed baseline entry or a split.
+`src/crates/vmdk/src/geometry/tests.rs` is 1463 lines against the
+source size ratchet's 1500 threshold -- under 40 lines of headroom,
+stated that way because a figure to the line goes stale on the next
+small addition, as the 1457 first recorded here did when step 9i
+added a partial-grain capacity case afterwards. A later phase adding
+matrix cells will cross the threshold and need either a reviewed
+baseline entry or a split.
 
 Hardcoding the directory sector count to 1, the defect the crossing
 exists for, fails eight tests, three of them added by this step.
@@ -1143,6 +1146,53 @@ the first has nothing to test and the second is a finding to carry
 forward. Phase 10 or 11, whichever first computes a geometry for a
 capacity it did not round itself, should add the partial-grain capacity
 case (v) names.
+
+### Review round 1, 2026-12-11
+
+One `fix` item, and it was the one the step had least reason to trust:
+`test-check-vmdk-sparse-geometry.sh` called `fail` from inside a command
+substitution, so the increment happened in a subshell and was discarded.
+The script printed a FAIL line, skipped the case, and exited 0 saying all
+cases passed -- which is what its own header calls a guard that cannot
+fail. Measured, not reasoned: breaking one sed pattern left the run green.
+
+The same defect was in `tools/ci/test-check-vmdk-split-pins.sh`, which
+this script was modelled on and inherited it from, and it is fixed there
+too. Both now record failures in a file under `${WORK}` rather than in a
+variable, so the verdict is a function of every `fail` that ran and not
+of which shell ran it. That is the whole class: no depth of subshell can
+lose one.
+
+Three narrower paths the review found in the guard, all taken:
+
+* A literal whose capacity or grain drifted off a pinned geometry was
+  silently reclassified as instar-only, and the `no Rust literal asserts`
+  check was still satisfied by the geometry's other literals, so nothing
+  failed. `EXPECTED_CHECKED` and `EXPECTED_UNCHECKED` now state both
+  counts, beside `EXPECTED_EXTENTS`, and a new case drifts one literal of
+  three to prove each count bites on its own.
+* The literal scanner brace-matched over the raw source and stripped
+  comments afterwards, so one unbalanced brace in a comment inside a
+  literal would truncate it and the truncated body would be dropped as
+  "not a literal". Comments are now blanked to spaces over the whole
+  source before the braces are counted, which also keeps the line numbers
+  exact, and a case puts a `}` in a comment in the first literal.
+* `layout_output_extents` accepted any `metadata_length` on a `Flat`
+  request, although the field's doc comment says a flat extent's is zero.
+  It is refused by name now, so phase 10 cannot pass one by accident, and
+  the `checked_add` backstop has a test of its own.
+
+Ten mutations run from a pristine copy under `timeout`, all killed:
+breaking a sed pattern in each guard test, removing each stated-count
+check and falsifying each count, reverting the comment blanking, removing
+the flat-metadata refusal, making the metadata addition unable to
+overflow, and widening the grain-table entry constant.
+
+Declined: rewriting `SparseGeometry`'s derived fields as methods (gate 2
+settled that deliberately) and refusing a `Sparse` request whose metadata
+length is zero -- nothing states that rule, and three layout tests that
+predate this phase pass a sparse extent with no metadata because what
+they test is the tiling.
 
 ### What later phases inherit, 2026-12-11
 

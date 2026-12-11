@@ -6180,6 +6180,9 @@ struct OutputExtentRequest {
     /// geometry's `metadata_len_bytes`, and a flat extent's is zero,
     /// because its file is the span byte for byte. The extent's run is
     /// reserved to hold `virtual_span + metadata_length`.
+    ///
+    /// [`layout_output_extents`] refuses a flat request stating a
+    /// non-zero one, rather than reserving room no writer will fill.
     metadata_length: u64,
 }
 
@@ -6279,6 +6282,22 @@ fn layout_output_extents(
                  not a whole number of the {VMDK_SECTOR_SIZE}-byte sectors a \
                  descriptor states a span in",
                 request.virtual_span
+            )
+            .into());
+        }
+
+        // A flat extent's file is its span byte for byte, so it has no
+        // metadata to reserve room for. Refused here rather than laid
+        // out with room nothing will fill: a reservation no writer uses
+        // is not a failure anything downstream notices, so the only
+        // place it can be caught is where the request is read.
+        if matches!(request.kind, crate::chain::VmdkExtentKind::Flat)
+            && request.metadata_length != 0
+        {
+            return Err(format!(
+                "output extent {index} is flat but asks for {} bytes of metadata room; a \
+                 flat extent's file is its span byte for byte and has no metadata",
+                request.metadata_length
             )
             .into());
         }
@@ -7119,6 +7138,56 @@ mod output_config_writer_tests {
             );
             assert!(err.contains(&sector_size.to_string()), "{err}");
         }
+    }
+
+    // A flat extent's file is its span byte for byte, so metadata room
+    // asked for one is a request that disagrees with itself. Nothing
+    // downstream notices a run reserved larger than its file wants, so
+    // this refusal is the only thing that catches it.
+    #[test]
+    fn layout_output_extents_refuses_metadata_on_a_flat_extent() {
+        let err = refusal(
+            layout_output_extents(
+                &[request_with_metadata(DEVICE_SECTOR, Flat, VMDK_SECTOR_SIZE)],
+                DEVICE_SECTOR,
+            ),
+            "a flat extent asking for metadata room must be refused",
+        );
+        assert!(
+            err.contains("flat") && err.contains(&VMDK_SECTOR_SIZE.to_string()),
+            "names the kind and the length it asked for: {err}"
+        );
+
+        // The same length on a sparse extent is the ordinary case, so
+        // the refusal is about the kind and not about the length.
+        layout_output_extents(
+            &[request_with_metadata(
+                DEVICE_SECTOR,
+                Sparse,
+                VMDK_SECTOR_SIZE,
+            )],
+            DEVICE_SECTOR,
+        )
+        .expect("a sparse extent of the same metadata length lays out");
+    }
+
+    // The span and the metadata are added before the run is rounded, so
+    // the addition can overflow on its own. No geometry reaches this --
+    // it is a backstop -- and a backstop with no test is indis-
+    // tinguishable from one that saturates instead of refusing.
+    #[test]
+    fn layout_output_extents_refuses_a_metadata_length_that_overflows_the_span() {
+        let err = refusal(
+            layout_output_extents(
+                &[request_with_metadata(DEVICE_SECTOR, Sparse, u64::MAX)],
+                DEVICE_SECTOR,
+            ),
+            "a metadata length that overflows the span must be refused",
+        );
+        assert!(
+            err.contains("does not fit one device's address space"),
+            "{err}"
+        );
     }
 
     // The writer's own bounds, which are not the layout's: a table can

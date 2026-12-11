@@ -50,6 +50,13 @@ const HEADER_SECTORS: u64 = 1;
 /// 64-bit offset would reach ([`GeometryError::TableUnaddressable`]).
 pub const DIRECTORY_ENTRY_LEN: u64 = 4;
 
+/// One grain table entry, which the format gives the same width as a
+/// grain directory entry: both are 32-bit sector offsets. Named
+/// separately so that sizing a grain *table* does not read as a unit
+/// confusion at the one place the distinction between a directory
+/// entry and a table entry is what the arithmetic is about.
+const GRAIN_TABLE_ENTRY_LEN: u64 = DIRECTORY_ENTRY_LEN;
+
 /// The smallest grain, in bytes, a sparse geometry will compute for.
 /// qemu-img creates only 64 KiB grains -- it exposes no grain or
 /// cluster size option for `vmdk` at all -- but instar's create
@@ -235,7 +242,7 @@ pub fn sparse_geometry(
         return Err(GeometryError::InvalidEntriesPerTable);
     }
     let table_bytes = entries_per_table
-        .checked_mul(DIRECTORY_ENTRY_LEN)
+        .checked_mul(GRAIN_TABLE_ENTRY_LEN)
         .ok_or(GeometryError::Overflow)?;
     if !table_bytes.is_multiple_of(VMDK_SECTOR) {
         return Err(GeometryError::InvalidEntriesPerTable);

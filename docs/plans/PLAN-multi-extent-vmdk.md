@@ -881,27 +881,32 @@ rebind that can fail between extents -- but it does not remove it.
 The phase lands with no consumer, because phases 10 and 11 are its
 first callers, so its verification is host-level and its own.
 
-**9. Streaming grain tables.** The per-extent grain directory and grain
-table emitter, in the shape `PLAN-bat-population.md` established for
-the VHDX BAT: computed per index, streamed through one bounded buffer,
-never held in memory. The cluster-size and geometry matrix matters
-here -- a fixed staging buffer that only ever saw one geometry is
-exactly the defect the bitmap plan's phase 7 found.
+**9. Streaming grain tables.** The per-extent metadata emitter. A
+sparse extent reserves four regions before any grain data -- a
+redundant grain directory, that directory's grain tables, the primary
+grain directory, and its grain tables -- and this phase works out
+where each one sits. In the shape `vhdx::fill_fixed_bat` established
+for the VHDX BAT: computed per index, streamed through one bounded
+buffer, never held in memory. The cluster-size and geometry matrix
+matters here -- a fixed staging buffer that only ever saw one geometry
+is exactly the defect `stage_refblocks` had, staging a whole qcow2
+refcount table into a fixed 64 KiB buffer and so refusing every larger
+cluster (fixed in `165b94c3`), and the matrix is what found it.
 
 Planned 2026-12-10. Nothing of this phase had shipped, which phases 6,
 7 and 8 each confirm by naming geometry out of their own scope. The
 survey left four of this section's claims standing and corrected the
-rest.
+rest in the text above; what the corrections measured is below.
 
-*There are four metadata regions, not two.* The section names "the
-per-extent grain directory and grain table". Measured from
+*The four regions, measured.* From
 `tests/golden/qemu-create-pins.json`, qemu's `twoGbMaxExtentSparse`
 writes a **redundant** grain directory and its grain tables, then the
 primary directory and its grain tables, before any data: `flags` is 3
 -- valid-newline together with use-redundant-GD -- in every pinned
-case. `vmdk::build_sparse_header` writes `rgd_offset` 0 and sets only
-`FLAG_VALID_NEW_LINE`, so the redundant copy is a capability the crate
-does not have rather than a parameter it is not passed.
+case. `vmdk::build_sparse_header` wrote `rgd_offset` 0 and set only
+`FLAG_VALID_NEW_LINE`, so the redundant copy was a capability the
+crate did not have; it now takes that offset as a parameter, which
+every caller still passes as zero.
 
 *The geometry is one formula and it is version-independent.* Each
 region's position is a pure function of the extent's capacity, the
@@ -918,10 +923,14 @@ elsewhere rather than infer them.
 *Every grain table a create writes is zero, so the streaming is of a
 zero region.* Nothing is allocated when an image is created, so every
 grain table entry is `GTE_UNALLOCATED`. Only the two directories are
-computed per index, and at the default geometry they are 256 bytes
-each. What is actually large is the grain table region -- about 256 KiB
-at the default grain, and about 4 MiB per copy at the 4 KiB grain floor
--- and it is all zeros. So the bounded-buffer discipline the section
+computed per index, and at the default geometry each holds 256 bytes
+of entries in a whole 512-byte sector. What is actually large is the
+grain table region: on a 2 GiB extent, 128 KiB per copy at the default
+64 KiB grain, and 2.00 MiB per copy at the 4 KiB grain floor, where
+the metadata comes to 4.02 MiB in all -- which **fits** inside the
+guest's 8 MiB scratch limit with room to spare, so there is no
+over-scratch case to refuse. And it is all zeros. So the
+bounded-buffer discipline the section
 asks for is right, but it is protecting against writing a
 multi-megabyte zero region, not against holding a computed table in
 memory. `plan_vmdk` allocates no grain tables at all today
@@ -939,20 +948,19 @@ so its entries are not functions of their index at all. Whether phase
 phase 11's decision, and this section should not be read as having made
 it.
 
-*One thing is unmeasured, and it is not this phase's to fix.* There is
-no pinned structure for `monolithicSparse` -- phase 1 pinned the flat
-and the multi-extent sparse cases only -- so whether instar's existing
-single-extent sparse header already diverges from qemu by omitting the
-redundant directory is unknown. This phase measures it and files what
-it finds; changing shipped single-extent output is not a multi-extent
-change.
-
-*Also corrected:* the bitmap plan has since been retired, so the
-reference above to "the bitmap plan's phase 7" no longer resolves to a
-file in `docs/plans/`. The defect was `stage_refblocks` staging a whole
-refcount table into a fixed 64 KiB buffer and so refusing every larger
-cluster, fixed in `165b94c3`, and the moral stands: the matrix is what
-found it.
+*instar's `monolithicSparse` output does diverge, and it is not this
+phase's to fix.* There is no pinned structure for `monolithicSparse`
+-- phase 1 pinned the flat and the multi-extent sparse cases only --
+so this phase measured the single-extent subformat directly, on all 80
+static builds. qemu writes `flags` 3, a redundant grain directory at
+sector 21 and zero-filled grain tables for both copies; instar writes
+`flags` 1, no redundant directory and no grain tables at all, so its
+lone directory points at tables that were never allocated and its
+`overhead` reserves no room for them. Filed as **#1082**, with the
+missing `monolithicSparse` structure pin as **#1081** so the fix has
+an oracle to land against. Changing shipped single-extent output is
+not a multi-extent change, so it stays an issue; `docs/quirks.md`
+records the divergence a user can hit today in the meantime.
 
 **10. Sparse create.** `create -f vmdk -o
 subformat=twoGbMaxExtentSparse` through the guest, on phases 6 to 9.

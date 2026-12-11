@@ -71,6 +71,17 @@ EXPECTED_GROUPS = 14
 EXPECTED_EXTENTS = 46
 EXPECTED_GEOMETRIES = 3
 
+# What the Rust source is expected to carry, for the same reason and in the
+# same register as the pin counts above. Without these the literal side of the
+# check can shrink silently: a literal whose capacity drifts to a value the pin
+# has none of is reclassified as instar-only and goes unchecked, and the
+# `no Rust literal asserts` check is still satisfied by the other literals of
+# the same geometry, so a drifted literal is not a failure anywhere. Asserting
+# both counts makes a literal that left the checked set a failure even when
+# another literal still covers its geometry.
+EXPECTED_CHECKED = 7
+EXPECTED_UNCHECKED = 11
+
 # A VMDK counts in 512-byte sectors whatever the device under it.
 VMDK_SECTOR = 512
 
@@ -248,10 +259,20 @@ def literal_blocks(source):
     lines and holds comments. Returns (line number, {field: value}) pairs in
     file order; a `//` comment cannot contribute a field.
 
+    Comments are blanked out of the whole source before the braces are
+    counted, not out of each extracted body afterwards, because the brace
+    matcher must not see a comment's braces: one `{` or `}` in a comment
+    inside a literal would unbalance the count, and the literal would then
+    either be truncated -- dropped silently as "not a literal", since a
+    truncated body states no field -- or swallow the rest of the file. Each
+    comment's text is replaced by spaces rather than deleted so that every
+    offset, and so every reported line number, is the one in the real file.
+
     A match that states no field of the structure at all is not a literal: the
     name followed by a brace is also how a function returning one is written,
     and the Rust file read here holds such a signature.
     """
+    source = LINE_COMMENT_RE.sub(lambda m: ' ' * len(m.group(0)), source)
     blocks = []
     start = 0
     while True:
@@ -270,8 +291,7 @@ def literal_blocks(source):
                     break
         if end is None:
             return blocks
-        body = LINE_COMMENT_RE.sub('', source[begin:end])
-        fields = {name: int(value.replace('_', '')) for name, value in FIELD_RE.findall(body)
+        fields = {name: int(value.replace('_', '')) for name, value in FIELD_RE.findall(source[begin:end])
                   if name in FIELDS}
         if fields:
             blocks.append((source.count('\n', 0, begin) + 1, fields))
@@ -347,6 +367,18 @@ def main():
                         f'one has a Rust literal and raise the count here.')
     source_name = args.source.name
     checked, unchecked = check_literals(problems, geometries, literal_blocks(source), source_name)
+    if checked != EXPECTED_CHECKED:
+        problems.append(f'{source_name} holds {checked} literals the pin covers, not {EXPECTED_CHECKED}.\n'
+                        f'A literal that left the checked set is usually one whose capacity or grain drifted '
+                        f'to a geometry the pin has none of, which this check cannot see any other way. If '
+                        f'literals were added or removed deliberately, raise or lower the count here.')
+    if len(unchecked) != EXPECTED_UNCHECKED:
+        unseen = ', '.join(f'{source_name}:{line} ({key[0]} sectors at a {key[1]}-sector grain)'
+                           for line, key in unchecked)
+        problems.append(f'{source_name} holds {len(unchecked)} literals the pin covers nothing of, not '
+                        f'{EXPECTED_UNCHECKED}: {unseen}\nEach of these is unchecked here, so their number is '
+                        f'stated rather than left to grow. If one was added deliberately, raise the count; if '
+                        f'one appeared without being added, its key has drifted off a pinned geometry.')
 
     if problems:
         for problem in problems:

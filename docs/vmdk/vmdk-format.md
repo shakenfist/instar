@@ -148,8 +148,12 @@ typedef struct VMDK3Header {
 ## Sparse extent geometry
 
 Where the metadata of a sparse extent sits, as `qemu-img create` writes it.
-Both sparse subformats (`monolithicSparse` and `twoGbMaxExtentSparse`) use
-this layout and set the `RGD` flag. The layout is identical
+Both of qemu's sparse subformats (`monolithicSparse` and
+`twoGbMaxExtentSparse`) use this layout and set the `RGD` flag. instar's own
+single-extent sparse writer does not yet produce it: it writes neither the
+redundant directory nor any grain tables, which is a divergence a user can
+hit today ([quirks.md](../quirks.md#vmdk-monolithicsparse-omits-the-redundant-grain-directory-and-both-copies-of-the-grain-tables),
+#1082). The layout is identical
 across all 80 pinned qemu-img versions, 6.0.0 through 10.2.0, and the grain
 is 128 sectors (64 KiB) in every one; the descriptor text differs between
 the two pin groups, the geometry does not.

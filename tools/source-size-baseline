@@ -36,7 +36,7 @@
 11038 src/shared/src/lib.rs
 2504 src/vmm/src/backing.rs
 3085 src/vmm/src/chain.rs
-30378 src/vmm/src/main.rs
+30447 src/vmm/src/main.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
 2259 tests/test_bench.py
