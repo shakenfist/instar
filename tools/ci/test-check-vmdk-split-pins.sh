@@ -30,15 +30,23 @@ trap 'rm -rf "${WORK}"' EXIT
 EMPTY="${WORK}/no-testdata"
 mkdir -p "${EMPTY}"
 
-FAILURES=0
+# Failures are recorded in a file rather than a variable, because `mutate`
+# below is called inside a command substitution and a subshell's assignment
+# never reaches the parent: a shell variable counted there is incremented in
+# the subshell, discarded with it, and the script says all cases passed
+# having printed a FAIL line. A file survives any depth of subshell, so the
+# verdict is a function of every `fail` that ran rather than of where it ran.
+FAILURE_LOG="${WORK}/failures"
+: > "${FAILURE_LOG}"
 
 start() { echo "--- $1"; }
 ok() { echo "    ok: $1"; }
-fail() { echo "    FAIL: $1" >&2; FAILURES=$((FAILURES + 1)); }
+fail() { echo "    FAIL: $1" >&2; echo "$1" >> "${FAILURE_LOG}"; }
 
 # mutate NAME SED_EXPR -- a copy of the Rust file with SED_EXPR applied.
-# Fails loudly when the expression changed nothing, which would otherwise
-# make the case below pass against an unmutated file.
+# Fails when the expression changed nothing, which would otherwise make the
+# case below pass against an unmutated file. The caller skips that case, so
+# the recorded failure is the only thing left saying the case did not run.
 mutate() {
     local out="${WORK}/$1.rs"
     sed "$2" "${SOURCE}" > "${out}"
@@ -98,6 +106,7 @@ start 'an absent Rust source exits 2'
 expect 'missing source' 2 'the Rust source is absent' --no-fixture --source "${WORK}/nope.rs"
 
 echo ""
+FAILURES="$(wc -l < "${FAILURE_LOG}")"
 if [ "${FAILURES}" -eq 0 ]; then
     echo 'test-check-vmdk-split-pins: all cases passed.'
 else

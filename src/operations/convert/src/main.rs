@@ -3495,6 +3495,7 @@ unsafe fn convert_to_vmdk(
         layout.gtes_per_gt,
         gd_byte_offset / 512,
         overhead_sectors,
+        0,
     );
 
     // Descriptor starts at byte 512 within the header sector

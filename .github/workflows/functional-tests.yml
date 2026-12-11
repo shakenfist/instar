@@ -623,6 +623,20 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-vmdk-split-pins.sh
 
+      # The sparse extent geometry literals against the same pin. The
+      # crate's tests state each expected layout as a literal, since Rust
+      # has no JSON parser, and a layout and its expectations written from
+      # one misreading of the pin agree with each other. Needs only the
+      # checkout: no docker, no cargo, no testdata. -I keeps tools/ off
+      # sys.path.
+      - name: Check the sparse VMDK geometry literals
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: python3 -I tools/ci/check-vmdk-sparse-geometry.py
+
+      - name: Test the sparse VMDK geometry guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/test-check-vmdk-sparse-geometry.sh
+
       # The testdata fixture guard. Every test that reads these
       # fixtures skips rather than fails when its file is absent, so a
       # partial checkout used to shrink the suite with CI still green.

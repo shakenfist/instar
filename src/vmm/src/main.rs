@@ -6157,13 +6157,13 @@ fn write_chain_config(
 /// extent's file is given on the device is the device's business, and
 /// the extent's span is not the same quantity.
 ///
-/// A structure rather than a `(u64, u32)` tuple because of what is
-/// still to come. How much more room than its span a sparse extent
-/// needs -- for its header, its grain directory and its grain tables --
-/// is the sparse geometry's to say, and no geometry states it yet, so
-/// every extent's run is its span rounded up today. When one does, this
-/// is the structure that carries it, and no caller's call has to change
-/// shape for it.
+/// A structure rather than a `(u64, u32)` tuple because an extent's run
+/// is not always its span: a sparse extent's file holds its header, its
+/// grain directory and its grain tables as well as the grains, and the
+/// run must have room for them. How much room is the sparse geometry's
+/// to say, so the caller carries it in `metadata_length` and the layout
+/// only adds it. The host reserves that room; it does not know what
+/// goes in it.
 #[derive(Debug, Clone, Copy)]
 struct OutputExtentRequest {
     /// Bytes of the virtual disk this extent covers, which is the
@@ -6174,6 +6174,16 @@ struct OutputExtentRequest {
 
     /// How the extent's file is to hold its span.
     kind: crate::chain::VmdkExtentKind,
+
+    /// Bytes of the extent's file that hold something other than the
+    /// span's grains, on top of the span: a sparse extent's is its
+    /// geometry's `metadata_len_bytes`, and a flat extent's is zero,
+    /// because its file is the span byte for byte. The extent's run is
+    /// reserved to hold `virtual_span + metadata_length`.
+    ///
+    /// [`layout_output_extents`] refuses a flat request stating a
+    /// non-zero one, rather than reserving room no writer will fill.
+    metadata_length: u64,
 }
 
 /// Lay a multi-extent output's extents out as the one device the guest
@@ -6185,10 +6195,11 @@ struct OutputExtentRequest {
 /// contains it, and lets a write that would leave that run be refused
 /// rather than divided between two files.
 ///
-/// What each extent reserves is its span rounded up to `sector_size`,
-/// the sector size the output device is built with -- deliberately not
-/// to [`VMDK_SECTOR_SIZE`], which is the rule the extent table's own
-/// soundness check applies. That rule is necessary and not sufficient.
+/// What each extent reserves is its span plus its metadata length,
+/// rounded up to `sector_size`, the sector size the output device is
+/// built with -- deliberately not to [`VMDK_SECTOR_SIZE`], which is the
+/// rule the extent table's own soundness check applies. That rule is
+/// necessary and not sufficient.
 /// The guest writes through virtio in whole device sectors, so a
 /// boundary inside a device sector leaves a sector of the device that no
 /// write can ever reach: every write covering it spans two runs, and
@@ -6275,6 +6286,22 @@ fn layout_output_extents(
             .into());
         }
 
+        // A flat extent's file is its span byte for byte, so it has no
+        // metadata to reserve room for. Refused here rather than laid
+        // out with room nothing will fill: a reservation no writer uses
+        // is not a failure anything downstream notices, so the only
+        // place it can be caught is where the request is read.
+        if matches!(request.kind, crate::chain::VmdkExtentKind::Flat)
+            && request.metadata_length != 0
+        {
+            return Err(format!(
+                "output extent {index} is flat but asks for {} bytes of metadata room; a \
+                 flat extent's file is its span byte for byte and has no metadata",
+                request.metadata_length
+            )
+            .into());
+        }
+
         let too_long = || -> Box<dyn std::error::Error> {
             format!(
                 "an output of {} extents does not fit one device's address space",
@@ -6284,7 +6311,8 @@ fn layout_output_extents(
         };
         let reserved_length = request
             .virtual_span
-            .checked_next_multiple_of(sector_size)
+            .checked_add(request.metadata_length)
+            .and_then(|room| room.checked_next_multiple_of(sector_size))
             .ok_or_else(too_long)?;
         let next_offset = device_offset
             .checked_add(reserved_length)
@@ -6643,7 +6671,23 @@ mod output_config_writer_tests {
     const DEVICE_SECTOR: u64 = 65536;
 
     fn request(virtual_span: u64, kind: crate::chain::VmdkExtentKind) -> OutputExtentRequest {
-        OutputExtentRequest { virtual_span, kind }
+        OutputExtentRequest {
+            virtual_span,
+            kind,
+            metadata_length: 0,
+        }
+    }
+
+    fn request_with_metadata(
+        virtual_span: u64,
+        kind: crate::chain::VmdkExtentKind,
+        metadata_length: u64,
+    ) -> OutputExtentRequest {
+        OutputExtentRequest {
+            virtual_span,
+            kind,
+            metadata_length,
+        }
     }
 
     /// The message a refused layout carries.
@@ -6785,6 +6829,74 @@ mod output_config_writer_tests {
             ],
             "the table the guest reads is the one the host laid out"
         );
+    }
+
+    // A sparse extent's file holds its metadata as well as its grains,
+    // so its run covers both.
+    #[test]
+    fn layout_output_extents_reserves_a_sparse_extents_metadata_beside_its_span() {
+        let span = 4 * DEVICE_SECTOR;
+        let metadata = 2 * DEVICE_SECTOR;
+        let extents = layout_output_extents(
+            &[request_with_metadata(span, Sparse, metadata)],
+            DEVICE_SECTOR,
+        )
+        .expect("layout");
+
+        assert_eq!(extents[0].reserved_length, span + metadata);
+        assert_eq!(
+            extents[0].virtual_span, span,
+            "the span is what the descriptor states and does not grow"
+        );
+    }
+
+    // Metadata that is not a whole number of device sectors is what
+    // pushes a run past a sector boundary, and the rounding absorbs it.
+    #[test]
+    fn layout_output_extents_rounds_metadata_that_crosses_a_device_sector_boundary() {
+        let span = 3 * DEVICE_SECTOR;
+        let metadata = VMDK_SECTOR_SIZE;
+        let extents = layout_output_extents(
+            &[
+                request_with_metadata(span, Sparse, metadata),
+                request(DEVICE_SECTOR, Flat),
+            ],
+            DEVICE_SECTOR,
+        )
+        .expect("layout");
+
+        assert_eq!(
+            extents[0].reserved_length,
+            4 * DEVICE_SECTOR,
+            "the metadata takes the run into a fourth device sector"
+        );
+        assert_eq!(
+            extents[1].device_offset,
+            4 * DEVICE_SECTOR,
+            "the next run begins on a device sector boundary"
+        );
+    }
+
+    // Only the extent with metadata grows; a flat extent beside it is
+    // reserved exactly as it was before metadata was stated.
+    #[test]
+    fn layout_output_extents_grows_only_the_sparse_extents_run_in_a_mixed_layout() {
+        let metadata = 3 * DEVICE_SECTOR;
+        let extents = layout_output_extents(
+            &[
+                request(2 * DEVICE_SECTOR, Flat),
+                request_with_metadata(2 * DEVICE_SECTOR, Sparse, metadata),
+                request(DEVICE_SECTOR + VMDK_SECTOR_SIZE, Flat),
+            ],
+            DEVICE_SECTOR,
+        )
+        .expect("layout");
+
+        assert_eq!(extents[0].reserved_length, 2 * DEVICE_SECTOR);
+        assert_eq!(extents[1].device_offset, 2 * DEVICE_SECTOR);
+        assert_eq!(extents[1].reserved_length, 2 * DEVICE_SECTOR + metadata);
+        assert_eq!(extents[2].device_offset, 7 * DEVICE_SECTOR);
+        assert_eq!(extents[2].reserved_length, 2 * DEVICE_SECTOR);
     }
 
     // A full split extent is a whole number of device sectors by
@@ -7026,6 +7138,56 @@ mod output_config_writer_tests {
             );
             assert!(err.contains(&sector_size.to_string()), "{err}");
         }
+    }
+
+    // A flat extent's file is its span byte for byte, so metadata room
+    // asked for one is a request that disagrees with itself. Nothing
+    // downstream notices a run reserved larger than its file wants, so
+    // this refusal is the only thing that catches it.
+    #[test]
+    fn layout_output_extents_refuses_metadata_on_a_flat_extent() {
+        let err = refusal(
+            layout_output_extents(
+                &[request_with_metadata(DEVICE_SECTOR, Flat, VMDK_SECTOR_SIZE)],
+                DEVICE_SECTOR,
+            ),
+            "a flat extent asking for metadata room must be refused",
+        );
+        assert!(
+            err.contains("flat") && err.contains(&VMDK_SECTOR_SIZE.to_string()),
+            "names the kind and the length it asked for: {err}"
+        );
+
+        // The same length on a sparse extent is the ordinary case, so
+        // the refusal is about the kind and not about the length.
+        layout_output_extents(
+            &[request_with_metadata(
+                DEVICE_SECTOR,
+                Sparse,
+                VMDK_SECTOR_SIZE,
+            )],
+            DEVICE_SECTOR,
+        )
+        .expect("a sparse extent of the same metadata length lays out");
+    }
+
+    // The span and the metadata are added before the run is rounded, so
+    // the addition can overflow on its own. No geometry reaches this --
+    // it is a backstop -- and a backstop with no test is indis-
+    // tinguishable from one that saturates instead of refusing.
+    #[test]
+    fn layout_output_extents_refuses_a_metadata_length_that_overflows_the_span() {
+        let err = refusal(
+            layout_output_extents(
+                &[request_with_metadata(DEVICE_SECTOR, Sparse, u64::MAX)],
+                DEVICE_SECTOR,
+            ),
+            "a metadata length that overflows the span must be refused",
+        );
+        assert!(
+            err.contains("does not fit one device's address space"),
+            "{err}"
+        );
     }
 
     // The writer's own bounds, which are not the layout's: a table can

@@ -862,8 +862,8 @@ pub fn plan_vmdk<'a>(
     }
     if opts.grain_size == 0
         || !opts.grain_size.is_power_of_two()
-        || opts.grain_size < 4096
-        || opts.grain_size > 65536
+        || u64::from(opts.grain_size) < vmdk::MIN_GRAIN_SIZE
+        || u64::from(opts.grain_size) > vmdk::MAX_GRAIN_SIZE
     {
         return Err(CreateError::InvalidGrainSize);
     }
@@ -948,6 +948,7 @@ pub fn plan_vmdk<'a>(
             gtes_per_gt,
             gd_sector,
             gd_sector + gd_sectors,
+            0,
         );
     }
 
@@ -2466,13 +2467,26 @@ mod vmdk_plan_tests {
 
     #[test]
     fn plan_vmdk_rejects_deferred_subformat() {
-        let mut opts = default_opts(1 << 20);
-        opts.subformat = VmdkSubformat::MonolithicFlat;
-        let mut scratch = vec![0u8; VMDK_MAX_METADATA_SCRATCH];
-        assert!(matches!(
-            plan_vmdk(&opts, &mut scratch),
-            Err(CreateError::InvalidSubformat)
-        ));
+        // Every subformat the planner does not emit, not just the first:
+        // a sparse geometry exists for the split subformats now, and the
+        // planner still refusing them is what keeps that geometry from
+        // being reachable through `create` before anything wires it up.
+        for subformat in [
+            VmdkSubformat::MonolithicFlat,
+            VmdkSubformat::TwoGbMaxExtentSparse,
+            VmdkSubformat::TwoGbMaxExtentFlat,
+        ] {
+            let mut opts = default_opts(1 << 20);
+            opts.subformat = subformat;
+            let mut scratch = vec![0u8; VMDK_MAX_METADATA_SCRATCH];
+            assert!(
+                matches!(
+                    plan_vmdk(&opts, &mut scratch),
+                    Err(CreateError::InvalidSubformat)
+                ),
+                "{subformat:?} should be refused"
+            );
+        }
     }
 
     #[test]

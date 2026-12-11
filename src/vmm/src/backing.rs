@@ -1752,14 +1752,17 @@ mod tests {
             crate::OutputExtentRequest {
                 virtual_span: 2048,
                 kind: crate::chain::VmdkExtentKind::Flat,
+                metadata_length: 0,
             },
             crate::OutputExtentRequest {
                 virtual_span: 2048,
                 kind: crate::chain::VmdkExtentKind::Flat,
+                metadata_length: 0,
             },
             crate::OutputExtentRequest {
                 virtual_span: 1024,
                 kind: crate::chain::VmdkExtentKind::Flat,
+                metadata_length: 0,
             },
         ];
         let table = crate::layout_output_extents(&requests, 2048).expect("three extents lay out");
