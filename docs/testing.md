@@ -1,11 +1,11 @@
 # Integration Test Suite
 
-The instar project includes a Python-based integration test suite that verifies
-`instar info` produces output identical to `qemu-img info`, that `instar check`
-correctly detects structural corruption in QCOW2 images, that `instar compare`
-produces byte-for-byte identical output to `qemu-img compare`, and that
-`instar convert` produces output identical to `qemu-img convert`. Since instar
-aims to be a drop-in replacement, any difference in output is considered a bug.
+The instar project includes a Python-based integration test suite that runs
+instar's subcommands and qemu-img's against the same images and compares the
+results. Every subcommand that mirrors qemu-img has tests in `tests/`, and
+`instar check` is also validated against deliberately corrupt images. Since
+instar aims to be a drop-in replacement, any difference in output that is not
+a documented quirk ([quirks.md](quirks.md)) is considered a bug.
 
 ## Architecture
 

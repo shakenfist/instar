@@ -571,9 +571,9 @@ To escape a VM, an attacker typically needs to:
 3. Achieve code execution in the hypervisor context (Ring -1 / root mode)
 
 These bugs exist - VENOM (2015) exploited a floppy disk controller emulation
-bug in qemu, and various virtio vulnerabilities have been found. But they're
-rarer than kernel bugs, and the exploitation is more constrained because the
-attacker controls less of the environment.
+bug in qemu, and various virtio vulnerabilities have been found. Exploitation
+is more constrained, though, because the attacker controls less of the
+environment.
 
 **The hybrid approaches:**
 

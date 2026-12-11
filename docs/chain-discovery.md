@@ -1,8 +1,9 @@
 # Backing Chain Discovery
 
 The `instar info --chain` command discovers and displays the complete backing
-file chain for disk images. This is an instar-specific feature that does not
-exist in `qemu-img`.
+file chain for disk images. `qemu-img info --backing-chain` does the same job;
+instar differs in where each header is parsed and in checking every backing
+path before following it (see [Comparison with qemu-img](#comparison-with-qemu-img)).
 
 ## Overview
 
@@ -217,17 +218,31 @@ all. See "Known limitations" below for the detail.
 
 ## Comparison with qemu-img
 
-`qemu-img info --backing-chain` provides similar functionality but:
+qemu-img has the same feature. Its manual at QEMU 10.0.0
+([`docs/tools/qemu-img.rst`](https://gitlab.com/qemu-project/qemu/-/blob/v10.0.0/docs/tools/qemu-img.rst))
+says:
 
-1. **Parses on the host** - Headers are parsed directly on the host system,
-   exposing it to format parsing vulnerabilities
-2. **No path validation** - Will follow any backing file path without
-   security checks
-3. **JSON output only for chain** - The `--backing-chain` flag requires
-   `--output=json`
+> If a disk image has a backing file chain, information about each disk
+> image in the chain can be recursively enumerated by using the option
+> `--backing-chain`.
 
-Instar's `--chain` flag maintains security by parsing in the sandbox and
-validating paths before following them.
+and that `info` "can output in the format *OFMT* which is either `human`
+or `json`", where "with `--backing-chain`, it is an array of `ImageInfo`
+objects". Both forms walk the chain: qemu-img 10.0.13 (Debian 13) lists
+every member of a two-image qcow2 chain in its default human output too.
+
+What instar's `--chain` does differently:
+
+1. **Where headers are parsed.** Each image's header is parsed by the
+   `info` operation inside the KVM guest, and the host handles only the
+   result (see [How It Works](#how-it-works)). qemu-img parses headers in
+   its own process on the host.
+2. **Which backing files are opened.** instar checks every reference
+   against the allowlist described under [Path Validation](#path-validation)
+   before it opens anything. The qemu-img manual describes no restriction
+   on where a backing file may be, and qemu-img 10.0.13 followed a qcow2
+   header's absolute reference to a raw file in an unrelated directory and
+   reported it as the next chain member.
 
 ## Error Handling
 

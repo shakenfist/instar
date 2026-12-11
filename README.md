@@ -2,19 +2,22 @@
 
 A safe, sandboxed disk image format converter.
 
-Instar replaces unsafe calls to `qemu-img` with a safer, sandboxed
-approach: untrusted disk images are never parsed or manipulated by code
-running with host privileges. A minimal KVM guest handles all image
-parsing and conversion, the host only deals with opaque byte streams,
-and any vulnerabilities in format parsing are contained within the
-sandbox. It will mostly be of interest to cloud and virtualization
+Instar is a replacement for `qemu-img` that moves image parsing into a
+sandbox. A minimal KVM guest parses and converts untrusted disk images;
+the host reads only fixed-offset magic numbers and, for a VMDK, the
+descriptor and extent header fields it needs to find the extent files.
+Any vulnerability in format parsing is contained within the sandbox. It will mostly be of interest to cloud and virtualization
 platforms (OpenStack, oVirt, Proxmox and similar) that process disk
 images uploaded by users.
 
-Instar is a drop-in replacement for qemu-img: output is byte-for-byte
-compatible, and operations include `info`, `check`, `compare`,
+Instar is a drop-in replacement for qemu-img: by default its output
+matches qemu-img's byte for byte, apart from deliberate differences that
+[docs/quirks.md](docs/quirks.md) documents, such as not reporting an
+arbitrary file as a raw image; `--ignore-quirks` also drops qemu-img's
+size rounding. Operations include `info`, `check`, `compare`,
 `convert`, `dd`, `measure`, `create`, `resize`, `rebase`, `commit`,
-`map`, `snapshot`, `amend`, `bitmap`, and `bench`. Supported formats
+`map`, `snapshot`, `amend`, `bitmap`, and `bench`, plus instar's own
+`copy` and `config`. Supported formats
 include qcow2, raw, vmdk, vpc (VHD), vhdx, and LUKS containers, with
 read-only input support for vdi, parallels, qcow (v1), and dmg — see
 [docs/format-coverage.md](docs/format-coverage.md)

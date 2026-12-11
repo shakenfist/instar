@@ -9,9 +9,10 @@ points you there rather than restating it.
 Instar is a safe, sandboxed disk image format converter. It replaces
 unsafe `qemu-img` calls with conversions performed inside a KVM sandbox.
 The core principle is **never parse untrusted data with host
-privileges**: host code handles opaque byte streams, all format parsing
-happens inside the guest, and an exploit in a format parser is contained
-there.
+privileges**: format parsing happens inside the guest, and an exploit in
+a format parser is contained there. The host's only exceptions are
+fixed-offset magic checks and the VMDK descriptor and extent header
+fields it reads to find extent files; ARCHITECTURE.md lists them.
 
 ## Where the documentation lives
 
@@ -21,12 +22,12 @@ there.
 | How do the VMM and guest work? | [docs/guest-architecture.md](docs/guest-architecture.md) |
 | What does each format parser support? | [docs/format-internals.md](docs/format-internals.md) |
 | How does it compare to qemu-img? | [docs/format-coverage.md](docs/format-coverage.md) |
-| What is the threat model? | [docs/security.md](docs/security.md) |
+| Which CVEs shaped the design? | [docs/security.md](docs/security.md) |
 | What did the unsafe-code audits find? | [docs/security-audits.md](docs/security-audits.md) |
 | Which quirks are safe and which are not? | [docs/quirks.md](docs/quirks.md) |
 | How do I build, lint and release? | [docs/development.md](docs/development.md) |
 | How do I run and add tests? | [docs/testing.md](docs/testing.md) |
-| How do I use the tool? | [docs/usage.md](docs/usage.md) and the per-operation pages |
+| How do I use the tool? | The per-command pages, listed in [docs/index.md](docs/index.md) |
 
 [docs/index.md](docs/index.md) is the full index.
 
@@ -41,16 +42,18 @@ instar/
 │   ├── core/       # Core guest initialization
 │   ├── crates/     # Shared format crates (qcow2, raw, vmdk, vhd, vhdx, luks, vdi, parallels, qcow1, dmg) and fetch-protocol
 │   ├── shared/     # Shared library code (byte-order helpers, configs)
-│   ├── operations/ # Pluggable operations (info, copy, check, compare, convert, dd, measure, create, resize, rebase, commit, map, snapshot, amend, bitmap, bench)
+│   ├── operations/ # Pluggable operations (info, copy, check, compare, convert, measure, create, resize, rebase, commit, map, snapshot, amend, bitmap, bench; dd runs convert's binary)
 │   └── build.sh    # Build script
 ├── crates/         # Shared Rust crates (guest-protocol)
 ├── prototypes/     # Experimental implementations (11 KVM prototypes)
 ├── scripts/        # Build, check, and test image generation scripts
 ├── tests/          # Integration tests (Python/testtools)
 ├── docs/           # Design documents, research notes, and Lions-style commentary
-├── testdata/       # Test images for security validation
 └── Makefile        # Build and development automation
 ```
+
+Test images live in the separate `instar-testdata` repository, cloned
+beside this one (see [docs/testing.md](docs/testing.md)).
 
 The `info` prototype was promoted into `src/`; the rest of
 `prototypes/` remains as reference material, not shipped code.
