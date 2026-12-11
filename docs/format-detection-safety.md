@@ -102,8 +102,13 @@ devices the host gives it.
 
 What happens next is decided on the host:
 
-- `instar info` without `--chain` opens only the image it was given. It
-  reports the reference as text and opens nothing else.
+- `instar info` without `--chain` opens only the image it was given, and
+  reports the reference as text. The one exception is a VMDK descriptor:
+  `info` resolves its extents through the allowlist and reads each
+  sparse extent's header, with or without `--chain`
+  (`vmdk_flat_preflight`). `check` does the same for a descriptor,
+  because a descriptor and its extent are two devices either way. Both
+  are [chain discovery's one exception](chain-discovery.md#how-it-works).
 - `instar info --chain`, `check --chain`, and the operations that read
   through a chain (`convert`, `dd`, `compare`, `bench`, `rebase` and
   `commit`) follow backing files, QCOW2 external data files and VMDK

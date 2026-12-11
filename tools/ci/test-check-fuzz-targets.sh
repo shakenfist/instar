@@ -107,6 +107,18 @@ write_docs() {
     } > "${dir}/docs/development.md"
 }
 
+# add_doc_counts_entry DIR ENTRY -- add a `doc|pattern` entry to the
+# DOC_COUNTS array of the guard copied into DIR, so a pattern shape the
+# real array does not use yet can still be exercised.
+add_doc_counts_entry() {
+    local dir="$1" entry="$2"
+    sed -i "s@^DOC_COUNTS=(@DOC_COUNTS=(\n    '${entry}'@" \
+        "${dir}/tools/ci/check-fuzz-targets.sh"
+    if ! grep -qF -- "${entry}" "${dir}/tools/ci/check-fuzz-targets.sh"; then
+        fail "could not add the DOC_COUNTS entry '${entry}' to the copied guard"
+    fi
+}
+
 run_check() {
     "$1/tools/ci/check-fuzz-targets.sh" > "${WORK}/out" 2> "${WORK}/err"
 }
@@ -175,8 +187,13 @@ for LIST in workflow cargo fs; do
             ;;
         fs)
             rm "${TREE}/src/fuzz/fuzz_targets/fuzz_gamma.rs"
+            # The pages follow the files, so the registration gap is
+            # the only problem left to report. Without this the tree
+            # also carries three stale counts, and the case would pass
+            # on the needles while demonstrating something else.
+            write_docs "${TREE}" 3
             expect_fail 'absent from fuzz_targets/' "${TREE}" \
-                'fuzz_gamma' 'fuzz_gamma.rs'
+                'fuzz_gamma' 'fuzz_gamma.rs' '1 problem(s) found'
             ;;
     esac
 done
@@ -284,17 +301,57 @@ sed -i 's/targets across the parser/fuzzers across the parser/' "${TREE}/docs/te
 expect_fail 'a reworded sentence is not silently dropped' "${TREE}" \
     'expected one fuzz target count' 'docs/testing.md, found 0' 'update DOC_COUNTS'
 
+start 'a count sentence stated twice is ambiguous rather than ignored'
 TREE="${WORK}/repeated"
 build_tree "${TREE}" "${FOUR[@]}"
 echo '4 fuzz targets cover all parser crates, again.' >> "${TREE}/docs/development.md"
 expect_fail 'a sentence stated twice is ambiguous' "${TREE}" \
     'docs/development.md, found 2'
 
+start 'a page that should state the count going missing fails'
 TREE="${WORK}/no-page"
 build_tree "${TREE}" "${FOUR[@]}"
 rm "${TREE}/docs/security-audits.md"
 expect_fail 'a missing page fails rather than skipping' "${TREE}" \
     'docs/security-audits.md is missing'
+
+start 'the count patterns are anchored, and the anchor is not decoration'
+TREE="${WORK}/mid-line"
+build_tree "${TREE}" "${FOUR[@]}"
+# `^[0-9]+ targets across ...`: moved off the start of its line the
+# sentence no longer matches, which must fail rather than pass with the
+# page unchecked. The pattern and the prose have to be kept together.
+sed -i 's/^4 targets across the parser/There are 4 targets across the parser/' \
+    "${TREE}/docs/testing.md"
+expect_fail 'a count no longer at the start of its line is not skipped' "${TREE}" \
+    'docs/testing.md, found 0' 'update DOC_COUNTS'
+
+start 'a DOC_COUNTS pattern is used whole, alternation and all'
+# The doc and the pattern are split on the first `|` only, so a pattern
+# containing one of its own survives. Nothing in the real DOC_COUNTS
+# uses alternation yet, which is why this adds one.
+TREE="${WORK}/alternation"
+build_tree "${TREE}" "${FOUR[@]}"
+add_doc_counts_entry "${TREE}" \
+    'docs/extra.md|^([0-9]+ widgets|[0-9]+ gadgets) are fuzzed'
+echo '4 gadgets are fuzzed, and 9 are not.' > "${TREE}/docs/extra.md"
+expect_pass 'the second arm of an alternation matches' "${TREE}"
+
+TREE="${WORK}/alternation-stale"
+build_tree "${TREE}" "${FOUR[@]}"
+add_doc_counts_entry "${TREE}" \
+    'docs/extra.md|^([0-9]+ widgets|[0-9]+ gadgets) are fuzzed'
+echo '7 gadgets are fuzzed, and 9 are not.' > "${TREE}/docs/extra.md"
+expect_fail 'a stale count behind an alternation is still caught' "${TREE}" \
+    'docs/extra.md says 7 fuzz targets' 'has 4'
+
+start 'a DOC_COUNTS pattern with no digits is a mistake in the script'
+TREE="${WORK}/digitless"
+build_tree "${TREE}" "${FOUR[@]}"
+add_doc_counts_entry "${TREE}" 'docs/extra.md|^some targets are fuzzed'
+echo 'some targets are fuzzed.' > "${TREE}/docs/extra.md"
+expect_fail 'a digit-free pattern names itself, not a stale page' "${TREE}" \
+    'DOC_COUNTS pattern for docs/extra.md' 'no digits in it'
 
 if [ "${FAILURES}" -ne 0 ]; then
     echo "test-check-fuzz-targets: ${FAILURES} test(s) failed" >&2

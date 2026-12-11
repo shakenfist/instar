@@ -189,10 +189,19 @@ for entry in "${DOC_COUNTS[@]}"; do
         FAILURES=$((FAILURES + 1))
         continue
     fi
-    stated=''
-    if [[ ${HITS[0]} =~ [0-9]+ ]]; then
-        stated="${BASH_REMATCH[0]}"
+    # A pattern with no digits in it cannot be compared with anything,
+    # so say that rather than reporting a count of nothing against the
+    # tree's. Unreachable while every DOC_COUNTS pattern requires
+    # `[0-9]+`, which is the point: a pattern added without one is a
+    # mistake in this script, not a stale page.
+    if [[ ! ${HITS[0]} =~ [0-9]+ ]]; then
+        echo "ERROR: the DOC_COUNTS pattern for ${doc} matched" \
+            "'${HITS[0]}', which has no digits in it; a pattern must" \
+            "contain [0-9]+ so there is a count to compare" >&2
+        FAILURES=$((FAILURES + 1))
+        continue
     fi
+    stated="${BASH_REMATCH[0]}"
     if [ "${stated}" != "${#FS_LIST[@]}" ]; then
         echo "ERROR: ${doc} says ${stated} fuzz targets, but" \
             "${FUZZ_TARGETS_DIR}/ has ${#FS_LIST[@]}" >&2

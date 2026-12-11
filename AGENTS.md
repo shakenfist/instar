@@ -77,10 +77,16 @@ Per-format feature detail is in
 
 ## Things that will bite you
 
-- **A new fuzz target must be registered in three places or CI fails:**
-  the `.rs` file, a `[[bin]]` stanza in `src/fuzz/Cargo.toml`, and the
-  `TARGETS` array in `.github/workflows/coverage-fuzz.yml`
-  (`tools/ci/check-fuzz-targets.sh` checks). Add it to `FAST_TIER` in
+- **A new fuzz target must be registered in three places, and counted in
+  three pages, or CI fails:** the `.rs` file, a `[[bin]]` stanza in
+  `src/fuzz/Cargo.toml`, and the `TARGETS` array in
+  `.github/workflows/coverage-fuzz.yml`; then the target count stated in
+  prose on `docs/testing.md`, `docs/security-audits.md` and
+  `docs/development.md`. The same script,
+  `tools/ci/check-fuzz-targets.sh`, checks all six, which means an
+  otherwise-correct new target fails CI until the three sentences are
+  bumped too. Reword one of them and it fails until `DOC_COUNTS` in the
+  script is updated. Add the target to `FAST_TIER` in
   `tools/ci/fuzz-tier.sh` too if it is quick: that list is optional, so
   an omission silently spends deep-tier budget instead of failing. See
   `docs/testing.md`.

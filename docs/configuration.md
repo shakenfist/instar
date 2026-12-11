@@ -208,9 +208,17 @@ came from.
 
 | Key | Type | Default | Effect |
 |-----|------|---------|--------|
-| `security.backing-path-allowlist` | list of strings | `["$IMAGE_DIR"]` | Directories a backing file may be opened from. `$IMAGE_DIR` is the input image's directory and `$CWD` the current directory. See [chain-discovery.md](chain-discovery.md#path-validation) |
-| `security.max-chain-depth` | integer | `16` | Maximum backing chain depth |
+| `security.backing-path-allowlist` | list of strings | `["$IMAGE_DIR"]` | Directories a backing file may be opened from. `$IMAGE_DIR` is the input image's directory and `$CWD` the current directory. Read by every operation that walks a chain except `rebase` (see below). See [chain-discovery.md](chain-discovery.md#path-validation) |
+| `security.max-chain-depth` | integer | `16` | Maximum backing chain depth. Read by every operation that walks a chain except `rebase` (see below) |
 | `convert.sparse` | boolean | `true` | Default for `convert`'s `-S` / `--no-skip-zeros`; see [`-S` / `--skip-zeros`](#-s-skip-zeros-default) |
+
+**`rebase` does not read either `security` key.** It builds its chain
+with the built-in defaults — the allowlist `["$IMAGE_DIR"]` and the
+depth 16 — so widening the allowlist or lowering the depth in a file
+changes every other operation and not that one, silently. The values
+`instar config` prints are the configured ones either way. This is
+[#1086](https://github.com/shakenfist/instar/issues/1086); it is a bug
+rather than a design, and this note goes when it is fixed.
 
 The file format also accepts the keys below, and `instar config` displays
 them, but no operation reads them yet: setting one changes nothing.
@@ -247,15 +255,27 @@ the same key in the system file and leaves the others alone:
 
 ### Invalid files
 
-A key the format does not know is ignored. A file that is not valid
-TOML, or that gives a key a value of the wrong type, is ignored as a
-whole, without a message, and its settings fall back to the next layer
-down. That includes its `security.*` keys: a typo anywhere in a file
-that narrows `security.backing-path-allowlist` silently restores the
-next layer's allowlist, or the built-in `["$IMAGE_DIR"]`.
-`instar config --validate` reports such a file and exits non-zero, so
-run it, and `instar config --show-sources` to see where each value
-came from, after changing either file.
+A mistake in a configuration file is never fatal, so a file that
+narrows `security.backing-path-allowlist` can silently stop doing so.
+There are two cases, and they need different checks:
+
+- **A key the format does not know is ignored, and the rest of the file
+  still applies.** This is the likely typo —
+  `backing_path_allowlist` for `backing-path-allowlist`, say — and the
+  allowlist falls back to the next layer down, or to the built-in
+  `["$IMAGE_DIR"]`. `instar config --validate` does *not* report it:
+  it only parses the file, and an unknown key parses. `instar config
+  --show-sources` is the check that catches it, because it prints the
+  file each value came from, and a key that was dropped reads as
+  `(default)` or as the other file.
+- **A file that is not valid TOML, or that gives a key a value of the
+  wrong type, is ignored as a whole**, without a message, including
+  its `security.*` keys. `instar config --validate` reports this file
+  and exits non-zero.
+
+So run `instar config --validate` and `instar config --show-sources`
+after changing either file: the first finds a file that was thrown
+away, the second a key that was.
 
 ---
 
@@ -283,7 +303,10 @@ instar's defaults are chosen for security:
    opens a file itself. The host checks each backing reference against
    `security.backing-path-allowlist` (by default, the image's own
    directory) before opening it; see
-   [chain-discovery.md](chain-discovery.md#path-validation)
+   [chain-discovery.md](chain-discovery.md#path-validation). `rebase`
+   checks against the default allowlist rather than the configured one
+   ([#1086](https://github.com/shakenfist/instar/issues/1086)), so a
+   configuration that widens it does not widen what `rebase` opens
 
 3. **Resource limits**: Operations are bounded by guest memory (32MB) and
    timeout mechanisms
