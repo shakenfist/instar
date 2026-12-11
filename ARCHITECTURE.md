@@ -40,9 +40,10 @@ flowchart LR
 ```
 
 The host-side client:
-- Opens source and destination files, and the backing files, external data
-  files and VMDK extents an image names once each passes the backing path
-  allowlist ([docs/chain-discovery.md](docs/chain-discovery.md))
+- Opens source and destination files and, for the operations that read
+  through a chain, the backing files, external data files and VMDK extents
+  an image names, once each passes the backing path allowlist
+  ([docs/chain-discovery.md](docs/chain-discovery.md))
 - Streams raw bytes to/from the sandbox
 - Leaves format parsing to the guest, with these exceptions, each a read of
   a bounded region of the file before the guest launches:

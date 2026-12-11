@@ -192,8 +192,12 @@ security model by using the **sandboxed info operation** for all format parsing:
 4. If valid, run `instar info` on the backing file
 5. Repeat until reaching an image with no backing file
 
-This ensures that all image header parsing happens inside the secure KVM
-guest, while the host only performs path validation.
+The one exception is a VMDK descriptor, a text file with no binary header
+for the guest to find: the host reads it, and each sparse extent's header,
+to resolve the extent files and the `parentFileNameHint`
+(`resolve_vmdk_flat_descriptor` in `src/vmm/src/chain.rs`).
+[ARCHITECTURE.md](../ARCHITECTURE.md#instars-approach) lists every read the
+host makes before the guest launches.
 
 ## Supported Formats
 
@@ -228,21 +232,23 @@ says:
 
 and that `info` "can output in the format *OFMT* which is either `human`
 or `json`", where "with `--backing-chain`, it is an array of `ImageInfo`
-objects". Both forms walk the chain: qemu-img 10.0.13 (Debian 13) lists
-every member of a two-image qcow2 chain in its default human output too.
+objects". Both forms walk the chain: run on 2026-12-11, qemu-img 10.0.13
+(Debian 13) listed every member of a two-image qcow2 chain in its default
+human output too.
 
 What instar's `--chain` does differently:
 
 1. **Where headers are parsed.** Each image's header is parsed by the
    `info` operation inside the KVM guest, and the host handles only the
-   result (see [How It Works](#how-it-works)). qemu-img parses headers in
-   its own process on the host.
+   result, except for a VMDK descriptor (see
+   [How It Works](#how-it-works)). qemu-img parses headers in its own
+   process on the host.
 2. **Which backing files are opened.** instar checks every reference
    against the allowlist described under [Path Validation](#path-validation)
    before it opens anything. The qemu-img manual describes no restriction
-   on where a backing file may be, and qemu-img 10.0.13 followed a qcow2
-   header's absolute reference to a raw file in an unrelated directory and
-   reported it as the next chain member.
+   on where a backing file may be, and on the same day qemu-img 10.0.13
+   followed a qcow2 header's absolute reference to a raw file in an
+   unrelated directory and reported it as the next chain member.
 
 ## Error Handling
 

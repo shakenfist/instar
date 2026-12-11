@@ -282,7 +282,7 @@ TREE="${WORK}/reworded"
 build_tree "${TREE}" "${FOUR[@]}"
 sed -i 's/targets across the parser/fuzzers across the parser/' "${TREE}/docs/testing.md"
 expect_fail 'a reworded sentence is not silently dropped' "${TREE}" \
-    'expected one fuzz target count' 'docs/testing.md, found 0'
+    'expected one fuzz target count' 'docs/testing.md, found 0' 'update DOC_COUNTS'
 
 TREE="${WORK}/repeated"
 build_tree "${TREE}" "${FOUR[@]}"

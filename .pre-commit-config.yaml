@@ -204,9 +204,9 @@ repos:
         files: ^(\.github/workflows/functional-tests\.yml|tools/ci/check-ci-guard-steps\.py)$
 
       # The fuzz target registration guard, which also checks the target
-      # count three docs pages state (#937). It runs in ci-tooling too,
-      # but a docs-only pull request skips that job, and a count edited
-      # by hand is exactly such a pull request. Bash and awk only.
+      # count three docs pages state (#937). CI runs it in check_paths,
+      # for docs-only pull requests too; this is the local fast path.
+      # Bash and awk only.
       - id: fuzz-target-counts
         name: Fuzz target lists and documented counts agree
         entry: ./tools/ci/check-fuzz-targets.sh

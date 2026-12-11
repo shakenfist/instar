@@ -1,7 +1,9 @@
 # Security Audits
 
 This document records the results of security audits performed on
-instar. For the threat model and CVE analysis, see [security.md](security.md).
+instar. For the security model, see
+[ARCHITECTURE.md](../ARCHITECTURE.md#security-model); for the CVE analysis, see
+[security.md](security.md).
 
 ## Reporting Vulnerabilities
 

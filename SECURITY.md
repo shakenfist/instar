@@ -75,12 +75,17 @@ series.
 ## Security model
 
 Instar's core security principle is that untrusted disk images are
-never parsed by code running with host privileges. All format
-parsing and data transformation happens inside a KVM-isolated
-guest. The host VMM only handles opaque byte streams via
-virtio-block devices.
+not parsed by code running with host privileges. Format parsing and
+data transformation happen inside a KVM-isolated guest, except for
+bounded reads the host makes before the guest launches: magic
+numbers, a VMDK descriptor and its extents' headers, and the header
+fields the in-place operations size their work from. The host opens
+the backing files, external data files and VMDK extents an image
+names only once each passes the backing path allowlist.
 
-For a detailed description of the security model, see
+For the security model, including every host-side read, see
+[ARCHITECTURE.md](ARCHITECTURE.md#security-model). For the
+image-handling CVEs that shaped it, see
 [docs/security.md](docs/security.md).
 
 For published audit results, see

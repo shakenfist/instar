@@ -617,10 +617,12 @@ make run PROTOTYPE=virtio-block5
 
 ## What the integration tests cover
 
-The integration tests run each subcommand that mirrors qemu-img, and qemu-img
-itself, against the same images and compare the results, to verify drop-in
-replacement compatibility, and validate `instar check` against deliberately
-corrupt test images. oslo.utils `format_inspector` cross-validation tests
+Every subcommand that mirrors qemu-img has integration tests in `tests/`.
+Where qemu-img can perform the same operation they compare its results with
+instar's, to verify drop-in replacement compatibility; where it cannot,
+[quirks.md](quirks.md) records the case and the tests check instar alone or
+against recorded results. They also validate `instar check` against
+deliberately corrupt test images. oslo.utils `format_inspector` cross-validation tests
 verify that instar's format detection, safety checks, and virtual size
 reporting agree with OpenStack's image safety gate. Adversarial image tests
 verify safe handling of compression bombs, circular/deep backing chains,
@@ -1653,7 +1655,11 @@ step -- see "Self-hosted runners and the GitHub CLI" in
 - `tools/ci/report-fuzz-crash.sh` - Files the `security-audit` issue for a coverage-fuzz crash (bounds the log excerpt, dedups against open issues; see "Crash reporting" in `docs/testing.md`)
 - `tools/ci/pick-fuzz-artifact.sh` - Chooses which libFuzzer artifact to report as the reproducer
 - `tools/ci/test-report-fuzz-crash.sh`, `tools/ci/test-pick-fuzz-artifact.sh` - Tests for those two; run them after any change (the `ci-tooling` CI job does)
-- `tools/ci/check-fuzz-targets.sh` - Fails if the three places a fuzz target has to be registered by hand disagree: the `.rs` file under `src/fuzz/fuzz_targets/`, the `[[bin]]` stanza in `src/fuzz/Cargo.toml`, and the `TARGETS=(...)` array in `coverage-fuzz.yml`. It also fails if `coverage-fuzz.yml`'s `FUZZ_DEADLINE` is computed from a different number of minutes than the job's `timeout-minutes`, which GitHub cannot read back at runtime. A target absent from that array is never fuzzed in CI at all, silently, while its row in `docs/testing.md` keeps claiming it is. `FAST_TIER` in `fuzz-tier.sh` is checked as a subset, since an unlisted target legitimately defaults to the deep tier. It also fails if `docs/testing.md`, `docs/security-audits.md` or `docs/development.md` states a different number of targets from the tree; it runs as the `fuzz-target-counts` pre-commit hook as well as in `ci-tooling`
+- `tools/ci/check-fuzz-targets.sh` - Fails if anything written by hand about the fuzz targets disagrees with the tree. It runs in the `check_paths` CI job, which docs-only pull requests do not skip, and as the `fuzz-target-counts` pre-commit hook. It fails if:
+  - the `.rs` files under `src/fuzz/fuzz_targets/`, the `[[bin]]` stanzas in `src/fuzz/Cargo.toml` and the `TARGETS=(...)` array in `coverage-fuzz.yml` name different sets; a target absent from that array is never fuzzed in CI at all, silently, while its row in `docs/testing.md` keeps claiming it is
+  - `FAST_TIER` in `fuzz-tier.sh` names a target that does not exist; it is a subset, since an unlisted target legitimately defaults to the deep tier
+  - `docs/testing.md`, `docs/security-audits.md` or this page states a different number of targets
+  - `coverage-fuzz.yml`'s `FUZZ_DEADLINE` is computed from a different number of minutes than the job's `timeout-minutes`, which GitHub cannot read back at runtime
 - `tools/ci/test-check-fuzz-targets.sh` - Tests for the registration guard, against a synthetic four-target tree with the three docs pages; the `ci-tooling` CI job runs it
 - `tools/ci/check-doc-phrases.sh` - Fails if any tracked file contains a plan filename mangled by a bad automated replace that spliced the word "work" into it; seven of these in `docs/testing.md` were repaired by hand, and a further 17 had spread to other pages before anything checked. It decides by rejoining the text either side of " work" and asking whether that names a file in `docs/plans/`, so it catches a splice at any offset and cannot false-positive on a real English continuation like "PLAN-differencing workflow", which rejoins to nothing. `docs/plans/` and `tools/ci/` are exempt: the plan pages quote corrupted phrases verbatim as examples when describing the bug, and this guard's own tests build fixtures carrying the pattern on purpose
 - `tools/ci/test-check-doc-phrases.sh` - Tests for that guard, including that it does not false-positive on legitimate strings like "the PLAN-map work" or "PLAN-differencing workflow"; the `ci-tooling` CI job runs it

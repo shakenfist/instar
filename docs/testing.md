@@ -2631,7 +2631,7 @@ Adding a target means editing several places by hand, and the
 `TARGETS=(...)` array in `coverage-fuzz.yml` is the one that fails
 silently: a target missing from it is never fuzzed in CI at all, while
 its row in the table above keeps claiming it is.
-`tools/ci/check-fuzz-targets.sh` fails the `ci-tooling` job unless the
+`tools/ci/check-fuzz-targets.sh` fails the `check_paths` job unless the
 `.rs` basenames, the `[[bin]]` names in `src/fuzz/Cargo.toml` and that
 array name exactly the same set. `FAST_TIER` in `fuzz-tier.sh` is
 checked as a subset rather than for equality, since an unlisted target
@@ -2644,9 +2644,10 @@ there are against the `.rs` files: "N targets across the parser, planner
 and protocol crates" above, "N fuzz targets cover all parser crates" in
 [development.md](development.md) and "has grown to **N targets**" in
 [security-audits.md](security-audits.md). Reword one and the guard fails
-until its pattern in `DOC_COUNTS` is updated too. The `fuzz-target-counts`
-pre-commit hook runs it as well, because the `ci-tooling` job skips a
-docs-only pull request.
+until its pattern in `DOC_COUNTS` is updated too. It runs in
+`check_paths` rather than `ci-tooling` because a docs-only pull request
+skips `ci-tooling`, and the `fuzz-target-counts` pre-commit hook runs it
+locally.
 
 #### Crash reporting
 
@@ -3894,7 +3895,7 @@ one.
 
 - [Format Coverage](format-coverage.md) - Comparison with oslo.utils format_inspector
 - [Format Detection Safety](format-detection-safety.md) - Security model for format auto-detection
-- [Security Analysis](security.md) - CVE analysis and threat model
+- [Security Analysis](security.md) - Catalogue of image-handling CVEs
 
 ## Test Image Generation
 

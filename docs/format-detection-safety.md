@@ -114,10 +114,10 @@ What happens next is decided on the host:
   [chain-discovery.md](chain-discovery.md#path-validation).
 
 So the defence against backing-file disclosure is the allowlist, applied on
-the host, not the sandbox alone. For comparison, qemu-img 10.0.13
-(Debian 13) did not open the backing file of a qcow2 image for `qemu-img info`,
-and did open it, outside the image's directory, for
-`qemu-img info --backing-chain`.
+the host, not the sandbox alone. For comparison, run on 2026-12-11,
+qemu-img 10.0.13 (Debian 13) did not open the backing file of a qcow2
+image for `qemu-img info`, and did open it, outside the image's
+directory, for `qemu-img info --backing-chain`.
 
 ### Parser Vulnerability Containment
 

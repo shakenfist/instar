@@ -154,6 +154,15 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: python3 -I tools/ci/check-install-versions.py
 
+      # Here because it also checks the fuzz target count three docs
+      # pages state, and a docs-only pull request skips ci-tooling. A
+      # target missing from coverage-fuzz.yml's TARGETS array is never
+      # fuzzed in CI at all, silently; the script's header lists the
+      # rest. Bash and awk only. Its tests run in ci-tooling.
+      - name: Check the fuzz target registration lists
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: tools/ci/check-fuzz-targets.sh
+
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -440,15 +449,8 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-report-nightly-matrix-failure.sh
 
-      # A new fuzz target has to be added to fuzz_targets/, Cargo.toml's
-      # [[bin]] list and coverage-fuzz.yml's TARGETS array by hand, and a
-      # target missing from that last one is never fuzzed in CI at all
-      # -- silently, while docs/testing.md keeps a row claiming it is.
-      # Pure text parsing: no docker, no cargo, no testdata.
-      - name: Check the fuzz target registration lists
-        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: tools/ci/check-fuzz-targets.sh
-
+      # The guard itself runs in check_paths, which a docs-only pull
+      # request does not skip.
       - name: Test the fuzz target registration guard
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-fuzz-targets.sh

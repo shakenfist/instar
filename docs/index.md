@@ -224,9 +224,6 @@ none of them.
 | [virtio-bindings](https://crates.io/crates/virtio-bindings) | VMM | Virtio structure definitions |
 | [vmm-sys-util](https://crates.io/crates/vmm-sys-util) | VMM | System utilities (eventfd and the like) |
 
-See [Comparison](prototypes/data-transfer-comparison.md#rust-crate-ecosystem) for details
-on how these crates affect implementation complexity.
-
 ## Shared Crates
 
 Reusable Rust crates for the `instar` project.

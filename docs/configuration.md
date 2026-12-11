@@ -250,7 +250,12 @@ the same key in the system file and leaves the others alone:
 A key the format does not know is ignored. A file that is not valid
 TOML, or that gives a key a value of the wrong type, is ignored as a
 whole, without a message, and its settings fall back to the next layer
-down. `instar config --validate` reports such a file and exits non-zero.
+down. That includes its `security.*` keys: a typo anywhere in a file
+that narrows `security.backing-path-allowlist` silently restores the
+next layer's allowlist, or the built-in `["$IMAGE_DIR"]`.
+`instar config --validate` reports such a file and exits non-zero, so
+run it, and `instar config --show-sources` to see where each value
+came from, after changing either file.
 
 ---
 

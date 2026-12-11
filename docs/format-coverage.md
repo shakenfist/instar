@@ -1176,7 +1176,7 @@ are surfaced as warnings rather than blocking PRs.
 - [oslo.utils format_inspector.py at 10.3.0](https://github.com/openstack/oslo.utils/blob/10.3.0/oslo_utils/imageutils/format_inspector.py)
 - [Glance format inspector module](https://docs.openstack.org/glance/latest/_modules/glance/common/format_inspector.html)
 - [format-detection-safety.md](format-detection-safety.md) - Why instar's detection-only approach is secure
-- [security.md](security.md) - CVE analysis and threat model
+- [security.md](security.md) - Catalogue of image-handling CVEs
 - [testing.md](testing.md) - Test framework documentation
 - [quirks.md](quirks.md) - Safe vs unsafe quirks classification
 

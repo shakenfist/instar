@@ -183,7 +183,9 @@ for entry in "${DOC_COUNTS[@]}"; do
     mapfile -t HITS < <(grep -oE -- "${pattern}" "${doc}" || true)
     if [ "${#HITS[@]}" -ne 1 ]; then
         echo "ERROR: expected one fuzz target count matching" \
-            "'${pattern}' in ${doc}, found ${#HITS[@]}" >&2
+            "'${pattern}' in ${doc}, found ${#HITS[@]}; if the sentence" \
+            "was reworded deliberately, update DOC_COUNTS in" \
+            "tools/ci/check-fuzz-targets.sh" >&2
         FAILURES=$((FAILURES + 1))
         continue
     fi
