@@ -630,6 +630,109 @@ and `guest_exception_tests` 25 passed, 0 failed. `pre-commit
 run --all-files` 23 hooks passed. `tools/source-size-baseline` ratchets
 `main.rs` from 30467 to 30533.
 
+### Step 8d, 2026-12-13 AEDT
+
+**Gate 2 was revised twice, both times because a number turned out not
+to mean what the format assumed.** The operator first chose a redraw in
+place carrying a rate, from a proposal that read `fetching 1.2 GiB /
+8.0 GiB (15%) 24.3 MiB/s`. Before the step started, the management
+session put it back to him: a streaming read pulls only the bytes the
+image's metadata asks for, so the only available denominator is the
+image's capacity, and a sparse image would finish a completely
+successful run at fifteen percent, which reads as a stall. He chose to
+**drop the percentage** and name the denominator as the image's size.
+
+Then the step measured that the numerator exceeds the denominator
+*routinely* rather than exceptionally -- a cirros convert read 27.4 MiB
+from a 20.7 MiB image, because a format reader re-reads its metadata and
+an L2 table is served once per cluster it describes. "X of a Y image"
+reads as "X out of Y" and is simply wrong when X is larger, so the
+management session changed the preposition to **"from a"**. That keeps
+every number the operator approved and removes the only reading of them
+that could be false. The line is now:
+
+    reading 54.7 MiB from a 256 MiB image at 218.5 MiB/s
+    read 256 MiB from a 256 MiB image in 1.2s at 214.8 MiB/s
+
+**The number is protocol reads, and is called "reading" for that
+reason.** Nothing in the fetch protocol carries a count of bytes
+actually received -- `ReadReply` is opcode, status, id, length and flags
+-- so a true wire count is a protocol change and out of scope. The two
+differ in both directions: the fetcher answers some reads from its 32
+MiB cache with no traffic, so the count runs ahead of the wire, and its
+readahead fetches around a read, so the wire runs ahead of the count. A
+read past the advertised capacity is zero-filled without a round trip
+and is counted too. The module doc in `src/vmm/src/fetch/progress.rs`
+records all four divergences, so the next reader does not take the
+number for something it is not.
+
+**Shape.** `redraws_on_stderr()` is the decision and `progress_line()` /
+`final_line()` are the formatting, the latter two free functions over
+numbers alone, which is what makes them testable without a terminal --
+the suite can never reach the terminal branch. State is a `ReadProgress`
+per `RemoteSource` with plain fields and no new lock: `read_at` takes
+`&mut self` and the store sits inside the `Arc<Mutex<VirtioBlockDevice>>`
+the I/O threads already share, so the device mutex serialises every path
+to it and a second lock would re-acquire what the caller holds. Throttle
+250 ms; rate smoothed over 3 s, twelve redraw intervals, because one
+interval alternates between a cache burst and a cold block while twelve
+spans several fill-and-drain cycles and still falls visibly towards zero
+on a stall. The final line's rate is a separate whole-run average.
+
+Two behaviours the step added on its own and the management session
+kept. `redraws_on_stderr` also requires that debug logging is **off**,
+because a carriage-return redraw smears across the line-terminated
+debug records a `--verbose` run already writes to the same stderr; a
+verbose run gets the text through `debug!` instead. And `finish()`
+emits only if a line was actually drawn, which came from measuring a
+spurious `read 64 KiB ...` summary emitted by convert's short-lived
+format-probe source before the transfer the user waits on had begun. The
+display is now a matched pair: nothing at all, or redraws plus exactly
+one summary.
+
+The final line is emitted from `Drop for RemoteSource`, which is the
+only honest place: an operation has no shared "finished with this input"
+moment, since it may convert, refuse, or unwind through `?`, and `Drop`
+is the one point all three pass.
+
+**One unrequested change to `main.rs`, kept deliberately.** A new field
+on `RemoteSource` pushed `ImageInput` past `clippy::large_enum_variant`
+by eight bytes. The step took clippy's own remedy,
+`Standalone(Box<StandaloneImage>)`, rather than suppressing the lint:
+every `ImageInput` becomes three words instead of 232 bytes, at one
+allocation per input, across four construction sites. Suppressing a
+size lint to keep a 232-byte enum would have been the worse trade.
+`connect.rs` and `spawn.rs` change only because `RemoteSource` gained a
+constructor and an `attach_client`, which is encapsulation the new field
+forced rather than new behaviour.
+
+**Evidence.** The step measured the terminal branch on an allocated pty
+and said plainly that a pty is not a human terminal. The management
+session then ran the same harness itself against a fresh 256 MiB image
+and recorded the lines above, with stdout empty at 0 bytes and exit 0.
+For the redirected case the step built a baseline binary from a stash
+and compared captures of the same remote convert: `cmp` byte-identical
+on stderr (328 bytes, two pre-existing loopback notices) and stdout (0
+bytes), with no progress text in the redirected stderr, which discharges
+done item 6. The new integration test was proved load-bearing by forcing
+the redraw on, rebuilding, and watching it fail on a real leaked line;
+it also fails if the run finishes inside one redraw interval, so it
+cannot pass vacuously.
+
+Checks: `make instar` exit 0; `make test-rust` 3739 passed, 0 failed,
+including 12 new `fetch::progress` tests; `stestr run --serial
+'test_remote_progress|test_remote_redaction|test_info_http'` Ran 37,
+Passed 37, Failed 0, re-run in the management session after the
+preposition change with the same counts; `tools/ci/check-test-partition.sh`
+PASS with the new module claimed; `pre-commit run --all-files` 23 hooks
+passed. `tools/source-size-baseline` ratchets `backing.rs` 2504 to 2517
+and `main.rs` 30533 to 30545.
+
+**The one stderr that is not byte-identical** is a verbose run's, which
+gains the progress text as debug records. That follows from decision 5
+and no test asserts verbose stderr byte-for-byte, but it is recorded
+here rather than left to be discovered.
+
 ## Back brief
 
 Before executing any step of this plan, please back brief the operator
