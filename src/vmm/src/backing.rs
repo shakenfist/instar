@@ -601,8 +601,21 @@ impl BackingStore {
             // single-file arm below applies past the end of its file; a
             // second implementation of it here could only differ from the
             // first.
+            //
+            // This is also where the bytes a remote input has served are
+            // counted, because it is the only place that sees both a read and
+            // the capacity it is a fraction of. The number is what the
+            // privileged side handed the guest, not what came over the
+            // network: the fetcher serves some of these reads out of its own
+            // cache and fetches more than it is asked for around the others,
+            // and nothing in the protocol reports what it actually received.
+            // A failed read served nothing, so it is not counted.
             Storage::Remote(source) => {
-                return source.client_mut().read_at(offset, buf);
+                let read = source.client_mut().read_at(offset, buf);
+                if read.is_ok() {
+                    source.progress_mut().record(buf.len() as u64);
+                }
+                return read;
             }
         };
 

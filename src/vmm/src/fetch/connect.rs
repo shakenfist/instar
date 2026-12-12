@@ -479,11 +479,8 @@ fn spawn_remote_fetcher_binary(
 
     // The child is alive from here, so it is owned by a value whose `Drop`
     // reaps it before anything else can fail.
-    let mut source = RemoteSource {
-        child,
-        client: None,
-    };
-    source.client = Some(open_and_init(
+    let mut source = RemoteSource::new(child);
+    source.attach_client(open_and_init(
         socket,
         target,
         endpoint,

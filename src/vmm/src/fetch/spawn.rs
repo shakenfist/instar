@@ -183,11 +183,8 @@ pub(super) fn spawn_fetcher_binary(
     // fail. The init exchange is that thing: if it fails, this value is
     // dropped on the way out, which closes what is left of the socket and
     // waits for the child.
-    let mut source = RemoteSource {
-        child: started.child,
-        client: None,
-    };
-    source.client = Some(FetchClient::new(started.socket).map_err(|err| {
+    let mut source = RemoteSource::new(started.child);
+    source.attach_client(FetchClient::new(started.socket).map_err(|err| {
         explain_init_failure(err, &started.confinement.confine_argument(), inherit_stderr)
     })?);
     started.confinement.say_report(inherit_stderr);

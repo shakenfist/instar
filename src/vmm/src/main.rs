@@ -8501,14 +8501,14 @@ mod chain_config_writer_tests {
             fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
         (
             dir,
-            ImageInput::Standalone(StandaloneImage {
+            ImageInput::Standalone(Box::new(StandaloneImage {
                 opened,
                 name: "https://host/image".to_string(),
                 format,
                 virtual_size: 1 << 20,
                 actual_size: 4096,
                 cluster_size,
-            }),
+            })),
         )
     }
 
@@ -10263,7 +10263,14 @@ enum ImageInput {
     Chain(BackingChain),
     /// One image with no chain behind it, already open. What an input with
     /// no path reduces to: see [`describe_standalone_image`].
-    Standalone(StandaloneImage),
+    ///
+    /// Boxed, where the chain beside it is already a pointer: the described
+    /// image carries an open input, and a remote one carries a fetcher, a
+    /// client and a byte counter with it, so held inline the variant made
+    /// every `ImageInput` -- including the chain case, which is three words
+    /// -- the size of the largest thing a standalone input can be. One
+    /// allocation per input is not a cost anything here can measure.
+    Standalone(Box<StandaloneImage>),
 }
 
 impl ImageInput {
@@ -10354,9 +10361,14 @@ fn resolve_image_input(
             .map_err(|e| chain_error(&e))?;
             Ok(ImageInput::Chain(chain))
         }
-        fetch::InputSource::FileUrl(_) | fetch::InputSource::Url(_) => Ok(ImageInput::Standalone(
-            describe_standalone_image(source, name, sector_size, verbose)?,
-        )),
+        fetch::InputSource::FileUrl(_) | fetch::InputSource::Url(_) => {
+            Ok(ImageInput::Standalone(Box::new(describe_standalone_image(
+                source,
+                name,
+                sector_size,
+                verbose,
+            )?)))
+        }
     }
 }
 
@@ -10392,7 +10404,7 @@ fn attach_image_input_read_only(
                 image.actual_size,
                 image.cluster_size,
             );
-            open_standalone_device(image, sector_size as u64, device_set, io_events, 0, label)?;
+            open_standalone_device(*image, sector_size as u64, device_set, io_events, 0, label)?;
             write_single_image_chain_config(
                 guest_mem,
                 format,
@@ -10464,7 +10476,7 @@ fn open_image_input_devices(
             open_chain_devices(&chain, sector_size, device_set, io_events, start_idx, label)
         }
         ImageInput::Standalone(image) => {
-            open_standalone_device(image, sector_size, device_set, io_events, start_idx, label)?;
+            open_standalone_device(*image, sector_size, device_set, io_events, start_idx, label)?;
             Ok(1)
         }
     }
@@ -10532,14 +10544,14 @@ mod image_input_tests {
             fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
         (
             dir,
-            ImageInput::Standalone(StandaloneImage {
+            ImageInput::Standalone(Box::new(StandaloneImage {
                 opened,
                 name: name.to_string(),
                 format,
                 virtual_size: 1 << 20,
                 actual_size: 4096,
                 cluster_size,
-            }),
+            })),
         )
     }
 
