@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=235
+EXPECTED_CASES=239
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -911,6 +911,7 @@ fi
 # ---------------------------------------------------------------------
 
 CREATE_LIB='src/crates/create/src/lib.rs'
+CREATE_SPARSE='src/crates/create/src/vmdk_sparse.rs'
 
 rust_case 'vhd-locator-platform-code' "${CREATE_LIB}" \
     '                        (b"W2ku", path)' \
@@ -3480,6 +3481,48 @@ rust_survivor_case 'output-verify-reserved-total-overflow' "${SHARED_LIB}" \
     '        None => false,' \
     '        None => true, // MUTATED' \
     shared 'verify_output_config_refuses_a_table_the_device_has_no_room_for'
+
+# ---------------------------------------------------------------------
+# The per-extent sparse planner, in the `create` crate: the header and
+# the two grain directories a twoGbMaxExtentSparse extent is written
+# from. The directories' contents are the one part of such an extent
+# that no structural comparison against qemu-img covers, because the
+# structural parser reads neither copy.
+# ---------------------------------------------------------------------
+
+# Each directory addresses the grain tables immediately following
+# itself, so the two copies hold different entries. Filling both as
+# the redundant copy writes a primary directory that points into the
+# redundant copy's tables.
+rust_case 'create-sparse-directories-both-redundant' "${CREATE_SPARSE}" \
+    'vmdk::fill_grain_directory(&geometry, vmdk::GrainDirectoryCopy::Primary, 0, gd_region)' \
+    'vmdk::fill_grain_directory(&geometry, vmdk::GrainDirectoryCopy::Redundant, 0, gd_region) // MUTATED' \
+    create 'the_two_directories_hold_different_bytes'
+
+# The same confusion the other way round, and the one that only the
+# entry-by-entry test sees: a redundant directory addressing the
+# primary copy's tables.
+rust_case 'create-sparse-directories-both-primary' "${CREATE_SPARSE}" \
+    '        vmdk::GrainDirectoryCopy::Redundant,' \
+    '        vmdk::GrainDirectoryCopy::Primary, // MUTATED' \
+    create 'each_directory_addresses_the_tables_that_follow_it'
+
+# A redundant-directory offset of zero clears FLAG_USE_RGD, so the
+# header declares flags 1 and no redundant copy for an extent that has
+# one. Every qemu-created extent of every pinned version carries flags
+# 3.
+rust_case 'create-sparse-header-use-rgd' "${CREATE_SPARSE}" \
+    '        geometry.rgd_offset_sectors,' \
+    '        0, // MUTATED' \
+    create 'the_header_flags_declare_the_redundant_directory'
+
+# Every write in an extent's plan is its base plus a VMDK sector count,
+# so a base inside a sector puts the whole extent's metadata where no
+# whole-sector write can land.
+rust_case 'create-sparse-extent-base-is-a-whole-sector' "${CREATE_SPARSE}" \
+    '    if !opts.device_offset.is_multiple_of(SECTOR) {' \
+    '    if false && !opts.device_offset.is_multiple_of(SECTOR) { // MUTATED' \
+    create 'a_device_offset_that_is_not_a_whole_sector_is_refused'
 
 # ---------------------------------------------------------------------
 # Totals

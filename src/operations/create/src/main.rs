@@ -135,6 +135,11 @@ fn map_create_error(e: CreateError) -> u32 {
         // qcow2 + extended_l2 + non-Off mode, which the validator
         // also catches via the per-target ceiling check.
         CreateError::PreallocationUnsupported => CreateResult::ERROR_INVALID_OPTION,
+        // Not an option code: nothing the user passed can cause an
+        // extent layout refusal, because instar lays a multi-extent
+        // output's extent table out itself. This is the code whose
+        // rendered message says exactly that.
+        CreateError::InvalidExtentLayout => CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND,
     }
 }
 

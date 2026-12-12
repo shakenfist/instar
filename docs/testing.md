@@ -3034,7 +3034,7 @@ guards. See the VHD and VHDX notes in
 [chain-config.md](chain-config.md#format-specific-notes) for the
 composing path being guarded.
 
-There are **235 cases**, in twenty-one groups. The prose below
+There are **239 cases**, in twenty-two groups. The prose below
 describes each group, with sub-totals nested inside the larger ones; this
 table is the flat version, so the sum can be checked in one pass. The
 headline, `EXPECTED_CASES` and the case count the script itself reports
@@ -3066,7 +3066,8 @@ total, so it is the figure to re-derive if two numbers disagree.
 | output extent table | 11 |
 | output locate and verify | 16 |
 | multi-extent output, host side | 24 |
-| **total** | **235** |
+| split sparse create | 4 |
+| **total** | **239** |
 
 Forty-seven cover the writer. Twenty-four mutate a library crate
 (`create`, `vhd`, `vhdx`) and are caught by a Rust unit or round-trip
@@ -3570,7 +3571,7 @@ sector, so these unit tests are the whole of what exercises the rule.
 The sixteenth is the survivor
 `output-verify-reserved-total-overflow` described below.
 
-The last group is **24 multi-extent output, host side cases**,
+The next group is **24 multi-extent output, host side cases**,
 guarding the host's half of a multi-extent output. Three weaken the
 concatenated writer: the refusal of a write that leaves its member's
 run, the refusal of a write that begins past the last run, and the
@@ -3610,6 +3611,20 @@ missing fsync cannot be seen" -- which is this paragraph. What holds
 "every member is synced" is that the function reuses the store's own
 `sync` loop rather than keeping a second one; what nothing holds is
 that it calls it at all.
+
+The last group is **4 split sparse create cases**, guarding the
+per-extent planner each extent of a `twoGbMaxExtentSparse` create is
+written from. Three are about the two grain directories, which hold
+different entries because each addresses the grain tables immediately
+following itself: one fills both copies as the redundant one, one
+fills both as the primary, and the third hands the header builder a
+redundant-directory offset of zero, which clears `FLAG_USE_RGD` and
+declares an extent with no redundant copy. The fourth drops the rule
+that an extent's file begins on a whole 512-byte sector. Each names a
+unit test in the `create` crate, which is where the directories'
+entries are asserted against the geometry the qemu pin corroborates --
+the one property a structural comparison with `qemu-img` cannot
+check, since the structural parser reads neither directory.
 
 Most of the reader cases name a test in the `qcow2` crate and run it
 with the full input-format feature list, because the

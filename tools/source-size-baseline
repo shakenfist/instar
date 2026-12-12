@@ -12,7 +12,7 @@
 
 2006 scripts/create-vhd-testdata.sh
 6273 scripts/differential-fuzz.py
-3072 src/crates/create/src/lib.rs
+3119 src/crates/create/src/lib.rs
 3308 src/crates/create/tests/round_trip.rs
 1503 src/crates/dmg/src/tests.rs
 3619 src/crates/measure/src/lib.rs
@@ -52,4 +52,4 @@
 1715 tests/test_measure.py
 1688 tests/test_rebase.py
 2881 tests/test_resize.py
-3511 tools/mutate-differencing.sh
+3554 tools/mutate-differencing.sh
