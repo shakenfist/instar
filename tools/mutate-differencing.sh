@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=232
+EXPECTED_CASES=235
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -3427,6 +3427,33 @@ rust_case 'output-verify-sound' "${SHARED_LIB}" \
     '    if !config.extents_are_sound() && false { // MUTATED' \
     shared 'verify_output_config_refuses_a_table_that_is_not_what_the_host_lays_out'
 
+# The device-sector rule is the gate's alone: `extents_are_sound` takes
+# `&self` and cannot ask the device how large its sectors are, so these
+# three are the only thing holding the guest to it. Unreachable from
+# `create`, which forces a 512-byte output sector, which is also why
+# the first two name a test built on a mock device of 65536.
+rust_case 'output-verify-device-sector-rule' "${SHARED_LIB}" \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(device_sector))' \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(device_sector) || true) // MUTATED' \
+    shared 'verify_output_config_refuses_a_run_that_is_not_whole_device_sectors'
+
+# The bug the rule was added for: holding a run to the 512-byte VMDK
+# sector, which `extents_are_sound` has already checked, rather than to
+# the sector size of the device being written.
+rust_case 'output-verify-device-sector-is-the-devices' "${SHARED_LIB}" \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(device_sector))' \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(VMDK_SECTOR_SIZE)) // MUTATED' \
+    shared 'verify_output_config_refuses_a_run_that_is_not_whole_device_sectors'
+
+# `is_multiple_of` answers for a zero divisor without dividing; the
+# spelling that looks equivalent faults on one. In a guest a divide
+# fault is a halt with no result sent, so the gate must not contain
+# one.
+rust_case 'output-verify-device-sector-no-divide' "${SHARED_LIB}" \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(device_sector))' \
+    '        .all(|extent| extent.reserved_length % device_sector == 0) // MUTATED' \
+    shared 'verify_output_config_refuses_a_device_whose_sectors_have_no_size'
+
 rust_case 'output-verify-capacity-bound' "${SHARED_LIB}" \
     '        Some(reserved_total) => reserved_total <= device_bytes,' \
     '        Some(reserved_total) => reserved_total < device_bytes, // MUTATED' \
@@ -3438,8 +3465,8 @@ rust_case 'output-verify-capacity-refusal' "${SHARED_LIB}" \
     shared 'verify_output_config_refuses_a_table_the_device_has_no_room_for'
 
 rust_case 'output-verify-capacity-in-bytes' "${SHARED_LIB}" \
-    '        .saturating_mul((call_table.get_output_sector_size)() as u64);' \
-    '        .saturating_mul(1 + 0 * (call_table.get_output_sector_size)() as u64); // MUTATED' \
+    '    let device_bytes = (call_table.get_output_capacity)().saturating_mul(device_sector);' \
+    '    let device_bytes = (call_table.get_output_capacity)().saturating_mul(1 + 0 * device_sector); // MUTATED' \
     shared 'verify_output_config_measures_the_device_in_bytes_not_sectors'
 
 # The reserved-total sum's overflow arm is unreachable once the table

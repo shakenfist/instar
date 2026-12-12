@@ -3034,7 +3034,7 @@ guards. See the VHD and VHDX notes in
 [chain-config.md](chain-config.md#format-specific-notes) for the
 composing path being guarded.
 
-There are **232 cases**, in twenty-one groups. The prose below
+There are **235 cases**, in twenty-one groups. The prose below
 describes each group, with sub-totals nested inside the larger ones; this
 table is the flat version, so the sum can be checked in one pass. The
 headline, `EXPECTED_CASES` and the case count the script itself reports
@@ -3064,9 +3064,9 @@ total, so it is the figure to re-derive if two numbers disagree.
 | VHD footer copy | 4 |
 | partial last block | 4 |
 | output extent table | 11 |
-| output locate and verify | 13 |
+| output locate and verify | 16 |
 | multi-extent output, host side | 24 |
-| **total** | **232** |
+| **total** | **235** |
 
 Forty-seven cover the writer. Twenty-four mutate a library crate
 (`create`, `vhd`, `vhdx`) and are caught by a Rust unit or round-trip
@@ -3547,7 +3547,7 @@ length up to a sector before laying the next extent after it, and a
 boundary inside a sector would leave a sector of the output that no
 write could reach.
 
-The next group is **13 output-locate and verify cases**, guarding
+The next group is **16 output-locate and verify cases**, guarding
 `OutputConfig::locate_virtual` and `verify_output_config`. Four weaken
 the resolver: the span walk, the device-address `checked_add` made
 wrapping, the reserved-run refusal and the `remaining_in_span`
@@ -3555,7 +3555,19 @@ subtraction. Eight weaken the gate, one per refusal (a null pointer, a
 zero length, a page shorter than the structure, an invalid page, an
 unsound table, the capacity bound exactly and the capacity refusal
 altogether) plus the sector-size multiplication that makes the
-comparison one in bytes. The thirteenth is the survivor
+comparison one in bytes.
+
+Three more guard the gate's rule that every reserved run is a whole
+number of the *output device's* sectors, which is the gate's alone:
+`extents_are_sound` holds a run to a whole 512-byte VMDK sector, and
+takes `&self`, so it cannot ask the device how large its sectors are.
+One removes the rule, one holds the run to the VMDK sector instead of
+the device's — the bug the rule was written for — and one spells the
+test as a remainder, which faults on the zero sector size the third
+test hands it rather than refusing. `create` forces a 512-byte output
+sector, so these unit tests are the whole of what exercises the rule.
+
+The sixteenth is the survivor
 `output-verify-reserved-total-overflow` described below.
 
 The last group is **24 multi-extent output, host side cases**,

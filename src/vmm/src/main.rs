@@ -285,6 +285,8 @@ const CREATE_RESULT_ERROR_PARENT_PATH_NOT_REPRESENTABLE: u32 =
     shared::CreateResult::ERROR_PARENT_PATH_NOT_REPRESENTABLE;
 const CREATE_RESULT_ERROR_PARENT_SIZE_MISMATCH: u32 =
     shared::CreateResult::ERROR_PARENT_SIZE_MISMATCH;
+const CREATE_RESULT_ERROR_OUTPUT_CONFIG_UNSOUND: u32 =
+    shared::CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND;
 
 // ResizeConfig constants (must match shared crate)
 const RESIZE_CONFIG_MAGIC: u32 = 0x52455349; // "RESI"
@@ -26100,6 +26102,25 @@ fn create_error_detail(code: u32) -> &'static str {
              up to CHS geometry while instar does not, so a parent \
              qemu-img created as 64M may not declare exactly 64M.)"
         }
+        CREATE_RESULT_ERROR_OUTPUT_CONFIG_UNSOUND => {
+            // The user asked for an image split across extent files
+            // and instar then disagreed with itself about how they are
+            // laid out, so nothing about their command line or their
+            // image explains it. Every other detail in this function
+            // tells the user what to change; this one has to tell them
+            // there is nothing to change, or they will spend the
+            // afternoon on the size and the options instead. The
+            // verbose line the guest prints names which rule failed,
+            // and is the only extra information there is: the codes
+            // carry no payload (#580).
+            "a multi-extent image is written as a set of extent files, \
+             and the table instar computed to say which bytes of the \
+             image belong to which file was refused by the sandboxed \
+             writer. instar computes that table itself, so it is a \
+             fault in instar and no size or option you passed can \
+             cause it; re-run with --verbose for the line naming the \
+             rule that was refused, and please report it"
+        }
         _ => "unknown error",
     }
 }
@@ -28685,6 +28706,42 @@ mod create_error_detail_tests {
     }
 
     #[test]
+    fn the_output_config_message_does_not_send_the_user_looking_at_their_command() {
+        let detail = create_error_detail(CREATE_RESULT_ERROR_OUTPUT_CONFIG_UNSOUND);
+        // Someone reading this has run, say, `instar create -f vmdk -o
+        // subformat=twoGbMaxExtentSparse out.vmdk 5G`, and the one
+        // thing they must not do is start varying the size and the
+        // options: instar computed the table that was refused, so
+        // nothing on their command line is at fault. The message has
+        // to say that in so many words.
+        for phrase in ["fault in instar", "no size or option you passed"] {
+            assert!(
+                detail.contains(phrase),
+                "the output-config message does not say the fault is instar's ({phrase}): {detail}"
+            );
+        }
+        // And it has to say what was wrong with the image, in the
+        // terms the user asked for it in -- extent files and the table
+        // that assigns bytes to them -- rather than in the terms the
+        // guest refused it in.
+        for phrase in ["extent files", "table", "--verbose"] {
+            assert!(
+                detail.contains(phrase),
+                "the output-config message does not mention {phrase}: {detail}"
+            );
+        }
+        // The names of the structure, the page and the call-table entry
+        // are what the verbose line is for. A user who has never heard
+        // of an output config page cannot act on any of them.
+        for jargon in ["OutputConfig", "output config", "call table", "ABI", "page"] {
+            assert!(
+                !detail.contains(jargon),
+                "the output-config message leaks '{jargon}' into what the user reads: {detail}"
+            );
+        }
+    }
+
+    #[test]
     fn every_create_result_code_has_a_detail() {
         // A code added on one side and not the other would otherwise
         // surface as a generic fallback at runtime.
@@ -28694,9 +28751,18 @@ mod create_error_detail_tests {
             CREATE_RESULT_ERROR_PARENT_FORMAT_MISMATCH,
             CREATE_RESULT_ERROR_PARENT_PATH_NOT_REPRESENTABLE,
             CREATE_RESULT_ERROR_PARENT_SIZE_MISMATCH,
+            CREATE_RESULT_ERROR_OUTPUT_CONFIG_UNSOUND,
         ] {
             let detail = create_error_detail(code);
             assert!(!detail.is_empty(), "code {code} has an empty detail");
+            // Against the fallback as well as against emptiness: a
+            // code with no arm of its own is not empty, it is
+            // "unknown error", which is the generic fallback this test
+            // says it is here to catch.
+            assert_ne!(
+                detail, "unknown error",
+                "code {code} falls through to the generic detail"
+            );
         }
     }
 }
