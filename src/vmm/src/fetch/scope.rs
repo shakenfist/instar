@@ -153,6 +153,21 @@ fn refuse(arg: &str, refusal: Refusal) -> Classified<'_> {
     (Cow::Borrowed(arg), Verdict::Refuse(refusal))
 }
 
+/// Every value given for `key` in a list of `-o KEY=VALUE,...` options.
+///
+/// Splits the way the option parsers do -- on commas, then on the first `=`,
+/// with whitespace trimmed from the piece and the key but not the value --
+/// and takes every occurrence rather than the last, so a URL anywhere in the
+/// list is seen whichever of them the parser lets win.
+fn option_values<'a>(options: &'a [String], key: &'a str) -> impl Iterator<Item = &'a str> {
+    options
+        .iter()
+        .flat_map(|option| option.split(','))
+        .filter_map(|piece| piece.trim().split_once('='))
+        .filter(move |(k, _)| k.trim() == key)
+        .map(|(_, value)| value)
+}
+
 /// Every image-bearing argument of one subcommand, with its verdict.
 ///
 /// Arguments that name no image are absent: a report format, a size, a
@@ -223,6 +238,18 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
         Commands::Create(args) => {
             let mut classified = vec![refuse(&args.filename, Refusal::Creates { op: "create" })];
             if let Some(backing) = args.backing.as_deref() {
+                classified.push(refuse(
+                    backing,
+                    Refusal::Backing {
+                        op: "create",
+                        arg: "a backing reference",
+                    },
+                ));
+            }
+            // `-o backing_file=` is merged over `--backing` after the command
+            // line has parsed, so the reference `create` ends up using is not
+            // known to the gate unless it reads the option list too.
+            for backing in option_values(&args.option, "backing_file") {
                 classified.push(refuse(
                     backing,
                     Refusal::Backing {
@@ -388,6 +415,16 @@ mod tests {
         &["instar", "measure", "--size", "1G"],
         &["instar", "create", "IMAGE", "1G"],
         &["instar", "create", "--backing", "IMAGE", "IMAGE", "1G"],
+        &[
+            "instar",
+            "create",
+            "-f",
+            "qcow2",
+            "-o",
+            "backing_file=IMAGE",
+            "IMAGE",
+            "1G",
+        ],
         &["instar", "resize", "IMAGE", "+1G"],
         &["instar", "rebase", "--backing", "IMAGE", "IMAGE"],
         &["instar", "commit", "IMAGE"],
@@ -535,6 +572,19 @@ mod tests {
             ),
             (
                 &["instar", "create", "--backing", "base.img", "new.img", "1G"],
+                &[("new.img", false), ("base.img", false)],
+            ),
+            (
+                &[
+                    "instar",
+                    "create",
+                    "-f",
+                    "qcow2",
+                    "-o",
+                    "backing_file=base.img",
+                    "new.img",
+                    "1G",
+                ],
                 &[("new.img", false), ("base.img", false)],
             ),
             (
@@ -737,6 +787,69 @@ mod tests {
             sentence.starts_with("commit: instar cannot use a URL as the base image"),
             "{sentence}"
         );
+    }
+
+    #[test]
+    fn a_backing_option_refuses_a_url_with_the_same_sentence_as_the_flag() {
+        let flag = refusal(
+            &["instar", "create", "--backing", "IMAGE", "new.img", "1G"],
+            "https://host/base.qcow2?sig=SUPERSECRET",
+        );
+        for option in [
+            "backing_file=IMAGE",
+            "cluster_size=64k,backing_file=IMAGE",
+            " backing_file =IMAGE,backing_fmt=qcow2",
+        ] {
+            let sentence = refusal(
+                &[
+                    "instar", "create", "-f", "qcow2", "-o", option, "new.img", "1G",
+                ],
+                "https://host/base.qcow2?sig=SUPERSECRET",
+            );
+            assert_eq!(sentence, flag, "-o {option}");
+            assert!(!sentence.contains("SUPERSECRET"), "{sentence}");
+        }
+    }
+
+    #[test]
+    fn a_url_backing_option_is_refused_even_when_the_flag_names_a_path() {
+        let sentence = refusal(
+            &[
+                "instar",
+                "create",
+                "-f",
+                "qcow2",
+                "-b",
+                "local.img",
+                "-o",
+                "backing_file=IMAGE",
+                "new.img",
+                "1G",
+            ],
+            "https://host/base.qcow2",
+        );
+        assert!(
+            sentence.contains("cannot use a URL as a backing reference"),
+            "{sentence}"
+        );
+    }
+
+    #[test]
+    fn a_local_backing_option_is_not_refused() {
+        let command = command(&argv(
+            &[
+                "instar",
+                "create",
+                "-f",
+                "qcow2",
+                "-o",
+                "backing_file=base.img",
+                "new.img",
+                "1G",
+            ],
+            "unused",
+        ));
+        assert_eq!(check_url_scope(&command), Ok(()));
     }
 
     #[test]

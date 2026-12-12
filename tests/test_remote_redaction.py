@@ -317,3 +317,62 @@ class TestRemoteFailuresRedactTheQuery(InstarTestBase):
             f'covers was not the one that worded it: {stderr!r}'
         )
         self._assert_redacted(stderr, 'a failed remote compare')
+
+
+class TestBackingOptionRefusesAUrl(InstarTestBase):
+    """`create -o backing_file=<URL>` is refused by name, before anything is made.
+
+    A backing reference stays local whatever its origin, so a URL is refused
+    wherever it is spelled. `--backing` has always been refused that way; the
+    same reference given through `-o` is merged over it only after the command
+    line has parsed, and used to fall through to a path-shaped "not
+    accessible" message that quoted the typed URL, query and all. Every case
+    here points at an address nothing listens on, so a run that got as far as
+    fetching would fail differently, and asserts that the output was never
+    created, which is what "refused before anything is made" means.
+    """
+
+    REFUSAL = (
+        'create: instar cannot use a URL as a backing reference, because every backing '
+        'reference stays local whatever its origin; pass a local path'
+    )
+
+    def _refused(self, backing, *flags):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        out = directory / 'out.qcow2'
+        cmd = [str(self.get_instar_binary()), 'create', '-f', 'qcow2',
+               '-o', f'backing_file={backing}', *flags, str(out), '4M']
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=HTTP_TIMEOUT)
+        combined = done.stdout + done.stderr
+        self.assertNotEqual(0, done.returncode, f'{cmd} was not refused: {combined!r}')
+        self.assertIn(self.REFUSAL, done.stderr)
+        self.assertNotIn(SECRET, combined, f'the query reached the output: {combined!r}')
+        self.assertNotIn('not accessible', combined)
+        self.assertFalse(out.exists(), f'{out} was created before the refusal')
+        self.assertEqual([], list(directory.iterdir()), 'the refusal left a file behind')
+
+    def test_an_https_backing_option_is_refused_by_name(self):
+        self._refused(f'https://host.invalid/b.qcow2?{SIGNED_QUERY}')
+
+    def test_an_https_backing_option_is_refused_with_backing_unsafe(self):
+        """`-u` skips the existence check, which took a different path."""
+        self._refused(f'https://host.invalid/b.qcow2?{SIGNED_QUERY}', '-u')
+        self._refused(f'https://host.invalid/b.qcow2?{SIGNED_QUERY}', '--backing-unsafe')
+
+    def test_an_http_backing_option_is_refused_by_name(self):
+        self._refused(f'http://host.invalid/b.qcow2?{SIGNED_QUERY}')
+
+    def test_a_file_url_backing_option_is_refused_like_the_flag(self):
+        """`--backing` refuses a `file://` URL too, so `-o` must agree."""
+        self._refused('file:///images/b.qcow2')
+        self._refused('file:///images/b.qcow2', '-u')
+
+    def test_the_backing_option_and_the_flag_give_the_same_refusal(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        flag = subprocess.run(
+            [str(self.get_instar_binary()), 'create', '-f', 'qcow2', '-b',
+             f'https://host.invalid/b.qcow2?{SIGNED_QUERY}', str(directory / 'out.qcow2'), '4M'],
+            capture_output=True, text=True, timeout=HTTP_TIMEOUT)
+        self.assertIn(self.REFUSAL, flag.stderr)
