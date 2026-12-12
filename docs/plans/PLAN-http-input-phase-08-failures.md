@@ -447,6 +447,81 @@ phase 8 section -- there was very little in it to be false.
     `git diff origin/develop...HEAD -- src/ docs/ tests/
     ':!docs/plans'` prints nothing.
 
+## Execution notes
+
+### The back brief, 2026-12-12 and 2026-12-13 AEDT (+1100)
+
+Both gates were put to the operator before any code moved, and both
+answers changed the plan.
+
+**Gate 1, the redaction seam: redact by default.** The step 8a row
+sketched "a second function beside `input_display`", with the plain name
+keeping its current meaning. The operator chose the inversion instead:
+`input_display` itself returns the redacted form, and
+`input_display_unredacted` is the longer, deliberate name that returns
+the whole URL. The row's shape would have left the unsafe name as the
+obvious one, so the next error site added to `main.rs` would leak again;
+this way round, a leak needs somebody to type the long name on an error
+path rather than merely to not know the safe one exists.
+
+**Gate 2, the progress line: redraw in place, with a rate.** `fetching
+<done> / <total> (<pct>) <rate>` rewritten over itself, and one final
+`fetched <total> in <elapsed> (<rate>)` line when the transfer ends.
+Rejected: one appended line per update, which keeps scrollback but
+scrolls a long transfer away, and a redraw with no throughput figure,
+which is less to get wrong but answers "is it moving" less well. Step
+8d owns it.
+
+### Step 8a, 2026-12-13 AEDT
+
+Two of this plan's own premises were wrong, and the step proved both.
+
+**There are four stdout parity sites, not two.** The planning session
+had already corrected the row's "`info`'s stdout" to two sites,
+`print_info_result` and `MapRenderer`. The step found two more: the
+`filename` member that `check --output json` and `bench --output json`
+each emit, from the same per-operation variable. All four now take the
+unredacted name. The reasoning in decision 4 survives the correction but
+only half of it generalises: `info`'s `image:` line and `map`'s rows are
+`qemu-img` parity, while the two JSON members are instar's own fields
+that `qemu-img` has no equivalent of -- `docs/bench.md` documents
+`filename` as the image "as given". What carries them is decision 4's
+other leg, that a result answers the question asked while stderr
+travels, plus the consistency argument that a user scripting `--output
+json` across operations should not find one of them redacting a field
+whose whole job is to identify the subject. **Step 8g must document
+this**: a result echoes the URL including its query, a message does not,
+and a user piping JSON into a log should know which they have.
+
+**Five of the error sites this plan listed cannot carry a URL at all.**
+The five "error discovering backing chain for `{input_name}`" sites are
+reachable only for a local path: `resolve_image_input` calls its
+`chain_error` closure in its `Path` arm alone, and hands a `Url` or a
+`FileUrl` to `describe_standalone_image` instead. Redacting at source
+covers them regardless, but done item 2 cannot require a
+`?sig=SUPERSECRET` test for a site no URL reaches; it is satisfied by
+the sites that are reachable, and this note records why the count
+differs.
+
+Three leaks beyond the plan's list were found and closed: `run_info`'s
+verbose line printed `args.input`, the argument exactly as typed, query
+and all, to stderr; the "cluster size ... exceeds maximum" message at
+`main.rs:20134`, fed by `StandaloneImage.name`; and
+`open_check_input`'s two refusals. `RemoteTarget`'s derived `Debug` was
+replaced by a hand-written one that redacts the target, after a sweep
+found no production path formats it today -- closed because it is cheap
+now and is a route no message's wording controls.
+
+Checks: `make instar` exit 0; `make test-rust` 3724 passed, 0 failed, 3
+ignored; `stestr run --serial 'test_remote_redaction|test_info_http'`
+Ran 27, Passed 27, Failed 0, re-run in the management session with the
+same result; `pre-commit run --all-files` 23 hooks passed.
+`tools/source-size-baseline` ratchets `main.rs` from 30447 to 30467 for
+the four `result_name` bindings and their comments.
+
+Not done in this step, deliberately: no user-facing documentation, which
+is step 8g's, and no mutation testing.
+
 ## Back brief
 
 Before executing any step of this plan, please back brief the operator
