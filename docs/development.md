@@ -296,6 +296,19 @@ request and merge group. Both, because instar does not run
 so the hook on its own would only ever stop a commit by someone who
 had run `pre-commit install`.
 
+The same script carries a second pass, over comment blocks, which is
+the enforcement half of `PUSH-AUDIT.md`'s `comment-proportion` block in
+the way this one is of `source-file-size`. instar has not adopted it:
+there is no `tools/comment-block-baseline`, so every run prints a note
+saying how many comment blocks are over fifteen lines -- 299 of them, in
+147 files, when the pass arrived -- and passes. The note is advisory and
+nothing fails on it. Adopting the pass means writing that baseline with
+`python3 -I tools/source-size-ratchet.py --init comments`, which is a
+decision of its own rather than a step that was missed: the file it
+writes is a list of every long comment in the tree, and from then on
+lengthening any of them is a hand edit to a baseline. Comment length is
+the reviewer's call here until that happens.
+
 There is no cap and nothing is ever forced to split. Every tracked
 source file over 1,500 lines is listed in `tools/source-size-baseline`
 with its length. A listed file may stay exactly that long for ever; it
@@ -452,10 +465,19 @@ tools/mermaid-lint.sh            # every tracked markdown file
 tools/mermaid-lint.sh docs/x.md  # just this one
 ```
 
+`tools/mermaid-lint.sh` is a wrapper, not the checker. The checker is
+`tools/mermaid-lint.sh` in `shakenfist/actions`, which the wrapper finds
+in `$SHAKENFIST_ACTIONS`, next to this repository, or at
+`~/src/shakenfist/actions`, and which `mermaid-lint.yml` runs as the
+`shakenfist/actions/mermaid-lint@main` composite action -- so a run here
+and a run in CI are the same code, rather than two copies of it that
+drift. Without a clone of that repository the wrapper exits 1 and names
+the paths it looked in.
+
 Check the exit status directly. Piping the script into `tail` or `grep`
 reports the filter's status, not the script's, and turns every failure
 green. `tools/audit/wave1.sh` runs it as part of the pre-push audit, and
-CI runs the same script from `mermaid-lint.yml` on any pull request that
+CI runs the same checker from `mermaid-lint.yml` on any pull request that
 touches markdown, on any push to `develop` or `main` that does, and on
 demand via `workflow_dispatch`. The lane gates nothing automatically, so
 without the push trigger a commit that lands without a pull request would
@@ -1626,7 +1648,7 @@ Each review item has an `action` field:
 - `.github/workflows/agent-context.yml` - skillsaw lint of `AGENTS.md`, `CLAUDE.md` and `.claude/`, by running the pre-commit hook (PR and push to develop, both path-filtered)
 - `.github/workflows/lint.yml` - rustfmt and clippy in the containerised toolchain (PR, path-filtered to the Rust tree)
 - `.github/workflows/export-repo-config.yml` - nightly export of this repository's GitHub settings for the fleet configuration audit
-- `.github/workflows/mermaid-lint.yml` - renders every mermaid diagram in the repository's markdown and fails on any that does not parse (PR, push to develop, and workflow_dispatch; path-filtered to markdown)
+- `.github/workflows/mermaid-lint.yml` - renders every mermaid diagram in the repository's markdown and fails on any that does not parse, by calling the shared `shakenfist/actions/mermaid-lint@main` composite action over this checkout (PR, push to develop, and workflow_dispatch; path-filtered to markdown)
 
 The self-hosted runners have no Docker preinstalled, so any job touching
 `docker` or a container-backed Makefile target needs an "Install Docker"
@@ -1669,7 +1691,7 @@ step -- see "Self-hosted runners and the GitHub CLI" in
 - `tools/ci/test-check-no-changelog.sh` - Tests for that guard: the root file, a nested one, no extension, another case, and names that only contain the word; the `ci-tooling` CI job runs it
 - `tools/ci/check-no-named-temporary-file.sh` - Fails if a Python file under `tests/` names `NamedTemporaryFile`: a failed `convert`, `dd` or `copy` removes the empty output it created (#849), and on Python 3.10 and 3.11 the stdlib's cleanup then raises, which only the merge queue's older-Python legs see (#959). Tests use `ScratchFile` from `tests/helpers/scratch.py`, the one exempt file. Runs as the `no-named-temporary-file` pre-commit hook and in the `ci-tooling` CI job
 - `tools/ci/test-check-no-named-temporary-file.sh` - Tests for that guard: the refused-convert shape #959 was about, an import by name, a helper module, every hit counted, the exemption holding only for its named file, code outside `tests/` not read, and a git failure exiting 2 rather than reading as clean; the `ci-tooling` CI job runs it
-- `tools/source-size-ratchet.py` - Fails when a tracked source file over 1,500 lines has grown past its entry in `tools/source-size-baseline`, or has crossed 1,500 with no entry. Copied verbatim from shakenfist/development's `templates/source-size-ratchet/` and not to be edited here; `tools/source-size-exclude` is this repository's own, and holds `prototypes/`. Runs as the `source-size-ratchet` pre-commit hook and, because instar does not run `pre-commit run --all-files` in CI, also as a step of `functional-tests.yml`'s `Check paths` job, which every pull request and merge group runs. See "Source file size" above
+- `tools/source-size-ratchet.py` - Fails when a tracked source file over 1,500 lines has grown past its entry in `tools/source-size-baseline`, or has crossed 1,500 with no entry. Copied verbatim from shakenfist/development's `templates/source-size-ratchet/` and not to be edited here; `tools/source-size-exclude` is this repository's own, and holds `prototypes/`. Its comment-block pass is unadopted -- there is no `tools/comment-block-baseline` -- so that half reports a count and passes. Runs as the `source-size-ratchet` pre-commit hook and, because instar does not run `pre-commit run --all-files` in CI, also as a step of `functional-tests.yml`'s `Check paths` job, which every pull request and merge group runs. See "Source file size" above
 - `tools/check-no-capability-claims.py` - Fails, naming the line, if anything in the tree claims instar cannot read or compose a differencing image; five operations compose one, so the claim is false wherever it is made. It reads flattened paragraphs across `src/**/*.rs`, `tests/**/*.py`, `docs/**/*.md`, `tools/**/*.py` and `scripts/**/*.py`, so a sentence wrapped mid-phrase and one inside an assertion message are both caught. `docs/plans/` is exempt: it records what was true when each phase was planned. `--self-test` checks the pattern against the nine forms it must and must not catch, plus that the globs still read the tree from any working directory; the `ci-tooling` CI job runs both
 - `tools/ci/check-stestr-run.sh` - Decides whether a stestr run is a result at all: a worker lost to the subunit >4MB packet-size limit, a worker reported with `N/A` elapsed, a test left at `inprogress` with no elapsed time (a failing `subTest`, which stestr reports in the subunit stream but not in its totals -- named here so the diagnosis does not cost a second run), a missing totals block, a run shorter than its own discovery count, and a selection in which every test skipped all exit 0 with a totals block that reads like a pass. Takes the output file and the discovery count, the count either as a number or as `in-output` to read the `selection contains N tests` line the run printed; the count is mandatory, because the one caller that could omit it did, and a count of zero is refused in either spelling, because a selection that matched nothing clears every floor there is. It expects one run per file and refuses a file holding two totals blocks, because every number it reads is the last one in the file. The `integration-core` and two `integration-convert-*` CI jobs and `tools/test-package-functional.sh` all call it, so every job that runs a stestr selection shares one implementation
 - `tools/ci/test-check-stestr-run.sh` - Tests for that guard against totals blocks in the shape stestr really prints, including that a legitimate run with many skips still passes; the `ci-tooling` CI job runs it
@@ -1696,4 +1718,4 @@ step -- see "Self-hosted runners and the GitHub CLI" in
 - `tools/ci/publish-stestr-timing.sh` - Opens or updates the one long-lived timing-refresh pull request when a material move has also persisted: with `--previous`, the measurement must be immaterial against the previous night's, and both must be material against the committed file, which holds back a single contended night (its header records the three-night oscillation that made this necessary). Never pushes to `develop`, assigns nobody unless `TIMING_PR_ASSIGNEE` says so, and the same header records why the pull request it opens needs a maintainer to approve its checks
 - `tools/ci/report-nightly-matrix-failure.sh` - Files or updates the `test-failure` issue for a failed nightly leg, naming the distro and the failing tests, with separate deduplication keys for a failed timing refresh and for timings that could not be refreshed at all
 - `tools/ci/test-seed-stestr-timing.sh`, `tools/ci/test-generate-stestr-timing.sh`, `tools/ci/test_compare_stestr_timing.py`, `tools/ci/test-fetch-previous-stestr-timing.sh`, `tools/ci/test-publish-stestr-timing.sh`, `tools/ci/test-report-nightly-matrix-failure.sh` - Tests for those six; the `ci-tooling` CI job runs them all
-- `tools/mermaid-lint.sh` - Renders every tracked markdown file that contains a mermaid fence, in the upstream mermaid-cli container (see "Diagrams" above); `mermaid-lint.yml` and the push audit's wave 1 both run it
+- `tools/mermaid-lint.sh` - Wrapper that finds a `shakenfist/actions` clone and runs its checker, which renders every tracked markdown file containing a mermaid fence in the upstream mermaid-cli container (see "Diagrams" above); the push audit's wave 1 runs it, and `mermaid-lint.yml` reaches the same checker through the `mermaid-lint` composite action

@@ -6,6 +6,13 @@ checker over it, so a test that expects a failure proves the checker can
 fail, not just that today's tree is clean.
 """
 
+# audit-ok: plan-reference-file -- every PLAN-*.md path in this file is
+# fixture content, written into a temporary tree that the checker is then
+# run over. `docs/plans/PLAN-x.md` is the plan the synthetic repository
+# has, and it must not resolve against this repository: a test that
+# builds its own tree proves the checker can fail, which a test reading
+# today's docs/plans/ cannot. There are no pointers here to rot.
+
 import contextlib
 import importlib.util
 import io
