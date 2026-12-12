@@ -72,6 +72,22 @@ STALL_SECONDS = 40
 SERVED_PATH = '/disk.img'
 
 
+# Every header value this handler sends is a literal, an integer, or the
+# entity tag below, which is a hex digest and a counter. Nothing from a
+# request reaches a header value: the only request headers read are `Range`
+# and `If-Range`, the first parsed into two integers and the second only
+# compared. So there is no value a CR or an LF could arrive in, and
+# occystrap's `SafeHeaderMixin` would have nothing to strip.
+#
+# It is left out rather than taken as defence in depth because this fixture's
+# purpose is to answer wrongly on demand: a behaviour that splits a response
+# header on purpose -- to prove what the fetcher does with one -- is a
+# plausible thing to want here, and a sanitising mixin in the base list would
+# silently defeat it while the test still read as though it had passed. Put
+# outside data in a header value and the exemption below stops being true:
+# take the mixin then, and give the splitting fixture a handler of its own.
+#
+# audit-ok: header-sanitization -- loopback fixture, header values all its own
 class _Handler(http.server.BaseHTTPRequestHandler):
     """One request against the file the server was built on."""
 

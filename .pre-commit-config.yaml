@@ -316,6 +316,14 @@ repos:
       # question as a one-line baseline diff instead. Do not edit the
       # script: change it in the template and re-sync, so that one
       # review of the template is a review of every copy.
+      #
+      # The script also carries a comment-block pass, the enforcement
+      # half of the comment-proportion block. It is not adopted here:
+      # there is no tools/comment-block-baseline, so that pass reports
+      # how many blocks are over fifteen lines and passes. Writing the
+      # baseline with `--init comments` is what turns it on, and is a
+      # decision of its own -- it is a list of every long comment in
+      # the tree, which is a starting point rather than an endorsement.
       - id: source-size-ratchet
         name: source size ratchet
         # python3 rather than relying on the copy's executable bit,
@@ -326,14 +334,15 @@ repos:
         entry: python3 -I tools/source-size-ratchet.py
         # The script is stdlib only, so it needs no managed environment.
         language: system
-        # It measures the whole tree against the baseline, not the
+        # It measures the whole tree against the baselines, not the
         # files in the commit: a file's verdict depends on its entry in
-        # tools/source-size-baseline, and that file is not source.
+        # tools/source-size-baseline or tools/comment-block-baseline,
+        # and neither is source.
         pass_filenames: false
-        # Any source file, the baseline or the exclude file can change
-        # the verdict, including on a commit that touches only one of
-        # the latter two, so there is no `files:` pattern that is not
-        # narrower than what the check reads.
+        # Any tracked file the tool measures, either baseline or either
+        # exclude file can change the verdict, including on a commit
+        # that touches only one of the latter, so there is no `files:`
+        # pattern that is not narrower than what the check reads.
         always_run: true
 
   # Lints the agent context (AGENTS.md, CLAUDE.md, .claude/ and
