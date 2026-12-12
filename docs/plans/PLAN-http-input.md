@@ -592,11 +592,12 @@ there is a confined process to put it in.
 | 5. HTTP backend | [PLAN-http-input-phase-05-http.md](PLAN-http-input-phase-05-http.md) | Complete | ebad6a89 |
 | 6. Cache and prefetch | [PLAN-http-input-phase-06-prefetch.md](PLAN-http-input-phase-06-prefetch.md) | Complete | 4e579ebd, df33a60a |
 | 7. Operation scope and the refusal policy | [PLAN-http-input-phase-07-scope.md](PLAN-http-input-phase-07-scope.md) | Complete | 6f47a250 |
-| 8. Failure semantics and UX | PLAN-http-input-phase-08-failures.md | Not started | |
+| 8. Failure semantics and UX | [PLAN-http-input-phase-08-failures.md](PLAN-http-input-phase-08-failures.md) | In progress | |
 | 9. Tests and fuzzing | PLAN-http-input-phase-09-tests.md | Not started | |
 | 10. Documentation and threat model | PLAN-http-input-phase-10-docs.md | Not started | |
 | 11. Chain fetcher reuse | PLAN-http-input-phase-11-reuse.md | Not started | |
-| 12. Push audit | - | Not started | |
+| 12. Whole-body sources and `--spool` | PLAN-http-input-phase-12-spool.md | Not started | |
+| 13. Push audit | - | Not started | |
 
 A `Merged` cell naming more than one commit means the phase landed in
 more than one pull request, and the push audit reads every commit it
@@ -1060,9 +1061,81 @@ The `std::process::exit` obstacle is cleared: the fetcher is reaped on every
 `check` and `compare` path, measured by sampling `/proc` rather than
 asserted.
 
-**8. Failure semantics and UX.** Progress reporting, deadlines and
-caps, the `--spool` fallback, resumption, and error messages that
-report a failure without echoing a signed URL.
+**8. Failure semantics and UX.** Progress reporting, error messages
+that report a failure without echoing a signed URL, and the wording of
+a failure that arrives mid-read.
+
+Planned 2026-12-12. This section listed five things, and its survey
+found three of them already shipped, by phases 2, 5 and 6 rather than
+by this one. The corrections are made here so that a later reader does
+not plan work that exists.
+
+*Deadlines and caps are largely done.* The protocol client carries a
+60 s whole-call `DEFAULT_REPLY_TIMEOUT`
+(`src/crates/fetch-protocol/src/client.rs:95`) with a 1 ms floor; the
+fetcher's `Limits::PRODUCTION` (`src/fetch/src/remote.rs:125`) is a
+15 s attempt, a 45 s operation and three retries with backoff; the
+privileged side holds a 10 s `CONNECT_TIMEOUT` and a 30 s unanswered
+budget (`src/vmm/src/fetch/connect.rs:49`, `:68`); and the caps on
+headers, buffers, block size, host length and request target are all
+in place. Phase 6 added a 32 MiB cache bound and a 16-block window.
+What is left is not "add deadlines" but three residuals: the per-read
+deadline hole filed as #1072, the absence of any handling for 429 and
+503 (`refusal_at_open`, `remote.rs:228-244`, maps neither, so a 429 at
+open is an unexplained status and a 429 mid-read is reported as "the
+source changed"), and the value of the 60 s reply timeout, which
+phase 2 recorded as a placeholder for this phase to settle
+(`PLAN-http-input-phase-02-protocol.md:493`).
+
+*Resumption is done in the sense that matters.* A lost connection
+reconnects to the pinned address and the whole ranged request is
+retried, up to three times (`exchange`, `remote.rs:357-404`), and a
+truncated body is one of the conditions that triggers it. The pin
+itself -- a strong `ETag`, else `Last-Modified` -- is captured at open
+and revalidated on every read with `If-Range`, and a contradiction is
+`SourceChanged`. What is absent is mid-body continuation, re-requesting
+from the byte the body stopped at rather than from the start of the
+block, and that is an optimisation of a 64 KiB retry rather than a
+failure semantic.
+
+*`--spool` is not a flag, and it is not this phase.* The fetcher holds
+no `open` syscall and a deny-all Landlock ruleset, so it cannot write a
+spool file; and `refusal_at_open` rejects a `200` outright, so there is
+no path on which a whole body is even read. Spooling therefore needs a
+new sequential-stream mode in the fetcher, a protocol status for it,
+and a privileged-side writer with its own size, disk-full and
+temp-file-safety story. The operator split it out on 2026-12-12 as
+**phase 12**, with the push audit moved to 13, on the same reasoning
+that put chain reuse at 11: appending costs no renumbering, and the
+promise already shipped in `client.rs:143` ("reading a source whole
+needs `--spool`, which instar does not have yet") stays honest while
+it waits.
+
+*Progress is absent for a remote input, and nearly absent for a local
+one.* The guest's call-table progress reaches the host and is rendered
+by `format_message` (`src/vmm/src/main.rs:2685-2712`), but every caller
+passes it to `debug!`, so it is `--verbose`-only; there is no byte
+counter anywhere on the remote read path
+(`src/vmm/src/backing.rs:609-610` forwards straight to the client), and
+the fetcher's own reporting is failure-only and bounded to one line per
+class. A 10 GiB remote input is about 164,000 serialised round trips
+and prints nothing at all. The operator decided on 2026-12-12 that
+progress is default-on only when stderr is a terminal, so that piped
+and CI output stays byte-identical.
+
+*The signed-URL item is the sharpest, and it is real.* No redaction
+helper exists anywhere in the tree. The fetcher side is already clean
+-- its diagnostics are fixed sentences, it discards `ureq` error text,
+it never forwards a redirect `Location`, and the URL reaches it over
+the socket rather than in argv, which `spawn.rs:258-275` does on
+purpose -- and the privileged side's connect and resolve errors use
+`RemoteTarget::origin()`, which omits the target. But `origin()` omits
+it for length, not for secrecy (`fetch/url.rs:110-113`), and
+`fetch::input_display` (`fetch/input.rs:63-68`) returns the whole URL,
+query included, to about a dozen error sites in `main.rs`, including
+every mid-read I/O failure. `create -o backing_file=<URL>` echoes the
+typed URL twice in a path-shaped message, because `-o` is merged into
+`args.backing` after the scope gate has already run.
 
 **9. Tests and fuzzing.** An integration HTTP fixture; a
 fault-injecting server covering no-range, truncation, an `ETag`
@@ -1100,6 +1173,37 @@ performance feature, which phase 6 already declined once for the same
 reason. What a second open actually costs is a TLS handshake, the pin
 and a cold cache, not the single ranged GET that `HttpSource::open`
 issues, so the phase should measure before it builds.
+
+**12. Whole-body sources and `--spool`.** Split out of phase 8 on
+2026-12-12 and appended for the same reason phase 11 was: the push
+audit is referred to by number nowhere, so appending renumbers nothing.
+Open question 6 resolved on 2026-11-18 that a server which cannot serve
+a byte range is refused by name, "with `--spool` as an explicit opt-in
+that says what it is doing and where it is writing", and phase 5
+shipped the refusal with that promise in its text. Honouring it is not
+a flag. Three things have to be built underneath it.
+
+The fetcher cannot write a file: phase 4 gave it a deny-all Landlock
+ruleset and a syscall allowlist with no `open`, and widening either for
+this would undo a confinement boundary for a convenience feature, which
+phases 4 and 6 have each declined once already. So the bytes come back
+over the protocol and the privileged side writes them, which gives that
+side a new job it has never had -- creating a file whose size a remote
+server dictates -- and with it a size cap, a disk-full path, a cleanup
+path and `O_EXCL`-and-no-symlink temp-file handling. Second,
+`refusal_at_open` (`src/fetch/src/remote.rs:228-244`) refuses a `200`
+outright, so there is no code path on which a whole body is read at
+all; a sequential-only source is a new mode with its own `Status`.
+Third, the client's reads are random-access by construction, so a
+sequential source has to be drained to a file before the guest starts
+rather than served through the same seam.
+
+Phase 8's survey found the promise is load-bearing in three places --
+`client.rs:143`, `docs/info.md:233` and
+`tests/test_info_http.py:482-500`, which asserts `--spool` appears in
+stderr -- so the alternative to building it is reversing open question
+6 and rewording all three. The operator chose on 2026-12-12 to build
+it, later.
 
 !!! note "In this project"
 
