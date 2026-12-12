@@ -363,14 +363,43 @@ advertise a last sector the device only partly has.
 The guest's `extents_are_sound` holds runs only to 512 bytes, so the
 host rule is deliberately the stricter one.
 
-A sparse extent reserves its span rounded up and **nothing more**. It
-gets no room for its own header, grain directory or grain tables,
-because how much a sparse extent needs is not decided anywhere yet.
-That is why the layout takes a request structure rather than a pair of
-numbers: the headroom will arrive as a field on `OutputExtentRequest`,
-and no caller's call has to change shape for it. Until it does, a
-sparse split output cannot be written, whatever the rest of this
-section can do.
+### One value, not four
+
+The layout hands back a single `OutputExtentTable` carrying the
+extents, the capacity the output device must be built with, and the
+sector size the runs were rounded to. Everything downstream reads that
+one value: the page writer takes it, the store's member lengths come
+from its own `members` method, and the split opener derives the image's
+virtual size and checks the extent cutting it publishes against it.
+No constructor outside the host's own unit tests takes the three parts
+separately.
+
+That is deliberate, and it is the whole of the type's purpose. These
+used to be four independently supplied quantities -- the requests, the
+sector size, the member lengths and the device's capacity -- and a
+caller that computed any of them twice could open a store whose
+boundaries were not the boundaries the guest resolves against. Both
+halves would have been internally consistent, so neither the host's
+routing nor the guest's gate could have noticed: the symptom would have
+been a write landing in the wrong file and the operation reporting
+success. A refusal the writer or the store constructor makes against a
+run no extent table could describe is therefore now unreachable from a
+laid-out table, and reachable only from a table a test assembles from
+parts.
+
+A sparse extent reserves **its span plus its metadata**, rounded up to
+a whole device sector. The metadata length is a field on
+`OutputExtentRequest`, which is why the layout takes a request
+structure rather than a pair of numbers: the headroom arrived without
+any caller's call changing shape. A flat extent states no metadata
+length, and one that does is refused, because a flat extent's file
+holds its span and nothing else.
+
+How much a sparse extent needs is the geometry's answer, and it is the
+same arithmetic that places the extent's four metadata regions: the
+redundant grain directory, its grain tables, the primary directory and
+its tables, rounded up to the next grain boundary. See
+[the sparse extent geometry](#sparse-extent-geometry).
 
 ### Writing through the store
 

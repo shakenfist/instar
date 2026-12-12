@@ -3570,14 +3570,15 @@ tightened to refuse equality). The over-capacity case is widened by a
 sector and not a byte because a total and a capacity are both whole
 sectors by then, so a one-byte widening cannot change an outcome.
 
-Three guard the open path that refuses before it creates anything: the
-reserved-length count, a derived extent that already exists, and the
-extent ceiling. Four more guard the store constructor's own rules: a
-reserved run of no bytes and one that is not whole sectors, both of
-which the guest's extent table refuses too; the mode a member is
-created with, which an extent shares with the descriptor that names
-it; and the `?` on the extension, which is the only thing refusing a
-member that is not a regular file.
+Three guard the refusals that run before anything is created: the
+pairing of exactly one extent file with each of the laid-out table's
+runs, a derived extent that already exists, and the extent ceiling.
+Four more guard the store constructor's own rules: a reserved run of no
+bytes and one that is not whole sectors, both of which the guest's
+extent table refuses too; the mode a member is created with, which an
+extent shares with the descriptor that names it; and the `?` on the
+extension, which is the only thing refusing a member that is not a
+regular file.
 
 Eight guard the ordering that keeps a descriptor from naming
 unfinished extents: a failed write being recorded, the same for a

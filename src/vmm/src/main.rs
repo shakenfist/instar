@@ -6186,6 +6186,120 @@ struct OutputExtentRequest {
     metadata_length: u64,
 }
 
+/// A multi-extent output's extent table, the capacity of the device its
+/// runs tile, and the sector size they were rounded to: one value,
+/// because the three have to agree and nothing downstream can tell that
+/// they do not.
+///
+/// The safety properties of a multi-extent output -- a write routed to
+/// the one file whose run contains it, a write spanning two runs
+/// refused, the guest resolving a virtual offset to the right extent
+/// base -- all hold only while the store's member lengths, the table the
+/// guest reads, and the device's capacity and sector size are readings
+/// of one layout. They used to be four independently computed
+/// quantities, so a caller that computed any of them twice got a store
+/// whose boundaries were not the ones the guest resolved against, and
+/// nothing on either side could notice: every piece was internally
+/// consistent.
+///
+/// So the only way to get one of these is to lay a request list out with
+/// [`layout_output_extents`], which computes all three from the
+/// requests; no constructor outside this module's tests takes them
+/// separately, and the fields are private so none can be replaced
+/// afterwards.
+/// [`OutputExtentTable::members`] is likewise the only thing that pairs
+/// the runs with the files that hold them, which is what keeps
+/// `BackingStore::open_concatenated_rw`'s plain `&[(PathBuf, u64)]`
+/// honest without that constructor having to know what an extent table
+/// is.
+struct OutputExtentTable {
+    /// The extents, in layout order, tiling the device from offset zero.
+    extents: Vec<shared::OutputExtent>,
+
+    /// The byte capacity the output device is built with: where the last
+    /// run ends.
+    ///
+    /// The reserved runs and not the spans. A run is the room the device
+    /// gives an extent's file and a span is the part of the virtual disk
+    /// that file holds, and the two are only equal for a flat extent
+    /// whose span is already whole device sectors. A capacity summed from
+    /// the spans would be short of the device the extents were laid out
+    /// in, so the last extent's run would hang off the end of it.
+    device_capacity: u64,
+
+    /// The sector size the output device is built with, which is what
+    /// the runs were rounded up to.
+    sector_size: u64,
+}
+
+impl OutputExtentTable {
+    /// The extents, in layout order.
+    fn extents(&self) -> &[shared::OutputExtent] {
+        &self.extents
+    }
+
+    /// The byte capacity the output device must be built with.
+    fn device_capacity(&self) -> u64 {
+        self.device_capacity
+    }
+
+    /// The sector size the output device must be built with.
+    fn sector_size(&self) -> u64 {
+        self.sector_size
+    }
+
+    /// Pair each extent's reserved run with the file that is to hold it,
+    /// in layout order, for `BackingStore::open_concatenated_rw`.
+    ///
+    /// The store's member lengths come from here and from nowhere else,
+    /// which is what makes the boundaries the store refuses to write
+    /// across the boundaries the table publishes. A caller holding both
+    /// the table and a list of paths has nothing left to compute.
+    ///
+    /// A path list of the wrong length is a caller bug and is refused
+    /// rather than truncated or padded: a store opened from a prefix of
+    /// the table would be short of the device the guest was told about,
+    /// and one padded from nothing would have members the descriptor
+    /// does not name. The message is a fragment, so the caller can put
+    /// its own operation's name in front of it.
+    fn members(&self, paths: &[PathBuf]) -> Result<Vec<(PathBuf, u64)>, String> {
+        if paths.len() != self.extents.len() {
+            return Err(format!(
+                "{} extent files for an output extent table of {} extents",
+                paths.len(),
+                self.extents.len()
+            ));
+        }
+        Ok(paths
+            .iter()
+            .cloned()
+            .zip(self.extents.iter().map(|extent| extent.reserved_length))
+            .collect())
+    }
+
+    /// A table assembled from parts rather than laid out, for the tests
+    /// of the refusals [`write_output_config`] and the store constructor
+    /// make.
+    ///
+    /// Those refusals are the host catching itself writing a page the
+    /// guest would decline, and a laid-out table cannot reach them --
+    /// which is the point of this type and is why they are otherwise
+    /// untestable. Gated to tests so that the invariant the type exists
+    /// for still holds everywhere an image is written.
+    #[cfg(test)]
+    fn from_parts(
+        extents: Vec<shared::OutputExtent>,
+        device_capacity: u64,
+        sector_size: u64,
+    ) -> Self {
+        Self {
+            extents,
+            device_capacity,
+            sector_size,
+        }
+    }
+}
+
 /// Lay a multi-extent output's extents out as the one device the guest
 /// writes them all through.
 ///
@@ -6217,11 +6331,16 @@ struct OutputExtentRequest {
 /// file written: trimming an extent's file to the length it ended up
 /// wanting is a separate step, taken once the guest has finished writing
 /// it.
+///
+/// The capacity the output device is to be built with comes back in the
+/// [`OutputExtentTable`] rather than being left for the caller to sum,
+/// because a caller that summed it differently would build a device the
+/// published table does not fit.
 #[allow(dead_code)] // No operation asks for a multi-extent output yet
 fn layout_output_extents(
     requests: &[OutputExtentRequest],
     sector_size: u64,
-) -> Result<Vec<shared::OutputExtent>, Box<dyn std::error::Error>> {
+) -> Result<OutputExtentTable, Box<dyn std::error::Error>> {
     if requests.is_empty() {
         return Err(
             "an output made of extent files must have at least one extent; refusing to \
@@ -6331,26 +6450,14 @@ fn layout_output_extents(
         device_offset = next_offset;
     }
 
-    Ok(laid_out)
-}
-
-/// The capacity of the device a multi-extent output's extents make up:
-/// the reserved runs, which tile it from zero.
-///
-/// The reserved runs and not the spans. A run is the room the device
-/// gives an extent's file and a span is the part of the virtual disk
-/// that file holds, and the two are only equal for a flat extent whose
-/// span is already whole device sectors. A capacity summed from the
-/// spans would be short of the device the extents were laid out in, so
-/// the last extent's run would hang off the end of it.
-#[allow(dead_code)] // No operation asks for a multi-extent output yet
-fn output_device_capacity(extents: &[shared::OutputExtent]) -> u64 {
-    // Unchecked, as the read side's equivalent is: the layout refused a
-    // run whose end overflowed, so the last one's end is a sum that
-    // already held.
-    extents
-        .last()
-        .map_or(0, |last| last.device_offset + last.reserved_length)
+    // `device_offset` is where the last run ends, and it is the sum the
+    // loop already checked for overflow, so the device's capacity is
+    // read off the layout rather than summed a second time.
+    Ok(OutputExtentTable {
+        extents: laid_out,
+        device_capacity: device_offset,
+        sector_size,
+    })
 }
 
 /// Byte address in guest memory of the output config's extent table.
@@ -6385,24 +6492,29 @@ const _: () = assert!(
 /// which is the first file -- because nothing in the data says where one
 /// extent's metadata belongs.
 ///
-/// `device_capacity` is the byte capacity the output device is built
-/// with, and `sector_size` its sector size. Both are checked against the
-/// table rather than taken on trust, because the guest checks the same
-/// thing from its own side and a page it declines is the host
-/// disagreeing with itself: nothing here is a statement about the image
-/// the user asked for, so a refusal is reported as an internal error and
-/// not as a bad input.
+/// The device's capacity and its sector size come out of the same
+/// [`OutputExtentTable`] as the extents, so the page cannot describe a
+/// device other than the one the extents were laid out in. They are
+/// still checked against the table rather than taken on trust, because
+/// the guest checks the same thing from its own side and a page it
+/// declines is the host disagreeing with itself: nothing here is a
+/// statement about the image the user asked for, so a refusal is
+/// reported as an internal error and not as a bad input.
 ///
 /// Every refusal below is a page the guest would decline or act on
 /// wrongly, and each is refused here where the figures have names,
-/// rather than left to a guest whose only channel is a debug line.
+/// rather than left to a guest whose only channel is a debug line. A
+/// laid-out table satisfies all of them by construction; what they catch
+/// is a table assembled some other way.
 #[allow(dead_code)] // No operation asks for a multi-extent output yet
 fn write_output_config(
     guest_mem: &GuestMemoryMmap,
-    extents: &[shared::OutputExtent],
-    device_capacity: u64,
-    sector_size: u64,
+    table: &OutputExtentTable,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let extents = table.extents();
+    let device_capacity = table.device_capacity();
+    let sector_size = table.sector_size();
+
     // Layout matches shared::OutputConfig exactly:
     // - magic: u32 (offset 0)
     // - version: u32 (offset 4)
@@ -6692,16 +6804,19 @@ mod output_config_writer_tests {
 
     /// The message a refused layout carries.
     ///
-    /// The layout returns the guest's own extent type, which derives no
-    /// `Debug` -- none of the structures on that page do -- so the `Ok`
-    /// side cannot be unwrapped by `expect_err`, and `what` says what
-    /// the call was expected to refuse.
+    /// The layout returns a table of the guest's own extent type, which
+    /// derives no `Debug` -- none of the structures on that page do --
+    /// so the `Ok` side cannot be unwrapped by `expect_err`, and `what`
+    /// says what the call was expected to refuse.
     fn refusal(
-        result: Result<Vec<shared::OutputExtent>, Box<dyn std::error::Error>>,
+        result: Result<OutputExtentTable, Box<dyn std::error::Error>>,
         what: &str,
     ) -> String {
         match result {
-            Ok(extents) => panic!("{what} (laid out {} extents instead)", extents.len()),
+            Ok(table) => panic!(
+                "{what} (laid out {} extents instead)",
+                table.extents().len()
+            ),
             Err(err) => err.to_string(),
         }
     }
@@ -6737,7 +6852,7 @@ mod output_config_writer_tests {
     #[test]
     fn output_config_page_is_laid_out_by_hand() {
         let guest_mem = config_memory();
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[
                 request(DEVICE_SECTOR, Flat),
                 request(2 * DEVICE_SECTOR, Sparse),
@@ -6745,8 +6860,8 @@ mod output_config_writer_tests {
             DEVICE_SECTOR,
         )
         .expect("layout");
-        write_output_config(&guest_mem, &extents, 3 * DEVICE_SECTOR, DEVICE_SECTOR)
-            .expect("write the page");
+        assert_eq!(table.device_capacity(), 3 * DEVICE_SECTOR);
+        write_output_config(&guest_mem, &table).expect("write the page");
 
         let at_u32 = |offset: u64| {
             guest_mem
@@ -6785,7 +6900,7 @@ mod output_config_writer_tests {
     fn output_config_the_host_writes_is_one_the_guest_accepts() {
         let guest_mem = config_memory();
         let spans = [2 * DEVICE_SECTOR, 5 * DEVICE_SECTOR, DEVICE_SECTOR];
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[
                 request(spans[0], Flat),
                 request(spans[1], Sparse),
@@ -6794,9 +6909,9 @@ mod output_config_writer_tests {
             DEVICE_SECTOR,
         )
         .expect("layout");
-        let capacity = output_device_capacity(&extents);
-        assert_eq!(capacity, 8 * DEVICE_SECTOR);
-        write_output_config(&guest_mem, &extents, capacity, DEVICE_SECTOR).expect("write");
+        assert_eq!(table.device_capacity(), 8 * DEVICE_SECTOR);
+        assert_eq!(table.sector_size(), DEVICE_SECTOR);
+        write_output_config(&guest_mem, &table).expect("write");
 
         let config = read_back(&guest_mem);
         assert!(config.is_valid(), "the guest must accept the header");
@@ -6837,11 +6952,12 @@ mod output_config_writer_tests {
     fn layout_output_extents_reserves_a_sparse_extents_metadata_beside_its_span() {
         let span = 4 * DEVICE_SECTOR;
         let metadata = 2 * DEVICE_SECTOR;
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[request_with_metadata(span, Sparse, metadata)],
             DEVICE_SECTOR,
         )
         .expect("layout");
+        let extents = table.extents();
 
         assert_eq!(extents[0].reserved_length, span + metadata);
         assert_eq!(
@@ -6856,7 +6972,7 @@ mod output_config_writer_tests {
     fn layout_output_extents_rounds_metadata_that_crosses_a_device_sector_boundary() {
         let span = 3 * DEVICE_SECTOR;
         let metadata = VMDK_SECTOR_SIZE;
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[
                 request_with_metadata(span, Sparse, metadata),
                 request(DEVICE_SECTOR, Flat),
@@ -6864,6 +6980,7 @@ mod output_config_writer_tests {
             DEVICE_SECTOR,
         )
         .expect("layout");
+        let extents = table.extents();
 
         assert_eq!(
             extents[0].reserved_length,
@@ -6882,7 +6999,7 @@ mod output_config_writer_tests {
     #[test]
     fn layout_output_extents_grows_only_the_sparse_extents_run_in_a_mixed_layout() {
         let metadata = 3 * DEVICE_SECTOR;
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[
                 request(2 * DEVICE_SECTOR, Flat),
                 request_with_metadata(2 * DEVICE_SECTOR, Sparse, metadata),
@@ -6891,6 +7008,7 @@ mod output_config_writer_tests {
             DEVICE_SECTOR,
         )
         .expect("layout");
+        let extents = table.extents();
 
         assert_eq!(extents[0].reserved_length, 2 * DEVICE_SECTOR);
         assert_eq!(extents[1].device_offset, 2 * DEVICE_SECTOR);
@@ -6908,11 +7026,12 @@ mod output_config_writer_tests {
     fn layout_output_extents_rounds_a_remainder_to_the_devices_sector() {
         let full = 2 * 1024 * 1024 * 1024u64;
         let remainder = 3 * DEVICE_SECTOR + VMDK_SECTOR_SIZE;
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[request(full, Flat), request(remainder, Flat)],
             DEVICE_SECTOR,
         )
         .expect("layout");
+        let extents = table.extents();
 
         assert_eq!(extents[0].reserved_length, full, "a full extent is exact");
         assert_eq!(
@@ -6931,10 +7050,28 @@ mod output_config_writer_tests {
         );
         assert_eq!(extents[1].device_offset, full, "the runs tile from zero");
         assert_eq!(
-            output_device_capacity(&extents),
+            table.device_capacity(),
             full + 4 * DEVICE_SECTOR,
             "the device is the runs, not the spans"
         );
+    }
+
+    /// One extent of `reserved_length` bytes, whole 512-byte sectors,
+    /// covering its own run.
+    ///
+    /// Hand-built, for the writer's refusals: a laid-out table rounds
+    /// every run to its own device's sector size, so a run that is not
+    /// whole device sectors is not something [`layout_output_extents`]
+    /// can produce. That is the invariant the table type exists for, and
+    /// it is why these tests assemble one from parts.
+    fn hand_built_extent(reserved_length: u64) -> shared::OutputExtent {
+        shared::OutputExtent {
+            device_offset: 0,
+            reserved_length,
+            virtual_span: reserved_length,
+            kind: shared::OutputExtent::KIND_FLAT,
+            _reserved: 0,
+        }
     }
 
     // The refusal is the device's sector size and not the ABI's: the
@@ -6942,15 +7079,10 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_a_run_that_is_not_whole_device_sectors() {
         let guest_mem = config_memory();
-        let extents = [shared::OutputExtent {
-            device_offset: 0,
-            reserved_length: 3 * VMDK_SECTOR_SIZE,
-            virtual_span: 3 * VMDK_SECTOR_SIZE,
-            kind: shared::OutputExtent::KIND_FLAT,
-            _reserved: 0,
-        }];
+        let extents = vec![hand_built_extent(3 * VMDK_SECTOR_SIZE)];
 
-        let err = write_output_config(&guest_mem, &extents, DEVICE_SECTOR, DEVICE_SECTOR)
+        let table = OutputExtentTable::from_parts(extents.clone(), DEVICE_SECTOR, DEVICE_SECTOR);
+        let err = write_output_config(&guest_mem, &table)
             .expect_err("a run inside a device sector must be refused")
             .to_string();
         assert!(err.contains(&DEVICE_SECTOR.to_string()), "{err}");
@@ -6963,7 +7095,9 @@ mod output_config_writer_tests {
             "says what the cost is: {err}"
         );
 
-        write_output_config(&guest_mem, &extents, 3 * VMDK_SECTOR_SIZE, VMDK_SECTOR_SIZE)
+        let on_abi_sectors =
+            OutputExtentTable::from_parts(extents, 3 * VMDK_SECTOR_SIZE, VMDK_SECTOR_SIZE);
+        write_output_config(&guest_mem, &on_abi_sectors)
             .expect("the same table on a 512-byte-sector device is whole sectors");
     }
 
@@ -6976,25 +7110,27 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_a_table_the_device_cannot_hold() {
         let guest_mem = config_memory();
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[request(DEVICE_SECTOR, Flat), request(DEVICE_SECTOR, Flat)],
             DEVICE_SECTOR,
         )
         .expect("layout");
-        let reserved_total = output_device_capacity(&extents);
+        let reserved_total = table.device_capacity();
         assert_eq!(reserved_total, 2 * DEVICE_SECTOR);
 
-        write_output_config(&guest_mem, &extents, reserved_total, DEVICE_SECTOR)
+        write_output_config(&guest_mem, &table)
             .expect("a total exactly the device's capacity is accepted");
 
-        let err = write_output_config(
-            &guest_mem,
-            &extents,
+        // A device shorter than the runs the table publishes, which the
+        // layout cannot produce: it sizes the device to the runs.
+        let short = OutputExtentTable::from_parts(
+            table.extents().to_vec(),
             reserved_total - DEVICE_SECTOR,
             DEVICE_SECTOR,
-        )
-        .expect_err("a total past the device's capacity must be refused")
-        .to_string();
+        );
+        let err = write_output_config(&guest_mem, &short)
+            .expect_err("a total past the device's capacity must be refused")
+            .to_string();
         assert!(err.contains(&reserved_total.to_string()), "{err}");
         assert!(
             err.contains(&(reserved_total - DEVICE_SECTOR).to_string()),
@@ -7008,16 +7144,16 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_a_device_that_is_not_whole_sectors() {
         let guest_mem = config_memory();
-        let extents =
+        let laid_out =
             layout_output_extents(&[request(DEVICE_SECTOR, Flat)], DEVICE_SECTOR).expect("layout");
-        let err = write_output_config(
-            &guest_mem,
-            &extents,
+        let part_sector_device = OutputExtentTable::from_parts(
+            laid_out.extents().to_vec(),
             DEVICE_SECTOR + VMDK_SECTOR_SIZE,
             DEVICE_SECTOR,
-        )
-        .expect_err("a part-sector device must be refused")
-        .to_string();
+        );
+        let err = write_output_config(&guest_mem, &part_sector_device)
+            .expect_err("a part-sector device must be refused")
+            .to_string();
         assert!(
             err.contains(&(DEVICE_SECTOR + VMDK_SECTOR_SIZE).to_string()),
             "names the capacity: {err}"
@@ -7032,23 +7168,21 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_runs_that_do_not_tile_the_device() {
         let guest_mem = config_memory();
-        let gapped = [
-            shared::OutputExtent {
-                device_offset: 0,
-                reserved_length: DEVICE_SECTOR,
-                virtual_span: DEVICE_SECTOR,
-                kind: shared::OutputExtent::KIND_FLAT,
-                _reserved: 0,
-            },
-            shared::OutputExtent {
-                device_offset: 2 * DEVICE_SECTOR,
-                reserved_length: DEVICE_SECTOR,
-                virtual_span: DEVICE_SECTOR,
-                kind: shared::OutputExtent::KIND_FLAT,
-                _reserved: 0,
-            },
-        ];
-        let err = write_output_config(&guest_mem, &gapped, 3 * DEVICE_SECTOR, DEVICE_SECTOR)
+        let gapped = OutputExtentTable::from_parts(
+            vec![
+                hand_built_extent(DEVICE_SECTOR),
+                shared::OutputExtent {
+                    device_offset: 2 * DEVICE_SECTOR,
+                    reserved_length: DEVICE_SECTOR,
+                    virtual_span: DEVICE_SECTOR,
+                    kind: shared::OutputExtent::KIND_FLAT,
+                    _reserved: 0,
+                },
+            ],
+            3 * DEVICE_SECTOR,
+            DEVICE_SECTOR,
+        );
+        let err = write_output_config(&guest_mem, &gapped)
             .expect_err("a gap between two runs must be refused")
             .to_string();
         assert!(err.contains("tile the device"), "{err}");
@@ -7087,17 +7221,11 @@ mod output_config_writer_tests {
         // not one extent early and a table exactly full is a table the
         // guest accepts.
         let at_limit = &too_many[..shared::MAX_OUTPUT_EXTENTS];
-        let extents =
+        let table =
             layout_output_extents(at_limit, DEVICE_SECTOR).expect("an output exactly at the bound");
-        assert_eq!(extents.len(), shared::MAX_OUTPUT_EXTENTS);
+        assert_eq!(table.extents().len(), shared::MAX_OUTPUT_EXTENTS);
         let guest_mem = config_memory();
-        write_output_config(
-            &guest_mem,
-            &extents,
-            output_device_capacity(&extents),
-            DEVICE_SECTOR,
-        )
-        .expect("a table exactly full must be written");
+        write_output_config(&guest_mem, &table).expect("a table exactly full must be written");
         assert!(read_back(&guest_mem).extents_are_sound());
     }
 
@@ -7196,7 +7324,8 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_a_table_it_cannot_describe() {
         let guest_mem = config_memory();
-        let err = write_output_config(&guest_mem, &[], DEVICE_SECTOR, DEVICE_SECTOR)
+        let empty = OutputExtentTable::from_parts(Vec::new(), DEVICE_SECTOR, DEVICE_SECTOR);
+        let err = write_output_config(&guest_mem, &empty)
             .expect_err("a config naming no extents must be refused")
             .to_string();
         assert!(err.contains("naming no extents"), "{err}");
@@ -7204,10 +7333,47 @@ mod output_config_writer_tests {
         let sound =
             layout_output_extents(&[request(DEVICE_SECTOR, Flat)], DEVICE_SECTOR).expect("layout");
         for sector_size in [0, 1000] {
-            let err = write_output_config(&guest_mem, &sound, DEVICE_SECTOR, sector_size)
+            let odd_sector =
+                OutputExtentTable::from_parts(sound.extents().to_vec(), DEVICE_SECTOR, sector_size);
+            let err = write_output_config(&guest_mem, &odd_sector)
                 .expect_err("a sector size that is not whole ABI sectors must be refused")
                 .to_string();
             assert!(err.contains(&sector_size.to_string()), "{err}");
+        }
+    }
+
+    // The runs the store is opened with come from the table, so the one
+    // thing a caller still supplies is the list of files -- and a list
+    // of the wrong length is refused rather than paired as far as it
+    // goes. Truncating would open a store short of the device the guest
+    // was told about, which is a disagreement of exactly the kind this
+    // type exists to make unconstructible.
+    #[test]
+    fn output_extent_table_refuses_a_path_list_that_is_not_one_per_extent() {
+        let table = layout_output_extents(
+            &[request(DEVICE_SECTOR, Flat), request(DEVICE_SECTOR, Flat)],
+            DEVICE_SECTOR,
+        )
+        .expect("layout");
+
+        let paths: Vec<PathBuf> = vec!["one".into(), "two".into()];
+        assert_eq!(
+            table.members(&paths).expect("one file per extent"),
+            vec![
+                (PathBuf::from("one"), DEVICE_SECTOR),
+                (PathBuf::from("two"), DEVICE_SECTOR),
+            ],
+            "each file is paired with its own extent's run, in layout order"
+        );
+
+        for wrong in [&paths[..1], &paths[..0]] {
+            let err = table
+                .members(wrong)
+                .expect_err("a path list that is not one per extent must be refused");
+            assert!(
+                err.contains(&wrong.len().to_string()) && err.contains('2'),
+                "names both counts: {err}"
+            );
         }
     }
 }

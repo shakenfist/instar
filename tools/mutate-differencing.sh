@@ -712,7 +712,7 @@ check_case_count() {
         "cases guarding map, measure and check##^(integration_case '(map|measure|check)-(vhd|vhdx)-refusal-removed'|rust_case 'vhdx-(map-extent|scan-block)-offset-|rust_case 'vhdx-bat-walk-|integration_case 'check-vhdx-(block|region)-)##\\*\\*[0-9]+ cases guard" \
         "refusal cases##^integration_case '(map|measure|check)-(vhd|vhdx)-refusal-removed'##\\*\\*[0-9]+ refusal cases\\*\\*" \
         "device-count cases##^integration_case '(bench|check)-chain-device-count-guard-removed'##\\*\\*[0-9]+ device-count cases\\*\\*" \
-        "multi-extent output, host side cases##^rust_case '(concat-|output-write-|split-open-|descriptor-token-)##\\*\\*[0-9]+ multi-extent output, host side cases\\*\\*"
+        "multi-extent output, host side cases##^rust_case '(concat-|output-table-|output-write-|split-open-|descriptor-token-)##\\*\\*[0-9]+ multi-extent output, host side cases\\*\\*"
     do
         label="${spec%%##*}"
         pattern="${spec#*##}"
@@ -3256,10 +3256,14 @@ rust_case 'output-write-total-equal-capacity-accepted' "${VMM_MAIN_LIB}" \
     '    if reserved_total >= device_capacity { // MUTATED' \
     instar 'write_output_config_refuses_a_table_the_device_cannot_hold'
 
-rust_case 'split-open-reserved-lengths-count' "${VMM_VMDK_CREATE}" \
-    '    if reserved_lengths.len() != paths.extents.len() {' \
-    '    if false && reserved_lengths.len() != paths.extents.len() { // MUTATED' \
-    instar 'a_reserved_length_list_of_the_wrong_length_is_refused_with_nothing_opened'
+# The runs a multi-extent store opens with come from the laid-out
+# extent table and from nowhere else, so the one thing a caller still
+# supplies is the list of files. Pairing a list of the wrong length
+# would open a store that is not the device the guest was told about.
+rust_case 'output-table-members-count' "${VMM_MAIN_LIB}" \
+    '        if paths.len() != self.extents.len() {' \
+    '        if false && paths.len() != self.extents.len() { // MUTATED' \
+    instar 'output_extent_table_refuses_a_path_list_that_is_not_one_per_extent'
 
 rust_case 'split-open-existing-extent-refuses-before-any-open' "${VMM_VMDK_CREATE}" \
     '        if std::fs::symlink_metadata(path).is_ok() {' \
