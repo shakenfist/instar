@@ -271,7 +271,8 @@ a static.
 
 Finally, the surfaces that refuse these subformats today, all of which
 this plan changes or deliberately leaves: `create` rejects
-`subformat=twoGbMaxExtent*` (`docs/create.md:144`), `resize` rejects
+`subformat=twoGbMaxExtent*` (`docs/create.md:151`, with the refusal
+text at `:265`), `resize` rejects
 every multi-extent subformat (`docs/resize.md:263-264`),
 `format-internals.md:89` records sparse multi-extent as "detected and
 rejected gracefully", and `docs/check.md:58` claims check validates
@@ -730,7 +731,7 @@ this table whether it is merged.
 | 7. Guest-side output extent resolution | [PLAN-multi-extent-vmdk-phase-07-core.md](PLAN-multi-extent-vmdk-phase-07-core.md) | Complete | b675416a |
 | 8. VMM: extent lifecycle and safety | [PLAN-multi-extent-vmdk-phase-08-vmm.md](PLAN-multi-extent-vmdk-phase-08-vmm.md) | Complete | 12ec80d5 |
 | 9. Streaming grain tables | [PLAN-multi-extent-vmdk-phase-09-grain-tables.md](PLAN-multi-extent-vmdk-phase-09-grain-tables.md) | Complete | 05455088 |
-| 10. Sparse create | PLAN-multi-extent-vmdk-phase-10-sparse-create.md | Not started | |
+| 10. Sparse create | [PLAN-multi-extent-vmdk-phase-10-sparse-create.md](PLAN-multi-extent-vmdk-phase-10-sparse-create.md) | In progress | |
 | 11. convert -O vmdk multi-extent | PLAN-multi-extent-vmdk-phase-11-convert.md | Not started | |
 | 12. measure | PLAN-multi-extent-vmdk-phase-12-measure.md | Not started | |
 | 13. check and resize | PLAN-multi-extent-vmdk-phase-13-check-resize.md | Not started | |
@@ -988,7 +989,53 @@ not a multi-extent change, so it stays an issue; `docs/quirks.md`
 records the divergence a user can hit today in the meantime.
 
 **10. Sparse create.** `create -f vmdk -o
-subformat=twoGbMaxExtentSparse` through the guest, on phases 6 to 9.
+subformat=twoGbMaxExtentSparse` through the guest, on phases 6 to 9. It
+is the first caller of every piece those four phases built, and it is
+where the signature decisions they deferred land (#1069, #1036, #1035).
+
+Planned 2026-12-12. Nothing of this phase's scope had shipped: there is
+no multi-extent sparse writer anywhere in `src/`, `tests/`, `tools/`,
+`scripts/` or the fuzz sources. The survey corrected five citations
+elsewhere in this plan -- they are listed in the phase file and applied
+above -- and established four things this one-sentence intent hides.
+
+*Only part of it goes through the guest.* The host lays the extents
+out, opens them as one concatenated store, publishes the extent table,
+and writes the descriptor last through the token-gated door phase 8
+built. The guest writes each extent's sparse header and its two grain
+directories, and nothing else. `create` is also forced to a 512-byte
+output sector (`validate_create_args`,
+`src/vmm/src/main.rs:26346-26350`), so the device sector and the VMDK
+sector are the same size on this path and the 65536 reasoning that
+appears elsewhere in this plan is convert's.
+
+*The refusal is four refusals, and two further places would silently
+write the wrong image.* Subformat 3 is refused by the `-o` parser, the
+clap `value_parser`, `validate_create_args` and `plan_vmdk`; and both
+`vmdk_opts_from` (`src/operations/create/src/main.rs:482-485`) and
+`run_create_nonraw` (`src/vmm/src/main.rs:25007-25010`) map an
+unrecognised subformat number to `monolithicSparse` through a `_ =>`
+arm. Lifting the refusals without closing those would produce a
+`monolithicSparse` image reporting success.
+
+*The guest does not write the grain tables.* Every grain table entry a
+create writes is zero, and `open_concatenated_rw` already `set_len`s
+each extent to its full reserved run
+(`src/vmm/src/backing.rs:508`), so every byte reads as zero before the
+guest starts. `finish_extents` then trims each extent to
+`overhead_sectors * 512`, which is exactly the length every pinned
+version writes. So the bounded streaming phase 9's section asked for is
+not work this phase needs: the difference from qemu is allocation and
+not content, which is already how phase 5's flat extents behave. The
+phase file argues this at length because it is the decision a reviewer
+is most likely to contest.
+
+*A single `MetadataPlan` cannot describe a split image.* It holds 96
+writes (`src/crates/create/src/lib.rs:145`) and describes one file; 64
+extents at three writes each is 192. So a per-extent planner entry
+point is forced by the return type, and `plan_vmdk` keeps refusing the
+subformat -- phase 9's definition-of-done item 12 stays true after this
+phase.
 
 **11. convert -O vmdk multi-extent.** Both subformats as convert
 targets.
@@ -1206,7 +1253,12 @@ Filled in as the plan runs. Already known:
   `init_chain_states`. There is no per-operation `ERROR_*` code and no
   host-side rendering, because no operation consumes the table yet. The
   first one that does, the sparse create, needs to add one. Deferred by
-  phase 7.
+  phase 7. Phase 10's survey measured what adding one costs: the next
+  free `CreateResult` code is 16, the set runs 0 to 15 and is
+  append-only (`src/shared/src/lib.rs:4077-4146`), and a new code has
+  to reach a host mirror constant (pattern at
+  `src/vmm/src/main.rs:286-287`), a `create_error_detail` arm
+  (`:25866+`) and a host test (pattern at `:28530`).
 
 * [#1036](https://github.com/shakenfist/instar/issues/1036),
   `extents_are_sound` relating an output extent's `virtual_span` to its
@@ -1280,7 +1332,8 @@ Filled in as the plan runs. Already known:
   equivalent limit. **This entry used to say the bound was the
   4096-byte config page. Phase 6's survey measured that and it is
   false:** `size_of::<ChainConfig>()` is 2904 bytes, asserted at
-  `src/shared/src/lib.rs:8422`, and a `ChainExtent` is 32, so the page
+  `src/shared/src/lib.rs:9300` (with the const assert at
+  `:5759-5762`), and a `ChainExtent` is 32, so the page
   has 1192 bytes of slack -- about 37 more entries, or roughly 101
   extents in total. 64 is a chosen number, not a measured ceiling.
   Phase 3's own back brief has the conservative version of the same
@@ -1296,7 +1349,8 @@ Filled in as the plan runs. Already known:
 
 * A typed VMDK subformat, in place of the bare `u8` that round-trips
   through the fuzz-override path and lands on an `unreachable!` arm at
-  `src/vmm/src/main.rs:22150`. The arm is not reachable today -- the
+  `src/vmm/src/main.rs:24891`, in `apply_create_overrides`. The arm is
+  not reachable today -- the
   `-o` parsers produce 0, 1, 2 and 4, and 3
   (`twoGbMaxExtentSparse`) is refused before it gets there -- so this
   is maintainability rather than a live panic. Phase 5's own plan calls
@@ -1308,7 +1362,11 @@ Filled in as the plan runs. Already known:
 
 * [#1066](https://github.com/shakenfist/instar/issues/1066), the guest's
   `extents_are_sound` holding an output's extent runs to 512 bytes
-  while the output device's sector size defaults to 65536. The host
+  while the output device's sector size can be larger. 65536 is
+  convert's `--output-sector-size` default and not create's, which
+  `validate_create_args` forces to 512
+  (`src/vmm/src/main.rs:26346-26350`), so the gap is reachable from
+  convert and not from the sparse create. The host
   now rounds every run to the device's sector size and refuses a table
   that is not, so no table the host writes reaches the gap, but the
   guest-side predicate would still approve a run of whole 512-byte
@@ -1334,7 +1392,9 @@ Filled in as the plan runs. Already known:
 * [#1069](https://github.com/shakenfist/instar/issues/1069), nothing
   ties a multi-extent store's member runs to the extent table
   published for the same output. The reserved lengths the store opens
-  with, the table `layout_output_extents` produced, and the capacity
+  with, the spans `open_vmdk_split_extents` derives from its own
+  `virtual_size` argument (`src/vmm/src/vmdk_create.rs:312-320`), the
+  table `layout_output_extents` produced, and the capacity
   and sector size the device is built with are three unrelated
   arguments, so a caller that computes the lengths twice gets a store
   whose boundaries differ from the table the guest resolves against.
@@ -1367,9 +1427,21 @@ Filled in as the plan runs. Already known:
   flush that fails mid-run does not withhold the finalisation token
   that `finish_extents` issues. Phase 8 measured this rather than
   assuming it, and judged changing `sync`'s signature out of the step's
-  scope while the path had no caller. Phase 10 gives it one, and should
-  decide then whether a failed flush must poison the store. Recorded
-  here because phase 8's plan was its only home.
+  scope while the path had no caller. **Phase 10's survey found it
+  unreachable rather than undecided:** no call-table entry flushes the
+  output device at all -- the output side is `write_output_sector`,
+  `read_output_sector`, `get_output_capacity`, `get_output_sector_size`
+  and `get_output_config` (`src/shared/src/lib.rs:1190-1429`), and the
+  only flush entry is `fsync_input` (`:1354`) -- so no guest operation
+  can fail an output flush. The virtio device does answer a guest
+  `FLUSH` with `IOERR` through `sync()`
+  (`src/vmm/src/virtio/block.rs:500-505`), and `finish_extents` runs
+  its own `sync` after the trim and poisons the store if it fails
+  (`src/vmm/src/backing.rs:1012-1015`), which is the one sync that
+  gates the finalisation token. This becomes a live question only if an
+  output flush entry is ever added, at which point `sync` taking
+  `&self` is the thing to revisit. Recorded here because phase 8's plan
+  was its only home.
 
 * [#1082](https://github.com/shakenfist/instar/issues/1082),
   `monolithicSparse` output differs from qemu-img. Measured on all 80
