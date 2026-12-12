@@ -606,8 +606,9 @@ hand-crafted minimal valid inputs for each format.
 - Corpus storage: `instar-testdata/custom/fuzz-corpus/`
 - Crash reporting: automatic GitHub Issue filing with `security-audit` label
 - Fixes: by hand, in interactive sessions. An earlier workflow attempted
-  this automatically; it was retired after an audit found its safety
-  boundary unsound (see `docs/plans/PLAN-fuzz-autofix.md`).
+  this automatically and was withdrawn; why, and where a fuzzer issue's
+  crash input actually lives, are under "Fixing fuzzer findings" in
+  `docs/testing.md`.
 
 ### Findings
 
