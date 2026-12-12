@@ -87,7 +87,8 @@ pub use spawn::spawn_file_fetcher;
 // The host-side reads of an input, which an operation asks for by name
 // rather than performing itself.
 pub use input::{
-    input_display, open_info_input, reads_as_vmdk_descriptor, vmdk_flat_preflight, OpenedInput,
+    input_display, input_display_unredacted, open_info_input, reads_as_vmdk_descriptor,
+    vmdk_flat_preflight, OpenedInput,
 };
 
 // Which argument of which operation may name a URL. Consulted once, before

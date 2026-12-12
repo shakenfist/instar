@@ -10670,7 +10670,11 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
     // `run_info` does it. The scope policy has already refused a URL under
     // `-w`, so a URL reaching here benches a read.
     let input_source = fetch::classify_input(&invocation.filename)?;
+    // Two names for the one input: the redacted one for everything that
+    // reports a failure, and the whole URL for the `filename` member of the
+    // JSON result, which names the image the measurement was taken against.
     let input_name = fetch::input_display(&input_source);
+    let result_name = fetch::input_display_unredacted(&input_source);
 
     // Bench takes no format hint: discovery walks backing files by running
     // the sandboxed info op per image and auto-detects each format, and an
@@ -10795,7 +10799,7 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
             "{}",
             render_bench_json(
                 &invocation.params,
-                &input_name,
+                &result_name,
                 &top_format_name,
                 result.flushes_issued as u32,
                 elapsed_secs,
@@ -16791,9 +16795,13 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // argument naming a scheme instar does not serve has to say so, rather
     // than being opened as a path and reported as a missing file.
     let input_source = fetch::classify_input(&args.input)?;
-    // The name the result is reported under: the path for an input that has
-    // one, and the URL for an input that has not.
+    // The name a failure is reported under: the path for an input that has
+    // one, and for an input that has not, the URL without its query.
     let input_display = fetch::input_display(&input_source);
+    // The name the *result* is reported under, which is the whole URL: the
+    // `image:` line is what `qemu-img info` prints for a remote source, and
+    // it answers a question the user asked about that exact URL.
+    let result_name = fetch::input_display_unredacted(&input_source);
 
     // Handle --chain flag: discover and display backing file chain
     if args.chain {
@@ -16885,9 +16893,12 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // descriptor from any other image means reading its first bytes, and for
     // a remote input the only way to read a byte is through the fetcher.
     let vmdk_flat_resolved = fetch::vmdk_flat_preflight(&input_source, &mut input)?;
+    // The redacted name, not the argument as typed: a verbose run's
+    // diagnostics are stderr like any failure, and a line naming the input
+    // has no more need of the credential in its query than a failure has.
     debug!(
         "Input: {} ({} bytes, {} sectors @ {} bytes/sector)",
-        args.input,
+        input_display,
         input_size,
         input_size / args.sector_size as u64,
         args.sector_size
@@ -17153,7 +17164,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                                 saw_info_result = true;
                                 print_info_result(
                                     &msg,
-                                    &input_display,
+                                    &result_name,
                                     input_size,
                                     input.disk_size,
                                     args.ignore_quirks,
@@ -17957,9 +17968,14 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // bytes are read, and it is settled before anything is opened, as
     // `run_info` does it.
     let input_source = fetch::classify_input(&args.input)?;
-    // The name the input is reported under: the path for an input that has
-    // one, and the URL for an input that has not.
+    // The name a refusal or a failure is reported under: the path for an
+    // input that has one, and for an input that has not, the URL without its
+    // query.
     let input_name = fetch::input_display(&input_source);
+    // The name the *result* is reported under, which is the whole URL: the
+    // JSON report's `filename` member names the image that was checked, so
+    // it has to be the one the user asked about.
+    let result_name = fetch::input_display_unredacted(&input_source);
 
     // An input with no path has no chain, and `--chain` is refused for one
     // rather than answered about the top image alone. A backing reference is
@@ -18370,7 +18386,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
                                 {
                                     print_check_result(
                                         &msg,
-                                        &input_name,
+                                        &result_name,
                                         &args.output,
                                         args.unsafe_quirks,
                                     );
@@ -22990,9 +23006,13 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // bytes are read, and it is settled before anything is opened, as
     // `run_info` does it.
     let input_source = fetch::classify_input(&args.input)?;
-    // The name the result is reported under: the path for an input that has
-    // one, and the URL for an input that has not.
+    // The name a refusal is reported under: the path for an input that has
+    // one, and for an input that has not, the URL without its query.
     let input_display = fetch::input_display(&input_source);
+    // The name the *result* is reported under, which is the whole URL: every
+    // row of `map`'s human output ends in the input's name, as `qemu-img
+    // map` prints it, and that is an answer rather than a diagnostic.
+    let result_name = fetch::input_display_unredacted(&input_source);
 
     // --- VMDK descriptor source rejection --------------------------------
     // A policy refusal, and the only thing standing between `map` and a
@@ -23244,7 +23264,7 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // the streaming path clean (documented in docs/quirks.md).
     let stdout = std::io::stdout();
     let mut writer = std::io::BufWriter::new(stdout.lock());
-    let mut renderer = MapRenderer::new(&mut writer, &args.output, input_display.clone(), &profile);
+    let mut renderer = MapRenderer::new(&mut writer, &args.output, result_name, &profile);
     renderer.begin()?;
 
     let mut map_result: Option<guest_::MapResultMessage> = None;

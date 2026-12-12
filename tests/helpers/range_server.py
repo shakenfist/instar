@@ -6,8 +6,8 @@ validator, then a conditional ranged GET per block. Proving that end to end
 needs a server on this machine, and proving the failure paths needs a server
 that can be told to answer wrongly -- to ignore the range, to change its
 validator part-way through, to offer no validator at all, to stop a body
-early, to redirect, to refuse, and to say nothing until a deadline has
-passed.
+early (every body, or only the ones past an image's metadata), to redirect,
+to refuse, and to say nothing until a deadline has passed.
 
 Nothing here reaches the network. The server binds a loopback address on a
 port the kernel chooses, and the TLS chain is minted in the test's own
@@ -52,6 +52,13 @@ BEHAVIOUR_NO_VALIDATOR = 'no-validator'
 # connection part-way through the body. The probe is served whole, so the
 # source opens and a later read is what fails.
 BEHAVIOUR_SHORT_BODY = 'short-body'
+# The same truncation, but only for a range that starts at or past
+# `METADATA_BYTES`. An image's headers and tables live at the front of the
+# file, so a read of the metadata is served honestly and a read of the bulk
+# data is not: that is what makes the failure arrive in the middle of an
+# operation that has already decided what the image is, rather than in the
+# preflight that was deciding it.
+BEHAVIOUR_SHORT_BODY_PAST_METADATA = 'short-body-past-metadata'
 # Say nothing at all until well past the deadline one request is given.
 BEHAVIOUR_STALL = 'stall'
 # Answer every request with a 302 naming somewhere else.
@@ -65,6 +72,12 @@ BEHAVIOUR_FORBIDDEN = 'forbidden'
 # staying short enough that a test waiting on it is not waiting for ever. The
 # server is a daemon thread, so an abandoned sleep costs nothing at teardown.
 STALL_SECONDS = 40
+
+# Where `BEHAVIOUR_SHORT_BODY_PAST_METADATA` starts truncating. Every format
+# instar reads keeps its header, and the tables an info parse walks, in the
+# first part of the file, so a megabyte is generous for the metadata of the
+# small fixtures these tests use and well short of the end of any of them.
+METADATA_BYTES = 1024 * 1024
 
 # The path every server serves, whatever file is behind it. A URL's last
 # component is what `info` prints as the image's name, so a fixed one keeps
@@ -220,6 +233,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             'Content-Range', 'bytes {}-{}/{}'.format(start, start + len(chunk) - 1, total))
         self._send_validator()
         self.end_headers()
+
+        if (behaviour == BEHAVIOUR_SHORT_BODY_PAST_METADATA
+                and start >= METADATA_BYTES and len(chunk) > 1):
+            self.wfile.write(chunk[:len(chunk) // 2])
+            self.close_connection = True
+            return
 
         if behaviour == BEHAVIOUR_SHORT_BODY and len(chunk) > 1:
             # A header promising more than the body delivers, and then the
