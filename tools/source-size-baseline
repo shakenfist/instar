@@ -30,6 +30,7 @@
 4656 src/operations/check/src/main.rs
 2058 src/operations/commit/src/main.rs
 5460 src/operations/convert/src/main.rs
+1694 src/operations/create/src/main.rs
 2668 src/operations/info/src/main.rs
 2137 src/operations/rebase/src/main.rs
 2213 src/operations/snapshot/src/main.rs
