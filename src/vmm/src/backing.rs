@@ -422,11 +422,6 @@ impl BackingStore {
     /// recorded or opened, so an empty record means nothing was made.
     /// `open_vmdk_split_extents` reads it that way to tell a refusal
     /// from an I/O failure.
-    ///
-    /// No operation asks for a multi-extent output yet, so nothing
-    /// outside this module's tests calls this; the allowance comes off
-    /// with the first caller.
-    #[allow(dead_code)]
     pub fn open_concatenated_rw(
         extents: &[(PathBuf, u64)],
         created: &mut CreatedOutputFiles,
@@ -920,11 +915,6 @@ impl BackingStore {
     /// [`BackingStore::write_at`] answers *is* recorded, including a
     /// write whose end overflows `u64`, which is why that end is
     /// computed inside the concatenated arm rather than before it.
-    ///
-    /// No operation asks for a multi-extent output yet, so nothing
-    /// outside this module's tests calls this; the allowance comes off
-    /// with the first caller.
-    #[allow(dead_code)]
     pub fn finish_extents(&mut self, true_lengths: &[Option<u64>]) -> io::Result<FinalisedExtents> {
         let Storage::Concatenated { members, writes } = &mut self.storage else {
             return Err(io::Error::new(

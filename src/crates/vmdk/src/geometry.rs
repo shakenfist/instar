@@ -68,6 +68,18 @@ pub const MIN_GRAIN_SIZE: u64 = 4096;
 /// and the one every pinned qemu-img version produces.
 pub const MAX_GRAIN_SIZE: u64 = 65536;
 
+/// The grain a sparse VMDK is written with when the user asks for
+/// none, which is the only one qemu-img writes.
+///
+/// One home for the default because two binaries resolve it: the guest
+/// resolves it to plan an extent, and the host resolves it to reserve
+/// room for that extent's metadata. Were they to disagree the host
+/// would reserve a run for one geometry and the guest would write
+/// another into it -- caught, since the guest checks the run it was
+/// given against the geometry it computed, but caught as instar
+/// disagreeing with itself rather than never happening.
+pub const DEFAULT_GRAIN_SIZE: u64 = MAX_GRAIN_SIZE;
+
 /// Why [`sparse_geometry`] returned no layout.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum GeometryError {

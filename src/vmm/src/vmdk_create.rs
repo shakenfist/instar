@@ -1,9 +1,18 @@
-//! Creating flat VMDK images: `monolithicFlat` and `twoGbMaxExtentFlat`.
+//! Creating the VMDK subformats whose files the host makes itself:
+//! `monolithicFlat`, `twoGbMaxExtentFlat` and `twoGbMaxExtentSparse`.
 //!
-//! The descriptor and its extents are host files the guest never sees, so
-//! the whole create happens here on the host: naming the extents beside the
-//! descriptor, writing them and the descriptor, and undoing a create that
-//! fails part-way. `run_create` dispatches here for either subformat.
+//! A descriptor and its extents are host files, so naming the extents
+//! beside the descriptor, making them, writing the descriptor last and
+//! undoing a create that fails part-way all happen here. `run_create`
+//! dispatches here for each of the three.
+//!
+//! The two flat subformats are written entirely on the host, because a
+//! flat extent has no format in it to emit. A split sparse image does:
+//! every one of its extents is a sparse VMDK in its own right, so the
+//! host lays the extent files out as one device, the guest writes each
+//! extent's header and grain directories through it, and the host
+//! finishes the files and names them in the descriptor afterwards. That
+//! is the one create where both sides write part of the same image.
 
 use std::path::Path;
 
@@ -262,7 +271,6 @@ fn vmdk_split_create_plan(
 
 /// Why [`open_vmdk_split_extents`] stopped.
 #[derive(Debug)]
-#[allow(dead_code)] // No operation asks for a multi-extent output yet
 pub(super) enum SplitOpenError {
     /// Refused before any file was opened, so nothing was made. The
     /// message is ready to show.
@@ -323,7 +331,6 @@ pub(super) enum SplitOpenError {
 /// A laid-out table cannot carry such a run, so that arm is now reached
 /// only by a table assembled from parts in a test; it is kept because
 /// the two arms mean different things to a caller rendering them.
-#[allow(dead_code)] // No operation asks for a multi-extent output yet
 pub(super) fn open_vmdk_split_extents(
     output: &Path,
     table: &crate::OutputExtentTable,
@@ -458,11 +465,6 @@ fn vmdk_split_descriptor(layout: &vmdk::SplitLayout, prefix: &[u8], postfix: &[u
 /// callable directly, as the host-only flat writer calls it, so a
 /// descriptor written on this path without coming through here is
 /// something review has to catch rather than the compiler.
-///
-/// No operation asks for a multi-extent output yet, so nothing outside
-/// this module's tests calls this; the allowance comes off with the
-/// first caller.
-#[allow(dead_code)]
 pub(super) fn vmdk_split_descriptor_for_finished_extents(
     layout: &vmdk::SplitLayout,
     paths: &VmdkExtentPaths,
@@ -488,6 +490,47 @@ pub(super) fn is_vmdk_flat_create(args: &CreateArgs) -> bool {
 /// Whether `args` (with `-o` applied) asks for a twoGbMaxExtentFlat VMDK.
 pub(super) fn is_vmdk_split_flat_create(args: &CreateArgs) -> bool {
     args.target_format == "vmdk" && args.subformat == "twoGbMaxExtentFlat"
+}
+
+/// Whether `args` (with `-o` applied) asks for a twoGbMaxExtentSparse
+/// VMDK.
+pub(super) fn is_vmdk_split_sparse_create(args: &CreateArgs) -> bool {
+    args.target_format == "vmdk" && args.subformat == "twoGbMaxExtentSparse"
+}
+
+/// The options a twoGbMaxExtentSparse VMDK cannot take.
+///
+/// A backing file, because instar writes no differencing split image:
+/// the descriptor this writer emits carries no parent fields, and an
+/// extent of a split image has nowhere to record one either, so a
+/// backing reference would be dropped in silence and a full image
+/// delivered where a differencing one was asked for. The split flat
+/// writer refuses one for its own reasons and the create operation
+/// refuses one again on the guest side, which makes this the first of
+/// three opinions rather than the only one.
+///
+/// Without a backing file the size has to be given, and saying so here
+/// rather than leaving it to the generic check is what gets `-b` alone
+/// the refusal about the backing file instead of one about the size.
+///
+/// Everything else this subformat takes, it takes as the other sparse
+/// subformats do. `grain_size` is accepted: qemu-img exposes no grain
+/// option for vmdk at any subformat, so there is no parity to break,
+/// and instar's own monolithicSparse accepts one -- refusing it here
+/// would make instar's subformats disagree with each other over an
+/// option they all implement. `zeroed_grain` is accepted and ignored,
+/// and `preallocation` is the no-op the common check already makes it
+/// for every vmdk.
+pub(super) fn validate_vmdk_split_sparse_create_args(
+    args: &CreateArgs,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if args.backing.is_some() {
+        return Err("create: vmdk twoGbMaxExtentSparse cannot have a backing file".into());
+    }
+    if args.size.is_none() {
+        return Err("create: vmdk twoGbMaxExtentSparse requires SIZE".into());
+    }
+    Ok(())
 }
 
 /// The options a flat VMDK, single extent or split, cannot take.
@@ -729,6 +772,239 @@ fn write_vmdk_split_flat(
         )
     })?;
     Ok(text.len() as u64)
+}
+
+/// The `CreateConfig::vmdk_subformat` number for this subformat, as
+/// the `-o subformat` and `--subformat` parsers assign it and the
+/// create operation routes it. Named so that the one place the host
+/// asks the guest for a split sparse image does not do it with a bare
+/// `3`.
+const SPLIT_SPARSE_SUBFORMAT: u8 = 3;
+
+/// Host-side twoGbMaxExtentSparse VMDK creation: one sparse VMDK per
+/// extent the layout calls for, written by the guest through a device
+/// those files sit behind, and the text descriptor that names them.
+///
+/// This is the one create where the host and the guest each write part
+/// of the same image. The host decides how the virtual disk is cut,
+/// how much room each extent's file is given and where on the device it
+/// starts; the guest writes each extent's header and its two grain
+/// directories; and the host writes the descriptor afterwards. The
+/// order is forced rather than chosen:
+///
+/// 1. Cut the image and derive the extent names, which is where the
+///    extent-count ceiling, a zero size, a name no descriptor could
+///    quote and a derived path that already exists are all refused --
+///    before a file is opened.
+/// 2. Ask for one extent per cut, each stating the room its metadata
+///    needs, and lay them out. The layout is the only thing that says
+///    where an extent's file begins on the device, and the table it
+///    returns carries the device's capacity and sector size with it, so
+///    the store, the page the guest reads and the device itself are
+///    three readings of one value.
+/// 3. Open the extent files as that one device.
+/// 4. Run the guest, which is given the table and nothing else to find
+///    the extents by.
+/// 5. Trim every extent to the length its own metadata ends at and sync
+///    it. A fresh extent of this subformat *is* its metadata -- no grain
+///    is allocated -- so that length is known before the guest runs and
+///    is not measured afterwards. Left at the run it was opened with,
+///    each extent would claim about 2.15 GB where qemu's claims a few
+///    hundred kilobytes, and the descriptor would name extents a
+///    thousand times longer than qemu's.
+/// 6. Write the descriptor, which is the only part of the image that
+///    says what the other parts are and so is written last, through a
+///    door that cannot be opened without the proof that step 5
+///    happened.
+///
+/// Any failure removes what this run created and keeps what it found,
+/// which is create's rule throughout and the opposite of convert's
+/// deliberate parity with qemu-img's partial output.
+pub(super) fn run_create_vmdk_split_sparse(
+    args: &CreateArgs,
+    verbose: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+
+    let size_str = args
+        .size
+        .as_ref()
+        .ok_or("create: vmdk twoGbMaxExtentSparse requires SIZE")?;
+    let requested = parse_memory_size(size_str)?;
+    let descriptor_path = Path::new(&args.filename);
+
+    // How the image is cut, with every refusal made before a file is
+    // opened. The opener derives the same cut from the table built
+    // below and refuses the two if they disagree, so this one is used
+    // only to ask for the extents.
+    let (cut, _) = vmdk_split_create_plan(
+        descriptor_path,
+        requested,
+        vmdk::SplitKind::Sparse,
+        "create",
+    )?;
+
+    // The grain every extent is written with, resolved from the shared
+    // default so that the room reserved here is the room the guest's
+    // own geometry asks for. The arguments were validated first, so the
+    // grain is a power of two in 4 KiB..=64 KiB and the division into
+    // sectors is exact.
+    let grain_size = if args.grain_size == 0 {
+        vmdk::DEFAULT_GRAIN_SIZE
+    } else {
+        u64::from(args.grain_size)
+    };
+    let grain_size_sectors = grain_size / shared::VMDK_SECTOR_SIZE;
+
+    // One geometry per extent, which answers two questions with one
+    // computation: how much room beyond its span the extent's file
+    // needs, and what length that file ends at. The guest computes the
+    // same geometry from the same three inputs and checks the run it
+    // was given against it, so a host that reserved for some other
+    // geometry is refused rather than written into.
+    let mut geometries = Vec::with_capacity(cut.extent_count as usize);
+    let mut requests = Vec::with_capacity(cut.extent_count as usize);
+    for index in 0..cut.extent_count {
+        let span_sectors = cut.sectors_of_extent(index);
+        let geometry = vmdk::sparse_geometry(
+            span_sectors,
+            grain_size_sectors,
+            vmdk::DEFAULT_NUM_GTES_PER_GT,
+        )
+        .map_err(|e| {
+            format!(
+                "internal error: create: vmdk twoGbMaxExtentSparse extent {index} of \
+                 {span_sectors} sectors has no sparse geometry at a grain of \
+                 {grain_size} bytes: {e:?}"
+            )
+        })?;
+        requests.push(crate::OutputExtentRequest {
+            virtual_span: span_sectors * shared::VMDK_SECTOR_SIZE,
+            kind: crate::chain::VmdkExtentKind::Sparse,
+            metadata_length: geometry.metadata_len_bytes,
+        });
+        geometries.push(geometry);
+    }
+
+    // The sector size is the output device's, which create forces to
+    // 512 and the table then rounds every run up to.
+    let table = crate::layout_output_extents(&requests, u64::from(args.sector_size))?;
+
+    // Armed before the first file is opened, so every return below
+    // removes what this run created.
+    let mut cleanup = crate::CreatedOutputCleanup::new();
+    let opened = open_vmdk_split_extents(
+        descriptor_path,
+        &table,
+        vmdk::SplitKind::Sparse,
+        "create",
+        cleanup.files(),
+    );
+    let (layout, paths, store) = match opened {
+        Ok(opened) => opened,
+        Err(SplitOpenError::Refused(message)) => return Err(message.into()),
+        Err(SplitOpenError::Io(e)) => {
+            return Err(format!(
+                "create: opening the vmdk twoGbMaxExtentSparse extents of '{}' failed: {}",
+                terminal_safe_path(descriptor_path),
+                e
+            )
+            .into())
+        }
+    };
+    // The size the image describes: the request rounded up to a whole
+    // sector, as every other create rounds it. The plan bounds the
+    // extent count, so this is at most 128 GiB.
+    let virtual_size = layout.total_sectors * shared::VMDK_SECTOR_SIZE;
+
+    let (core_code, operation_code) = crate::load_create_guest_code()?;
+    let (_stub_input, stub_backing) = crate::open_create_stub_input(args.sector_size)?;
+    let (result, output_device) = crate::run_create_guest(
+        &core_code,
+        &operation_code,
+        args,
+        crate::IMAGE_FORMAT_VMDK4,
+        crate::create_config_flags(args),
+        virtual_size,
+        args.cluster_size,
+        args.refcount_bits,
+        SPLIT_SPARSE_SUBFORMAT,
+        0, // no vhd subformat travels with a vmdk target
+        args.grain_size,
+        args.block_size,
+        stub_backing,
+        u64::from(args.sector_size),
+        &[], // a backing file is refused for this subformat
+        crate::IMAGE_FORMAT_UNKNOWN,
+        store,
+        crate::CreateOutputDevice::Extents(&table),
+        verbose,
+    )?;
+    if result.error != crate::CREATE_RESULT_ERROR_OK {
+        return Err(format!(
+            "create failed: {}",
+            crate::create_error_message(result.error, crate::IMAGE_FORMAT_VMDK4)
+        )
+        .into());
+    }
+
+    // A fresh extent's file ends where its metadata does, at every size
+    // and every grain, because nothing in an empty image allocates a
+    // grain. `metadata_len_bytes` is the header's own `overhead` in
+    // bytes, which is what qemu-img leaves each extent at.
+    let true_lengths: Vec<Option<u64>> = geometries
+        .iter()
+        .map(|geometry| Some(geometry.metadata_len_bytes))
+        .collect();
+    let finished = {
+        // The guest has stopped: the I/O thread is joined and the vCPU
+        // loop is over before the device comes back, so this is the only
+        // hand on the store the extents were written through -- which is
+        // the store that knows whether any of those writes failed.
+        let mut device = output_device.lock().expect("lock poisoned");
+        device.backing_mut().finish_extents(&true_lengths)
+    }
+    .map_err(|e| {
+        format!(
+            "create: finishing the vmdk twoGbMaxExtentSparse extents of '{}' failed: {}",
+            terminal_safe_path(descriptor_path),
+            e
+        )
+    })?;
+
+    let text = vmdk_split_descriptor_for_finished_extents(&layout, &paths, &finished, "create")?;
+    let mut descriptor = cleanup.files().open(descriptor_path, terminal_safe_path)?;
+    descriptor.write_all(&text).map_err(|e| {
+        format!(
+            "create: write '{}' failed: {}",
+            terminal_safe_path(descriptor_path),
+            e
+        )
+    })?;
+    descriptor.sync_all().map_err(|e| {
+        format!(
+            "create: sync '{}' failed: {}",
+            terminal_safe_path(descriptor_path),
+            e
+        )
+    })?;
+
+    // The bytes written are the guest's extent metadata and the
+    // descriptor together, since both are this image's metadata. The
+    // file size is the descriptor's, which is the file the user named;
+    // a split image has no single file to report a length for, and the
+    // flat subformat reports its descriptor's for the same reason.
+    render_create_success(
+        args,
+        virtual_size,
+        result
+            .metadata_bytes_written
+            .saturating_add(text.len() as u64),
+        text.len() as u64,
+        result.resolved_unit_size,
+    );
+    cleanup.succeeded();
+    Ok(())
 }
 
 #[cfg(test)]

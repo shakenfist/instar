@@ -491,12 +491,14 @@ const VMDK_SUBFORMAT_TWO_GB_MAX_EXTENT_FLAT: u8 = 4;
 
 /// The grain the image is written with: the size the user asked for,
 /// or qemu-img's own default when they asked for none. One home for
-/// that default, because the split-sparse writer resolves it to
-/// compute a geometry and the monolithic planner resolves it from the
-/// same field.
+/// that default on this side, because the split-sparse writer resolves
+/// it to compute a geometry and the monolithic planner resolves it from
+/// the same field; the constant itself is the vmdk crate's, because the
+/// host resolves the same field to reserve room for the metadata the
+/// geometry describes.
 fn vmdk_grain_size(config: &CreateConfig) -> u32 {
     if config.vmdk_grain_size == 0 {
-        65536
+        vmdk::DEFAULT_GRAIN_SIZE as u32
     } else {
         config.vmdk_grain_size
     }

@@ -161,6 +161,19 @@ impl VirtioBlockDevice {
         self.last_io_error.as_deref()
     }
 
+    /// The store behind this device.
+    ///
+    /// For an output whose files have to be finished once the guest has
+    /// stopped writing -- trimmed to their true lengths and synced
+    /// before a descriptor names them. That has to be done to the store
+    /// the writes went through, because what that store keeps is
+    /// whether any of them failed, so this is how the host reaches it
+    /// after the run. Taking `&mut self` is what keeps it to a caller
+    /// that owns the device outright.
+    pub fn backing_mut(&mut self) -> &mut BackingStore {
+        &mut self.backing
+    }
+
     /// Record a backing-store failure, and log it. The request is still
     /// completed, with an error status, so this is the only place the
     /// errno is kept.
