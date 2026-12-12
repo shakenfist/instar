@@ -13,6 +13,8 @@
 # Fixtures are a synthetic four-target tree rather than the real one, so
 # these stay meaningful as targets are added, and the guard is copied
 # into it because it resolves its own repository root from BASH_SOURCE.
+# The tree carries the three docs pages whose prose states the target
+# count, since the guard checks those too and fails when one is absent.
 
 set -euo pipefail
 
@@ -36,7 +38,8 @@ build_tree() {
 
     mkdir -p "${dir}/src/fuzz/fuzz_targets" \
              "${dir}/.github/workflows" \
-             "${dir}/tools/ci"
+             "${dir}/tools/ci" \
+             "${dir}/docs"
     cp "${CHECK}" "${dir}/tools/ci/check-fuzz-targets.sh"
 
     for t in "${targets[@]}"; do
@@ -79,6 +82,41 @@ build_tree() {
         echo "    ${targets[0]}"
         echo ')'
     } > "${dir}/tools/ci/fuzz-tier.sh"
+
+    write_docs "${dir}" "${#targets[@]}"
+}
+
+# write_docs DIR COUNT -- the three pages, each stating COUNT once, in
+# the sentence the guard looks for, amid text that must not match.
+write_docs() {
+    local dir="$1" count="$2"
+    {
+        echo '### Fuzz targets'
+        echo
+        echo "${count} targets across the parser, planner and protocol crates, organized"
+        echo 'in src/fuzz/. Those 300 seconds go to the fast tier.'
+    } > "${dir}/docs/testing.md"
+    {
+        echo 'The campaign began with 3 parser targets, and later 9 more.'
+        echo "Over 12 months it has grown to **${count} targets** (\`src/fuzz/fuzz_targets/\`)."
+    } > "${dir}/docs/security-audits.md"
+    {
+        echo 'Run 2 jobs at once.'
+        echo
+        echo "${count} fuzz targets cover all parser crates (QCOW2, VMDK, VHD, VHDX,"
+    } > "${dir}/docs/development.md"
+}
+
+# add_doc_counts_entry DIR ENTRY -- add a `doc|pattern` entry to the
+# DOC_COUNTS array of the guard copied into DIR, so a pattern shape the
+# real array does not use yet can still be exercised.
+add_doc_counts_entry() {
+    local dir="$1" entry="$2"
+    sed -i "s@^DOC_COUNTS=(@DOC_COUNTS=(\n    '${entry}'@" \
+        "${dir}/tools/ci/check-fuzz-targets.sh"
+    if ! grep -qF -- "${entry}" "${dir}/tools/ci/check-fuzz-targets.sh"; then
+        fail "could not add the DOC_COUNTS entry '${entry}' to the copied guard"
+    fi
 }
 
 run_check() {
@@ -122,6 +160,11 @@ if grep -q '4 fuzz targets agree' "${WORK}/out"; then
 else
     fail "the summary does not name the count: $(cat "${WORK}/out")"
 fi
+if grep -q '3 docs state the count' "${WORK}/out"; then
+    ok 'the summary says the docs counts were checked'
+else
+    fail "the summary does not mention the docs: $(cat "${WORK}/out")"
+fi
 
 start 'a target missing from one list fails, naming the target and the list'
 for LIST in workflow cargo fs; do
@@ -144,8 +187,13 @@ for LIST in workflow cargo fs; do
             ;;
         fs)
             rm "${TREE}/src/fuzz/fuzz_targets/fuzz_gamma.rs"
+            # The pages follow the files, so the registration gap is
+            # the only problem left to report. Without this the tree
+            # also carries three stale counts, and the case would pass
+            # on the needles while demonstrating something else.
+            write_docs "${TREE}" 3
             expect_fail 'absent from fuzz_targets/' "${TREE}" \
-                'fuzz_gamma' 'fuzz_gamma.rs'
+                'fuzz_gamma' 'fuzz_gamma.rs' '1 problem(s) found'
             ;;
     esac
 done
@@ -155,6 +203,8 @@ TREE="${WORK}/two-missing"
 build_tree "${TREE}" "${FOUR[@]}"
 rm "${TREE}/src/fuzz/fuzz_targets/fuzz_gamma.rs" \
    "${TREE}/src/fuzz/fuzz_targets/fuzz_delta.rs"
+# The pages follow the files, so only the two registration gaps count.
+write_docs "${TREE}" 2
 expect_fail 'both absent targets are named' "${TREE}" 'fuzz_gamma' 'fuzz_delta'
 if grep -q '2 problem(s) found' "${WORK}/err"; then
     ok 'the failure count matches the number of mismatches'
@@ -221,6 +271,87 @@ build_tree "${TREE}" "${FOUR[@]}"
 sed -i 's/FUZZ_DEADLINE=/DEADLINE=/' "${TREE}/.github/workflows/coverage-fuzz.yml"
 expect_fail 'a deadline the parser cannot find fails rather than passing' "${TREE}" \
     'expected one job timeout-minutes and one FUZZ_DEADLINE'
+
+start 'a docs page stating the wrong count fails, naming the page and both counts'
+for DOC in testing security-audits development; do
+    TREE="${WORK}/wrong-count-${DOC}"
+    build_tree "${TREE}" "${FOUR[@]}"
+    sed -i 's/\b4\( fuzz\)\? targets/7\1 targets/' "${TREE}/docs/${DOC}.md"
+    expect_fail "docs/${DOC}.md says 7" "${TREE}" \
+        "docs/${DOC}.md says 7 fuzz targets" 'has 4'
+done
+
+start 'a target added without the docs fails on every page'
+TREE="${WORK}/added-target"
+build_tree "${TREE}" "${FOUR[@]}" fuzz_epsilon
+write_docs "${TREE}" 4
+expect_fail 'all three pages still say 4' "${TREE}" \
+    'docs/testing.md says 4' 'docs/security-audits.md says 4' \
+    'docs/development.md says 4'
+if grep -q '3 problem(s) found' "${WORK}/err"; then
+    ok 'one problem per stale page'
+else
+    fail "expected 3 problems: $(cat "${WORK}/err")"
+fi
+
+start 'a count sentence that stops matching fails rather than passing unchecked'
+TREE="${WORK}/reworded"
+build_tree "${TREE}" "${FOUR[@]}"
+sed -i 's/targets across the parser/fuzzers across the parser/' "${TREE}/docs/testing.md"
+expect_fail 'a reworded sentence is not silently dropped' "${TREE}" \
+    'expected one fuzz target count' 'docs/testing.md, found 0' 'update DOC_COUNTS'
+
+start 'a count sentence stated twice is ambiguous rather than ignored'
+TREE="${WORK}/repeated"
+build_tree "${TREE}" "${FOUR[@]}"
+echo '4 fuzz targets cover all parser crates, again.' >> "${TREE}/docs/development.md"
+expect_fail 'a sentence stated twice is ambiguous' "${TREE}" \
+    'docs/development.md, found 2'
+
+start 'a page that should state the count going missing fails'
+TREE="${WORK}/no-page"
+build_tree "${TREE}" "${FOUR[@]}"
+rm "${TREE}/docs/security-audits.md"
+expect_fail 'a missing page fails rather than skipping' "${TREE}" \
+    'docs/security-audits.md is missing'
+
+start 'the count patterns are anchored, and the anchor is not decoration'
+TREE="${WORK}/mid-line"
+build_tree "${TREE}" "${FOUR[@]}"
+# `^[0-9]+ targets across ...`: moved off the start of its line the
+# sentence no longer matches, which must fail rather than pass with the
+# page unchecked. The pattern and the prose have to be kept together.
+sed -i 's/^4 targets across the parser/There are 4 targets across the parser/' \
+    "${TREE}/docs/testing.md"
+expect_fail 'a count no longer at the start of its line is not skipped' "${TREE}" \
+    'docs/testing.md, found 0' 'update DOC_COUNTS'
+
+start 'a DOC_COUNTS pattern is used whole, alternation and all'
+# The doc and the pattern are split on the first `|` only, so a pattern
+# containing one of its own survives. Nothing in the real DOC_COUNTS
+# uses alternation yet, which is why this adds one.
+TREE="${WORK}/alternation"
+build_tree "${TREE}" "${FOUR[@]}"
+add_doc_counts_entry "${TREE}" \
+    'docs/extra.md|^([0-9]+ widgets|[0-9]+ gadgets) are fuzzed'
+echo '4 gadgets are fuzzed, and 9 are not.' > "${TREE}/docs/extra.md"
+expect_pass 'the second arm of an alternation matches' "${TREE}"
+
+TREE="${WORK}/alternation-stale"
+build_tree "${TREE}" "${FOUR[@]}"
+add_doc_counts_entry "${TREE}" \
+    'docs/extra.md|^([0-9]+ widgets|[0-9]+ gadgets) are fuzzed'
+echo '7 gadgets are fuzzed, and 9 are not.' > "${TREE}/docs/extra.md"
+expect_fail 'a stale count behind an alternation is still caught' "${TREE}" \
+    'docs/extra.md says 7 fuzz targets' 'has 4'
+
+start 'a DOC_COUNTS pattern with no digits is a mistake in the script'
+TREE="${WORK}/digitless"
+build_tree "${TREE}" "${FOUR[@]}"
+add_doc_counts_entry "${TREE}" 'docs/extra.md|^some targets are fuzzed'
+echo 'some targets are fuzzed.' > "${TREE}/docs/extra.md"
+expect_fail 'a digit-free pattern names itself, not a stale page' "${TREE}" \
+    'DOC_COUNTS pattern for docs/extra.md' 'no digits in it'
 
 if [ "${FAILURES}" -ne 0 ]; then
     echo "test-check-fuzz-targets: ${FAILURES} test(s) failed" >&2

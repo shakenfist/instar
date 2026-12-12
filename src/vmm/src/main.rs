@@ -8491,7 +8491,7 @@ enum Commands {
     Check(CheckArgs),
     /// Compare two disk images sector by sector
     Compare(CompareArgs),
-    /// Convert a disk image to a different format (qcow2 -> raw)
+    /// Convert a disk image to a different format
     Convert(ConvertArgs),
     /// dd-style block copy (qemu-img dd compatible)
     Dd(DdArgs),

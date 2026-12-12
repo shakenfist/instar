@@ -2,8 +2,11 @@
 
 ## Design Goals
 
-1. **Security first** - Untrusted image data never touches host-privileged code
-2. **Format fidelity** - Accurate conversion between qcow2, raw, and vmdk
+1. **Security first** - Untrusted image data is parsed in the sandbox, not
+   by host-privileged code, apart from the bounded reads listed under
+   [Instar's Approach](#instars-approach)
+2. **Format fidelity** - Accurate conversion between raw, qcow2, vmdk, vpc
+   (VHD) and vhdx, with LUKS, vdi, parallels, qcow and dmg readable as inputs
 3. **Performance** - Minimize overhead from sandboxing
 4. **Simplicity** - Clean API that's easy to integrate
 
@@ -11,17 +14,23 @@
 
 ### The Problem with qemu-img
 
-`qemu-img` is a powerful tool but runs with full host privileges. When
-processing untrusted disk images, any vulnerability in format parsing code
-could lead to host compromise. Historical CVEs in qemu-img include buffer
-overflows, integer overflows, and other memory safety issues.
+`qemu-img` parses image formats in a host process, with the privileges of
+whoever runs it. When processing untrusted disk images, a vulnerability in
+format parsing code runs with those privileges. Past examples in QEMU's block
+drivers include
+[CVE-2014-0144](https://nvd.nist.gov/vuln/detail/CVE-2014-0144) (QEMU before
+2.0.0: "memory corruptions, integer/buffer overflows or crash caused by
+missing input validations" in the CLOOP, QCOW2 version 2 and other drivers),
+and [CVE-2014-0222](https://nvd.nist.gov/vuln/detail/CVE-2014-0222) and
+[CVE-2014-0223](https://nvd.nist.gov/vuln/detail/CVE-2014-0223) (QEMU before
+1.7.2: integer overflows in `qcow_open`, the QCOW version 1 driver).
 
 ### Instar's Approach
 
 ```mermaid
 flowchart LR
     subgraph host["Host system"]
-        client["Instar client<br/>(handles I/O only)"]
+        client["Instar client<br/>(handles I/O)"]
         subgraph sandbox["KVM sandbox"]
             engine["Conversion engine<br/>(parses formats,<br/>performs conversion)"]
         end
@@ -31,9 +40,26 @@ flowchart LR
 ```
 
 The host-side client:
-- Opens source and destination files
+- Opens source and destination files and, for the operations that read
+  through a chain, the backing files, external data files and VMDK extents
+  an image names, once each passes the backing path allowlist
+  ([docs/chain-discovery.md](docs/chain-discovery.md))
 - Streams raw bytes to/from the sandbox
-- Never interprets image format structures
+- Leaves format parsing to the guest, with these exceptions, each a read of
+  a bounded region of the file before the guest launches:
+  - magic checks at fixed offsets, to pick a format
+    (`shared::format_detection`)
+  - for a VMDK descriptor, the descriptor's text and each sparse extent's
+    header, to find the extent files and their grain size
+    (`resolve_vmdk_flat_descriptor` in `src/vmm/src/chain.rs`)
+  - for the in-place operations, the header fields they size their work
+    from, parsed with the same format crates the guest links, all in
+    `src/vmm/src/main.rs`: `rebase` reads a qcow2 or VMDK4 header
+    (`probe_rebase_target`); `resize` a qcow2 or VMDK4 header, a VHD
+    footer, or a VHDX's headers, region table and metadata region
+    (`probe_resize_target`, `probe_vhdx_virtual_size`); `amend` a qcow2
+    header (`probe_amend_target`); and `bitmap` a qcow2 header and its
+    header extensions (`probe_bitmap_target`)
 
 The sandboxed conversion engine:
 - Runs inside a minimal KVM guest
@@ -71,16 +97,16 @@ and KVM exit handling. Guest-side format parsing uses unsafe for pointer
 arithmetic on binary data, with comprehensive bounds checking on all
 image-derived offsets, and integer arithmetic on untrusted input uses
 Rust's checked arithmetic (`checked_mul`, `checked_add`). Full results
-are in [docs/security-audits.md](docs/security-audits.md); the threat
-model is [docs/security.md](docs/security.md).
+are in [docs/security-audits.md](docs/security-audits.md); the image-handling
+CVEs the design answers are catalogued in [docs/security.md](docs/security.md).
 
 
 ### RAW Format Validation
 
-A key security enhancement over qemu-img is partition table validation for RAW
-format detection. qemu-img treats any unrecognized file as a valid RAW disk
-image, which is the root cause of backing file disclosure attacks (CVE-2015-5163,
-CVE-2024-32498).
+instar adds partition table validation to RAW format detection. qemu-img
+treats any file with no recognised header as a RAW disk image. In backing file
+disclosure attacks such as CVE-2015-5163 and CVE-2024-32498, that is what lets
+a host file a crafted header names be read as image data.
 
 **Instar's default behavior (secure):** Files without recognized format headers
 must have a valid partition table (MBR or GPT) to be *named* `raw`. A file
@@ -164,7 +190,7 @@ documented in
 | VMM and guest internals, call table, memory map, prototype approaches | [docs/guest-architecture.md](docs/guest-architecture.md) |
 | What each format parser supports | [docs/format-internals.md](docs/format-internals.md) |
 | qemu-img parity and coverage matrix | [docs/format-coverage.md](docs/format-coverage.md) |
-| Threat model | [docs/security.md](docs/security.md) |
+| Image-handling CVE catalogue | [docs/security.md](docs/security.md) |
 | Unsafe-code audit results | [docs/security-audits.md](docs/security-audits.md) |
 | Safe versus unsafe quirks | [docs/quirks.md](docs/quirks.md) |
 | Building, dev containers, toolchain pinning, CI | [docs/development.md](docs/development.md) |
@@ -221,8 +247,10 @@ Three independent oracles check the parsers, all documented in
 
 ## Open Questions
 
-1. How to handle backing files in qcow2? Flatten on conversion?
-2. Should we support in-place format conversion or always copy?
-3. What's the minimum viable protocol for host-guest communication?
-4. How to handle progress reporting and cancellation?
-5. Memory limits for the sandbox?
+1. Should we support in-place format conversion or always copy?
+2. How to handle progress reporting and cancellation?
+3. Memory limits for the sandbox?
+
+`convert` flattens a backing chain into a standalone output, and the
+host-guest protocol is the call table described under
+[Communication protocol](#communication-protocol).

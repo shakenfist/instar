@@ -23,6 +23,12 @@
 # the deep tier, so only a FAST_TIER entry naming a target that exists
 # nowhere above is an error.
 #
+# Three pages state how many targets there are, in prose, and the count
+# is checked against the .rs files too (#937): each of them drifted when
+# a target was added without them. Each sentence must appear exactly
+# once, so rewording one fails here rather than silently dropping it
+# from the check. DOC_COUNTS below lists the sentences.
+#
 # It also checks that the job's FUZZ_DEADLINE is computed from the same
 # number of minutes as its timeout-minutes. GitHub offers no way to read
 # the timeout back at runtime, so the workflow writes it twice, and a
@@ -42,6 +48,14 @@ FUZZ_TARGETS_DIR="src/fuzz/fuzz_targets"
 CARGO_TOML="src/fuzz/Cargo.toml"
 WORKFLOW=".github/workflows/coverage-fuzz.yml"
 FUZZ_TIER="tools/ci/fuzz-tier.sh"
+
+# file|extended regex whose first run of digits is the count. A page
+# whose sentence is reworded must have its pattern updated here.
+DOC_COUNTS=(
+    'docs/testing.md|^[0-9]+ targets across the parser, planner and protocol crates'
+    'docs/security-audits.md|has grown to \*\*[0-9]+ targets\*\*'
+    'docs/development.md|^[0-9]+ fuzz targets cover all parser crates'
+)
 
 FAILURES=0
 
@@ -158,6 +172,43 @@ for t in "${FAST_LIST[@]}"; do
     fi
 done
 
+for entry in "${DOC_COUNTS[@]}"; do
+    doc="${entry%%|*}"
+    pattern="${entry#*|}"
+    if [ ! -f "${doc}" ]; then
+        echo "ERROR: ${doc} is missing; it states the fuzz target count" >&2
+        FAILURES=$((FAILURES + 1))
+        continue
+    fi
+    mapfile -t HITS < <(grep -oE -- "${pattern}" "${doc}" || true)
+    if [ "${#HITS[@]}" -ne 1 ]; then
+        echo "ERROR: expected one fuzz target count matching" \
+            "'${pattern}' in ${doc}, found ${#HITS[@]}; if the sentence" \
+            "was reworded deliberately, update DOC_COUNTS in" \
+            "tools/ci/check-fuzz-targets.sh" >&2
+        FAILURES=$((FAILURES + 1))
+        continue
+    fi
+    # A pattern with no digits in it cannot be compared with anything,
+    # so say that rather than reporting a count of nothing against the
+    # tree's. Unreachable while every DOC_COUNTS pattern requires
+    # `[0-9]+`, which is the point: a pattern added without one is a
+    # mistake in this script, not a stale page.
+    if [[ ! ${HITS[0]} =~ [0-9]+ ]]; then
+        echo "ERROR: the DOC_COUNTS pattern for ${doc} matched" \
+            "'${HITS[0]}', which has no digits in it; a pattern must" \
+            "contain [0-9]+ so there is a count to compare" >&2
+        FAILURES=$((FAILURES + 1))
+        continue
+    fi
+    stated="${BASH_REMATCH[0]}"
+    if [ "${stated}" != "${#FS_LIST[@]}" ]; then
+        echo "ERROR: ${doc} says ${stated} fuzz targets, but" \
+            "${FUZZ_TARGETS_DIR}/ has ${#FS_LIST[@]}" >&2
+        FAILURES=$((FAILURES + 1))
+    fi
+done
+
 mapfile -t TIMEOUT_LIST < <(job_timeout_minutes)
 mapfile -t DEADLINE_LIST < <(deadline_minutes)
 if [ "${#TIMEOUT_LIST[@]}" -ne 1 ] || [ "${#DEADLINE_LIST[@]}" -ne 1 ]; then
@@ -178,5 +229,6 @@ fi
 summary="check-fuzz-targets: ${#FS_LIST[@]} fuzz targets agree across"
 summary="${summary} fuzz_targets/, Cargo.toml, and coverage-fuzz.yml;"
 summary="${summary} FAST_TIER (${#FAST_LIST[@]} targets) is a subset;"
+summary="${summary} ${#DOC_COUNTS[@]} docs state the count;"
 summary="${summary} FUZZ_DEADLINE matches the job's ${TIMEOUT_LIST[0]}-minute timeout."
 echo "${summary}"

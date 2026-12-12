@@ -3,7 +3,7 @@
 What instar's parsers support for each disk image format, and the
 deliberate limits. For the qemu-img parity comparison and the coverage
 matrix, see [format-coverage.md](format-coverage.md); for user-facing
-reference, see [usage.md](usage.md) and the per-operation pages.
+reference, see the per-command pages listed in [index.md](index.md).
 
 ## Format Support
 
