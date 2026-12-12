@@ -1,6 +1,6 @@
 # Multi-extent VMDK phase 10: sparse create
 
-## Status: Not started
+## Status: In progress
 
 Phase 10 of [PLAN-multi-extent-vmdk.md](PLAN-multi-extent-vmdk.md).
 The master plan's intent for this phase is one sentence --
@@ -351,8 +351,18 @@ directory. The table regions, the embedded descriptor area and the
 grain area are left as the zeros `open_concatenated_rw`'s `set_len`
 already put there.
 
-This is the decision a reviewer is most likely to argue with, so the
-case is set out in full under "The argument against decision 2" below.
+**Step 10a measured this and the decision needs no defending.** It was
+planned as an accepted divergence -- identical contents, different
+allocation -- and it is not a divergence at all. qemu's own grain
+table regions are holes in qemu's own output: `filefrag -v` on a
+qemu-created 2 GiB extent reports one extent of three 4 KiB blocks, at
+logical blocks 0, 2 and 34, which are the header, the redundant
+directory at sector 21 and the primary directory at sector 278. A
+three-region write into an `ftruncate`d file reproduces qemu's extents
+**byte for byte** (`cmp` exit 0 on all three extents of a 5 GiB image)
+and **block for block** (12288 bytes allocated each, against qemu's
+12288). The section that argued the trade-off has been replaced by
+those measurements under `## Measurements`.
 
 **3. A new per-extent planner entry point, and `plan_vmdk` keeps
 refusing the subformat.** `MetadataPlan` holds at most 96 writes and
@@ -500,6 +510,15 @@ other -- which is the complaint #964 records about the `ddb.*` block and
 is a bad pattern to repeat. And phase 9 built and tested the geometry
 across the whole 4 KiB..64 KiB range for this reason.
 
+**Step 10a confirmed it on 2026-12-13 and decision 11 stands**, more
+firmly than planned: qemu-img 10.0.13 does not merely open a
+4 KiB-grain split-sparse image, it `info`s it as `cluster_size: 4096`,
+`check`s it clean, `convert`s it to a raw that is byte-identical to the
+raw of qemu's own image, and `qemu-io`-writes across an extent boundary
+and reads the patterns back. Grains 8192, 16384 and 32768 behave the
+same. That is one version, not the 80 the pins cover, and it is
+recorded as such.
+
 `zeroed_grain` stays ignored for sparse subformats, matching
 `monolithicSparse` and what `docs/create.md:145-146` already
 documents. `preallocation=falloc|full` stays a no-op and `metadata`
@@ -515,57 +534,33 @@ geometry rounds the grain count up (`geometry.rs:255-257`, `div_ceil`),
 which is almost certainly what qemu does, but "almost certainly" is the
 word this plan has been burned by: nothing in a later phase may assert
 a qemu-img behaviour phase 1 did not measure, and this one it did not.
-Step 10a measures it against the host's qemu-img 10.0.13 and the plan
-records the answer. If they disagree, the instar rule is whatever
-reproduces qemu and the divergence goes in `docs/quirks.md`.
+Step 10a measured it against the host's qemu-img 10.0.13 on
+2026-12-13, and instar already computes qemu's answer: the last
+extent's declared sector count and its header capacity are the raw
+remainder in 512-byte sectors, never grain-rounded, and only
+`overhead_sectors` rounds up to a whole grain. qemu's headers matched
+the formula at every capacity measured, 2049 and 1 sectors included, so
+**10d needs no rounding rule written and `docs/quirks.md` needs no
+entry for this.** A total size that is not a multiple of 512 rounds up
+to the next sector, which is what `vmdk::split_layout` already does
+(`src/crates/vmdk/src/lib.rs:406`).
 
-## The argument against decision 2
+## The argument against decision 2, retired
 
-Decision 2 is the one to read slowly, because it makes instar's output
-differ from qemu's in a way no test in this repository would catch, and
-the reason that is acceptable needs stating rather than assuming.
+This section argued at length that decision 2 accepted an allocation
+difference from qemu-img for three reasons. **Step 10a measured it away
+on 2026-12-13: there is no difference to accept.** qemu does not write
+the grain table regions either, so the three-region write is parity
+rather than a departure from it, on content and on allocation both. The
+measurements are under `## Measurements`; the reasoning that is still
+load-bearing -- that writing the zeros would mean pushing 257 MiB
+through an 8 MiB guest scratch budget for no byte of difference -- has
+moved into decision 2 itself.
 
-**What differs.** qemu-img writes the grain table regions explicitly,
-with `pwrite` of zeros. instar will leave them as a hole. The two files
-have identical *contents* -- the same length, the same bytes at every
-offset -- and different *allocation*: `du` on instar's extent reports a
-few KiB where qemu's reports 128 KiB per copy at the default grain, or
-2 MiB per copy at the 4 KiB floor.
-
-**Why that is the right trade.** Three reasons, in increasing order of
-weight.
-
-First, nothing instar or qemu reads can tell the difference. A grain
-directory entry of zero means unallocated whatever the filesystem did
-with the sector, and every reader -- `instar info`, `instar check`,
-`qemu-img`, `vmdk_structure.py` -- reads content.
-
-Second, this is already instar's established behaviour for the other
-half of the same subformat family. Phase 5's flat split writer
-`set_len`s each extent and writes nothing into it, which is how a 5 GiB
-`twoGbMaxExtentFlat` image occupies 4 KiB on disk -- measured in the
-master plan's own "What was measured" section, where it is reported as
-*matching* qemu, because qemu's flat extents are sparse too. Writing
-2 MiB of zeros per extent in the sparse path while writing none in the
-flat path would be the inconsistency.
-
-Third, and decisively: the alternative is worse along the axis this
-repository cares most about. Writing the zeros means moving 4.02 MiB of
-metadata per extent across the virtio boundary, 257 MiB for a
-64-extent image, through a guest whose scratch budget is 8 MiB -- so it
-also means the bounded streaming loop phase 9's section asked for, with
-its own partial-write and failure-mid-region cases, inside the sandbox,
-for no byte of difference in the result. Phase 9 already declined to
-write a grain-table fill on this reasoning (its decision 4), and
-decision 2 is the same judgement carried one phase forward.
-
-**What would change the answer.** If a pin case ever recorded allocated
-blocks rather than file length, or if a user-visible command reported
-allocation for a freshly created image, this becomes a divergence to
-fix rather than a choice to document. Step 10i records it in
-`docs/quirks.md` so that a future reader meets the decision rather than
-rediscovering it, and step 10g's integration test asserts the pinned
-`file_length` so that the *length* half can never drift.
+Kept as a heading rather than deleted because the master plan's phase 9
+section and this plan's own earlier text both describe the metadata as
+something a writer streams, and a reader who comes looking for the
+trade-off should find the measurement that settled it.
 
 ## Steps
 
@@ -585,13 +580,13 @@ repeat it.
 | 10f | xhigh | opus | none | **The host runs it, and the refusals come off.** Add `run_create_vmdk_split_sparse` to `src/vmm/src/vmdk_create.rs` beside `run_create_vmdk_split_flat` (`:590`): build the `OutputExtentRequest`s from `vmdk_split_create_plan` (`:220-262`, which already handles `SplitKind::Sparse`, the `-sNNN` naming, the extent-count cap and the pre-existing-extent refusal), each with `metadata_length` from `SparseGeometry::metadata_len_bytes`; lay them out; open the store through `open_vmdk_split_extents`; write the config page with `write_output_config`; run the guest; call `finish_extents` with `Some(overhead_sectors * 512)` per extent (decision 6); write the descriptor through `vmdk_split_descriptor_for_finished_extents` (`:422`), which is token-gated on finalisation; `render_create_success` (`:520`). On any error, `remove_created` -- create removes what it created, unlike convert. Then lift the four refusals: the `-o` parser (`src/vmm/src/main.rs:21705-21710`) and its test (`:27325`), the clap `value_parser` (`:12274-12276`) and its test (`:27338`), `validate_create_args` (`:26395-26407`), and the `run_create` dispatch (`:24829`) which gains an arm beside `is_vmdk_split_flat_create`. Close decision 1's two fallbacks: `run_create_nonraw`'s `_ => 0` (`:25007-25010`) becomes exhaustive, and `apply_create_overrides`' `unreachable!` (`:24891`) gains the `3` arm. Apply decision 11's option rules: `grain_size` accepted, `zeroed_grain` ignored, `preallocation` as for the other sparse subformats, backing file refused. Invert the refusal test at `tests/test_create_vmdk_split_flat.py:351-368`. |
 | 10g | high | opus | none | **Prove it against qemu.** Rust unit tests for `plan_vmdk_sparse_extent` holding the three measured geometries as literals, and a Python integration test modelled closely on `tests/test_create_vmdk_split_flat.py` (443 lines: pinned lengths, the pre-existing-extent refusal, the 64-extent ceiling, a zero size, and its `FORBIDDEN_IN_REFUSALS` check). The test must, for each of the pinned sizes 1M, 2G, 2049M, 4G, 5G and 21G: create with instar, assert every extent's `file_length` equals `overhead_sectors * 512` and equals the pin's `extent_lengths` (`tests/golden/qemu-create-pins.json`, read through `tests/helpers/qemu_pins.py`), and `structural_diff` instar's image against a `qemu-img`-created one through `tests/helpers/vmdk_structure.py` with an empty diff. Add the non-grain-multiple size step 10a measured. The structural parser deliberately ignores grain directory and table contents (`vmdk_structure.py:30-35`), so **also** assert the directory bytes directly: read both copies out of instar's extent and check each entry is the sector of the table it addresses. That is the one thing no existing oracle covers and the thing decision 2 and `fill_grain_directory`'s copy argument can both get wrong. Do **not** run `make test-ci` or `make test-integration` on this host (instar#996 takes the host down); run the touched test classes only and let CI run the suite. |
 | 10h | medium | sonnet | none | **Mutation-check the new guards**, with the `mutation-check` skill. At least: swap the two `GrainDirectoryCopy` arguments so each directory addresses the far copy's tables; drop the `FLAG_USE_RGD` bit by passing `rgd_offset_sectors` 0; pass `None` instead of `Some(overhead * 512)` to `finish_extents`; relax decision 7's `<=` to `<`; remove the #1066 device-sector rule; and make one of decision 1's exhaustive matches a `_ =>` again. Each must fail a named test, and the test that catches it must be the test aimed at it. Record the results in `## Measurements`. Restore every file afterwards and clear `__pycache__` -- a same-length restored mutant in the same second keeps running from a stale `.pyc`. |
-| 10i | medium | sonnet | none | **Documentation.** `docs/create.md`: move `subformat=twoGbMaxExtentSparse` out of the "Rejected" list (`:150-151`), fix the refusal text at `:265-267`, and drop the split subformats from the future-work list at `:672-673`, which has been wrong since phase 5 shipped `twoGbMaxExtentFlat` -- one provably false line about this plan's own work, fixed here rather than left for phase 17. `docs/vmdk/vmdk-extents.md`: it currently says no operation asks for a multi-extent output, which this phase falsifies. `docs/quirks.md`: decision 2's allocation difference, with step 10a's `du` numbers, and decision 11's instar-only `grain_size`. `docs/vmdk/vmdk-format.md`: that a created extent's tables are left as holes rather than written zeros. Master plan: `Future work` entries for #1035, #1036, #1066, #1069 and the failed-FLUSH item updated to what this phase did, and the phase 10 row and `index.md` row to `In progress`. Check that no fact about the geometry or the zero tables is stated differently on two pages. |
+| 10i | medium | sonnet | none | **Documentation.** `docs/create.md`: move `subformat=twoGbMaxExtentSparse` out of the "Rejected" list (`:150-151`), fix the refusal text at `:265-267`, and drop the split subformats from the future-work list at `:672-673`, which has been wrong since phase 5 shipped `twoGbMaxExtentFlat` -- one provably false line about this plan's own work, fixed here rather than left for phase 17. `docs/vmdk/vmdk-extents.md`: it currently says no operation asks for a multi-extent output, which this phase falsifies. `docs/quirks.md`: **not** an entry for decision 2 or decision 12 -- step 10a measured both as parity, so there is no divergence to document and an entry would be wrong -- but do record decision 11's `grain_size`, as an option qemu-img has no equivalent for rather than as a divergence, noting that 10.0.13 reads what instar writes and that the other 79 pinned versions are unmeasured. `docs/vmdk/vmdk-format.md`: that a created extent's tables are left as holes rather than written zeros. Master plan: `Future work` entries for #1035, #1036, #1066, #1069 and the failed-FLUSH item updated to what this phase did, and the phase 10 row and `index.md` row to `In progress`. Check that no fact about the geometry or the zero tables is stated differently on two pages. |
 
 ## Risks and mitigations
 
 | Risk | Mitigation |
 |---|---|
-| Decision 2 is wrong and instar's images are missing something a reader needs. | Step 10g's `structural_diff` against a `qemu-img`-created image at six pinned sizes, with an empty diff required, plus a direct assertion on both grain directories' bytes -- which no existing oracle covers. Step 10a puts a `du` number on exactly what differs. |
+| Decision 2 is wrong and instar's images are missing something a reader needs. | **Largely retired by step 10a**, which showed a three-region write reproduces qemu's extents byte for byte and block for block. What remains is that instar's writer is not that script: step 10g's `structural_diff` against a `qemu-img`-created image at six pinned sizes with an empty diff required, a `cmp` of instar's extents against qemu's, and a direct assertion on both grain directories' bytes, which no existing oracle covers. |
 | The refusals come off before the silent fallbacks are closed, and a `create` writes a `monolithicSparse` image reporting success. | Decision 1 makes both edits parts of step 10f, and the step's brief states the ordering. Step 10h mutates one match back to `_ =>` to prove a test notices. |
 | Each directory addresses the far copy's tables. | Not derivable from the pins -- phase 9 settled it by reading real extents -- and it is invisible to `structural_diff`. 10g asserts the bytes and 10h's first mutation is this swap. |
 | #1069's signature change breaks phase 8's tests subtly, so the test still passes while checking less. | 10b rewrites `test_concatenated_rw_boundaries_match_the_published_table` as part of the change rather than leaving it compiling against a shim, and the gate 2 review reads the test rather than the summary. |
@@ -622,10 +617,15 @@ Falsifiable items. The ones about qemu-img name the measurement.
    covered by item 3.
 5. Every created extent's header has `flags` 3 and a non-zero
    `rgd_offset_sectors`.
-6. No grain table is written. A test shows the grain table region of a
-   created extent reads as zeros, and `du` on the extent reports less
-   than its apparent length. The allocation figures for instar and for
-   qemu are both recorded in `## Measurements`.
+6. No grain table is written, and that is parity rather than a
+   departure. A test shows the grain table region of a created extent
+   reads as zeros, and that instar's allocated blocks **equal**
+   qemu-img's for the same image rather than merely being below the
+   apparent length -- step 10a measured both at 12288 bytes per 2 GiB
+   extent, so the weaker inequality would pass a writer that allocated
+   the tables. Where the comparison is run, the filesystem is recorded,
+   since hole behaviour is a property of it and step 10a measured ext4
+   only.
 7. `plan_vmdk` still refuses `TwoGbMaxExtentSparse`, and
    `plan_vmdk_rejects_deferred_subformat` still passes. The split path
    does not go through the monolithic planner.
@@ -686,12 +686,135 @@ Falsifiable items. The ones about qemu-img name the measurement.
 
 ## Measurements
 
-Step 10a's results, and 10h's mutation table, land here. Nothing yet.
+### Step 10a, 2026-12-13
+
+One version only: `qemu-img version 10.0.13 (Debian
+1:10.0.13+ds-0+deb13u1)`, kernel `6.12.121+deb13-amd64`, scratch on
+ext4 with 4 KiB blocks. The plan's standing rule is that no phase
+asserts a qemu-img behaviour phase 1 did not pin across its 80 builds,
+so everything here is evidence for an instar rule and a candidate for
+phase 14 to pin, never a claim about all versions. The management
+session reproduced the three load-bearing results independently before
+recording them.
+
+**(i) A size that is not a whole number of grains changes nothing.**
+`qemu-img create -f vmdk -o subformat=twoGbMaxExtentSparse` exits 0 for
+every size measured, and the last extent carries the raw remainder:
+
+| size, bytes | descriptor `RW` lines |
+|---|---|
+| 1049088 (1M + 512) | `RW 2049` |
+| 2148532736 (2049M + 512) | `RW 4194304`, `RW 2049` |
+| 4294967808 (4G + 512) | `RW 4194304`, `RW 4194304`, `RW 1` |
+| 1048577 (not a whole sector) | `RW 2049` |
+| 513 | `RW 2` |
+
+Headers read with `tests/helpers/vmdk_structure.py:parse_vmdk` and
+compared against the geometry: every extent matched on
+`rgd_offset_sectors`, `gd_offset_sectors`, `overhead_sectors` and
+`file_length == overhead_sectors * 512`. The unaligned capacities 2049,
+2 and 1 all give `(21, 26, 128)` and a 65536-byte file; a full 2 GiB
+extent gives `(21, 278, 640)` and 327680; a 1 GiB tail gives
+`(21, 150, 384)` and 196608. `flags` is 3 throughout. So the only
+rounding qemu does is to the next 512-byte sector for a total that is
+not a whole one, and to a whole grain for `overhead_sectors` -- which
+`vmdk::split_layout` and `vmdk::sparse_geometry` already compute.
+
+A divergence that is not this phase's: `qemu-img create ... 0` exits 0
+and writes a descriptor with **no extent lines**, where instar refuses
+(`src/vmm/src/vmdk_create.rs:228`). That refusal predates this phase
+and is deliberate; 10g keeps a test for it.
+
+**(ii) A 4 KiB-grain split-sparse image is not instar-only.** qemu-img
+cannot create one, so it was built by hand; the default-grain control
+built the same way is byte-identical to qemu's own output, which is
+what makes the 4 KiB result about the grain rather than about the
+builder. On that image qemu-img `info` reports `cluster_size: 4096` and
+the right virtual size, `check` reports no errors, `convert -O raw`
+produces a raw byte-identical to the raw of qemu's own image, and
+`qemu-io` wrote patterns across an extent boundary and read them back
+with `check` still clean. Grains 8192, 16384 and 32768 behave the same.
+
+**(iii) qemu does not allocate the grain tables either.** Fresh
+creates, after `sync`, `stat -c %s` / `du --block-size=1`:
+
+| image, 5 GiB | apparent, per extent | allocated, per extent |
+|---|---|---|
+| qemu `twoGbMaxExtentSparse` | 327680, 327680, 196608 | 12288 each |
+| hand-built, default grain | 327680, 327680, 196608 | 12288 each |
+| hand-built, 4 KiB grain | 4214784, 4214784, 2113536 | 20480, 20480, 16384 |
+| qemu `twoGbMaxExtentFlat` | 2147483648, 2147483648, 1073741824 | 4096 each |
+
+`filefrag -v` on a qemu-created 2 GiB sparse extent reports **one
+extent of three 4 KiB blocks**, at logical blocks 0, 2 and 34 -- the
+header, the redundant directory at sector 21, and the primary directory
+at sector 278. `SEEK_DATA`/`SEEK_HOLE` gives the same three ranges.
+So the bytes qemu allocates that a three-region write would leave as a
+hole is **zero**, at the default grain and at the 4 KiB floor. A
+zeros-writing implementation would have allocated 262144 bytes per
+2 GiB extent at the default grain and 4194304 at the floor; qemu
+allocates neither.
+
+Not measured: any filesystem but ext4, any qemu-img but 10.0.13, and
+whether instar's own flat writer allocates the 4096-byte block at
+offset 0 that qemu's flat extents carry (that needs a build, and the
+flat writer is phase 5's).
+
+Replay script, which rebuilds everything from an empty directory:
+`scratchpad/step10a/scripts/run-all.sh`, with the full 1419-line
+transcript beside it. The scripts are session scratch and are not
+committed; what they established is recorded above.
+
+### Step 10h
+
+The mutation table lands here. Nothing yet.
 
 ## Execution notes
 
 Departures from this plan and decisions taken while running it, in the
-order they happened. Dates are Australia/Sydney. Nothing yet.
+order they happened. Dates are Australia/Sydney.
+
+### The back brief, 2026-12-13
+
+Decisions 2, 5 and 8 were put to the operator before any step ran, each
+being a call a reviewer could reasonably take the other way: leaving the
+grain tables as holes, changing a signature phase 8 landed three days
+earlier, and folding #1066 into a gate being edited for #1035. All
+three were confirmed as planned. Permission to push the branch and open
+the pull request was granted for this phase at the same time, so step 5
+of the run does not ask again.
+
+### Gate 1, after step 10a, 2026-12-13
+
+The gate's three questions all resolved in the planned direction, so no
+step's scope changed -- but one of them resolved for a different reason
+than the plan gave, and that is recorded rather than quietly absorbed.
+
+**Decision 2 was planned as an accepted divergence and is not a
+divergence.** The plan said instar's extents would match qemu's
+contents and differ in allocation, and argued that trade at length.
+qemu's grain table regions are holes in qemu's own output, so a
+three-region write reproduces its extents byte for byte and block for
+block. `## The argument against decision 2` is retired to a pointer,
+decision 2 now carries the measurement, definition-of-done item 6 was
+tightened from "allocated blocks below the apparent length" to
+"allocated blocks equal qemu's" -- the weaker form would have passed a
+writer that allocated the tables -- and step 10i no longer writes a
+`docs/quirks.md` entry for it, because there is nothing to disclose.
+
+**Decision 12 needs no rule written.** instar already computes qemu's
+answer for an unaligned size, so 10d is unchanged and `quirks.md` gains
+nothing here either.
+
+**Decision 11 stands, strengthened.** qemu-img 10.0.13 reads, checks,
+converts and writes a 4 KiB-grain split-sparse image. Step 10i's
+`quirks.md` entry is re-aimed from "an instar-only divergence" to "an
+option qemu-img has no equivalent for", with the 79 unmeasured versions
+stated.
+
+Six candidates for phase 14 to pin came out of the step and are in
+`## Measurements`; they are phase 14's, not this phase's, and no issue
+is filed for them because the master plan's phase 14 row is their home.
 
 ## Back brief
 
