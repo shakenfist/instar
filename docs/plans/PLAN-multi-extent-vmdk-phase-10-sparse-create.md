@@ -816,6 +816,71 @@ Six candidates for phase 14 to pin came out of the step and are in
 `## Measurements`; they are phase 14's, not this phase's, and no issue
 is filed for them because the master plan's phase 14 row is their home.
 
+### Steps 10b, 10c, 10d and gate 2, 2026-12-13
+
+Three steps landed before gate 2, each reviewed against the tree
+rather than against its report.
+
+**10b**, #1069, `a1e63c16`. Two departures from decision 5 were kept.
+`output_device_capacity` is deleted rather than re-signed, because a
+free function taking the table and returning its own field is a no-op
+wrapper; the capacity is computed once at layout, off the running
+offset the loop already checks for overflow. And the split opener
+still cuts the image with `vmdk::split_layout` rather than assembling
+a `SplitLayout` itself: that type has one constructor precisely so two
+callers cannot derive the cut differently, which is the same invariant
+#1069 is about, so the table feeds the virtual size in and the cut is
+then verified against it -- extent count and per-extent span --
+refusing a disagreement before anything is opened. A test-only
+constructor exists because every refusal `write_output_config` and the
+store constructor make is now unreachable from a laid-out table, which
+is the point of the type and would otherwise have deleted six tests.
+
+The same commit corrects a paragraph in `docs/vmdk/vmdk-format.md`
+that has been false since phase 9: a sparse extent reserves its span
+*plus its metadata*, and the headroom the page said "will arrive" on
+`OutputExtentRequest` is already there. Fixed rather than left to 10i
+because 10b added text immediately above it.
+
+**10c**, #1035's code and #1066, `09f70d80`. The rendered message was
+tightened in review -- it said twice that nothing on the command line
+was at fault -- and checked against its siblings in
+`create_error_detail` first, which really are 40-60 words of prose
+with advice, and against the two existing places instar tells a user a
+failure is its own. #1035's issue text asks that the rendered message
+reuse the `debug_print` wording; this phase deliberately did not,
+because those five messages are what `--verbose` prints for a
+developer and the rendered line is what a user reads. #1035 stays open
+until 10e gives the code a producer.
+
+One extra was kept: a test that only asserted every create code has a
+non-empty detail now also asserts it is not the generic fallback,
+which a code with no arm of its own had been passing.
+
+**10d and gate 2**, `74d40627`. The signature is accepted as built,
+including `grain_size` in bytes while `capacity_sectors` is in
+sectors: taken in sectors, a 4097-byte grain arrives pre-divided as 8
+and passes the power-of-two check as 4096, so that check has to see
+the caller's bytes, and the unit matches `VmdkCreateOpts::grain_size`.
+
+The gate took the two decisions the step raised. **A new
+`CreateError::InvalidExtentLayout`**, because the alternative mapped an
+unaligned extent base onto `InvalidVirtualSize`, which
+`create_error_detail` renders as "virtual size out of range for
+format" -- sending a user to vary the one thing not at fault, which is
+the failure 10c's own message exists to prevent. It reports as
+`ERROR_OUTPUT_CONFIG_UNSOUND`, giving that code its first producer.
+And **the planner moved to its own module** beside its tests, on the
+`vmdk::geometry` precedent, re-exported so the public paths later
+phases compile against do not move; +686 lines into a `lib.rs` the
+source-size ratchet already tracks is what module extraction is for,
+and it is cheaper now than after phases 11 to 13 land on it.
+
+`make instar` was run on 10d rather than only `make test-rust`,
+because `src/operations/create` is excluded from both workspace
+clippy and `test-rust`, so the new `map_create_error` arm compiles
+nowhere else. It exits 0.
+
 ## Back brief
 
 Before executing any step, back brief me on your understanding of this
