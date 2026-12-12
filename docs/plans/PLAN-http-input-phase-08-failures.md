@@ -569,6 +569,67 @@ Passed 15, Failed 0; `pre-commit run --all-files` 23 hooks passed. No
 `tools/source-size-baseline` bump was needed, since `main.rs` did not
 grow.
 
+### Step 8c, 2026-12-13 AEDT
+
+`info` and `check` now name the recorded input-side read failure, and
+**#1041 is fixed**. The reason is passed in as a parameter --
+`info_without_a_result` gains an `Option<&str>` the caller fills from
+`device_set.io_error_for(true)` -- rather than the helper reaching for
+state, which keeps it a pure function of its arguments and leaves its
+unit tests able to drive every branch.
+
+The step added one helper, `input_read_failure_error`, rather than
+rendering through `io_failure_error` as the row suggested it might.
+The reason is sound and worth keeping: `io_failure_error` needs the
+guest's failed sector, and the guest sends no result at all when its
+first read fails, so there is no offset to put in the sentence. The new
+helper is `io_failure_error`'s wording minus the offset, so the two
+still read as one voice. The ordering inside
+`info_without_a_result` is deliberate: a VHD footer refusal outranks a
+read failure, because that marker is the guest's diagnosis of bytes it
+did read, and either outranks the generic text.
+
+**`compare` is deliberately left alone**, which was the step's call to
+make and it made it with evidence. `compare`'s guest reports a failed
+read as a flagged result naming the side and the offset, which
+`compare_failure_error` already renders; measured on four fixtures,
+local and remote. The remaining generic arm could not be reached by any
+I/O failure the step could produce, and it declined to ship a per-side
+version it could not test -- it wrote one and removed it. Reaching that
+arm needs a server that fails only after N requests, which is phase 9's
+fault-injection rig rather than this step's. **This is a real remaining
+gap**: `compare`'s "no result received" arm is still generic, still
+untested, and now the only one of the three left that way. It is a
+candidate issue rather than something this phase hid.
+
+**A finding for step 8e.** The reason a user now sees for a truncated
+remote body is "this fetch connection already failed and cannot be
+reused", not "ran out of retries". The sentence is correct and useless:
+the first reason the device records is the poisoned-connection message
+rather than the root cause, which follows from the client marking
+itself failed before each send -- the behaviour phase 6 recorded. The
+wording is `record_io_error`'s capture rather than this step's, so
+step 8e should fix what the client reports when its retries run out,
+and this note is where it is written down.
+
+Break-each-fix, each break restored from a copy and `cmp`-verified,
+never with `git checkout`, with `make instar` between: making
+`info_without_a_result` ignore the reason failed both the `info` and
+the chain-discovery tests; making `check`'s arm ignore it failed the
+`check` test; passing `None` at the chain-discovery call failed the
+chain test only and left the `info` test green, which shows the two
+call sites are independently covered rather than one standing in for
+the other.
+
+Checks: `make instar` exit 0; `make test-rust` exit 0 with no failing
+result line; `stestr run --serial
+'test_remote_redaction|test_info_http|test_compare'` Ran 187, Passed
+187, Failed 0; re-run in the management session as
+`'test_remote_redaction|test_info_http'` Ran 35, Passed 35, Failed 0,
+and `guest_exception_tests` 25 passed, 0 failed. `pre-commit
+run --all-files` 23 hooks passed. `tools/source-size-baseline` ratchets
+`main.rs` from 30467 to 30533.
+
 ## Back brief
 
 Before executing any step of this plan, please back brief the operator
