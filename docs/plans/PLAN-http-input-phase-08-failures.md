@@ -522,6 +522,53 @@ the four `result_name` bindings and their comments.
 Not done in this step, deliberately: no user-facing documentation, which
 is step 8g's, and no mutation testing.
 
+### Step 8b, 2026-12-13 AEDT
+
+Decision 6 offered two shapes and the step took the one this plan
+preferred: the scope module learns about `-o`, so `main.rs` is untouched
+and every statement of URL policy stays in `scope.rs`. The `create` arm
+of `verdicts()` now classifies every `backing_file=` value in the option
+list as well as the `--backing` flag, and the refusal is the existing
+`-b` sentence rather than new wording.
+
+Three things about it are deliberate rather than incidental, and the
+management session checked each against the real parser:
+
+* **The option splitting matches `parse_create_o_options` exactly** --
+  split on commas, trim the piece, split on the first `=`, trim the key
+  and not the value. That is the property that matters: a gate which
+  split differently from the parser could pass a value the parser then
+  read as a URL. Verified by reading both.
+* **Every occurrence is classified, not the last one.** `-o
+  backing_file=<url>,backing_file=/local` is refused even though the
+  merge would let the local path win. This over-refuses a pathological
+  command line in the safe direction, and it means the gate does not
+  have to model the merge's last-wins rule to stay correct.
+* **A `file://` backing reference is refused too**, which is not a new
+  decision: `names_a_url` is "anything that does not classify as a local
+  path", so the `-b` form has refused one since phase 7, and the `-o`
+  form now matches it.
+
+One divergence is worth knowing about. The real parser honours
+`backing_file` only for the `qcow2`, `vmdk`, `vpc` and `vhdx` targets, so
+`create -f raw -o backing_file=<url>` would otherwise fail as an
+unsupported key; it now gets the URL refusal instead. That is a
+refusal either way, and the URL is the more fundamental objection, so it
+stands.
+
+The step did not prove its own tests would fail without the fix, so the
+management session did: removing the new `verdicts()` arm and running
+the three new `scope.rs` tests failed two of them and left
+`a_local_backing_option_is_not_refused` green, which is the negative
+control doing its job. `scope.rs` was restored from a copy rather than
+with `git checkout`, and the tests pass again.
+
+Checks after restore: `make test-rust-one RUST_TEST_FILTER=fetch::` 140
+passed, 0 failed; `stestr run --serial test_remote_redaction` Ran 15,
+Passed 15, Failed 0; `pre-commit run --all-files` 23 hooks passed. No
+`tools/source-size-baseline` bump was needed, since `main.rs` did not
+grow.
+
 ## Back brief
 
 Before executing any step of this plan, please back brief the operator
