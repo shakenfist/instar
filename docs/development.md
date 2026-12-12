@@ -452,10 +452,19 @@ tools/mermaid-lint.sh            # every tracked markdown file
 tools/mermaid-lint.sh docs/x.md  # just this one
 ```
 
+`tools/mermaid-lint.sh` is a wrapper, not the checker. The checker is
+`tools/mermaid-lint.sh` in `shakenfist/actions`, which the wrapper finds
+in `$SHAKENFIST_ACTIONS`, next to this repository, or at
+`~/src/shakenfist/actions`, and which `mermaid-lint.yml` runs as the
+`shakenfist/actions/mermaid-lint@main` composite action -- so a run here
+and a run in CI are the same code, rather than two copies of it that
+drift. Without a clone of that repository the wrapper exits 1 and names
+the paths it looked in.
+
 Check the exit status directly. Piping the script into `tail` or `grep`
 reports the filter's status, not the script's, and turns every failure
 green. `tools/audit/wave1.sh` runs it as part of the pre-push audit, and
-CI runs the same script from `mermaid-lint.yml` on any pull request that
+CI runs the same checker from `mermaid-lint.yml` on any pull request that
 touches markdown, on any push to `develop` or `main` that does, and on
 demand via `workflow_dispatch`. The lane gates nothing automatically, so
 without the push trigger a commit that lands without a pull request would
@@ -1626,7 +1635,7 @@ Each review item has an `action` field:
 - `.github/workflows/agent-context.yml` - skillsaw lint of `AGENTS.md`, `CLAUDE.md` and `.claude/`, by running the pre-commit hook (PR and push to develop, both path-filtered)
 - `.github/workflows/lint.yml` - rustfmt and clippy in the containerised toolchain (PR, path-filtered to the Rust tree)
 - `.github/workflows/export-repo-config.yml` - nightly export of this repository's GitHub settings for the fleet configuration audit
-- `.github/workflows/mermaid-lint.yml` - renders every mermaid diagram in the repository's markdown and fails on any that does not parse (PR, push to develop, and workflow_dispatch; path-filtered to markdown)
+- `.github/workflows/mermaid-lint.yml` - renders every mermaid diagram in the repository's markdown and fails on any that does not parse, by calling the shared `shakenfist/actions/mermaid-lint@main` composite action over this checkout (PR, push to develop, and workflow_dispatch; path-filtered to markdown)
 
 The self-hosted runners have no Docker preinstalled, so any job touching
 `docker` or a container-backed Makefile target needs an "Install Docker"
@@ -1696,4 +1705,4 @@ step -- see "Self-hosted runners and the GitHub CLI" in
 - `tools/ci/publish-stestr-timing.sh` - Opens or updates the one long-lived timing-refresh pull request when a material move has also persisted: with `--previous`, the measurement must be immaterial against the previous night's, and both must be material against the committed file, which holds back a single contended night (its header records the three-night oscillation that made this necessary). Never pushes to `develop`, assigns nobody unless `TIMING_PR_ASSIGNEE` says so, and the same header records why the pull request it opens needs a maintainer to approve its checks
 - `tools/ci/report-nightly-matrix-failure.sh` - Files or updates the `test-failure` issue for a failed nightly leg, naming the distro and the failing tests, with separate deduplication keys for a failed timing refresh and for timings that could not be refreshed at all
 - `tools/ci/test-seed-stestr-timing.sh`, `tools/ci/test-generate-stestr-timing.sh`, `tools/ci/test_compare_stestr_timing.py`, `tools/ci/test-fetch-previous-stestr-timing.sh`, `tools/ci/test-publish-stestr-timing.sh`, `tools/ci/test-report-nightly-matrix-failure.sh` - Tests for those six; the `ci-tooling` CI job runs them all
-- `tools/mermaid-lint.sh` - Renders every tracked markdown file that contains a mermaid fence, in the upstream mermaid-cli container (see "Diagrams" above); `mermaid-lint.yml` and the push audit's wave 1 both run it
+- `tools/mermaid-lint.sh` - Wrapper that finds a `shakenfist/actions` clone and runs its checker, which renders every tracked markdown file containing a mermaid fence in the upstream mermaid-cli container (see "Diagrams" above); the push audit's wave 1 runs it, and `mermaid-lint.yml` reaches the same checker through the `mermaid-lint` composite action

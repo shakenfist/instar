@@ -99,8 +99,11 @@ echo
 
 # Mermaid fails at render time rather than at commit time, so a broken
 # diagram commits cleanly and passes every other check here. The script
-# renders in the upstream mermaid-cli container; do not pipe it, or the
-# pipeline reports the filter's status and every failure turns green.
+# is a wrapper: it finds a shakenfist/actions clone and runs the shared
+# checker out of it, in the upstream mermaid-cli container, which is the
+# same code the mermaid-lint workflow runs through that repository's
+# composite action. Do not pipe it, or the pipeline reports the filter's
+# status and every failure turns green.
 #
 # The message says "see above" rather than naming a cause, because a
 # broken diagram is only one of the ways this exits non-zero: a fence
