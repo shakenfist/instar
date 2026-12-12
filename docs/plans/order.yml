@@ -6,7 +6,6 @@
 # execution table.
 
 - index.md: Plans index
-- PLAN-fuzz-autofix.md: Fuzz autofix workflow
 - PLAN-differencing.md: VHD and VHDX differencing output
 - PLAN-bat-population.md: Populated BAT output
 - PLAN-multi-extent-vmdk.md: Multi-extent VMDK output

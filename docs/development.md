@@ -950,6 +950,56 @@ across the Shaken Fist projects.
 
 See `.github/workflows/` for implementation details.
 
+### Capturing a Claude Code run's output
+
+An automation that runs `claude -p` captures
+`--output-format stream-json --verbose` and reads the resulting JSONL
+with `tools/ci/claude-result.sh`, rather than `--output-format text`
+or a plain `--output-format json`. Both of the alternatives were
+measured, at CLI 2.1.238, and both lose output:
+
+- **Plain `json` is written atomically at exit.** A run killed by a
+  job timeout leaves zero bytes on *both* streams, so a failure that
+  ran for hours reports nothing at all, and there is no live output in
+  the CI log while it runs. The line-delimited stream can be piped
+  through `tee`, so the log stays live and a killed run still leaves a
+  usable partial file.
+- **Turn exhaustion carries no text.** When `--max-turns` is hit --
+  the dominant outcome for an unattended run -- `.result` is absent
+  entirely, not null and not empty, `.errors` holds
+  `["Reached maximum number of turns (N)"]`, and stderr is empty, so a
+  fallback to stderr has nothing to fall back to. The assistant text
+  reconstructed from the stream is a superset of what
+  `--output-format text` prints, so a turn-exhausted attempt still
+  reports what Claude actually said.
+
+Two traps in reading the result line:
+
+- **`.subtype` is not an error signal.** An unknown `--model` reports
+  `"subtype": "success"` alongside `"is_error": true` and
+  `"api_error_status": 404`. Gate on `.is_error` and the process exit
+  status, never on `.subtype`.
+- **`.modelUsage` is a map, and not always of one entry.** A subagent
+  on a different model adds a key; a same-model subagent collapses
+  into the existing one; it can also be `{}`. The helper takes the
+  entry with the greatest `.outputTokens`, and reads the model id from
+  `.canonicalModel` *inside* that value rather than from the map key,
+  because the two differ -- for haiku the key carries a date suffix
+  (`claude-haiku-4-5-20251001`) where `.canonicalModel` does not.
+
+The `Co-Authored-By` trailer these automations commit therefore names
+the model the CLI actually resolved to, derived per run. It emits the
+canonical id verbatim -- `Claude claude-opus-5 (1M context)` -- and
+deliberately does not prettify it to the `Claude Opus 5` form that
+human commits here use. Prettifying needs either a lookup table, which
+is the same staleness the derivation exists to remove, or a mechanical
+de-slugging that mangles a dated id. Three automations once carried
+three *different* hardcoded model names, two of them stale, which is
+what the derivation replaced; only the automations use this path, so
+human-authored commits are unaffected. A run whose stream cannot be
+parsed falls back to an unqualified
+`Co-Authored-By: Claude <noreply@anthropic.com>` rather than guessing.
+
 ### Self-hosted runners and Docker
 
 Almost every job in this repository runs on the self-hosted runner pool
@@ -1681,7 +1731,7 @@ step -- see "Self-hosted runners and the GitHub CLI" in
 - `tools/ci/test_extract_fuzz_corpus.py` - Tests the corpus seed builders in `scripts/extract-fuzz-corpus.py`: that a fixture carrying a hostile locator offset cannot abort the nightly seeding run, that the defect it carries survives the reshape, and that a fixture refused for being over the seed cap is reported rather than counted as an absent file. Run with `python3 -m unittest`; the `ci-tooling` CI job does
 - `tools/ci/check-glibc-floor.sh` - Fails if a built binary needs a glibc above the published floor (`GLIBC_2.31`, Debian 11; see `docs/installation.md`). Takes the binary as its first argument and defaults to `instar`, so each shipped binary needs its own invocation: both call sites check `instar` and then `src/target/release/instar-fetch`, which the packages and the release tarball also carry. Runs immediately after `make instar` in both `build-and-test` and the release workflow. Do not raise the ceiling to make it pass: it means the release image's base moved, and `src/.devcontainer/build/Dockerfile` must stay on `debian:bullseye`
 - `tools/ci/test-check-glibc-floor.sh` - Tests for that check; the `ci-tooling` CI job runs it
-- `tools/ci/claude-result.sh` - Reads the JSONL stream a `claude -p --output-format stream-json --verbose` run leaves behind; `--text` reconstructs the assistant text (plus a diagnostic block when the run reported an error or the stream was truncated), `--trailer` emits the `Assisted-By:`/`Co-Authored-By:` pair naming the model the run actually resolved to. Called from `test-drift-fix.yml`
+- `tools/ci/claude-result.sh` - Reads the JSONL stream a `claude -p --output-format stream-json --verbose` run leaves behind; `--text` reconstructs the assistant text (plus a diagnostic block when the run reported an error or the stream was truncated), `--trailer` emits the `Assisted-By:`/`Co-Authored-By:` pair naming the model the run actually resolved to. Called from `test-drift-fix.yml`. Why the stream format and not `--output-format text` or plain `json`, and why the model id is emitted verbatim, are under "Capturing a Claude Code run's output" above
 - `tools/ci/test-claude-result.sh` - Tests for that helper; the `ci-tooling` CI job runs it
 - `tools/ci/resparsify-testdata.sh` - Restores the sparse holes git and git-lfs fill with zeros, over `downloaded/` and the five whole-disk image extensions only. Reached through `resparsify-prepared-testdata.sh` after `prepare-testdata.sh` in every job that runs the Python suite over the tree (not `coverage-fuzz.yml`, which compares no allocated sizes), and is also fetched over HTTPS and run by private-ci's testdata image build, which makes its one-argument-whole-tree call a cross-repository interface (see "Test Data Location" in `docs/testing.md`). Further optional arguments narrow it to named files or to a `--files-from` list, for a tree that is a copy-on-write overlay of an already-sparse image; `--list-extensions` publishes the extension list so a caller filtering its own list cannot carry a second copy
 - `tools/ci/test-resparsify-testdata.sh` - Tests for that script in private-ci's calling convention, measuring allocated blocks rather than trusting the exit status -- on the files a narrow run did *not* name as well as the ones it did; the `ci-tooling` CI job runs it
