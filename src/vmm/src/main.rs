@@ -1194,9 +1194,50 @@ fn vhd_footer_checksum_error(decoder: &SerialDecoder, input: &str) -> Option<Str
 /// loops used to treat that differently: the chain-discovery one failed
 /// with generic text, and `instar info` itself printed nothing and
 /// exited 0. Both now fail, and name the reason when the guest gave one.
-fn info_without_a_result(decoder: &SerialDecoder, input: &str) -> String {
-    vhd_footer_checksum_error(decoder, input)
-        .unwrap_or_else(|| "No info result received from guest".to_string())
+///
+/// `io_error` is what the backing store said if it refused a read of the
+/// input. The VHD footer refusal outranks it, because that marker is the
+/// guest's own diagnosis of what it read, where a failed read means it
+/// read nothing; either outranks the generic text.
+fn info_without_a_result(decoder: &SerialDecoder, input: &str, io_error: Option<&str>) -> String {
+    if let Some(refusal) = vhd_footer_checksum_error(decoder, input) {
+        return refusal;
+    }
+    match io_error {
+        Some(reason) => input_read_failure_error(
+            "info",
+            "the input image",
+            input,
+            reason,
+            "no information was read",
+        ),
+        None => "No info result received from guest".to_string(),
+    }
+}
+
+/// The error for an operation whose read of an input the backing store
+/// refused, when the guest sent no result and so named no offset.
+///
+/// This is [`SerialDecoder::io_failure_error`]'s sentence without the
+/// offset: `info` and `check` do not report the failed sector the way
+/// `convert`, `dd` and `copy` do, because the guest sends no result at all
+/// when its first read fails, so the reason is all there is to add and
+/// for a remote input it is the whole story. `which` says which image,
+/// `path` is the name the input is reported under -- always from
+/// `fetch::input_display`, which redacts a URL -- and `outcome` what did
+/// not happen. `compare` does not use this: its guest reports a failed read
+/// as a flagged result that names the side and the offset.
+fn input_read_failure_error(
+    op: &str,
+    which: &str,
+    path: &str,
+    reason: &str,
+    outcome: &str,
+) -> String {
+    format!(
+        "{op}: reading {which}, {}, failed: {reason}; {outcome}",
+        terminal_safe_path(Path::new(path))
+    )
 }
 
 /// Maximum serial decoder buffer size: frame header + max protobuf message
@@ -1935,8 +1976,15 @@ mod guest_exception_tests {
         // printed nothing at all.
         let decoder = super::SerialDecoder::new();
         assert_eq!(
-            super::info_without_a_result(&decoder, "x.vhd"),
+            super::info_without_a_result(&decoder, "x.vhd", None),
             "No info result received from guest"
+        );
+        // A recorded read failure is named, and a footer refusal still
+        // wins over it.
+        assert_eq!(
+            super::info_without_a_result(&decoder, "x.vhd", Some("Input/output error")),
+            "info: reading the input image, x.vhd, failed: Input/output error; \
+             no information was read"
         );
 
         let msg = guest_protocol::error_message(
@@ -1953,11 +2001,13 @@ mod guest_exception_tests {
         }
         assert!(decoder.vhd_footer_checksum_refused);
         assert_eq!(decoder.last_differencing_refusal, None);
-        let text = super::info_without_a_result(&decoder, "x.vhd");
-        assert!(
-            text.starts_with("Could not open 'x.vhd': Incorrect header checksum"),
-            "{text}"
-        );
+        for io_error in [None, Some("Input/output error")] {
+            let text = super::info_without_a_result(&decoder, "x.vhd", io_error);
+            assert!(
+                text.starts_with("Could not open 'x.vhd': Incorrect header checksum"),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -4513,7 +4563,10 @@ fn execute_info_operation_on(
         thread.stop();
     }
 
-    captured_result.ok_or_else(|| info_without_a_result(&serial_decoder, input_name).into())
+    captured_result.ok_or_else(|| {
+        let reason = device_set.io_error_for(true);
+        info_without_a_result(&serial_decoder, input_name, reason.as_deref()).into()
+    })
 }
 
 /// What the caller will do with the chain it asks for.
@@ -17277,7 +17330,10 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
         return Err(error.into());
     }
     if !saw_info_result {
-        return Err(info_without_a_result(&serial_decoder, &input_display).into());
+        let reason = device_set.io_error_for(true);
+        return Err(
+            info_without_a_result(&serial_decoder, &input_display, reason.as_deref()).into(),
+        );
     }
 
     Ok(())
@@ -18502,7 +18558,17 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // 3 = leaks only. We compute these from the post-repair counts.
     match check_exit {
         // No result was received from the guest: treat as a failure.
-        None => Err("image check failed: no result received".into()),
+        None => Err(match device_set.io_error_for(true) {
+            Some(reason) => input_read_failure_error(
+                "check",
+                "the input image",
+                &input_name,
+                &reason,
+                "the image was not checked",
+            ),
+            None => "image check failed: no result received".to_string(),
+        }
+        .into()),
         Some(exit) => {
             // Unsupported format: mirror `qemu-img check`, which exits 63
             // (EXIT_NOT_SUPPORTED) with a "does not support checks"

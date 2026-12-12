@@ -303,6 +303,59 @@ class TestRemoteFailuresRedactTheQuery(InstarTestBase):
         )
         self._assert_redacted(stderr, 'a failed remote convert')
 
+    def _assert_names_the_failed_read(self, stderr, generic, outcome):
+        """The message names the read that failed, not a guest that said nothing."""
+        self.assertIn(
+            'reading the input image', stderr,
+            f'the failed read is not named: {stderr!r}'
+        )
+        self.assertIn(
+            outcome, stderr,
+            f'the message does not say what did not happen: {stderr!r}'
+        )
+        self.assertNotIn(
+            generic, stderr,
+            f'the generic text was printed where the failed read was known: {stderr!r}'
+        )
+        self._assert_redacted(stderr, 'a failed read')
+
+    def test_an_info_whose_first_read_fails_names_the_read(self):
+        """The guest sends no result when sector zero cannot be read.
+
+        This needs the truncation to start at the front of the file, so it
+        uses the server that truncates every block read: the one-byte probe
+        opens the source and the guest's first read is what fails. A read
+        past the metadata, as above, would never be reached by `info`.
+        """
+        server = self._server(
+            self._fixture('cirros-qcow2'), behaviour=range_server.BEHAVIOUR_SHORT_BODY)
+        stdout, stderr, rc = self._run(['info', self._signed_url(server)])
+        self.assertNotEqual(0, rc, f'a source that cannot be read was reported on: {stdout!r}')
+        self._assert_names_the_failed_read(
+            stderr, 'No info result received from guest', 'no information was read')
+
+    def test_a_check_whose_first_read_fails_names_the_read(self):
+        """`check` said "image check failed: no result received" for the same failure."""
+        server = self._server(
+            self._fixture('cirros-qcow2'), behaviour=range_server.BEHAVIOUR_SHORT_BODY)
+        stdout, stderr, rc = self._run(['check', self._signed_url(server)])
+        self.assertNotEqual(0, rc, f'a source that cannot be read was checked: {stdout!r}')
+        self._assert_names_the_failed_read(
+            stderr, 'no result received', 'the image was not checked')
+
+    def test_a_chain_discovery_whose_first_read_fails_names_the_read(self):
+        """`compare` describes each input with `info` first, and that is a second site.
+
+        The discovery run is the one that fails here, so the message comes
+        from the info renderer, wrapped in the input it was describing.
+        """
+        path = self._fixture('cirros-qcow2')
+        server = self._server(path, behaviour=range_server.BEHAVIOUR_SHORT_BODY)
+        stdout, stderr, rc = self._run(['compare', self._signed_url(server), str(path)])
+        self.assertNotEqual(0, rc, f'a source that cannot be read was compared: {stdout!r}')
+        self._assert_names_the_failed_read(
+            stderr, 'No info result received from guest', 'no information was read')
+
     def test_a_compare_read_failure_names_each_url_without_its_query(self):
         """`compare` has its own renderer, and two names to word it with."""
         path = self._fixture('cirros-qcow2')
