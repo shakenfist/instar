@@ -6,9 +6,7 @@ A safe, sandboxed disk image format converter.
 
 Instar is a replacement for `qemu-img` that moves image parsing into a
 minimal KVM guest. Image format conversions are performed within a KVM
-execution context, providing strong isolation from the host system. You can read the
-[announcement email I sent to the OpenStack mailing lists](openstack-announcement-email.md)
-if you're interested in my line of reasoning at the time.
+execution context, providing strong isolation from the host system.
 
 The primary goal of `instar` is to be a safe drop in replacement for qemu-img.
 It has 17 subcommands. Fifteen mirror qemu-img's: `info`, `check`, `compare`,
@@ -157,57 +155,7 @@ Documentation for VMware Virtual Machine Disk format.
 
 ---
 
-# Prototype and Research Documentation
-
-The content below documents the prototyping and research phase of instar
-development. These documents are retained for historical context and may
-be useful for understanding design decisions, but the main implementation
-has evolved beyond these prototypes.
-
-## Prototypes
-
-Experimental implementations exploring secure isolated execution.
-
-| Prototype | Description |
-|-----------|-------------|
-| [KVM Hello World](prototypes/kvm-hello-world.md) | Minimal bare-metal KVM guest proof-of-concept |
-| [KVM Hello World 2](prototypes/kvm-hello-world2.md) | Using vm-memory crate for safer memory management |
-| [Virtio-Block](prototypes/virtio-block.md) | Virtio-block device emulation with file copy |
-| [Virtio-Block2](prototypes/virtio-block2.md) | Virtio-block with protobuf messaging |
-| [Virtio-Block3](prototypes/virtio-block3.md) | Virtio-block with configurable sector sizes |
-| [Virtio-Block4](prototypes/virtio-block4.md) | Virtio-block with performance statistics |
-| [Virtio-Block5](prototypes/virtio-block5.md) | Virtio-block with ioeventfd/irqfd optimizations |
-| [Virtio-Block6](https://github.com/shakenfist/instar/blob/develop/prototypes/virtio-block6/README.md) | Sparse/dynamic output file support |
-| [Pluggable](https://github.com/shakenfist/instar/blob/develop/prototypes/pluggable/README.md) | Modular operation architecture with shared infrastructure |
-| [Pluggable2](https://github.com/shakenfist/instar/blob/develop/prototypes/pluggable2/README.md) | Separate binary loading for operations (minimal attack surface) |
-| [Info](https://github.com/shakenfist/instar/blob/develop/prototypes/info/README.md) | Image format detection (`qemu-img info` equivalent) |
-
-## KVM Virtualization Research
-
-Documentation for building custom VMMs using the Linux KVM API.
-
-| Document | Description |
-|----------|-------------|
-| [KVM API Guide](prototypes/kvm.md) | KVM ioctls, memory setup, x86-64 long mode, VM exits |
-| [Performance Counters](prototypes/performance-counters.md) | KVM statistics, perf events, resource limiting |
-
-## Guest Data Transfer Research
-
-Methods for transferring data into and out of bare-metal KVM guests.
-
-| Document | Description |
-|----------|-------------|
-| [Comparison](prototypes/data-transfer-comparison.md) | Trade-offs, rust-vmm crates, and recommendations |
-| [Direct Memory](prototypes/data-transfer-direct-memory.md) | Shared memory regions, coalesced I/O, completion signaling |
-| [Virtio-vsock](prototypes/data-transfer-virtio-vsock.md) | Socket-based communication with CID addressing |
-| [Virtio-block](prototypes/data-transfer-virtio-block.md) | Block device interface for sector-based transfers |
-| [Other Mechanisms](prototypes/data-transfer-other.md) | Custom MMIO device, Port I/O, ioeventfd, virtio-fs, VFIO, hypercalls |
-
-## Development Tools
-
-| Document | Description |
-|----------|-------------|
-| [Building with Docker](prototypes/building-with-docker.md) | Build prototypes using Docker CLI without VSCode |
+# Rust Crates
 
 ## Rust Crate Ecosystem
 
