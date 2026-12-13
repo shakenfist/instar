@@ -1137,6 +1137,104 @@ every mid-read I/O failure. `create -o backing_file=<URL>` echoes the
 typed URL twice in a path-shaped message, because `-o` is merged into
 `args.backing` after the scope gate has already run.
 
+*What it did.* A signed URL's query is now redacted at the source rather than
+at each site: `input_display` itself returns the redacted form and
+`input_display_unredacted` is the longer, deliberate name for the whole URL, so
+that the next error site added to `main.rs` leaks only if somebody types the
+long name on an error path. The scope module learned about `-o`, so `create -o
+backing_file=<URL>` is refused by the existing `-b` sentence at the gate and
+`main.rs` is untouched. `info` and `check` now name the recorded read failure
+where they used to say "no result received from guest", which fixes #1041. A
+remote input shows a progress line on stderr when stderr is a terminal and
+nothing otherwise, so piped and CI output is byte-identical, and the same text
+goes to `debug!` on a verbose run. A read now has one budget, charging time and
+retry count across every attempt, which fixes #1072; 429 and 503 have a status
+of their own; and the capacity a server may advertise is bounded. The
+user-facing account is in `docs/remote-input.md`.
+
+Seven things changed the plan's own premises, and are recorded where they
+bite:
+
+* **Redaction is a split, not a rule.** A result echoes the URL including its
+  query and a message does not. There are four stdout sites, not the two the
+  plan counted: `info`'s `image:` line and `map`'s rows are `qemu-img` parity,
+  and the `filename` member that `check --output json` and `bench --output json`
+  each emit is instar's own field, whose whole job is to identify the subject.
+  A user piping JSON into a log should know which they are holding. Five of the
+  error sites the plan listed ("error discovering backing chain") cannot carry a
+  URL at all, because they are reachable only for a local path, and three leaks
+  the plan did not list were found and closed, one of them `run_info`'s verbose
+  line printing the argument exactly as typed.
+* **429 and 503 needed a new wire status, which is the riskiest thing the phase
+  did.** `Overloaded = 14` had no spare value to take, so
+  `RESERVED_STATUS_FIRST` and `LAST` both moved, and both protocol ends changed
+  in one commit, because a VMM and a fetcher built from different trees would
+  otherwise disagree on the wire. Reusing `Network`, `Timeout` or `IoError` was
+  rejected because each is already true of its own case. Before this a mid-read
+  429 was reported as "the source changed", which blames the image for the
+  server's rate limiting.
+* **`Retry-After` is deliberately not honoured.** A limiter asks for tens of
+  seconds to minutes and a read has tens of seconds, so clamping the value to
+  the budget is exactly what makes honouring it worthless, and the next read
+  meets the same limit anyway; the remedy is to read later, which is the
+  user's call.
+* **Fixing #1072 is what made the 60 s reply timeout derivable.** A read's
+  budget restarted per attempt, so one read could spend about 75 s on four
+  connections against a 60 s reply promise, which is why phase 2 had left the
+  figure as a placeholder. With one budget per read the figure is 45 s plus the
+  privileged side's 10 s connect timeout, leaving 5 s for the round trip, and
+  a test asserts it. The first version of that assertion compared against a
+  local copy of the connect timeout, which goes on agreeing with itself after
+  the original moves, so the constant moved into `fetch-protocol` beside
+  `MAX_UNANSWERED_CONNECTIONS` and the assertion reads the real one.
+* **Progress has no percentage, and the reason is a measurement.** A streaming
+  read pulls only the bytes the image's metadata asks for, so the denominator
+  could only be the image's capacity, and the bytes read routinely exceed it:
+  a cirros convert read 27.4 MiB from a 20.7 MiB image, because a format
+  reader re-reads its metadata. A percentage would have passed 100, and "of a"
+  read as "out of" was wrong for the same reason, so the line says "reading
+  54.7 MiB from a 256 MiB image". The number is protocol reads and not wire
+  bytes, since nothing in the protocol carries a received-byte count; the
+  fetcher's cache makes the count run ahead of the wire and its readahead makes
+  the wire run ahead of the count. No progress is drawn for any run that ends
+  before the first 250 ms redraw falls due, which is every probe and also any
+  input small enough to finish in that time.
+* **A bound on the advertised size was needed, and the step measured why.**
+  A `Content-Range` total of 2^60 was believed and reported as a one-exbibyte
+  image that converts for ever. A total within 511 bytes of `u64::MAX` was
+  reported as "virtual size: 0 B", because `sector_rounded_length` rounds with
+  `div_ceil(512) * 512` and the multiply wraps in a release build. The bound is
+  `MAX_SOURCE_LEN = i64::MAX`, refused as an unusable reply with no new status.
+  The local path never had this problem, because a file length comes from the
+  filesystem and cannot exceed a signed offset; the remote path was the first
+  caller whose length was not filesystem-derived. Hardening
+  `sector_rounded_length` itself is a separate small fix, not reachable today.
+* **Carrying more in an error forced two `clippy::large_enum_variant`
+  boxings**, `ImageInput::Standalone` and `Storage::Remote`, taken in preference
+  to suppressing the lint. Step 8d's boxing was eight bytes over the threshold;
+  8e's was checked as a difference between variants, 183 bytes before and 207
+  after.
+
+Two smaller things are worth keeping. The reason a user saw for a truncated
+remote body was the poisoned-connection message rather than the root cause,
+because the client marked itself failed before each send; `FetchClient.failed`
+became `failure: Option<String>`, and the root cause had also been thrown away
+earlier by `reads_as_vmdk_descriptor`, which asked its question with the error
+discarded. And `compare`'s "no result received" arm is still generic and
+untested, now the only one of the three left that way: reaching it needs a
+server that fails only after N requests, which is phase 9's fault-injection
+rig. Step 8g's row told it to extend a `qemu-img` usage analysis with this
+feature; the session countermanded that after reading the file, which is a
+parity requirement list for machine-readable progress, and this progress
+deliberately carries no percentage. Two documentation claims were tightened
+against the code in review: a retry follows a broken connection only, and a
+timeout, a TLS failure or any status the server did answer is returned as it
+is.
+
+`src/fetch/src/remote/tests.rs` now sits at exactly the source-size ratchet's
+1500-line threshold, so the next addition to it must either be paid for within
+the file or justified in `tools/source-size-baseline`.
+
 **9. Tests and fuzzing.** An integration HTTP fixture; a
 fault-injecting server covering no-range, truncation, an `ETag`
 change mid-transfer, 429 and a stall; a confinement test that reads
