@@ -451,6 +451,154 @@ convert geometry matches the create geometry at every one of the 80
 pinned versions, and whether the CID is the only non-deterministic
 byte at all of them.
 
+### Step 11a, 2026-12-14
+
+Gate 1. Host `qemu-img version 10.0.13 (Debian
+1:10.0.13+ds-0+deb13u1)` at `/usr/bin/qemu-img` unless a version is
+named. Every command converts a 5 GiB raw source, zero but for 8 MiB
+blocks of `0x5a`, with
+`qemu-img convert -f raw -O vmdk -o subformat=<subformat> <source> <dir>/out.vmdk`.
+The scripts are in the step's scratch directory and each measurement
+names the one that produced it.
+
+**The two phase-14 candidates above are answered for convert, by the
+sweep itself.** All six new `vmdk-convert` cases have exactly two
+version groups, 6.0.0 to 6.1.1 and 6.2.0 to 10.2.0, and the *only*
+field that differs between them is the descriptor's
+`ddb.toolsVersion` line -- the same boundary the `vmdk-multi` create
+cases already have. Extent lengths, headers, grain directories, grain
+tables, `qemu-img check` and `qemu-img compare` are identical at all
+80 versions, so convert's split geometry and grain placement are
+version-invariant over 6.0.0 to 10.2.0.
+
+**(i) What a failed split convert leaves behind.** Decision 7 and
+#1067. qemu's split convert is **descriptor-first**, which is the
+opposite of the descriptor-last invariant phase 8 chose: within 21 ms
+of starting, every extent file exists -- at its full declared length
+for flat, holding its metadata for sparse -- and a complete descriptor
+naming every extent is already readable. The data then takes seconds.
+
+* `SIGKILL` 1.5 s into a dense 5 GiB convert leaves the descriptor and
+  every extent in place, the extent being written truncated part-way
+  (sparse: `out-s001.vmdk` 1380581376 bytes, `out-s002.vmdk` 327680
+  and `out-s003.vmdk` 196608, both metadata-only; flat: the first two
+  extents 2147483648 each with data in them, the third 1073741824 and
+  untouched). Nothing is removed.
+* A write that cannot complete, with `RLIMIT_FSIZE` standing in for a
+  full filesystem (see the limitation below): sparse exits 1 with
+  `qemu-img: error while writing at byte 27262976: File too large` and
+  leaves the descriptor plus all three extents, the failing one
+  truncated at the limit.
+* A failure while *creating or extending* an extent, rather than while
+  writing data, makes `qemu-img` **abort on an assertion** --
+  `qemu-img: util/error.c:68: error_setv: Assertion '*errp == NULL' failed.`,
+  signal 6 -- leaving zero-length or part-written files and no usable
+  image. Reproduced in both subformats, and at 7.2.0, 9.2.4, 10.0.7
+  and 10.0.13, so it is long-standing rather than a recent regression.
+  It is a qemu defect in the split creation error path, and the one
+  qemu behaviour here that instar must not copy.
+
+So there is no cleanup to match: whatever instar leaves after a failed
+split convert, qemu leaves more. The policy for #1067 is a choice
+between matching qemu's "leave it all" and tidying up, not a parity
+question.
+
+**(ii) A pre-existing derived extent file.** Decision 6. A 1 MiB file
+of `E` at `out-s001.vmdk` / `out-f001.vmdk`, with a second hard link
+kept to it: the convert succeeds, and the kept link holds the new
+extent (25493504 bytes beginning `KDMV` for sparse, 2147483648 for
+flat). So qemu **truncates the file in place** rather than refusing,
+unlinking or appending -- the same answer the create pins record. With
+a symlink at the extent's name instead, qemu writes through it: the
+link survives as a link and the file it points at holds the extent.
+Convert therefore has no pre-existing-extent refusal to import.
+
+**(iii) Grain tables for an input with interior holes.** Parsed from
+the bytes. An unallocated grain's table entry is `0`, in both the
+primary and the redundant tables, and the two copies are identical
+entry for entry. Allocated grains are placed from the overhead
+boundary in input order with no gaps: for data at 8, 24 and 48 MiB in
+a 2 GiB extent at grain 128 sectors and overhead 640, grains 128-255
+are at sectors 640, 768, ... 17 024 is where grains 384-511 start
+(640 + 128 * 128) and 33 408 where grains 768-895 start, each run
+stepping by one grain. The extent's length is exactly
+`overhead + allocated grains * grain`. This is what the pin's new
+`grains` field records, folded into runs.
+
+**A trap for every later step: the descriptor block is not stable,
+and its text has two different lengths.** Two separate facts, measured
+separately, and the step's report ran them together as one -- the
+management session's re-measurement corrected that, so they are stated
+here as what each measurement actually shows.
+
+* **The descriptor's text length varies by a byte, about one time in
+  16.** qemu formats the CID with `%x` and not a fixed width, so a CID
+  whose top nibble is zero is seven hex digits instead of eight. Over
+  300 converts at 10.0.13: 282 descriptors of 351 bytes with an
+  eight-digit CID, **18 of 350 bytes with a seven-digit one**. This is
+  the common case and the one a later step will actually hit.
+* **A convert occasionally leaves a stray byte past the terminator**,
+  about one in 300 at 10.0.13 and 10.2.0 and three in 300 at 10.1.3,
+  against none in 300 creates at 10.2.0. The step attributed this to a
+  shorter CID overwriting a longer one; that mechanism would predict
+  roughly one in 16, not one in 300, so the rate and the explanation
+  do not fit each other and **the cause is not established**. The
+  observation stands, the explanation does not, and nothing later may
+  rest on it.
+
+Together they say the same thing about method: a descriptor is
+compared as **normalised text**, never as a block and never by its
+length. `normalise_descriptor` now cuts at the first NUL, which
+changed no pinned result -- the pin file's diff is 834 insertions and
+**0 deletions**, which is the proof. Steps 11d and 11g must compare
+the normalised text; a test asserting a descriptor length, or
+comparing the 512-byte block, will pass 15 times and fail the 16th.
+Worth a `docs/quirks.md` entry in 11i only for the length variation,
+which is established; not for the stray byte, whose cause is not.
+
+**qemu's split convert is descriptor-first, and instar's is
+descriptor-last.** Re-measured in the management session: 0.4 s into a
+dense 5 GiB convert, with data still being written, the complete
+descriptor naming all three extents is already on disk. Phase 8 chose
+the opposite order deliberately, so this is a divergence instar
+**keeps** rather than a parity gap to close -- it is what makes a
+failed convert leave files rather than an image that reads. Say so in
+11i where the orphan policy is documented, so a later reader does not
+"fix" the order to match qemu.
+
+**What could not be measured.** A genuine `ENOSPC`. It needs a small
+filesystem, and making one needs either root or a FUSE mount, both of
+which this host refuses; `RLIMIT_FSIZE` stands in for it, which fails
+the same write with `EFBIG` instead. The distinction matters only if
+qemu's error path differs by errno, which nothing here suggests.
+
+## Execution notes
+
+### The back brief, 2026-12-14
+
+Michael answered all four points before step 11a ran, confirming the
+plan as written:
+
+1. **Decision 1 stands**: one phase, with gate 2 holding the sparse
+   half until the flat half is byte-green, rather than splitting the
+   phase and renumbering 12 to 18.
+2. **Decision 7 stands**: #1067 is settled by measuring what qemu
+   leaves behind, not deferred a third time.
+3. **Step 11e runs on fable at xhigh**, as the table says.
+4. **This session may push and open the pull request** for this phase.
+
+### Departure: step 11a's isolation, 2026-12-14
+
+The step table gives 11a `worktree` isolation and it ran in the phase
+worktree instead. Two reasons, and the second is why the column is
+wrong rather than the run. A sub-agent worktree branches from the
+primary checkout, which is on `develop` and does not carry this plan
+file, so the agent could not have read the row it was implementing.
+And the isolation the column was reaching for is already there: the
+phase worktree is a committed branch, so every change the step made
+shows in `git diff` and nothing reached a commit without review here.
+The same applies to 11e, which the table also marks `worktree`.
+
 ## Back brief
 
 Points for Michael before step 11a runs:
