@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use fetch_protocol::{
     negotiate_block_size, FetchClient, InitReply, InitRequest, ReadReply, ReadRequest,
-    SeqPacketSocket, Status, DEFAULT_BLOCK_SIZE, READ_REPLY_LEN,
+    SeqPacketSocket, Status, DEFAULT_BLOCK_SIZE, MAX_SOURCE_CAPACITY, READ_REPLY_LEN,
 };
 
 /// Block size the peer advertises.
@@ -137,30 +137,51 @@ fn max_datagram_for(bytes: u32) -> u32 {
     socket.max_datagram().expect("max datagram")
 }
 
-/// A capacity is a number from the peer, and a large one must not become a
-/// large allocation or an arithmetic trap.
+/// A capacity is a number from the peer, and one no source can have is
+/// refused at the init rather than carried into the operation.
 ///
-/// `u64::MAX` is the worst such number: the reply buffer must stay sized by
-/// the block rather than the capacity, a read whose end lands exactly on
-/// `u64::MAX` must be attempted rather than overflowing, and one that would
-/// pass it must be refused without asking the peer at all.
+/// `u64::MAX` is the worst such number. It is not an allocation -- the reply
+/// buffer is sized by the block -- but it is a device size, an output file's
+/// length, and the operand of the rounding to a whole sector that wraps it to
+/// zero, so an image no byte of which can be read would be reported as an
+/// empty one. The fetcher refuses a server that claims it, and this is the
+/// same refusal made where the claim crosses into the privileged process.
 #[test]
-fn an_advertised_capacity_of_the_whole_address_space_is_handled() {
-    let (client, peer) = connect(None, InitReply::new(Status::Ok, BLOCK, u64::MAX), |sock| {
-        // The one request that does go out asks for bytes at the very top
-        // of the address space, which no source has. Refuse it the way a
-        // fetcher would.
+fn an_advertised_capacity_no_source_can_have_is_refused() {
+    let (client, peer) = connect(None, InitReply::new(Status::Ok, BLOCK, u64::MAX), |_| ());
+    let err = client.err().expect("an impossible capacity is refused");
+    assert!(
+        err.to_string().contains("past the"),
+        "the refusal does not name the bound: {err}"
+    );
+    drop(peer);
+}
+
+/// The largest capacity a source can have is a capacity, and a read at the
+/// top of it behaves like a read anywhere else.
+///
+/// The boundary is the point: a read ending exactly on the advertised
+/// capacity is inside it and is asked for, and one whose end would pass what
+/// an offset can describe is refused here without the peer being asked at
+/// all.
+#[test]
+fn a_read_at_the_top_of_the_largest_capacity_is_bounded_here() {
+    let capacity = MAX_SOURCE_CAPACITY;
+    let (client, peer) = connect(None, InitReply::new(Status::Ok, BLOCK, capacity), |sock| {
+        // The one request that does go out asks for the last bytes of a
+        // source this large, which no real one has. Refuse it the way a
+        // fetcher whose server shrank would.
         let request = next_request(sock);
         let reply = ReadReply::new(request.id, Status::OutOfRange, 0);
         sock.send(&reply.encode_datagram(&[]).expect("peer: datagram"))
             .expect("peer: reply");
     });
-    let mut client = client.expect("a huge capacity is not itself a protocol error");
-    assert_eq!(client.capacity(), u64::MAX);
+    let mut client = client.expect("the largest nameable capacity is a capacity");
+    assert_eq!(client.capacity(), capacity);
     assert_eq!(client.block_size(), BLOCK);
 
-    // A read whose end would pass u64::MAX is refused here, before any
-    // request is built, because no offset can describe it.
+    // A read whose end would pass u64::MAX is refused before any request is
+    // built, because no offset can describe it.
     let mut buf = [0xA5u8; 16];
     let err = client
         .read_at(u64::MAX - 8, &mut buf)
@@ -168,10 +189,10 @@ fn an_advertised_capacity_of_the_whole_address_space_is_handled() {
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     assert!(err.to_string().contains("overflows"), "{err}");
 
-    // A read ending exactly on u64::MAX is inside the advertised capacity, so
-    // it is asked for; the peer's refusal is what ends it.
+    // A read ending exactly on the capacity is inside it, so it is asked
+    // for; the peer's refusal is what ends it.
     let err = client
-        .read_at(u64::MAX - 16, &mut buf)
+        .read_at(capacity - 16, &mut buf)
         .expect_err("the peer refused the read");
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     assert!(err.to_string().contains("outside"), "{err}");

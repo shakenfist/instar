@@ -56,10 +56,12 @@
 //! its end with the same number, so the two cannot disagree about when to
 //! stop.
 //!
-//! Both bounds are on the read and not on one call into the source, which
-//! matters because the block cache above answers one read with two calls when
-//! it narrows a window. The second call continues the first's deadline and
-//! its attempt count; see [`ReadBudget`].
+//! Both bounds are on one protocol request and not on one call into the
+//! source, because the cache above answers one request with several calls:
+//! when it narrows a window it could not get, and when a request crosses a
+//! cached block's boundary. Each of those continues the first call's deadline
+//! and attempt count, and the serving loop is what says where the request
+//! ended; see [`ReadBudget`].
 
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
@@ -68,7 +70,7 @@ use std::time::{Duration, Instant};
 
 use fetch_protocol::{
     expect_fd_count, negotiate_block_size, InitReply, InitRequest, OpenRequest, ReconnectReply,
-    ReconnectRequest, Scheme, SeqPacketSocket, Status, MAX_OPEN_REQUEST_LEN,
+    ReconnectRequest, Scheme, SeqPacketSocket, Status, MAX_OPEN_REQUEST_LEN, MAX_SOURCE_CAPACITY,
     MAX_UNANSWERED_CONNECTIONS, OPEN_REQUEST_FD_COUNT, RECONNECT_REPLY_FD_COUNT,
     RECONNECT_REPLY_LEN,
 };
@@ -142,16 +144,16 @@ impl Limits {
         backoff: Duration::from_millis(100),
     };
 
-    /// How long a read may already have spent and still have room inside
-    /// [`Self::operation`] for one more request.
+    /// How long a request may already have spent and still have room inside
+    /// [`Self::operation`] for one more attempt.
     ///
-    /// For a caller that answers one read with more than one call into the
-    /// source, which is what the block cache does when it narrows a window it
-    /// could not get. The second call is bounded by what is left of the
-    /// read's own deadline, so the pair cannot outlast `operation` however
-    /// this is answered; what this decides is whether making the call is
-    /// worth anything. A read with less than one attempt's worth of time left
-    /// can only send a request that times out short, so it is better to
+    /// For a caller that answers one request with more than one call into the
+    /// source, which the block cache does when it narrows a window it could
+    /// not get. The later call is bounded by what is left of the request's
+    /// own deadline, so the pair cannot outlast `operation` however this is
+    /// answered; what this decides is whether making the call is worth
+    /// anything. A request with less than one attempt's worth of time left
+    /// can only send something that times out short, so it is better to
     /// answer with the failure already in hand than to spend a round trip
     /// finding out.
     pub fn room_for_another_attempt(&self) -> Duration {
@@ -174,18 +176,6 @@ const MAX_RESPONSE_HEADERS: usize = 16 * 1024;
 /// Room for one request: a target of up to eight kilobytes, a `Host`, a
 /// validator and the fixed headers.
 const REQUEST_BUFFER: usize = 16 * 1024;
-
-/// The largest size a source may state for itself: the largest file offset,
-/// `i64::MAX`.
-///
-/// Nothing else in instar bounds an image's size, and a server states its own
-/// in `Content-Range`, so this is the one place a number it chose is checked
-/// before it becomes a device size. It is not a policy about how big an image
-/// may be: no object has more bytes than a signed offset can name, so a
-/// larger claim is not a large image but a malformed reply. Unrefused, a total
-/// near `u64::MAX` wraps to zero when the host rounds a length up to a sector,
-/// and the image is then reported as empty rather than refused.
-const MAX_SOURCE_LEN: u64 = i64::MAX as u64;
 
 /// How long an unused connection is kept for the next request.
 ///
@@ -332,29 +322,34 @@ fn refusal_after_open(status: u16) -> Failure {
     )
 }
 
-/// What the read being answered has spent of the two bounds it is under.
+/// What the request being answered has spent of the two bounds it is under.
 ///
 /// Held across calls into the source rather than taken afresh by each,
-/// because a caller may answer one read with more than one call: the block
-/// cache narrows a window it could not get and asks for a single block
-/// instead. Both bounds belong to the read, so the narrowed retry runs inside
-/// what the window left of them rather than starting its own -- without this,
-/// one read could take about `operation` plus `operation - attempt` and ask
-/// for twice the replacement connections the privileged side allows it.
+/// because one protocol request can take several: the cache narrows a window
+/// it could not get, and a request crossing a cached block's boundary comes
+/// back short for the serving loop to finish. Both bounds belong to the
+/// request, so those later calls run inside what the earlier ones left rather
+/// than starting their own. A budget per call would let one request take
+/// `operation` as many times as it took calls to answer, and ask for that
+/// many times the replacement connections the privileged side allows it --
+/// which is the arithmetic the privileged side's sixty-second reply timeout
+/// is derived from, so it has to hold per request and not per call.
 ///
-/// It is cleared when a read is answered and not when one fails, because a
-/// failed read is exactly the one the caller may ask again. So a read that
-/// follows a failed read starts with what the failed one left rather than
-/// with the whole of both bounds, which is stricter and never looser. Nothing
-/// reaches that case in a real run: the privileged side's client retires
-/// itself on its first failure and sends no further read, which is why this
-/// is written down rather than guarded against.
+/// [`Source::answered`] is what clears it, which the serving loop calls for a
+/// request it answered and not for one that failed: a failed request is
+/// exactly the one whose budget must still be standing, because the caller
+/// may ask again for the same bytes. So a request that follows a failed one
+/// starts with what the failure left rather than with the whole of both
+/// bounds, which is stricter and never looser. Nothing reaches that case in a
+/// real run: the privileged side's client retires itself on its first failure
+/// and sends no further read, which is why this is written down rather than
+/// guarded against.
 #[derive(Clone, Copy)]
 struct ReadBudget {
-    /// When this read must have stopped starting new requests.
+    /// When this request must have stopped starting new attempts.
     deadline: Instant,
-    /// Attempts of this read that produced no reply, whichever call into the
-    /// source made them.
+    /// Attempts of this request that produced no reply, whichever call into
+    /// the source made them.
     failures: u32,
 }
 
@@ -373,8 +368,8 @@ struct Wire<'a> {
     /// How many replacement connections have been asked for, over the life
     /// of the source. It numbers the requests and bounds nothing.
     replacements: u32,
-    /// What the read now being answered has spent. `None` between reads, so
-    /// the next one starts with the whole of both bounds.
+    /// What the request now being answered has spent. `None` between
+    /// requests, so the next one starts with the whole of both bounds.
     read: Option<ReadBudget>,
 }
 
@@ -520,8 +515,8 @@ impl<'a> Wire<'a> {
         }
     }
 
-    /// When the read now being answered must stop starting requests, opening
-    /// a budget for it if this is its first call into the source.
+    /// When the request now being answered must stop starting attempts,
+    /// opening a budget for it if this is its first call into the source.
     fn deadline(&mut self) -> Instant {
         match self.read {
             Some(budget) => budget.deadline,
@@ -536,7 +531,7 @@ impl<'a> Wire<'a> {
         }
     }
 
-    /// Attempts of this read that have produced no reply so far.
+    /// Attempts of this request that have produced no reply so far.
     fn failures(&self) -> u32 {
         self.read.map_or(0, |budget| budget.failures)
     }
@@ -552,13 +547,13 @@ impl<'a> Wire<'a> {
         }
     }
 
-    /// The read being answered is finished, so the next one starts with the
-    /// whole of its bounds.
+    /// The request being answered is finished, so the next one starts with
+    /// the whole of its bounds.
     ///
-    /// Called where a read is answered and nowhere else. A read that failed
-    /// deliberately leaves its budget standing: the caller may be about to
-    /// ask again as part of answering the same read, and that second ask is
-    /// the thing the budget exists to cover.
+    /// Reached from [`Source::answered`], which the serving loop calls for a
+    /// request it answered and nowhere else. A request that failed leaves its
+    /// budget standing: the caller may be about to ask again for the same
+    /// bytes, and that second ask is the thing the budget exists to cover.
     fn answered(&mut self) {
         self.read = None;
     }
@@ -601,7 +596,7 @@ impl<'a> Wire<'a> {
             .ok_or_else(unusable)?;
         let total = range
             .total
-            .filter(|total| *total <= MAX_SOURCE_LEN)
+            .filter(|total| *total <= MAX_SOURCE_CAPACITY)
             .ok_or_else(unusable)?;
         if range.first != first || range.last != last || is_content_encoded(headers) {
             return Err(unusable());
@@ -736,6 +731,14 @@ impl Source for HttpSource<'_> {
         self.capacity
     }
 
+    /// The request is answered, so what it spent of its deadline and of its
+    /// attempts is not charged to the next one. A request that failed leaves
+    /// both standing, which is why this is the serving loop's call to make
+    /// and not a read's.
+    fn answered(&mut self) {
+        self.wire.answered();
+    }
+
     fn identity(&self) -> Identity {
         self.validator.identity()
     }
@@ -749,7 +752,6 @@ impl Source for HttpSource<'_> {
             .unwrap_or(usize::MAX)
             .min(buf.len());
         if want == 0 {
-            self.wire.answered();
             return Ok(0);
         }
         match self
@@ -764,11 +766,6 @@ impl Source for HttpSource<'_> {
                 if total != self.capacity || contradicts_pin {
                     return Err(Failure::new(Status::SourceChanged, Class::SourceChanged));
                 }
-                // The bytes are in hand, so this read is over: what it spent
-                // of its deadline and of its attempts is not charged to the
-                // next one. A read that failed leaves both standing, because
-                // the caller may ask again to answer the same read.
-                self.wire.answered();
                 Ok(want)
             }
             Reply::Other(status) => Err(refusal_after_open(status)),

@@ -515,6 +515,13 @@ impl<S: Source> Source for CachingSource<S> {
         buf[..take].copy_from_slice(&block[within..within + take]);
         Ok(take)
     }
+
+    /// Passed through: the cache bounds nothing itself, and the source it
+    /// wraps is the one whose budget a short read at a block boundary would
+    /// otherwise reopen.
+    fn answered(&mut self) {
+        self.inner.answered();
+    }
 }
 
 #[cfg(test)]

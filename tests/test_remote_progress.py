@@ -49,11 +49,14 @@ DRAW_INTERVAL_SECONDS = 0.25
 # direction that keeps these assertions meaningful.
 STREAMED_IMAGE_SIZE = 256 * 1024 * 1024
 
-# The shape of a progress line: a quantity, a unit, and the image it is a
-# fraction of. Matched as a pattern rather than as a fixed string so that a
-# reworded line is still caught, and anchored on `of a ... image` so that an
-# ordinary sentence mentioning a read cannot satisfy it.
-PROGRESS_LINE = re.compile(r'read(ing)? [\d.]+ [KMGTP]?i?B of a [\d.]+ [KMGTP]?i?B image')
+# The shape of a progress line: a quantity, a unit, and the image it was
+# taken from. Matched as a pattern rather than as a fixed string so that a
+# reworded line is still caught, and anchored on `from a ... image` so that an
+# ordinary sentence mentioning a read cannot satisfy it. The wording is
+# `progress_line` and `final_line` in src/vmm/src/fetch/progress.rs, and the
+# two have to agree: a pattern that no longer matches what those render is a
+# pattern this suite cannot fail on.
+PROGRESS_LINE = re.compile(r'read(ing)? [\d.]+ [KMGTP]?i?B from a [\d.]+ [KMGTP]?i?B image')
 
 # A transfer rate. A pattern rather than the bare string `/s`, which a
 # filesystem path satisfies.

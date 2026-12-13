@@ -293,6 +293,16 @@ compatibility surface, and bumping it is cheap: it went from 1 to 2 when the
 open exchange was added, and a version-1 peer is refused on the existing
 mismatch path. The magic is checked on both init messages and on OpenRequest.
 
+**The capacity is bounded where it crosses into the privileged process.** A
+figure above `MAX_SOURCE_CAPACITY`, which is `i64::MAX`, refuses the init:
+nothing with more bytes than a file offset can name is a source, and a
+capacity near `u64::MAX` wraps to zero when the privileged side rounds it up
+to a whole sector, so an unreadable source would be reported as an empty
+image. The fetcher applies the same bound to the size a server states in a
+`Content-Range`, which is where the better message comes from, but the
+fetcher is the untrusted half of the partition: a bound only it applied would
+bound a hostile server and not a hostile fetcher.
+
 **What a side can offer comes from the socket buffer the kernel actually
 granted, not from a constant or a sysctl.** Creating a socket pair asks the
 kernel for buffers large enough to carry the largest block the protocol
@@ -801,26 +811,33 @@ would have taken about 260 requests can take about 4,000.
 
 The privileged side waits **60 seconds** for a reply (`DEFAULT_REPLY_TIMEOUT`
 in the client). The figure is not a round number chosen to be generous; it is
-what the fetcher's own limits leave. A read is given 45 seconds over all its
-attempts, pauses and replacement connections (`Limits::PRODUCTION`'s
+what the fetcher's own limits leave. One request is given 45 seconds over all
+its attempts, pauses and replacement connections (`Limits::PRODUCTION`'s
 `operation`), and it stops starting new work once that is spent. The longest
 thing it can then still be waiting for is one replacement connection, which
 the privileged side spends at most 10 seconds making (`CONNECT_TIMEOUT`).
 45 plus 10 is 55, and the remaining 5 seconds of the 60 cover the request
 reaching the fetcher and the reply coming back.
 
-That sum holds only because the budget is charged against the read and not
-against each call into the source. When it restarted, a read that narrowed
-could spend 45 seconds and then 30 more, and overrun the timeout with nothing
-wrong in the fetcher. `CONNECT_TIMEOUT` lives in this crate beside
-`MAX_UNANSWERED_CONNECTIONS`, and the fetcher asserts the relation against it
-in a unit test, so one bound cannot move and leave the other a comment.
+That sum holds only because the budget is charged against the request and not
+against each call into the source, of which one request can take several: the
+cache narrows a window it could not get, and a request that crosses a cached
+block's boundary comes back short for the serving loop to finish. A budget per
+call would let one request spend 45 seconds for each call it took, and overrun
+the timeout with nothing wrong at either end. The fetcher's serving loop is
+what says where a request ended, through `Source::answered`, and it says so
+only for a request it answered: a request that failed keeps its budget,
+because the privileged side may ask for those bytes again.
 
-The same limits give the per-request figures: one request is allowed 15
-seconds, and one whose connection breaks is retried up to three times (one
-attempt, then a retry for each further connection the protocol allows),
-pausing 0.1, 0.4 and 1.6 seconds, with every retry still inside the read's 45
-seconds. Only a broken connection is retried. A timeout, a TLS failure and
+`CONNECT_TIMEOUT` lives in this crate beside `MAX_UNANSWERED_CONNECTIONS`, and
+the fetcher asserts the relation against it in a unit test, so one bound
+cannot move and leave the other a comment.
+
+The same limits give the per-attempt figures: one attempt is allowed 15
+seconds, and a request whose connection breaks is retried up to three times
+(one attempt, then a retry for each further connection the protocol allows),
+pausing 0.1, 0.4 and 1.6 seconds, with every retry still inside the request's
+45 seconds. Only a broken connection is retried. A timeout, a TLS failure and
 any status the server actually answered with are returned as they are, since
 asking the same question again over a connection that is working would get
 the same answer.

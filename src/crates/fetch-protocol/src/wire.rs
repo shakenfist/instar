@@ -133,6 +133,26 @@ pub const MIN_BLOCK_SIZE: u32 = 512;
 /// allow.
 pub const BLOCK_SIZE_GRANULARITY: u32 = 512;
 
+/// The largest capacity a source may be said to have: the largest file
+/// offset, `i64::MAX`.
+///
+/// Nothing else in instar bounds an image's size, so this is the one place a
+/// size chosen elsewhere is checked before it becomes a device size. It is
+/// not a policy about how big an image may be: no object has more bytes than
+/// a signed offset can name, so a larger figure is not a large image but a
+/// malformed answer. Unrefused, a capacity near `u64::MAX` wraps to zero when
+/// the privileged side rounds a length up to a whole sector, and the image is
+/// then reported as empty rather than refused.
+///
+/// It lives in the wire crate because both ends measure against it: the
+/// fetcher refuses a server that states such a size in a `Content-Range`,
+/// which is where the better message comes from, and the privileged side
+/// refuses an init reply carrying one, which is where the invariant is
+/// actually held. The fetcher is the untrusted half of the partition, so a
+/// bound it alone applied would bound only a hostile server and not a hostile
+/// fetcher.
+pub const MAX_SOURCE_CAPACITY: u64 = i64::MAX as u64;
+
 /// First status value reserved for later use and refused today.
 ///
 /// **The reserved range is empty.** Values 6 to 11 were reserved for a
@@ -259,13 +279,13 @@ pub enum Status {
     /// requests, or is temporarily unable to serve them.
     ///
     /// Its own number for the reason the two above have theirs, and the
-    /// reason is sharper here. Before it existed, this answer arriving at
-    /// open was an unexplained status and this answer arriving *during* a
-    /// read was [`Self::SourceChanged`] -- which told a user that the image
-    /// had been replaced underneath them, when all that had happened was a
-    /// server declining to be read this fast. A statement about the request
-    /// rate is not a statement about the object, so it cannot share a number
-    /// with one.
+    /// reason is sharper here. Every read after the open is conditional on
+    /// the validator the open pinned, so without a number of its own this
+    /// answer mid-read is indistinguishable from the object having been
+    /// replaced, and a user is told their image changed underneath a read
+    /// when all that happened was a server declining to be read this fast. A
+    /// statement about the request rate is not a statement about the object,
+    /// so it cannot share a number with one.
     ///
     /// Distinct from [`Self::Timeout`], which is the source not answering,
     /// and from [`Self::Network`], which is the connection to it failing:
@@ -412,6 +432,18 @@ pub enum ProtocolError {
         /// The bound in force.
         max: usize,
     },
+    /// A peer claimed a capacity above [`MAX_SOURCE_CAPACITY`].
+    ///
+    /// Separate from [`Self::LengthTooLarge`], which measures one transfer
+    /// against the negotiated block: this is the size of the whole source,
+    /// measured against a constant, and a figure that fails it is one no
+    /// object can have.
+    CapacityTooLarge {
+        /// The capacity the peer claimed.
+        capacity: u64,
+        /// The bound in force.
+        max: u64,
+    },
     /// A field that cannot be meaningfully empty was empty.
     FieldEmpty {
         /// Which field, as a literal from this crate.
@@ -519,6 +551,11 @@ impl fmt::Display for ProtocolError {
                 f,
                 "the peer proposed a {block_size}-byte block, below the \
                  {MIN_BLOCK_SIZE}-byte minimum"
+            ),
+            Self::CapacityTooLarge { capacity, max } => write!(
+                f,
+                "the peer claims a source of {capacity} bytes, past the {max} a file offset \
+                 can name"
             ),
             Self::UnknownScheme { scheme } => {
                 write!(f, "fetch open request names unknown scheme {scheme}")
@@ -807,6 +844,23 @@ impl InitReply {
             capacity: get_u64(datagram, Self::CAPACITY_OFF),
             flags,
         })
+    }
+
+    /// The capacity this reply advertises, if it is one a source can have.
+    ///
+    /// Judged here rather than in [`InitReply::decode`] for the reason the
+    /// block size is: a reply whose status is an error carries no meaningful
+    /// capacity, and the privileged side wants to report that status rather
+    /// than a size complaint. Once the status is `Ok`, this is what decides
+    /// whether the figure is one to size a device from.
+    pub fn accepted_capacity(&self) -> Result<u64, ProtocolError> {
+        if self.capacity > MAX_SOURCE_CAPACITY {
+            return Err(ProtocolError::CapacityTooLarge {
+                capacity: self.capacity,
+                max: MAX_SOURCE_CAPACITY,
+            });
+        }
+        Ok(self.capacity)
     }
 
     /// Clamp the fetcher's proposed block size to what this side can carry.

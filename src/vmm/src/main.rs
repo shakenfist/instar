@@ -4564,6 +4564,9 @@ fn execute_info_operation_on(
     }
 
     captured_result.ok_or_else(|| {
+        // One input device, so the reason came from the file `input_name`
+        // names and nothing else. An operation that attaches a chain cannot
+        // say that, and check says so differently for that reason.
         let reason = device_set.io_error_for(true);
         info_without_a_result(&serial_decoder, input_name, reason.as_deref()).into()
     })
@@ -18571,9 +18574,19 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     match check_exit {
         // No result was received from the guest: treat as a failure.
         None => Err(match device_set.io_error_for(true) {
+            // Which file the reason came from is not recorded: a chain is
+            // attached as one input device per member, the first with a
+            // recorded failure is the one reported, and `input_name` is
+            // always the top of the chain. So a chain is named as a chain
+            // rather than having a backing member's failure blamed on the
+            // overlay. A single input is one device and the name is exact.
             Some(reason) => input_read_failure_error(
                 "check",
-                "the input image",
+                if chain.is_some() {
+                    "the input image or its backing chain"
+                } else {
+                    "the input image"
+                },
                 &input_name,
                 &reason,
                 "the image was not checked",

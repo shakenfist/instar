@@ -636,6 +636,55 @@ fn the_negotiated_block_never_exceeds_the_protocol_maximum() {
     }
 }
 
+/// The capacity is the one field of an init reply that becomes a length the
+/// privileged side computes with, so a figure no file offset can name is
+/// refused rather than carried.
+#[test]
+fn a_capacity_past_the_largest_file_offset_is_refused() {
+    let reply = InitReply::new(Status::Ok, DEFAULT_BLOCK_SIZE, MAX_SOURCE_CAPACITY + 1);
+    assert_eq!(
+        reply.accepted_capacity(),
+        Err(ProtocolError::CapacityTooLarge {
+            capacity: MAX_SOURCE_CAPACITY + 1,
+            max: MAX_SOURCE_CAPACITY
+        })
+    );
+}
+
+/// The bound is the largest size, not the first refused one: an object of
+/// exactly this many bytes has an addressable last byte.
+#[test]
+fn a_capacity_of_exactly_the_largest_file_offset_is_a_size() {
+    let reply = InitReply::new(Status::Ok, DEFAULT_BLOCK_SIZE, MAX_SOURCE_CAPACITY);
+    assert_eq!(reply.accepted_capacity(), Ok(MAX_SOURCE_CAPACITY));
+}
+
+/// Rounding the capacity up to a whole sector is what the privileged side
+/// does with it, and it is a multiply: the bound is what stops that wrapping
+/// to zero and an unreadable source being reported as an empty image.
+#[test]
+fn every_accepted_capacity_survives_being_rounded_to_a_sector() {
+    for capacity in [
+        0,
+        1,
+        511,
+        512,
+        513,
+        MAX_SOURCE_CAPACITY - 512,
+        MAX_SOURCE_CAPACITY,
+    ] {
+        let reply = InitReply::new(Status::Ok, DEFAULT_BLOCK_SIZE, capacity);
+        let accepted = reply.accepted_capacity().expect("a size");
+        let rounded = accepted
+            .div_ceil(u64::from(BLOCK_SIZE_GRANULARITY))
+            .checked_mul(u64::from(BLOCK_SIZE_GRANULARITY));
+        assert!(
+            rounded.is_some_and(|rounded| rounded >= accepted),
+            "a capacity of {accepted} does not survive rounding to a sector"
+        );
+    }
+}
+
 #[test]
 fn a_misaligned_peer_block_size_is_refused() {
     // Within the floor and the ceiling, and still refused: a block that

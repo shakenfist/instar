@@ -104,14 +104,15 @@ use crate::wire::{
 /// fifty-five seconds after it was asked, and the remaining five cover the
 /// request reaching it and the reply coming back.
 ///
-/// That arithmetic is only true because the fetcher's budget spans a whole
-/// read. It used to restart whenever answering one read took the fetcher more
-/// than one call into its source -- which is what the block cache does when
-/// it narrows a window it could not get -- so a single block could cost
-/// forty-five seconds plus thirty more and overrun this timeout without
-/// anything being wrong with the fetcher. Fixing that is what settled this
-/// number instead of raising it: a timeout chosen to accommodate a hole is a
-/// timeout that stops bounding anything.
+/// That arithmetic holds only because the fetcher's budget spans a whole
+/// request rather than one call into its source. Answering one request can
+/// take the fetcher several calls -- the block cache narrows a window it
+/// could not get, and a request crossing a cached block's boundary comes back
+/// short for its serving loop to finish -- and a budget per call would let
+/// one block cost forty-five seconds as many times as it took calls, and
+/// overrun this timeout with nothing wrong at either end. The relation is
+/// what fixes this number: a timeout chosen to accommodate a hole bounds
+/// nothing.
 ///
 /// It bounds a whole call, which may be several blocks, and that is
 /// deliberate even though several blocks could each take fifty-five seconds
@@ -241,10 +242,10 @@ pub struct FetchClient {
     /// has to explain it. That is not hypothetical: the host side asks
     /// whether an input's first bytes are a VMDK descriptor, and a read that
     /// fails is not a descriptor, so the question is asked with the error
-    /// discarded. Whatever reads next used to be told only that this
-    /// connection could not be reused -- correct, and useless, because the
-    /// thing the user needed to know had already been thrown away. Every
-    /// later read now leads with the reason the connection died.
+    /// discarded. Told only that the connection could not be reused, the next
+    /// read would be correct and useless, the thing the user needed to know
+    /// having already been thrown away. So every later read leads with the
+    /// reason the connection died.
     ///
     /// A request that was sent but not answered -- a timeout, a socket
     /// error, a reply that did not decode -- leaves the stream with an
@@ -322,6 +323,13 @@ impl FetchClient {
             return Err(err);
         }
         let block_size = reply.accepted_block_size(max_datagram)?;
+        // The size the child claims, bounded here because here is where it
+        // becomes a size this process believes: it goes on to be a device's
+        // capacity and the length of an output file, and the fetcher that
+        // sent it is the untrusted half of the partition. The fetcher applies
+        // the same bound to what a server told it, which is where the better
+        // sentence comes from; this one holds whatever the child sends.
+        let capacity = reply.accepted_capacity()?;
         // A remote source's init reply is `Ok` only once the source has
         // answered the request that sized it, so this is a request answered
         // in the sense the reconnector counts.
@@ -335,7 +343,7 @@ impl FetchClient {
         Ok(Self {
             socket,
             block_size,
-            capacity: reply.capacity,
+            capacity,
             next_id: 1,
             reply_timeout: DEFAULT_REPLY_TIMEOUT,
             failure: None,
@@ -623,7 +631,7 @@ fn recv_nonempty(socket: &SeqPacketSocket, buf: &mut [u8], what: &str) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{ReadReply, ReadRequest};
+    use crate::wire::{ReadReply, ReadRequest, MAX_SOURCE_CAPACITY};
     use std::thread::JoinHandle;
 
     const BLOCK: u32 = 4096;
@@ -698,6 +706,35 @@ mod tests {
         let (client, handle) = client_for(serve_pattern)?;
         assert_eq!(client.block_size(), BLOCK);
         assert_eq!(client.capacity(), CAPACITY);
+        drop(client);
+        handle.join().expect("peer thread");
+        Ok(())
+    }
+
+    /// A fetcher is the untrusted half of the partition, so the size it
+    /// advertises is checked here and not only where it came from. The
+    /// figure is the one a rounding to a whole sector wraps to zero on.
+    #[test]
+    fn a_capacity_no_source_can_have_is_refused_at_init() -> io::Result<()> {
+        let init = InitReply::new(Status::Ok, BLOCK, u64::MAX);
+        let (client, handle) = spawn_peer(init, |_| ())?;
+        let err = client.err().expect("an impossible capacity is refused");
+        assert!(
+            err.to_string().contains("past the"),
+            "the refusal does not name the bound: {err}"
+        );
+        handle.join().expect("peer thread");
+        Ok(())
+    }
+
+    /// The boundary is a size, not a refusal: an object of exactly this many
+    /// bytes is addressable, so a device may be built from it.
+    #[test]
+    fn the_largest_nameable_capacity_is_accepted_at_init() -> io::Result<()> {
+        let init = InitReply::new(Status::Ok, BLOCK, MAX_SOURCE_CAPACITY);
+        let (client, handle) = spawn_peer(init, |_| ())?;
+        let client = client.expect("the largest nameable capacity opens");
+        assert_eq!(client.capacity(), MAX_SOURCE_CAPACITY);
         drop(client);
         handle.join().expect("peer thread");
         Ok(())

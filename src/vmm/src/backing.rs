@@ -80,9 +80,8 @@ enum Storage {
     /// receive buffer, its reconnector and its progress counter -- and
     /// every `Storage` would otherwise be as large as the largest of them
     /// wherever one is moved. One allocation per remote input, of which a
-    /// run has a handful, buys a three-word enum; and it is what stops the
-    /// next field added to the protocol client being a lint failure in this
-    /// file, which is how this box came to be here.
+    /// run has a handful, buys a three-word enum, and keeps the next field
+    /// added to the protocol client from being a lint failure in this file.
     Remote(Box<RemoteSource>),
 }
 

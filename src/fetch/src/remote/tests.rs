@@ -346,6 +346,11 @@ fn everything_said_about(failure: &Failure) -> String {
 }
 
 /// Read `len` bytes at `offset` and check them against the image.
+///
+/// Closes the request afterwards, as the serving loop does, so that a test
+/// reading in a loop is reading a request at a time: without that the first
+/// read's budget would still be open and every later read would be charged to
+/// it.
 fn read_and_check(source: &mut HttpSource<'_>, offset: usize, len: usize) {
     let mut buf = vec![0u8; len];
     let read = source
@@ -353,6 +358,7 @@ fn read_and_check(source: &mut HttpSource<'_>, offset: usize, len: usize) {
         .expect("the read succeeds");
     assert_eq!(read, len);
     assert_eq!(buf, image()[offset..offset + len]);
+    source.answered();
 }
 
 #[test]
@@ -773,6 +779,10 @@ const BLOCKS: usize = IMAGE_LEN / CACHE_UNIT as usize;
 const CACHE_UNIT: u32 = 1024;
 
 /// Read one cached block and check its bytes against the image.
+///
+/// Closes the request afterwards, as the serving loop does, so that a test
+/// reading several blocks is reading several requests: a block read without
+/// that would leave its budget open and the next read would continue it.
 fn read_block(source: &mut CachingSource<HttpSource<'_>>, block: usize) {
     let offset = block * CACHE_UNIT as usize;
     let mut buf = vec![0u8; CACHE_UNIT as usize];
@@ -781,6 +791,7 @@ fn read_block(source: &mut CachingSource<HttpSource<'_>>, block: usize) {
         .expect("the read succeeds");
     assert_eq!(read, CACHE_UNIT as usize, "a short read of block {block}");
     assert_eq!(buf, image()[offset..offset + CACHE_UNIT as usize]);
+    source.answered();
 }
 
 /// How many of the requests `server` saw asked for more than one block.
@@ -1029,6 +1040,121 @@ fn a_narrowed_retry_draws_on_the_attempts_the_read_has_left() {
     );
 }
 
+/// One protocol request is one budget, however many calls into the source it
+/// takes to answer.
+///
+/// A request that crosses a cached block's boundary is answered with two
+/// calls: the cache serves to the end of the block it holds and the serving
+/// loop asks again for the rest. Both calls are the same request as far as
+/// the privileged side is concerned -- it is waiting out one reply timeout
+/// for both -- so both draw on one deadline and one set of attempts. This
+/// reads the two blocks as the serving loop does and counts what the server
+/// was asked, which is the only place the difference shows: with a budget per
+/// call the second block would start afresh and get a third attempt.
+#[test]
+fn a_request_crossing_a_block_boundary_spends_one_budget() {
+    let limits = Limits {
+        attempt: Duration::from_millis(400),
+        operation: Duration::from_secs(10),
+        retries: 2,
+        backoff: Duration::from_millis(5),
+    };
+    // The probe, then one lost connection in the first block and nothing but
+    // lost connections in the second.
+    let rig = Rig::new(usize::MAX, |request, before| match before {
+        0 | 2 => honest(request, before),
+        _ => Act::HangUp,
+    });
+    // One block to a fetch, so that every request the server sees is an
+    // attempt at a block rather than a window or a narrowing of one.
+    let mut source = CachingSource::with_window_cap(
+        open_with(&rig, limits),
+        CACHE_UNIT,
+        Duration::from_secs(60),
+        1,
+    );
+
+    // The serving loop's shape: read until the request is filled, then say
+    // the request is answered. Starting half a block in is what makes this
+    // one request over two blocks.
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let offset = u64::from(CACHE_UNIT) / 2;
+    let mut filled = 0;
+    let failure = loop {
+        match source.read_at(&mut buf[filled..], offset + filled as u64) {
+            Ok(0) => panic!("the source ran out inside its own capacity"),
+            Ok(read) => filled += read,
+            Err(failure) => break failure,
+        }
+        assert!(
+            filled < buf.len(),
+            "the second block was served, not refused"
+        );
+    };
+
+    assert_eq!(filled, CACHE_UNIT as usize / 2, "the first block's half");
+    assert_eq!(failure.status, Status::Network);
+    assert_eq!(failure.class, Class::RetriesExhausted);
+    // The probe, two attempts at the first block, and the two the second has
+    // left of this request's three.
+    assert_eq!(
+        rig.server.requests().len(),
+        5,
+        "{:?}",
+        rig.server.requests()
+    );
+}
+
+/// A request that follows an answered one starts with the whole of its
+/// budget, through the cache as well as without it.
+///
+/// The other half of the rule the test above pins: the budget spans one
+/// request, so it both carries across the calls of one request and is gone by
+/// the next. A failure that cost the first request an attempt leaves the
+/// second with all of its own -- which is what makes a long read of a flaky
+/// server a sequence of bounded requests rather than one budget spent on its
+/// first few blocks.
+#[test]
+fn an_answered_request_leaves_the_next_one_a_whole_budget() {
+    let limits = Limits {
+        attempt: Duration::from_millis(400),
+        operation: Duration::from_secs(10),
+        retries: 2,
+        backoff: Duration::from_millis(5),
+    };
+    // The probe, one lost connection in the first block, then nothing but
+    // lost connections.
+    let rig = Rig::new(usize::MAX, |request, before| match before {
+        0 | 2 => honest(request, before),
+        _ => Act::HangUp,
+    });
+    let mut source = CachingSource::with_window_cap(
+        open_with(&rig, limits),
+        CACHE_UNIT,
+        Duration::from_secs(60),
+        1,
+    );
+
+    // One request, answered on its retry: `read_block` closes it as the
+    // serving loop does.
+    read_block(&mut source, 0);
+
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let failure = source
+        .read_at(&mut buf, u64::from(CACHE_UNIT))
+        .expect_err("gives up");
+    assert_eq!(failure.status, Status::Network);
+    assert_eq!(failure.class, Class::RetriesExhausted);
+    // The probe, two attempts at the first block, and all three of the
+    // second request's own: the first request's failure went with it.
+    assert_eq!(
+        rig.server.requests().len(),
+        6,
+        "{:?}",
+        rig.server.requests()
+    );
+}
+
 /// A server asking to be asked again later says so, and says so mid-read
 /// without claiming the source changed.
 ///
@@ -1244,10 +1370,11 @@ fn a_server_that_closes_without_saying_so_costs_each_read_one_retry() {
 /// privileged side counts to before it refuses a connection. If this process
 /// allowed itself more, the surplus could only ever be refused.
 ///
-/// This equality was true of one call into the source and not of a read,
-/// which could make two: the count belongs to the read now, and
-/// `a_narrowed_retry_draws_on_the_attempts_the_read_has_left` is where that
-/// is measured against a server rather than asserted about constants.
+/// The equality is of a request's attempts and not of one call's, which is
+/// the distinction that matters: one request can take several calls into the
+/// source. `a_narrowed_retry_draws_on_the_attempts_the_read_has_left` and
+/// `a_request_crossing_a_block_boundary_spends_one_budget` measure that
+/// against a server rather than asserting it about constants.
 #[test]
 fn a_real_read_has_as_many_attempts_as_the_privileged_side_allows_connections() {
     assert_eq!(Limits::PRODUCTION.retries + 1, MAX_UNANSWERED_CONNECTIONS);
@@ -1259,11 +1386,12 @@ fn a_real_read_has_as_many_attempts_as_the_privileged_side_allows_connections() 
 ///
 /// The other cross-end relationship, asserted for the same reason as the one
 /// above: both numbers are chosen against each other, and a number chosen
-/// against a comment drifts. It did not hold before a read's bounds were made
-/// to span the whole read -- a read that narrowed a window could reach
-/// `operation` plus `operation - attempt`, seventy-five seconds against the
-/// sixty the privileged side waits -- so this is the arithmetic that settles
-/// the reply timeout rather than merely restating it.
+/// against a comment drifts. It holds only while both bounds span a whole
+/// request. A budget per call into the source would let one request reach
+/// `operation` once for every call it took -- seventy-five seconds for a
+/// narrowed window, ninety for a request crossing a cached block's boundary,
+/// against the sixty the privileged side waits -- so this is the arithmetic
+/// the reply timeout is settled by rather than a restatement of it.
 ///
 /// The slack is checked against ten seconds because that is what the
 /// privileged side spends on one connection attempt. It is not imported from

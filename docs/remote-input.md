@@ -145,6 +145,12 @@ drawn, and no summary either, for a run that ends before the first redraw
 falls due a quarter of a second in, which is every probe and any input small
 enough to finish in that time. Progress never goes to stdout.
 
+The display follows the fetcher rather than the network, so a `file://` input
+draws it too: the same file named as a plain path is read by instar itself and
+shows nothing, while named as a URL it is read by a fetcher and is counted
+like any other. The counter is a count of what was asked of a source over the
+fetch protocol, and `file://` is that protocol over a local file.
+
 ## What a failure says
 
 **A result names the URL you gave; a message does not.** The text on stdout
