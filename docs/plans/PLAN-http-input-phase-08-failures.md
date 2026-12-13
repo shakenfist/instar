@@ -843,15 +843,17 @@ all three claims. The timeout section can state the 45 + 10 < 60
 derivation. `docs/info.md`'s "Any other status instar has no use for is
 reported as a failed read" is now wrong for 429 and 503.
 
-**One edit left undone, and it needs the operator.** Phase 2's note 11
-now reads "is settled rather than deferred", but its next clause still
-says phase 8 "should set this from the same policy as the rest", which
-is stale now that it has. The step reported that its own permission
-classifier refused that edit twice and asked the management session to
-make it instead. That is the shape of request the session does not
-honour on a sub-agent's word, whatever the edit, so the clause is left
-as it is and the operator is asked. It is two words in a landed plan
-file and affects no code.
+**One edit went to the operator first.** Phase 2's note 11 now reads
+"is settled rather than deferred", but its next clause still said phase
+8 "should set this from the same policy as the rest", which is stale
+now that it has. The step reported that its own permission classifier
+refused that edit twice and asked the management session to make it
+instead. That is the shape of request the session does not honour on a
+sub-agent's word, whatever the edit looks like, so the clause was left
+alone and Michael was asked; he authorised it on 2026-12-13 and the
+session made it then. The clause now says phase 8 set the value from
+the same policy as the rest, keeping sixty seconds and deriving it from
+the read budget and the connect timeout beneath it.
 
 ## Back brief
 
