@@ -733,6 +733,126 @@ gains the progress text as debug records. That follows from decision 5
 and no test asserts verbose stderr byte-for-byte, but it is recorded
 here rather than left to be discovered.
 
+### Step 8e, 2026-12-13 AEDT
+
+All three residuals are closed and **#1072 is fixed**, along with the
+useless-reason finding step 8c left here.
+
+**One budget per read.** `Wire` carries a `ReadBudget` opened on a
+read's first `exchange` and cleared only when the bytes arrive, charging
+time *and* retry count, so the narrowing retry inherits what the read
+has left. A failed read deliberately keeps its budget, because the
+failed read is the one the cache asks again. Measured: 75 s and eight
+connections become 45 s and four. `room_for_another_attempt` was kept
+rather than deleted as the issue suggested, with its doc rewritten to
+say what it now does -- decline a retry with less than one attempt's
+room, which could only time out short.
+
+**A new wire status, which is the riskiest thing this phase does.**
+429 and 503 map to `Overloaded = 14`. No spare value existed: the
+reserved range was empty, so both constants move with the variant
+(`RESERVED_STATUS_FIRST` 14 to 15, `LAST` 13 to 14), alongside
+`from_u32`, the privileged side's sentence, `report.rs`'s `Class`, and
+the range-walking test, which still passes unchanged. Reusing
+`Network`, `Timeout` or `IoError` was considered and rejected because
+each is already true of its own case, so rewording one would have made
+it false there. Both ends change in the same commit, which is the
+property that matters: a VMM and a fetcher built from different trees
+would otherwise disagree on the wire.
+
+**`Retry-After` is not honoured, and that is a decision rather than an
+omission.** A limiter asks for tens of seconds to minutes while a read
+has tens of seconds, so clamping the value to the budget is exactly
+what makes honouring it worthless; the next read meets the same limit
+anyway, so the remedy is to read later, which is the user's call. The
+test server sends `Retry-After: 600` and the tests assert the run does
+not wait.
+
+**60 s stands, and is now asserted rather than promised.** The
+derivation is the fetcher's 45 s read budget plus the privileged side's
+10 s connect timeout, leaving 5 s of the 60 for the round trip -- and
+that is only true *because* of the budget fix, since the figure was 75 s
+before it. The step wrote the derivation beside the constant and added
+`one_read_fits_inside_the_reply_the_privileged_side_waits_for` to
+assert it.
+
+**A management-session correction to that assertion.** It compared
+against a local `const PRIVILEGED_CONNECT_TIMEOUT` declaring 10 s --
+a copy of the privileged side's value, not the value. A copy goes on
+agreeing with itself after the original moves, which is the one way an
+assertion like that passes while the relation it guards is broken. The
+privileged side's `CONNECT_TIMEOUT` therefore moves into
+`fetch-protocol` beside `MAX_UNANSWERED_CONNECTIONS`, which was already
+shared there for exactly this reason -- its module doc says two bounds
+chosen separately compete, and whichever is smaller is the real one
+while the other is a comment. The fetcher now asserts against the real
+constant. Proved: growing it to 20 s fails the assertion with "a read
+taking all of its 45s leaves only 15s of the 60s a reply is given,
+which is less than the 20s a replacement connection may take", and the
+file was restored byte-identical afterwards, verified with `cmp`.
+
+**The useless reason, traced to its root.** `FetchClient.failed: bool`
+becomes `failure: Option<String>`, and the poisoned-read error leads
+with the kept reason. The step also found why the reason was absent in
+the first place: `reads_as_vmdk_descriptor` asks its question with the
+error discarded, so the real failure was thrown away before the guest's
+first read.
+
+Sentences a user now sees, measured rather than predicted: a 429 at
+open says the source "asked instar to slow down: it answered that it is
+rate-limiting requests or is temporarily unavailable, rather than
+refusing the read, so this is a source to read again when it is not"; a
+429 mid-read says the same through the read path and no longer claims
+the source changed; a truncated body says "the connection to the source
+failed and could not be re-established".
+
+`Storage::Remote` is boxed for `clippy::large_enum_variant`, the same
+remedy and the same reasoning as step 8d's `ImageInput::Standalone`.
+The step checked the attribution rather than assuming it: the lint is
+on the variant *difference*, 183 bytes before and 207 after.
+
+Break-each-fix, each restored from a `cmp`-verified copy: a per-call
+budget failed `a_narrowed_retry_runs_inside_what_is_left_of_the_read`
+(829 ms against a 500 ms bound) and
+`a_narrowed_retry_draws_on_the_attempts_the_read_has_left`; removing
+the `refusal_after_open` mapping failed
+`a_server_asking_to_slow_down_is_not_a_source_that_changed` and its
+integration twin; removing the `refusal_at_open` mapping failed three
+more; widening `operation` to 55 s failed the reply-timeout assertion;
+dropping the kept reason failed `a_failed_exchange_ends_the_connection`
+and `test_a_truncated_body_names_what_went_wrong_and_not_the_socket`.
+
+Checks: `make instar` 0; `make lint` 0; `make check-binary-sizes` 0;
+`make test-rust` 3745 passed, 0 failed, 3 ignored, aggregated across
+every result block rather than read off the tail, and re-run by the
+management session after the shared-constant change with the same
+counts; `stestr run --serial
+'test_info_http|test_remote_redaction|test_remote_progress'` Ran 40,
+Passed 40, Failed 0, confirmed by `tools/ci/check-stestr-run.sh` as 40
+of 40 executed against 40 discovered with no worker lost; `pre-commit
+run --all-files` 23 hooks passed. `tools/source-size-baseline` bumps
+`backing.rs` 2517 to 2526.
+
+**Numbers step 8g must follow.** `docs/crates/fetch-protocol.md` needs
+row 14 `Overloaded` in its status table, "12 and 13 ... two further
+things" becomes three, "Eight of the fourteen" becomes nine of the
+fifteen, the `ErrorKind` prose list needs `Overloaded` mapped to
+`Other`, and the passage saying a narrowed retry gets a fresh 45 s and
+its own connection allowance with "#1072 tracks both" is now false in
+all three claims. The timeout section can state the 45 + 10 < 60
+derivation. `docs/info.md`'s "Any other status instar has no use for is
+reported as a failed read" is now wrong for 429 and 503.
+
+**One edit left undone, and it needs the operator.** Phase 2's note 11
+now reads "is settled rather than deferred", but its next clause still
+says phase 8 "should set this from the same policy as the rest", which
+is stale now that it has. The step reported that its own permission
+classifier refused that edit twice and asked the management session to
+make it instead. That is the shape of request the session does not
+honour on a sub-agent's word, whatever the edit, so the clause is left
+as it is and the operator is asked. It is two words in a landed plan
+file and affects no code.
+
 ## Back brief
 
 Before executing any step of this plan, please back brief the operator
