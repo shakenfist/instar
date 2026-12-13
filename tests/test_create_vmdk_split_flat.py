@@ -96,6 +96,12 @@ class _SplitFlatBase(InstarTestBase):
     def files_in(self, directory):
         return sorted(one.name for one in Path(directory).iterdir())
 
+    def assert_refusal_promises_nothing(self, stderr):
+        """A refusal says what it will not do, never when that changes."""
+        for pattern in FORBIDDEN_IN_REFUSALS:
+            self.assertIsNone(pattern.search(stderr),
+                              f'the refusal must not say {pattern.pattern!r}: {stderr}')
+
     def declared_extents(self, descriptor):
         """The extent lines of a descriptor, as the shared parser reads them."""
         text, _ = read_descriptor(descriptor)
@@ -291,6 +297,7 @@ class TestCreateVmdkSplitFlat(_SplitFlatBase):
             self.assertIn(str(MAX_EXTENTS), stderr)
             self.assertIn(str(size), stderr)
             self.assertIn("not qemu's", stderr)
+            self.assert_refusal_promises_nothing(stderr)
             self.assertEqual([], self.files_in(workdir), 'neither descriptor nor extent is left behind')
 
     def test_a_zero_size_is_refused_and_writes_nothing(self):
@@ -307,6 +314,7 @@ class TestCreateVmdkSplitFlat(_SplitFlatBase):
             _, stderr, rc = self.run_instar_create(*SPLIT_FLAT, Path(workdir) / 'out.vmdk', '0')
             self.assertEqual(1, rc, stderr)
             self.assertIn('SIZE must be greater than zero', stderr)
+            self.assert_refusal_promises_nothing(stderr)
             self.assertEqual([], self.files_in(workdir))
 
     def test_a_pre_existing_derived_extent_is_refused_byte_for_byte(self):
@@ -328,6 +336,7 @@ class TestCreateVmdkSplitFlat(_SplitFlatBase):
                 self.assertEqual(1, rc, stderr)
                 self.assertIn(name, stderr)
                 self.assertIn('already exists', stderr)
+                self.assert_refusal_promises_nothing(stderr)
                 self.assertEqual([name], self.files_in(workdir), 'nothing else was written')
                 self.assertEqual(len(pattern), existing.stat().st_size)
                 self.assertEqual(before, _hash(existing))
@@ -348,24 +357,26 @@ class TestCreateVmdkSplitFlat(_SplitFlatBase):
             self.assertNotIn('this is not a descriptor', text)
             self.assertEqual([EXTENT_BYTES, EXTENT_BYTES, GIB], self.extent_lengths(descriptor))
 
-    def test_the_sparse_split_subformat_is_refused_with_what_is_supported(self):
-        """twoGbMaxExtentSparse needs format emission in the guest, and create says so plainly.
+    def test_the_sparse_split_subformat_is_written_rather_than_refused(self):
+        """twoGbMaxExtentSparse is a create instar makes, where it used to be one it declined.
 
-        The message names the subformat it will not write and lists the ones
-        it will, and promises nothing about when that changes: no plan phase,
-        no file name, no date.
+        The sibling subformat, and the one this file's writer shares its
+        naming, its extent-count ceiling and its pre-existing-extent refusal
+        with. Only that it is accepted at all is asserted here -- that the
+        bytes are qemu's is the sparse subformat's own suite's job -- so that
+        a tree in which the subformat is accepted and quietly writes some
+        other kind of image cannot pass this file.
         """
-        with tempfile.TemporaryDirectory() as workdir:
-            _, stderr, rc = self.run_instar_create('-f', 'vmdk', '-o', 'subformat=twoGbMaxExtentSparse',
-                                                   Path(workdir) / 'out.vmdk', '5G')
-            self.assertEqual(1, rc, stderr)
-            self.assertIn('twoGbMaxExtentSparse', stderr)
-            self.assertIn('not supported for create', stderr)
-            for supported in ('monolithicSparse', 'streamOptimized', 'monolithicFlat', 'twoGbMaxExtentFlat'):
-                self.assertIn(supported, stderr)
-            for pattern in FORBIDDEN_IN_REFUSALS:
-                self.assertIsNone(pattern.search(stderr), f'the refusal must not say {pattern.pattern!r}: {stderr}')
-            self.assertEqual([], self.files_in(workdir))
+        for spelling in (('-o', 'subformat=twoGbMaxExtentSparse'), ('--subformat', 'twoGbMaxExtentSparse')):
+            with self.subTest(spelling=spelling), tempfile.TemporaryDirectory() as workdir:
+                descriptor = Path(workdir) / 'out.vmdk'
+                _, stderr, rc = self.run_instar_create('-f', 'vmdk', *spelling, descriptor, '5G')
+                self.assertEqual(0, rc, stderr)
+                text, _ = read_descriptor(descriptor)
+                self.assertIn('createType="twoGbMaxExtentSparse"', text)
+                self.assertEqual(['out-s001.vmdk', 'out-s002.vmdk', 'out-s003.vmdk', 'out.vmdk'],
+                                 self.files_in(workdir))
+                self.assertEqual(['SPARSE'] * 3, [one['kind'] for one in self.declared_extents(descriptor)])
 
     def test_grain_size_is_refused_as_qemu_refuses_it(self):
         """A grain size is refused, which is what qemu-img does too -- for its own reason.

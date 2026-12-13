@@ -71,8 +71,9 @@ use output_finish::{
 use stats::VmmStats;
 use virtio::VirtioBlockDevice;
 use vmdk_create::{
-    is_vmdk_flat_create, is_vmdk_split_flat_create, run_create_vmdk_flat,
-    run_create_vmdk_split_flat, validate_vmdk_flat_create_args, vmdk_flat_descriptor,
+    is_vmdk_flat_create, is_vmdk_split_flat_create, is_vmdk_split_sparse_create,
+    run_create_vmdk_flat, run_create_vmdk_split_flat, run_create_vmdk_split_sparse,
+    validate_vmdk_flat_create_args, validate_vmdk_split_sparse_create_args, vmdk_flat_descriptor,
     vmdk_flat_extent_path,
 };
 
@@ -84,7 +85,6 @@ const OPERATION_LOAD_ADDR: u64 = shared::OPERATION_LOAD_ADDR as u64;
 const OPERATION_CONFIG_ADDR: u64 = shared::OPERATION_CONFIG_ADDR as u64;
 #[allow(dead_code)] // Chain config for the chain-reading ops (check, compare, convert)
 const CHAIN_CONFIG_ADDR: u64 = shared::CHAIN_CONFIG_ADDR as u64;
-#[allow(dead_code)] // Output config for an output made of several extent files
 const OUTPUT_CONFIG_ADDR: u64 = shared::OUTPUT_CONFIG_ADDR as u64;
 const VMM_PARAMS_ADDR: u64 = shared::VMM_PARAMS_ADDR as u64;
 
@@ -285,6 +285,8 @@ const CREATE_RESULT_ERROR_PARENT_PATH_NOT_REPRESENTABLE: u32 =
     shared::CreateResult::ERROR_PARENT_PATH_NOT_REPRESENTABLE;
 const CREATE_RESULT_ERROR_PARENT_SIZE_MISMATCH: u32 =
     shared::CreateResult::ERROR_PARENT_SIZE_MISMATCH;
+const CREATE_RESULT_ERROR_OUTPUT_CONFIG_UNSOUND: u32 =
+    shared::CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND;
 
 // ResizeConfig constants (must match shared crate)
 const RESIZE_CONFIG_MAGIC: u32 = 0x52455349; // "RESI"
@@ -6186,6 +6188,120 @@ struct OutputExtentRequest {
     metadata_length: u64,
 }
 
+/// A multi-extent output's extent table, the capacity of the device its
+/// runs tile, and the sector size they were rounded to: one value,
+/// because the three have to agree and nothing downstream can tell that
+/// they do not.
+///
+/// The safety properties of a multi-extent output -- a write routed to
+/// the one file whose run contains it, a write spanning two runs
+/// refused, the guest resolving a virtual offset to the right extent
+/// base -- all hold only while the store's member lengths, the table the
+/// guest reads, and the device's capacity and sector size are readings
+/// of one layout. They used to be four independently computed
+/// quantities, so a caller that computed any of them twice got a store
+/// whose boundaries were not the ones the guest resolved against, and
+/// nothing on either side could notice: every piece was internally
+/// consistent.
+///
+/// So the only way to get one of these is to lay a request list out with
+/// [`layout_output_extents`], which computes all three from the
+/// requests; no constructor outside this module's tests takes them
+/// separately, and the fields are private so none can be replaced
+/// afterwards.
+/// [`OutputExtentTable::members`] is likewise the only thing that pairs
+/// the runs with the files that hold them, which is what keeps
+/// `BackingStore::open_concatenated_rw`'s plain `&[(PathBuf, u64)]`
+/// honest without that constructor having to know what an extent table
+/// is.
+struct OutputExtentTable {
+    /// The extents, in layout order, tiling the device from offset zero.
+    extents: Vec<shared::OutputExtent>,
+
+    /// The byte capacity the output device is built with: where the last
+    /// run ends.
+    ///
+    /// The reserved runs and not the spans. A run is the room the device
+    /// gives an extent's file and a span is the part of the virtual disk
+    /// that file holds, and the two are only equal for a flat extent
+    /// whose span is already whole device sectors. A capacity summed from
+    /// the spans would be short of the device the extents were laid out
+    /// in, so the last extent's run would hang off the end of it.
+    device_capacity: u64,
+
+    /// The sector size the output device is built with, which is what
+    /// the runs were rounded up to.
+    sector_size: u64,
+}
+
+impl OutputExtentTable {
+    /// The extents, in layout order.
+    fn extents(&self) -> &[shared::OutputExtent] {
+        &self.extents
+    }
+
+    /// The byte capacity the output device must be built with.
+    fn device_capacity(&self) -> u64 {
+        self.device_capacity
+    }
+
+    /// The sector size the output device must be built with.
+    fn sector_size(&self) -> u64 {
+        self.sector_size
+    }
+
+    /// Pair each extent's reserved run with the file that is to hold it,
+    /// in layout order, for `BackingStore::open_concatenated_rw`.
+    ///
+    /// The store's member lengths come from here and from nowhere else,
+    /// which is what makes the boundaries the store refuses to write
+    /// across the boundaries the table publishes. A caller holding both
+    /// the table and a list of paths has nothing left to compute.
+    ///
+    /// A path list of the wrong length is a caller bug and is refused
+    /// rather than truncated or padded: a store opened from a prefix of
+    /// the table would be short of the device the guest was told about,
+    /// and one padded from nothing would have members the descriptor
+    /// does not name. The message is a fragment, so the caller can put
+    /// its own operation's name in front of it.
+    fn members(&self, paths: &[PathBuf]) -> Result<Vec<(PathBuf, u64)>, String> {
+        if paths.len() != self.extents.len() {
+            return Err(format!(
+                "{} extent files for an output extent table of {} extents",
+                paths.len(),
+                self.extents.len()
+            ));
+        }
+        Ok(paths
+            .iter()
+            .cloned()
+            .zip(self.extents.iter().map(|extent| extent.reserved_length))
+            .collect())
+    }
+
+    /// A table assembled from parts rather than laid out, for the tests
+    /// of the refusals [`write_output_config`] and the store constructor
+    /// make.
+    ///
+    /// Those refusals are the host catching itself writing a page the
+    /// guest would decline, and a laid-out table cannot reach them --
+    /// which is the point of this type and is why they are otherwise
+    /// untestable. Gated to tests so that the invariant the type exists
+    /// for still holds everywhere an image is written.
+    #[cfg(test)]
+    fn from_parts(
+        extents: Vec<shared::OutputExtent>,
+        device_capacity: u64,
+        sector_size: u64,
+    ) -> Self {
+        Self {
+            extents,
+            device_capacity,
+            sector_size,
+        }
+    }
+}
+
 /// Lay a multi-extent output's extents out as the one device the guest
 /// writes them all through.
 ///
@@ -6217,11 +6333,15 @@ struct OutputExtentRequest {
 /// file written: trimming an extent's file to the length it ended up
 /// wanting is a separate step, taken once the guest has finished writing
 /// it.
-#[allow(dead_code)] // No operation asks for a multi-extent output yet
+///
+/// The capacity the output device is to be built with comes back in the
+/// [`OutputExtentTable`] rather than being left for the caller to sum,
+/// because a caller that summed it differently would build a device the
+/// published table does not fit.
 fn layout_output_extents(
     requests: &[OutputExtentRequest],
     sector_size: u64,
-) -> Result<Vec<shared::OutputExtent>, Box<dyn std::error::Error>> {
+) -> Result<OutputExtentTable, Box<dyn std::error::Error>> {
     if requests.is_empty() {
         return Err(
             "an output made of extent files must have at least one extent; refusing to \
@@ -6331,26 +6451,14 @@ fn layout_output_extents(
         device_offset = next_offset;
     }
 
-    Ok(laid_out)
-}
-
-/// The capacity of the device a multi-extent output's extents make up:
-/// the reserved runs, which tile it from zero.
-///
-/// The reserved runs and not the spans. A run is the room the device
-/// gives an extent's file and a span is the part of the virtual disk
-/// that file holds, and the two are only equal for a flat extent whose
-/// span is already whole device sectors. A capacity summed from the
-/// spans would be short of the device the extents were laid out in, so
-/// the last extent's run would hang off the end of it.
-#[allow(dead_code)] // No operation asks for a multi-extent output yet
-fn output_device_capacity(extents: &[shared::OutputExtent]) -> u64 {
-    // Unchecked, as the read side's equivalent is: the layout refused a
-    // run whose end overflowed, so the last one's end is a sum that
-    // already held.
-    extents
-        .last()
-        .map_or(0, |last| last.device_offset + last.reserved_length)
+    // `device_offset` is where the last run ends, and it is the sum the
+    // loop already checked for overflow, so the device's capacity is
+    // read off the layout rather than summed a second time.
+    Ok(OutputExtentTable {
+        extents: laid_out,
+        device_capacity: device_offset,
+        sector_size,
+    })
 }
 
 /// Byte address in guest memory of the output config's extent table.
@@ -6385,24 +6493,28 @@ const _: () = assert!(
 /// which is the first file -- because nothing in the data says where one
 /// extent's metadata belongs.
 ///
-/// `device_capacity` is the byte capacity the output device is built
-/// with, and `sector_size` its sector size. Both are checked against the
-/// table rather than taken on trust, because the guest checks the same
-/// thing from its own side and a page it declines is the host
-/// disagreeing with itself: nothing here is a statement about the image
-/// the user asked for, so a refusal is reported as an internal error and
-/// not as a bad input.
+/// The device's capacity and its sector size come out of the same
+/// [`OutputExtentTable`] as the extents, so the page cannot describe a
+/// device other than the one the extents were laid out in. They are
+/// still checked against the table rather than taken on trust, because
+/// the guest checks the same thing from its own side and a page it
+/// declines is the host disagreeing with itself: nothing here is a
+/// statement about the image the user asked for, so a refusal is
+/// reported as an internal error and not as a bad input.
 ///
 /// Every refusal below is a page the guest would decline or act on
 /// wrongly, and each is refused here where the figures have names,
-/// rather than left to a guest whose only channel is a debug line.
-#[allow(dead_code)] // No operation asks for a multi-extent output yet
+/// rather than left to a guest whose only channel is a debug line. A
+/// laid-out table satisfies all of them by construction; what they catch
+/// is a table assembled some other way.
 fn write_output_config(
     guest_mem: &GuestMemoryMmap,
-    extents: &[shared::OutputExtent],
-    device_capacity: u64,
-    sector_size: u64,
+    table: &OutputExtentTable,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let extents = table.extents();
+    let device_capacity = table.device_capacity();
+    let sector_size = table.sector_size();
+
     // Layout matches shared::OutputConfig exactly:
     // - magic: u32 (offset 0)
     // - version: u32 (offset 4)
@@ -6692,16 +6804,19 @@ mod output_config_writer_tests {
 
     /// The message a refused layout carries.
     ///
-    /// The layout returns the guest's own extent type, which derives no
-    /// `Debug` -- none of the structures on that page do -- so the `Ok`
-    /// side cannot be unwrapped by `expect_err`, and `what` says what
-    /// the call was expected to refuse.
+    /// The layout returns a table of the guest's own extent type, which
+    /// derives no `Debug` -- none of the structures on that page do --
+    /// so the `Ok` side cannot be unwrapped by `expect_err`, and `what`
+    /// says what the call was expected to refuse.
     fn refusal(
-        result: Result<Vec<shared::OutputExtent>, Box<dyn std::error::Error>>,
+        result: Result<OutputExtentTable, Box<dyn std::error::Error>>,
         what: &str,
     ) -> String {
         match result {
-            Ok(extents) => panic!("{what} (laid out {} extents instead)", extents.len()),
+            Ok(table) => panic!(
+                "{what} (laid out {} extents instead)",
+                table.extents().len()
+            ),
             Err(err) => err.to_string(),
         }
     }
@@ -6737,7 +6852,7 @@ mod output_config_writer_tests {
     #[test]
     fn output_config_page_is_laid_out_by_hand() {
         let guest_mem = config_memory();
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[
                 request(DEVICE_SECTOR, Flat),
                 request(2 * DEVICE_SECTOR, Sparse),
@@ -6745,8 +6860,8 @@ mod output_config_writer_tests {
             DEVICE_SECTOR,
         )
         .expect("layout");
-        write_output_config(&guest_mem, &extents, 3 * DEVICE_SECTOR, DEVICE_SECTOR)
-            .expect("write the page");
+        assert_eq!(table.device_capacity(), 3 * DEVICE_SECTOR);
+        write_output_config(&guest_mem, &table).expect("write the page");
 
         let at_u32 = |offset: u64| {
             guest_mem
@@ -6785,7 +6900,7 @@ mod output_config_writer_tests {
     fn output_config_the_host_writes_is_one_the_guest_accepts() {
         let guest_mem = config_memory();
         let spans = [2 * DEVICE_SECTOR, 5 * DEVICE_SECTOR, DEVICE_SECTOR];
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[
                 request(spans[0], Flat),
                 request(spans[1], Sparse),
@@ -6794,9 +6909,9 @@ mod output_config_writer_tests {
             DEVICE_SECTOR,
         )
         .expect("layout");
-        let capacity = output_device_capacity(&extents);
-        assert_eq!(capacity, 8 * DEVICE_SECTOR);
-        write_output_config(&guest_mem, &extents, capacity, DEVICE_SECTOR).expect("write");
+        assert_eq!(table.device_capacity(), 8 * DEVICE_SECTOR);
+        assert_eq!(table.sector_size(), DEVICE_SECTOR);
+        write_output_config(&guest_mem, &table).expect("write");
 
         let config = read_back(&guest_mem);
         assert!(config.is_valid(), "the guest must accept the header");
@@ -6837,11 +6952,12 @@ mod output_config_writer_tests {
     fn layout_output_extents_reserves_a_sparse_extents_metadata_beside_its_span() {
         let span = 4 * DEVICE_SECTOR;
         let metadata = 2 * DEVICE_SECTOR;
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[request_with_metadata(span, Sparse, metadata)],
             DEVICE_SECTOR,
         )
         .expect("layout");
+        let extents = table.extents();
 
         assert_eq!(extents[0].reserved_length, span + metadata);
         assert_eq!(
@@ -6856,7 +6972,7 @@ mod output_config_writer_tests {
     fn layout_output_extents_rounds_metadata_that_crosses_a_device_sector_boundary() {
         let span = 3 * DEVICE_SECTOR;
         let metadata = VMDK_SECTOR_SIZE;
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[
                 request_with_metadata(span, Sparse, metadata),
                 request(DEVICE_SECTOR, Flat),
@@ -6864,6 +6980,7 @@ mod output_config_writer_tests {
             DEVICE_SECTOR,
         )
         .expect("layout");
+        let extents = table.extents();
 
         assert_eq!(
             extents[0].reserved_length,
@@ -6882,7 +6999,7 @@ mod output_config_writer_tests {
     #[test]
     fn layout_output_extents_grows_only_the_sparse_extents_run_in_a_mixed_layout() {
         let metadata = 3 * DEVICE_SECTOR;
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[
                 request(2 * DEVICE_SECTOR, Flat),
                 request_with_metadata(2 * DEVICE_SECTOR, Sparse, metadata),
@@ -6891,6 +7008,7 @@ mod output_config_writer_tests {
             DEVICE_SECTOR,
         )
         .expect("layout");
+        let extents = table.extents();
 
         assert_eq!(extents[0].reserved_length, 2 * DEVICE_SECTOR);
         assert_eq!(extents[1].device_offset, 2 * DEVICE_SECTOR);
@@ -6908,11 +7026,12 @@ mod output_config_writer_tests {
     fn layout_output_extents_rounds_a_remainder_to_the_devices_sector() {
         let full = 2 * 1024 * 1024 * 1024u64;
         let remainder = 3 * DEVICE_SECTOR + VMDK_SECTOR_SIZE;
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[request(full, Flat), request(remainder, Flat)],
             DEVICE_SECTOR,
         )
         .expect("layout");
+        let extents = table.extents();
 
         assert_eq!(extents[0].reserved_length, full, "a full extent is exact");
         assert_eq!(
@@ -6931,10 +7050,28 @@ mod output_config_writer_tests {
         );
         assert_eq!(extents[1].device_offset, full, "the runs tile from zero");
         assert_eq!(
-            output_device_capacity(&extents),
+            table.device_capacity(),
             full + 4 * DEVICE_SECTOR,
             "the device is the runs, not the spans"
         );
+    }
+
+    /// One extent of `reserved_length` bytes, whole 512-byte sectors,
+    /// covering its own run.
+    ///
+    /// Hand-built, for the writer's refusals: a laid-out table rounds
+    /// every run to its own device's sector size, so a run that is not
+    /// whole device sectors is not something [`layout_output_extents`]
+    /// can produce. That is the invariant the table type exists for, and
+    /// it is why these tests assemble one from parts.
+    fn hand_built_extent(reserved_length: u64) -> shared::OutputExtent {
+        shared::OutputExtent {
+            device_offset: 0,
+            reserved_length,
+            virtual_span: reserved_length,
+            kind: shared::OutputExtent::KIND_FLAT,
+            _reserved: 0,
+        }
     }
 
     // The refusal is the device's sector size and not the ABI's: the
@@ -6942,15 +7079,10 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_a_run_that_is_not_whole_device_sectors() {
         let guest_mem = config_memory();
-        let extents = [shared::OutputExtent {
-            device_offset: 0,
-            reserved_length: 3 * VMDK_SECTOR_SIZE,
-            virtual_span: 3 * VMDK_SECTOR_SIZE,
-            kind: shared::OutputExtent::KIND_FLAT,
-            _reserved: 0,
-        }];
+        let extents = vec![hand_built_extent(3 * VMDK_SECTOR_SIZE)];
 
-        let err = write_output_config(&guest_mem, &extents, DEVICE_SECTOR, DEVICE_SECTOR)
+        let table = OutputExtentTable::from_parts(extents.clone(), DEVICE_SECTOR, DEVICE_SECTOR);
+        let err = write_output_config(&guest_mem, &table)
             .expect_err("a run inside a device sector must be refused")
             .to_string();
         assert!(err.contains(&DEVICE_SECTOR.to_string()), "{err}");
@@ -6963,7 +7095,9 @@ mod output_config_writer_tests {
             "says what the cost is: {err}"
         );
 
-        write_output_config(&guest_mem, &extents, 3 * VMDK_SECTOR_SIZE, VMDK_SECTOR_SIZE)
+        let on_abi_sectors =
+            OutputExtentTable::from_parts(extents, 3 * VMDK_SECTOR_SIZE, VMDK_SECTOR_SIZE);
+        write_output_config(&guest_mem, &on_abi_sectors)
             .expect("the same table on a 512-byte-sector device is whole sectors");
     }
 
@@ -6976,25 +7110,27 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_a_table_the_device_cannot_hold() {
         let guest_mem = config_memory();
-        let extents = layout_output_extents(
+        let table = layout_output_extents(
             &[request(DEVICE_SECTOR, Flat), request(DEVICE_SECTOR, Flat)],
             DEVICE_SECTOR,
         )
         .expect("layout");
-        let reserved_total = output_device_capacity(&extents);
+        let reserved_total = table.device_capacity();
         assert_eq!(reserved_total, 2 * DEVICE_SECTOR);
 
-        write_output_config(&guest_mem, &extents, reserved_total, DEVICE_SECTOR)
+        write_output_config(&guest_mem, &table)
             .expect("a total exactly the device's capacity is accepted");
 
-        let err = write_output_config(
-            &guest_mem,
-            &extents,
+        // A device shorter than the runs the table publishes, which the
+        // layout cannot produce: it sizes the device to the runs.
+        let short = OutputExtentTable::from_parts(
+            table.extents().to_vec(),
             reserved_total - DEVICE_SECTOR,
             DEVICE_SECTOR,
-        )
-        .expect_err("a total past the device's capacity must be refused")
-        .to_string();
+        );
+        let err = write_output_config(&guest_mem, &short)
+            .expect_err("a total past the device's capacity must be refused")
+            .to_string();
         assert!(err.contains(&reserved_total.to_string()), "{err}");
         assert!(
             err.contains(&(reserved_total - DEVICE_SECTOR).to_string()),
@@ -7008,16 +7144,16 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_a_device_that_is_not_whole_sectors() {
         let guest_mem = config_memory();
-        let extents =
+        let laid_out =
             layout_output_extents(&[request(DEVICE_SECTOR, Flat)], DEVICE_SECTOR).expect("layout");
-        let err = write_output_config(
-            &guest_mem,
-            &extents,
+        let part_sector_device = OutputExtentTable::from_parts(
+            laid_out.extents().to_vec(),
             DEVICE_SECTOR + VMDK_SECTOR_SIZE,
             DEVICE_SECTOR,
-        )
-        .expect_err("a part-sector device must be refused")
-        .to_string();
+        );
+        let err = write_output_config(&guest_mem, &part_sector_device)
+            .expect_err("a part-sector device must be refused")
+            .to_string();
         assert!(
             err.contains(&(DEVICE_SECTOR + VMDK_SECTOR_SIZE).to_string()),
             "names the capacity: {err}"
@@ -7032,23 +7168,21 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_runs_that_do_not_tile_the_device() {
         let guest_mem = config_memory();
-        let gapped = [
-            shared::OutputExtent {
-                device_offset: 0,
-                reserved_length: DEVICE_SECTOR,
-                virtual_span: DEVICE_SECTOR,
-                kind: shared::OutputExtent::KIND_FLAT,
-                _reserved: 0,
-            },
-            shared::OutputExtent {
-                device_offset: 2 * DEVICE_SECTOR,
-                reserved_length: DEVICE_SECTOR,
-                virtual_span: DEVICE_SECTOR,
-                kind: shared::OutputExtent::KIND_FLAT,
-                _reserved: 0,
-            },
-        ];
-        let err = write_output_config(&guest_mem, &gapped, 3 * DEVICE_SECTOR, DEVICE_SECTOR)
+        let gapped = OutputExtentTable::from_parts(
+            vec![
+                hand_built_extent(DEVICE_SECTOR),
+                shared::OutputExtent {
+                    device_offset: 2 * DEVICE_SECTOR,
+                    reserved_length: DEVICE_SECTOR,
+                    virtual_span: DEVICE_SECTOR,
+                    kind: shared::OutputExtent::KIND_FLAT,
+                    _reserved: 0,
+                },
+            ],
+            3 * DEVICE_SECTOR,
+            DEVICE_SECTOR,
+        );
+        let err = write_output_config(&guest_mem, &gapped)
             .expect_err("a gap between two runs must be refused")
             .to_string();
         assert!(err.contains("tile the device"), "{err}");
@@ -7087,17 +7221,11 @@ mod output_config_writer_tests {
         // not one extent early and a table exactly full is a table the
         // guest accepts.
         let at_limit = &too_many[..shared::MAX_OUTPUT_EXTENTS];
-        let extents =
+        let table =
             layout_output_extents(at_limit, DEVICE_SECTOR).expect("an output exactly at the bound");
-        assert_eq!(extents.len(), shared::MAX_OUTPUT_EXTENTS);
+        assert_eq!(table.extents().len(), shared::MAX_OUTPUT_EXTENTS);
         let guest_mem = config_memory();
-        write_output_config(
-            &guest_mem,
-            &extents,
-            output_device_capacity(&extents),
-            DEVICE_SECTOR,
-        )
-        .expect("a table exactly full must be written");
+        write_output_config(&guest_mem, &table).expect("a table exactly full must be written");
         assert!(read_back(&guest_mem).extents_are_sound());
     }
 
@@ -7196,7 +7324,8 @@ mod output_config_writer_tests {
     #[test]
     fn write_output_config_refuses_a_table_it_cannot_describe() {
         let guest_mem = config_memory();
-        let err = write_output_config(&guest_mem, &[], DEVICE_SECTOR, DEVICE_SECTOR)
+        let empty = OutputExtentTable::from_parts(Vec::new(), DEVICE_SECTOR, DEVICE_SECTOR);
+        let err = write_output_config(&guest_mem, &empty)
             .expect_err("a config naming no extents must be refused")
             .to_string();
         assert!(err.contains("naming no extents"), "{err}");
@@ -7204,10 +7333,47 @@ mod output_config_writer_tests {
         let sound =
             layout_output_extents(&[request(DEVICE_SECTOR, Flat)], DEVICE_SECTOR).expect("layout");
         for sector_size in [0, 1000] {
-            let err = write_output_config(&guest_mem, &sound, DEVICE_SECTOR, sector_size)
+            let odd_sector =
+                OutputExtentTable::from_parts(sound.extents().to_vec(), DEVICE_SECTOR, sector_size);
+            let err = write_output_config(&guest_mem, &odd_sector)
                 .expect_err("a sector size that is not whole ABI sectors must be refused")
                 .to_string();
             assert!(err.contains(&sector_size.to_string()), "{err}");
+        }
+    }
+
+    // The runs the store is opened with come from the table, so the one
+    // thing a caller still supplies is the list of files -- and a list
+    // of the wrong length is refused rather than paired as far as it
+    // goes. Truncating would open a store short of the device the guest
+    // was told about, which is a disagreement of exactly the kind this
+    // type exists to make unconstructible.
+    #[test]
+    fn output_extent_table_refuses_a_path_list_that_is_not_one_per_extent() {
+        let table = layout_output_extents(
+            &[request(DEVICE_SECTOR, Flat), request(DEVICE_SECTOR, Flat)],
+            DEVICE_SECTOR,
+        )
+        .expect("layout");
+
+        let paths: Vec<PathBuf> = vec!["one".into(), "two".into()];
+        assert_eq!(
+            table.members(&paths).expect("one file per extent"),
+            vec![
+                (PathBuf::from("one"), DEVICE_SECTOR),
+                (PathBuf::from("two"), DEVICE_SECTOR),
+            ],
+            "each file is paired with its own extent's run, in layout order"
+        );
+
+        for wrong in [&paths[..1], &paths[..0]] {
+            let err = table
+                .members(wrong)
+                .expect_err("a path list that is not one per extent must be refused");
+            assert!(
+                err.contains(&wrong.len().to_string()) && err.contains('2'),
+                "names both counts: {err}"
+            );
         }
     }
 }
@@ -12272,8 +12438,8 @@ struct CreateArgs {
     /// --format.
     #[arg(long, default_value = "",
           value_parser = ["", "monolithicSparse", "streamOptimized",
-                          "monolithicFlat", "twoGbMaxExtentFlat", "dynamic",
-                          "fixed"])]
+                          "monolithicFlat", "twoGbMaxExtentSparse",
+                          "twoGbMaxExtentFlat", "dynamic", "fixed"])]
     subformat: String,
 
     /// vmdk grain size in bytes. Power of two in [4 KiB, 64 KiB].
@@ -21701,18 +21867,13 @@ fn parse_create_o_options(
                     "monolithicSparse" => out.vmdk_subformat = Some(0),
                     "streamOptimized" => out.vmdk_subformat = Some(1),
                     "monolithicFlat" => out.vmdk_subformat = Some(2),
+                    "twoGbMaxExtentSparse" => out.vmdk_subformat = Some(3),
                     "twoGbMaxExtentFlat" => out.vmdk_subformat = Some(4),
-                    "twoGbMaxExtentSparse" => {
-                        return Err("create: vmdk subformat 'twoGbMaxExtentSparse' is not \
-                             supported for create (supported: monolithicSparse, \
-                             streamOptimized, monolithicFlat, twoGbMaxExtentFlat)"
-                            .into())
-                    }
                     _ => {
                         return Err(format!(
                             "create: bad value '{}' for -o key 'subformat' \
                              (expected monolithicSparse / streamOptimized / monolithicFlat / \
-                             twoGbMaxExtentFlat)",
+                             twoGbMaxExtentSparse / twoGbMaxExtentFlat)",
                             value
                         )
                         .into())
@@ -24823,10 +24984,11 @@ fn format_qemu_snapshot_date_local(date_sec: u64) -> String {
 /// `-o KEY=VAL,...` parsing sits on top of the individual
 /// flags: parse `-o` first, then apply the overrides
 /// to a mutable copy of the args (last-wins, matches qemu-img
-/// and measure), then run the full validator. Raw and monolithicFlat
-/// VMDK output bypass the guest entirely; everything else dispatches
-/// into `run_create_nonraw`.
-fn run_create(args: CreateArgs, _verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
+/// and measure), then run the full validator. Raw and flat VMDK output
+/// bypass the guest entirely, a split sparse VMDK has a host side of
+/// its own around the guest, and everything else dispatches into
+/// `run_create_nonraw`.
+fn run_create(args: CreateArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
     let args = resolve_create_args(args)?;
 
     // Raw output bypasses the guest entirely — there is no metadata
@@ -24847,7 +25009,15 @@ fn run_create(args: CreateArgs, _verbose: bool) -> Result<(), Box<dyn std::error
         return run_create_vmdk_split_flat(&args);
     }
 
-    run_create_nonraw(&args, _verbose)
+    // A twoGbMaxExtentSparse VMDK is one sparse image per 2 GiB, so the
+    // extents and the descriptor are the host's and the guest writes
+    // each extent's own metadata through a device those files sit
+    // behind.
+    if is_vmdk_split_sparse_create(&args) {
+        return run_create_vmdk_split_sparse(&args, verbose);
+    }
+
+    run_create_nonraw(&args, verbose)
 }
 
 /// Apply `-o` on top of the individual flags and validate the result:
@@ -24885,6 +25055,7 @@ fn apply_create_overrides(args: &mut CreateArgs, overrides: CreateOptionOverride
             0 => "monolithicSparse",
             1 => "streamOptimized",
             2 => "monolithicFlat",
+            3 => "twoGbMaxExtentSparse",
             4 => "twoGbMaxExtentFlat",
             // The parser only produces the numbers above; a new one must
             // be added here rather than become some other subformat.
@@ -24902,7 +25073,9 @@ fn apply_create_overrides(args: &mut CreateArgs, overrides: CreateOptionOverride
         args.subformat = match v {
             0 => "dynamic",
             1 => "fixed",
-            _ => "dynamic",
+            // As above: the parser produces only the two numbers, and a
+            // third must be named here rather than become `dynamic`.
+            other => unreachable!("create: unmapped vhd subformat number {other}"),
         }
         .to_string();
     }
@@ -24951,26 +25124,15 @@ fn create_backing_format_code(s: &str) -> Result<u32, Box<dyn std::error::Error>
     })
 }
 
-/// Non-raw create dispatch: open the output, attach as a virtio
-/// device, populate `CreateConfig`, launch the create guest binary,
-/// and wait for the result.
+/// The `CreateConfig::flags` word for `args`, for every create that
+/// runs a guest.
 ///
-/// With `-b`, the backing image is attached read-only as input
-/// device 0 (the guest reads it to recover the virtual size when
-/// `--size` is omitted); without it, a 1-sector tempfile stub fills
-/// that slot. Guest errors map through `create_error_detail` (and
-/// remove the partial output); success renders through
-/// `render_create_success` (human / json / quiet).
-fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
-    // --- Resolve fields from args ---------------------------------------
-    let target_format = create_target_format(&args.target_format)?;
-    let virtual_size = args
-        .size
-        .as_ref()
-        .map(|s| create_recorded_size(s))
-        .transpose()?
-        .unwrap_or(0);
-
+/// One home for it so that a create whose host side is written
+/// separately -- a split VMDK, whose extents and descriptor are the
+/// host's -- still sends the guest the flags word every other create
+/// sends for the same command line, rather than a word assembled
+/// beside it.
+fn create_config_flags(args: &CreateArgs) -> u32 {
     let mut flags: u32 = 0;
     if args.extended_l2 {
         flags |= CREATE_CONFIG_FLAG_EXTENDED_L2;
@@ -25003,22 +25165,116 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
     if is_vhdx_fixed_create(args) && args.block_state_zero == Some(false) {
         flags |= CREATE_CONFIG_FLAG_VHDX_FULLY_PRESENT;
     }
+    flags
+}
 
-    let vmdk_subformat: u8 = match args.subformat.as_str() {
-        "streamOptimized" => 1,
-        _ => 0, // monolithicSparse default
-    };
-    let vhd_subformat: u8 = match args.subformat.as_str() {
-        "fixed" => 1,
-        _ => 0, // dynamic default
-    };
+/// The tempfile standing in for input device 0 on a create with no
+/// backing file, removed when it goes out of scope.
+///
+/// core unconditionally initialises input device 0, so every create
+/// attaches something there; a create with no `-b` attaches this, and
+/// the guest never reads it.
+struct CreateStubInput(std::path::PathBuf);
 
-    let cluster_size = args.cluster_size;
-    let refcount_bits = args.refcount_bits;
-    let grain_size = args.grain_size;
-    let block_size = args.block_size;
+impl Drop for CreateStubInput {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
-    // --- Load guest binaries --------------------------------------------
+/// Make the stub input and open it read-only. The file is one sector
+/// long, which is the smallest device virtio can advertise, and it is
+/// named for the process and the moment so that two creates running at
+/// once cannot collide on it.
+fn open_create_stub_input(
+    sector_size: u32,
+) -> Result<(CreateStubInput, BackingStore), Box<dyn std::error::Error>> {
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stub_path = std::env::temp_dir().join(format!("instar-create-stub-{}-{}", pid, nanos));
+    let stub_file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&stub_path)?;
+    stub_file.set_len(sector_size as u64)?;
+    drop(stub_file);
+    // Recorded before the open, so a failure to open it still removes
+    // the file this call made.
+    let stub = CreateStubInput(stub_path.clone());
+    let stub_backing = BackingStore::open(&stub_path, true, None, false)?;
+    Ok((stub, stub_backing))
+}
+
+/// The `CreateConfig::vmdk_subformat` number for `args`.
+///
+/// Only a vmdk target has one: a vpc or vhdx create carries its own
+/// subformat in the same `--subformat` field, and the number sent here
+/// is read by the guest only for a vmdk target. Deciding it from the
+/// target as well as the name is what lets the names be matched
+/// exhaustively, which is the point of this function.
+///
+/// Every name the parsers accept has an arm. A `_` arm would be the one
+/// failure a create cannot report: an unrouted subformat becoming
+/// `monolithicSparse`, writing that image, and exiting 0 -- the wrong
+/// bytes reported as success. The three subformats whose files the host
+/// writes itself never arrive, because `run_create` routes them before
+/// any guest is loaded, and a routing mistake that let one through is
+/// an internal error rather than a different image.
+fn create_vmdk_subformat(args: &CreateArgs) -> Result<u8, Box<dyn std::error::Error>> {
+    if args.target_format != "vmdk" {
+        return Ok(0);
+    }
+    match args.subformat.as_str() {
+        "" | "monolithicSparse" => Ok(0),
+        "streamOptimized" => Ok(1),
+        host_written @ ("monolithicFlat" | "twoGbMaxExtentFlat" | "twoGbMaxExtentSparse") => {
+            Err(format!(
+                "internal error: create: vmdk {host_written} is written on the host and \
+                 must not have reached the guest dispatch"
+            )
+            .into())
+        }
+        other => Err(format!(
+            "internal error: create: unrouted vmdk subformat '{other}'; refusing to write \
+             some other subformat's image"
+        )
+        .into()),
+    }
+}
+
+/// The `CreateConfig::vhd_subformat` number for `args`, under the same
+/// rule as the vmdk one: only a vpc or vhdx target has one, and every
+/// name those targets accept has an arm of its own.
+///
+/// The hazard is the vmdk field's in miniature. `dynamic` and `fixed`
+/// describe quite different files -- one a BAT over a sparse payload,
+/// the other a payload as long as the disk -- so a name arriving here
+/// and becoming `dynamic` by default is the same wrong image reported
+/// as success, and the default is the arm a new subformat would fall
+/// into first.
+fn create_vhd_subformat(args: &CreateArgs) -> Result<u8, Box<dyn std::error::Error>> {
+    if !matches!(args.target_format.as_str(), "vpc" | "vhdx") {
+        return Ok(0);
+    }
+    match args.subformat.as_str() {
+        "" | "dynamic" => Ok(0),
+        "fixed" => Ok(1),
+        other => Err(format!(
+            "internal error: create: unrouted {} subformat '{other}'; refusing to write \
+             some other subformat's image",
+            args.target_format
+        )
+        .into()),
+    }
+}
+
+/// The core and the create operation's guest binaries, for a create
+/// that runs a guest at all.
+fn load_create_guest_code() -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
     let core_path = get_binary_path("core.bin");
     let operation_path = get_binary_path("create.bin");
     let core_code = load_guest_binary(
@@ -25041,6 +25297,41 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
         operation_code.len(),
         operation_path.display()
     );
+    Ok((core_code, operation_code))
+}
+
+/// Non-raw create dispatch: open the output, attach as a virtio
+/// device, populate `CreateConfig`, launch the create guest binary,
+/// and wait for the result.
+///
+/// With `-b`, the backing image is attached read-only as input
+/// device 0 (the guest reads it to recover the virtual size when
+/// `--size` is omitted); without it, a 1-sector tempfile stub fills
+/// that slot. Guest errors map through `create_error_detail` (and
+/// remove the partial output); success renders through
+/// `render_create_success` (human / json / quiet).
+fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
+    // --- Resolve fields from args ---------------------------------------
+    let target_format = create_target_format(&args.target_format)?;
+    let virtual_size = args
+        .size
+        .as_ref()
+        .map(|s| create_recorded_size(s))
+        .transpose()?
+        .unwrap_or(0);
+
+    let flags = create_config_flags(args);
+
+    let vmdk_subformat = create_vmdk_subformat(args)?;
+    let vhd_subformat = create_vhd_subformat(args)?;
+
+    let cluster_size = args.cluster_size;
+    let refcount_bits = args.refcount_bits;
+    let grain_size = args.grain_size;
+    let block_size = args.block_size;
+
+    // --- Load guest binaries --------------------------------------------
+    let (core_code, operation_code) = load_create_guest_code()?;
 
     // --- Open and attach output device ----------------------------------
     let output_path = Path::new(&args.filename);
@@ -25089,12 +25380,6 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
     // output device at MMIO index = active_input_count. The input
     // device 0 is either the real backing file (when -b is given) or
     // a 1-sector tempfile stub the guest ignores.
-    struct CreateStubInput(std::path::PathBuf);
-    impl Drop for CreateStubInput {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
     let mut backing_file_bytes: Vec<u8> = Vec::new();
     let mut backing_format_code: u32 = IMAGE_FORMAT_UNKNOWN;
     let _stub_input: Option<CreateStubInput>;
@@ -25166,21 +25451,8 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
         _stub_input = None;
         (real_backing, backing_md_size)
     } else {
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let stub_path = std::env::temp_dir().join(format!("instar-create-stub-{}-{}", pid, nanos));
-        let stub_file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&stub_path)?;
-        stub_file.set_len(args.sector_size as u64)?;
-        drop(stub_file);
-        _stub_input = Some(CreateStubInput(stub_path.clone()));
-        let stub_backing = BackingStore::open(&stub_path, true, None, false)?;
+        let (stub, stub_backing) = open_create_stub_input(args.sector_size)?;
+        _stub_input = Some(stub);
         (stub_backing, args.sector_size as u64)
     };
 
@@ -25204,12 +25476,14 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
         &backing_file_bytes,
         backing_format_code,
         output_backing,
-        output_capacity_hint,
+        CreateOutputDevice::Single(output_capacity_hint),
         verbose,
     );
 
     match result {
-        Ok(create_result) => {
+        // This output is one file, so there are no extent files to
+        // finish and the device is dropped with the rest of the run.
+        Ok((create_result, _output_device)) => {
             if create_result.error != CREATE_RESULT_ERROR_OK {
                 return Err(format!(
                     "create failed: {}",
@@ -25495,11 +25769,52 @@ struct CreateRunResult {
     error: u32,
 }
 
+/// What one run of the create guest produced: the result the guest
+/// reported, and the output device it wrote the image through.
+///
+/// The device travels with the result rather than being dropped at the
+/// end of the run because an output made of several files is not
+/// finished when the guest stops -- see [`run_create_guest`].
+type CreateRunOutcome = (CreateRunResult, Arc<Mutex<VirtioBlockDevice>>);
+
+/// What the new image's bytes are written through: one file, or
+/// several extent files laid end to end behind one device.
+///
+/// The variants are how the output device gets its capacity and its
+/// sector size, and they are deliberately not interchangeable with a
+/// pair of numbers. A single-file output has no table and takes a
+/// capacity *hint*, which is an upper bound on a sparse file's length
+/// and nothing the guest depends on. A multi-extent output's capacity
+/// is a fact: the device has to be exactly as long as the runs the
+/// extent table publishes, because the guest resolves every write
+/// against those runs and the store refuses one that leaves its run.
+/// Passing the table rather than figures taken off it is what stops a
+/// caller computing either twice -- the last way left for a caller to
+/// disagree with the table it published.
+enum CreateOutputDevice<'a> {
+    /// A single output file, with the capacity to advertise for it.
+    Single(u64),
+    /// An output made of extent files, as laid out. The device is built
+    /// from the table and the table is published to the guest, so the
+    /// boundaries the guest resolves against are the boundaries the
+    /// store enforces.
+    Extents(&'a OutputExtentTable),
+}
+
 /// Build CreateConfig, set up KVM + virtio, launch the create guest
 /// binary, and harvest the resulting `CreateResultMessage`.
 ///
 /// Pulled out of `run_create_nonraw` so the partial-output cleanup
 /// in the caller is a single match arm.
+///
+/// The output device comes back with the result. An output whose
+/// extent files have to be finished -- trimmed to their true lengths
+/// and synced before anything names them -- is finished through the
+/// very store the guest wrote through, because the proof that those
+/// writes succeeded is kept in that store and nowhere else; a store
+/// reopened from the same paths would attest nothing. By then the I/O
+/// thread has been stopped and the vCPU loop is over, so the device
+/// handed back is one nothing else is writing to.
 #[allow(clippy::too_many_arguments)]
 fn run_create_guest(
     core_code: &[u8],
@@ -25519,9 +25834,9 @@ fn run_create_guest(
     backing_file_bytes: &[u8],
     backing_format_code: u32,
     output_backing: BackingStore,
-    output_capacity_hint: u64,
+    output_device_shape: CreateOutputDevice<'_>,
     verbose: bool,
-) -> Result<CreateRunResult, Box<dyn std::error::Error>> {
+) -> Result<CreateRunOutcome, Box<dyn std::error::Error>> {
     // --- KVM / VM / guest memory setup ----------------------------------
     let kvm = Kvm::new()?;
     debug!("KVM API version: {}", kvm.get_api_version());
@@ -25622,6 +25937,14 @@ fn run_create_guest(
         block_size,
     );
 
+    // --- Write the output extent table, for an output of several files ---
+    // Without it the guest has nothing that says where one extent's file
+    // ends and the next begins, and would lay every extent's metadata at
+    // the start of the device -- which is the first extent's file.
+    if let CreateOutputDevice::Extents(table) = output_device_shape {
+        write_output_config(&guest_mem, table)?;
+    }
+
     // --- Set up devices --------------------------------------------------
     // core unconditionally initialises input device 0 (see core/src/
     // main.rs::_start), so input device 0 is always attached — the
@@ -25646,17 +25969,26 @@ fn run_create_guest(
 
     let output_mmio = device_mmio_base(1);
     let output_vq = device_vq_base(1);
+    // The capacity and the sector size of a multi-extent output are the
+    // table's own, read off the value that was published to the guest,
+    // so the device the guest writes through is the device the table
+    // describes. A single-file output keeps the hint and the sector
+    // size every other create uses.
+    let (output_capacity, output_sector_size) = match output_device_shape {
+        CreateOutputDevice::Single(hint) => (hint, args.sector_size as u64),
+        CreateOutputDevice::Extents(table) => (table.device_capacity(), table.sector_size()),
+    };
     let output_device = VirtioBlockDevice::new(
         output_backing,
-        output_capacity_hint,
-        args.sector_size as u64,
+        output_capacity,
+        output_sector_size,
         false, // writable
         output_mmio,
         output_vq,
     );
     debug!(
         "Created output virtio-block device at MMIO 0x{output_mmio:x}, VQ 0x{output_vq:x} \
-         (capacity hint {output_capacity_hint} bytes)"
+         ({output_capacity} bytes of {output_sector_size}-byte sectors)"
     );
     let output_device = Arc::new(Mutex::new(output_device));
     device_set.add_device(Arc::clone(&output_device), false);
@@ -25840,7 +26172,10 @@ fn run_create_guest(
         return Err(serial_decoder.no_result_error("create").into());
     }
 
-    Ok(harvested)
+    // The I/O thread is stopped and the vCPU loop is over, so the guest
+    // can issue no further write: the device goes back to the caller
+    // with nothing else holding it open for writing.
+    Ok((harvested, output_device))
 }
 
 /// User-facing message for a `CreateResult::ERROR_*` code from a create
@@ -25933,6 +26268,25 @@ fn create_error_detail(code: u32) -> &'static str {
              inherits the parent's size. (qemu-img rounds a VHD's size \
              up to CHS geometry while instar does not, so a parent \
              qemu-img created as 64M may not declare exactly 64M.)"
+        }
+        CREATE_RESULT_ERROR_OUTPUT_CONFIG_UNSOUND => {
+            // The user asked for an image split across extent files
+            // and instar then disagreed with itself about how they are
+            // laid out, so nothing about their command line or their
+            // image explains it. Every other detail in this function
+            // tells the user what to change; this one has to tell them
+            // there is nothing to change, or they will spend the
+            // afternoon on the size and the options instead. The
+            // verbose line the guest prints names which rule failed,
+            // and is the only extra information there is: the codes
+            // carry no payload (#580).
+            "a multi-extent image is written as a set of extent files, \
+             and the table instar computed to say which bytes of the \
+             image belong to which file was refused by the sandboxed \
+             writer. instar computes that table itself, so it is a \
+             fault in instar and no size or option you passed can \
+             cause it; re-run with --verbose for the line naming the \
+             rule that was refused, and please report it"
         }
         _ => "unknown error",
     }
@@ -26324,6 +26678,11 @@ fn validate_create_args(args: &CreateArgs) -> Result<(), Box<dyn std::error::Err
     if is_vmdk_flat_create(args) || is_vmdk_split_flat_create(args) {
         validate_vmdk_flat_create_args(args)?;
     }
+    // Before it for the same reason: a split sparse image takes no
+    // backing file either, so there is no size to take from one.
+    if is_vmdk_split_sparse_create(args) {
+        validate_vmdk_split_sparse_create_args(args)?;
+    }
     // Before the size check too, so that `-b` without a size is told
     // that a fixed VHDX takes no backing file, not that it needs a size.
     if is_vhdx_fixed_create(args) {
@@ -26397,11 +26756,13 @@ fn validate_create_args(args: &CreateArgs) -> Result<(), Box<dyn std::error::Err
                 "" | "monolithicSparse"
                     | "streamOptimized"
                     | "monolithicFlat"
+                    | "twoGbMaxExtentSparse"
                     | "twoGbMaxExtentFlat"
             ) {
                 return Err(format!(
                     "create: --subformat '{}' is not valid for vmdk (expected monolithicSparse, \
-                     streamOptimized, monolithicFlat, or twoGbMaxExtentFlat)",
+                     streamOptimized, monolithicFlat, twoGbMaxExtentSparse, or \
+                     twoGbMaxExtentFlat)",
                     args.subformat
                 )
                 .into());
@@ -27317,50 +27678,147 @@ mod create_option_tests {
         assert_eq!(sparse.subformat, "");
     }
 
-    /// The `-o` route names the subformat and what is supported; clap
-    /// refuses the `--subformat` route, and its help does not list it.
+    /// Both spellings reach the split sparse writer, and neither is
+    /// mistaken for the subformat next to it: the `-o` route and the
+    /// `--subformat` route resolve to the same arguments, and clap
+    /// lists the name.
     #[test]
-    fn split_sparse_is_refused_and_the_supported_subformats_named() {
-        let err = resolve(&[
+    fn split_sparse_subformat_spellings_resolve_alike() {
+        for argv in [
+            &[
+                "-f",
+                "vmdk",
+                "-o",
+                "subformat=twoGbMaxExtentSparse",
+                "s.vmdk",
+                "5G",
+            ][..],
+            &[
+                "-f",
+                "vmdk",
+                "--subformat",
+                "twoGbMaxExtentSparse",
+                "s.vmdk",
+                "5G",
+            ][..],
+        ] {
+            let args = resolve(argv).unwrap();
+            assert!(is_vmdk_split_sparse_create(&args), "{:?}", argv);
+            assert!(!is_vmdk_split_flat_create(&args), "{:?}", argv);
+            assert!(!is_vmdk_flat_create(&args), "{:?}", argv);
+        }
+        let flat = resolve(&[
             "-f",
             "vmdk",
             "-o",
-            "subformat=twoGbMaxExtentSparse",
+            "subformat=twoGbMaxExtentFlat",
             "s.vmdk",
             "5G",
         ])
-        .unwrap_err();
+        .unwrap();
+        assert!(!is_vmdk_split_sparse_create(&flat));
+        let single = resolve(&["-f", "vmdk", "f.vmdk", "1M"]).unwrap();
+        assert!(!is_vmdk_split_sparse_create(&single));
+    }
+
+    /// A split sparse image takes the options a split flat one cannot,
+    /// and refuses the one no split image can carry.
+    #[test]
+    fn split_sparse_takes_a_grain_and_refuses_a_parent() {
+        let sub = "subformat=twoGbMaxExtentSparse";
+        let err = resolve(&["-f", "vmdk", "-o", sub, "-b", "p.vmdk", "s.vmdk"]).unwrap_err();
         assert_eq!(
             err,
-            "create: vmdk subformat 'twoGbMaxExtentSparse' is not supported for create \
-             (supported: monolithicSparse, streamOptimized, monolithicFlat, twoGbMaxExtentFlat)"
+            "create: vmdk twoGbMaxExtentSparse cannot have a backing file"
         );
-        use clap::Parser;
-        let refused = Cli::try_parse_from([
-            "instar",
-            "create",
-            "-f",
-            "vmdk",
-            "--subformat",
-            "twoGbMaxExtentSparse",
-            "s.vmdk",
-            "5G",
-        ])
-        .unwrap_err()
-        .to_string();
-        assert!(refused.contains("twoGbMaxExtentSparse"), "{refused}");
-        assert!(refused.contains("twoGbMaxExtentFlat"), "{refused}");
+        let err = resolve(&["-f", "vmdk", "-o", sub, "s.vmdk"]).unwrap_err();
+        assert_eq!(err, "create: vmdk twoGbMaxExtentSparse requires SIZE");
+
+        // A grain and a zeroed_grain are what this subformat takes and
+        // the flat one refuses: it has grains to size, and a grain the
+        // whole 4 KiB..64 KiB range is accepted for, as monolithicSparse
+        // accepts one.
+        for grain in ["4096", "8192", "65536"] {
+            let o = format!("{sub},grain_size={grain}");
+            let args = resolve(&["-f", "vmdk", "-o", &o, "s.vmdk", "5G"]).unwrap();
+            assert_eq!(args.grain_size, grain.parse::<u32>().unwrap());
+        }
+        let o = format!("{sub},zeroed_grain=on");
+        resolve(&["-f", "vmdk", "-o", &o, "s.vmdk", "5G"]).expect("ignored, as for every sparse");
+        // And the grain is still held to the range every sparse vmdk is.
+        let o = format!("{sub},grain_size=2048");
+        let err = resolve(&["-f", "vmdk", "-o", &o, "s.vmdk", "5G"]).unwrap_err();
+        assert!(err.contains("--grain-size must be a power of 2"), "{err}");
     }
 
     #[test]
     fn existing_vmdk_subformats_still_resolve_to_themselves() {
-        for sub in ["monolithicSparse", "streamOptimized", "monolithicFlat"] {
+        for sub in [
+            "monolithicSparse",
+            "streamOptimized",
+            "monolithicFlat",
+            "twoGbMaxExtentSparse",
+            "twoGbMaxExtentFlat",
+        ] {
             let o = format!("subformat={sub}");
             let args = resolve(&["-f", "vmdk", "-o", &o, "f.vmdk", "1M"]).unwrap();
             assert_eq!(args.subformat, sub);
         }
         let err = resolve(&["-f", "vmdk", "-o", "subformat=bogus", "f.vmdk", "1M"]).unwrap_err();
         assert!(err.starts_with("create: bad value 'bogus'"), "{err}");
+        // Every subformat the parser numbers is named again on the way
+        // back out, so a number cannot arrive as a different subformat.
+        assert!(err.contains("twoGbMaxExtentSparse"), "{err}");
+    }
+
+    /// The guest dispatch is reached only by the two subformats whose
+    /// bytes the guest writes whole. The three the host writes itself
+    /// are routed away before any guest loads, and one arriving here
+    /// would be a routing mistake -- reported as one, rather than
+    /// becoming a monolithicSparse image that exits 0.
+    #[test]
+    fn only_the_guest_written_vmdk_subformats_reach_the_guest_dispatch() {
+        let numbered = |sub: &str| {
+            let args = if sub.is_empty() {
+                resolve(&["-f", "vmdk", "f.vmdk", "1M"]).unwrap()
+            } else {
+                let o = format!("subformat={sub}");
+                resolve(&["-f", "vmdk", "-o", &o, "f.vmdk", "1M"]).unwrap()
+            };
+            create_vmdk_subformat(&args)
+        };
+        assert_eq!(numbered("").unwrap(), 0);
+        assert_eq!(numbered("monolithicSparse").unwrap(), 0);
+        assert_eq!(numbered("streamOptimized").unwrap(), 1);
+        for host_written in [
+            "monolithicFlat",
+            "twoGbMaxExtentSparse",
+            "twoGbMaxExtentFlat",
+        ] {
+            let err = numbered(host_written).unwrap_err().to_string();
+            assert!(err.starts_with("internal error: create: "), "{err}");
+            assert!(err.contains(host_written), "{err}");
+        }
+        // A vpc or vhdx create carries its own subformat in the same
+        // field and sends no vmdk number at all.
+        // A vpc or vhdx create carries its own subformat in the same
+        // field and sends no vmdk number at all, and the same holds the
+        // other way about: a vmdk name produces no vhd number.
+        let fixed = resolve(&["-f", "vhdx", "--subformat", "fixed", "f.vhdx", "1M"]).unwrap();
+        assert_eq!(create_vmdk_subformat(&fixed).unwrap(), 0);
+        assert_eq!(create_vhd_subformat(&fixed).unwrap(), 1);
+        let dynamic = resolve(&["-f", "vpc", "f.vhd", "1M"]).unwrap();
+        assert_eq!(create_vhd_subformat(&dynamic).unwrap(), 0);
+        let stream = resolve(&[
+            "-f",
+            "vmdk",
+            "-o",
+            "subformat=streamOptimized",
+            "f.vmdk",
+            "1M",
+        ])
+        .unwrap();
+        assert_eq!(create_vhd_subformat(&stream).unwrap(), 0);
     }
 
     /// A split flat image takes the options a monolithicFlat one cannot,
@@ -28519,6 +28977,42 @@ mod create_error_detail_tests {
     }
 
     #[test]
+    fn the_output_config_message_does_not_send_the_user_looking_at_their_command() {
+        let detail = create_error_detail(CREATE_RESULT_ERROR_OUTPUT_CONFIG_UNSOUND);
+        // Someone reading this has run, say, `instar create -f vmdk -o
+        // subformat=twoGbMaxExtentSparse out.vmdk 5G`, and the one
+        // thing they must not do is start varying the size and the
+        // options: instar computed the table that was refused, so
+        // nothing on their command line is at fault. The message has
+        // to say that in so many words.
+        for phrase in ["fault in instar", "no size or option you passed"] {
+            assert!(
+                detail.contains(phrase),
+                "the output-config message does not say the fault is instar's ({phrase}): {detail}"
+            );
+        }
+        // And it has to say what was wrong with the image, in the
+        // terms the user asked for it in -- extent files and the table
+        // that assigns bytes to them -- rather than in the terms the
+        // guest refused it in.
+        for phrase in ["extent files", "table", "--verbose"] {
+            assert!(
+                detail.contains(phrase),
+                "the output-config message does not mention {phrase}: {detail}"
+            );
+        }
+        // The names of the structure, the page and the call-table entry
+        // are what the verbose line is for. A user who has never heard
+        // of an output config page cannot act on any of them.
+        for jargon in ["OutputConfig", "output config", "call table", "ABI", "page"] {
+            assert!(
+                !detail.contains(jargon),
+                "the output-config message leaks '{jargon}' into what the user reads: {detail}"
+            );
+        }
+    }
+
+    #[test]
     fn every_create_result_code_has_a_detail() {
         // A code added on one side and not the other would otherwise
         // surface as a generic fallback at runtime.
@@ -28528,9 +29022,18 @@ mod create_error_detail_tests {
             CREATE_RESULT_ERROR_PARENT_FORMAT_MISMATCH,
             CREATE_RESULT_ERROR_PARENT_PATH_NOT_REPRESENTABLE,
             CREATE_RESULT_ERROR_PARENT_SIZE_MISMATCH,
+            CREATE_RESULT_ERROR_OUTPUT_CONFIG_UNSOUND,
         ] {
             let detail = create_error_detail(code);
             assert!(!detail.is_empty(), "code {code} has an empty detail");
+            // Against the fallback as well as against emptiness: a
+            // code with no arm of its own is not empty, it is
+            // "unknown error", which is the generic fallback this test
+            // says it is here to catch.
+            assert_ne!(
+                detail, "unknown error",
+                "code {code} falls through to the generic detail"
+            );
         }
     }
 }

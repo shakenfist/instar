@@ -11,6 +11,12 @@
 //! dynamic, including differencing children ([`plan_vhd`]), and VHDX
 //! ([`plan_vhdx`]). Raw output has no metadata, so it has no planner.
 //!
+//! A [`MetadataPlan`] describes one file, so a VMDK subformat whose
+//! image is several files has no planner in that list.
+//! [`plan_vmdk_sparse_extent`] plans one extent of a
+//! `twoGbMaxExtentSparse` image per call instead, and its caller walks
+//! the extent table the host published to it.
+//!
 //! This crate is `no_std` and performs no I/O. Scratch buffers are
 //! caller-supplied; the returned [`MetadataPlan`] borrows from the
 //! scratch buffer.
@@ -18,6 +24,16 @@
 #![no_std]
 
 use shared::ImageFormat;
+
+// One extent of a split sparse VMDK is planned on its own, by its own
+// entry point, and the arithmetic and the measured geometries behind
+// it are self-contained. It lives in a module of its own for the same
+// reason `vmdk::geometry` does: this file is already one the source
+// ratchet tracks, and a per-extent planner is not part of the
+// single-file planners above.
+mod vmdk_sparse;
+
+pub use vmdk_sparse::{plan_vmdk_sparse_extent, VmdkSparseExtentOpts};
 
 /// Maximum length, in bytes, of a backing file path accepted by any
 /// `plan_*` function. Matches the call-table struct's
@@ -102,6 +118,22 @@ pub enum CreateError {
     /// whose emitter doesn't yet populate metadata for the data
     /// region).
     PreallocationUnsupported,
+    /// The extent layout asked of a per-extent planner cannot be
+    /// expressed: an extent whose file does not begin on a whole
+    /// 512-byte VMDK sector, a geometry whose metadata regions are not
+    /// in the order the format puts them in, or a grain table whose
+    /// entry count does not fill a whole sector.
+    ///
+    /// Deliberately not reported as [`Self::InvalidVirtualSize`] or
+    /// [`Self::InvalidClusterSize`], which name something the user
+    /// passed. Nothing a user can pass causes this one: a multi-extent
+    /// output's extent table is laid out by instar itself, so a
+    /// rendered "virtual size out of range" would send them to vary
+    /// the one thing that is not at fault. The guest maps it to
+    /// `shared::CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND`, whose
+    /// message says in so many words that no size or option they
+    /// passed can cause it.
+    InvalidExtentLayout,
 }
 
 /// A reference to a backing image that the new image should chain to.
@@ -248,23 +280,38 @@ pub struct Qcow2CreateOpts<'a> {
 
 /// VMDK subformat selector.
 ///
-/// Only [`MonolithicSparse`](VmdkSubformat::MonolithicSparse) and
-/// [`StreamOptimized`](VmdkSubformat::StreamOptimized) are supported:
-/// the other subformats span several files, which needs multi-output
-/// device support in the call table. They are listed so the
-/// `-o subformat=...` option parser can return a clear "not yet
-/// supported" error instead of an "unknown subformat" one.
+/// [`plan_vmdk`] emits
+/// [`MonolithicSparse`](VmdkSubformat::MonolithicSparse) and
+/// [`StreamOptimized`](VmdkSubformat::StreamOptimized), and refuses
+/// the rest. What stands in the way of the others is not the call
+/// table: a multi-extent output is one device whose address space is
+/// the extent files laid end to end, and the guest learns where the
+/// boundaries are from the output extent table the host publishes.
+/// What a single [`MetadataPlan`] cannot do is describe several files
+/// at once. So
+/// [`TwoGbMaxExtentSparse`](VmdkSubformat::TwoGbMaxExtentSparse) is
+/// planned one extent at a time, by [`plan_vmdk_sparse_extent`], and
+/// the flat subformats have no sparse metadata to plan at all. Every
+/// variant is listed so the `-o subformat=...` option parser can
+/// return a clear "not supported" error instead of an "unknown
+/// subformat" one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmdkSubformat {
-    /// Single sparse extent (supported).
+    /// Single sparse extent, planned by [`plan_vmdk`].
     MonolithicSparse,
-    /// Single stream-optimised extent (supported).
+    /// Single stream-optimised extent, planned by [`plan_vmdk`].
     StreamOptimized,
-    /// Single flat extent (not yet supported).
+    /// Single flat extent: the disk's bytes, with the descriptor in a
+    /// file of its own, so there is no metadata for [`plan_vmdk`] to
+    /// emit and it refuses the subformat.
     MonolithicFlat,
-    /// Multi-extent sparse, 2 GiB cap (not yet supported).
+    /// Multi-extent sparse, 2 GiB cap: planned per extent by
+    /// [`plan_vmdk_sparse_extent`], and refused by [`plan_vmdk`],
+    /// which returns one plan and describes one file.
     TwoGbMaxExtentSparse,
-    /// Multi-extent flat, 2 GiB cap (not yet supported).
+    /// Multi-extent flat, 2 GiB cap: flat extents, so as with
+    /// [`MonolithicFlat`](VmdkSubformat::MonolithicFlat) there is no
+    /// metadata to plan.
     TwoGbMaxExtentFlat,
 }
 

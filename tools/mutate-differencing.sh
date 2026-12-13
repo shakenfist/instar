@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=232
+EXPECTED_CASES=240
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -712,7 +712,7 @@ check_case_count() {
         "cases guarding map, measure and check##^(integration_case '(map|measure|check)-(vhd|vhdx)-refusal-removed'|rust_case 'vhdx-(map-extent|scan-block)-offset-|rust_case 'vhdx-bat-walk-|integration_case 'check-vhdx-(block|region)-)##\\*\\*[0-9]+ cases guard" \
         "refusal cases##^integration_case '(map|measure|check)-(vhd|vhdx)-refusal-removed'##\\*\\*[0-9]+ refusal cases\\*\\*" \
         "device-count cases##^integration_case '(bench|check)-chain-device-count-guard-removed'##\\*\\*[0-9]+ device-count cases\\*\\*" \
-        "multi-extent output, host side cases##^rust_case '(concat-|output-write-|split-open-|descriptor-token-)##\\*\\*[0-9]+ multi-extent output, host side cases\\*\\*"
+        "multi-extent output, host side cases##^rust_case '(concat-|output-table-|output-write-|split-open-|descriptor-token-)##\\*\\*[0-9]+ multi-extent output, host side cases\\*\\*"
     do
         label="${spec%%##*}"
         pattern="${spec#*##}"
@@ -911,6 +911,7 @@ fi
 # ---------------------------------------------------------------------
 
 CREATE_LIB='src/crates/create/src/lib.rs'
+CREATE_SPARSE='src/crates/create/src/vmdk_sparse.rs'
 
 rust_case 'vhd-locator-platform-code' "${CREATE_LIB}" \
     '                        (b"W2ku", path)' \
@@ -3205,6 +3206,21 @@ rust_case 'output-config-version-gate' "${SHARED_LIB}" \
     '        self.magic == Self::MAGIC && self.extent_count > 0 // MUTATED' \
     shared 'output_config_rejects_a_version_it_does_not_know'
 
+# Not a table rule either but the room rule an extent's writer asks
+# before it writes a byte, which is a method on the entry so that it
+# has somewhere to be tested: the operation that calls it is a
+# freestanding binary excluded from the workspace, and the command line
+# cannot reach the refusal because the host reserves every run on the
+# same rule. The mutation is the boundary and not the direction, `<`
+# for `<=`, which refuses a run its span and metadata exactly fill --
+# every run instar lays out. Replacing the whole condition with `true`
+# while it was inline in the operation was survived by all 17
+# integration tests of the subformat, which is why the rule moved here.
+rust_case 'output-extent-run-holds-exact-fit' "${SHARED_LIB}" \
+    '            Some(needed) => needed <= self.reserved_length,' \
+    '            Some(needed) => needed < self.reserved_length, // MUTATED' \
+    shared 'output_extent_run_holds_a_span_and_metadata_that_exactly_fill_it'
+
 # The host half of a multi-extent output: the concatenated writer, the
 # layout the guest is handed, the open path that refuses before it
 # creates anything, and the ordering that keeps a descriptor from
@@ -3256,10 +3272,14 @@ rust_case 'output-write-total-equal-capacity-accepted' "${VMM_MAIN_LIB}" \
     '    if reserved_total >= device_capacity { // MUTATED' \
     instar 'write_output_config_refuses_a_table_the_device_cannot_hold'
 
-rust_case 'split-open-reserved-lengths-count' "${VMM_VMDK_CREATE}" \
-    '    if reserved_lengths.len() != paths.extents.len() {' \
-    '    if false && reserved_lengths.len() != paths.extents.len() { // MUTATED' \
-    instar 'a_reserved_length_list_of_the_wrong_length_is_refused_with_nothing_opened'
+# The runs a multi-extent store opens with come from the laid-out
+# extent table and from nowhere else, so the one thing a caller still
+# supplies is the list of files. Pairing a list of the wrong length
+# would open a store that is not the device the guest was told about.
+rust_case 'output-table-members-count' "${VMM_MAIN_LIB}" \
+    '        if paths.len() != self.extents.len() {' \
+    '        if false && paths.len() != self.extents.len() { // MUTATED' \
+    instar 'output_extent_table_refuses_a_path_list_that_is_not_one_per_extent'
 
 rust_case 'split-open-existing-extent-refuses-before-any-open' "${VMM_VMDK_CREATE}" \
     '        if std::fs::symlink_metadata(path).is_ok() {' \
@@ -3423,6 +3443,33 @@ rust_case 'output-verify-sound' "${SHARED_LIB}" \
     '    if !config.extents_are_sound() && false { // MUTATED' \
     shared 'verify_output_config_refuses_a_table_that_is_not_what_the_host_lays_out'
 
+# The device-sector rule is the gate's alone: `extents_are_sound` takes
+# `&self` and cannot ask the device how large its sectors are, so these
+# three are the only thing holding the guest to it. Unreachable from
+# `create`, which forces a 512-byte output sector, which is also why
+# the first two name a test built on a mock device of 65536.
+rust_case 'output-verify-device-sector-rule' "${SHARED_LIB}" \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(device_sector))' \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(device_sector) || true) // MUTATED' \
+    shared 'verify_output_config_refuses_a_run_that_is_not_whole_device_sectors'
+
+# The bug the rule was added for: holding a run to the 512-byte VMDK
+# sector, which `extents_are_sound` has already checked, rather than to
+# the sector size of the device being written.
+rust_case 'output-verify-device-sector-is-the-devices' "${SHARED_LIB}" \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(device_sector))' \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(VMDK_SECTOR_SIZE)) // MUTATED' \
+    shared 'verify_output_config_refuses_a_run_that_is_not_whole_device_sectors'
+
+# `is_multiple_of` answers for a zero divisor without dividing; the
+# spelling that looks equivalent faults on one. In a guest a divide
+# fault is a halt with no result sent, so the gate must not contain
+# one.
+rust_case 'output-verify-device-sector-no-divide' "${SHARED_LIB}" \
+    '        .all(|extent| extent.reserved_length.is_multiple_of(device_sector))' \
+    '        .all(|extent| extent.reserved_length % device_sector == 0) // MUTATED' \
+    shared 'verify_output_config_refuses_a_device_whose_sectors_have_no_size'
+
 rust_case 'output-verify-capacity-bound' "${SHARED_LIB}" \
     '        Some(reserved_total) => reserved_total <= device_bytes,' \
     '        Some(reserved_total) => reserved_total < device_bytes, // MUTATED' \
@@ -3434,8 +3481,8 @@ rust_case 'output-verify-capacity-refusal' "${SHARED_LIB}" \
     shared 'verify_output_config_refuses_a_table_the_device_has_no_room_for'
 
 rust_case 'output-verify-capacity-in-bytes' "${SHARED_LIB}" \
-    '        .saturating_mul((call_table.get_output_sector_size)() as u64);' \
-    '        .saturating_mul(1 + 0 * (call_table.get_output_sector_size)() as u64); // MUTATED' \
+    '    let device_bytes = (call_table.get_output_capacity)().saturating_mul(device_sector);' \
+    '    let device_bytes = (call_table.get_output_capacity)().saturating_mul(1 + 0 * device_sector); // MUTATED' \
     shared 'verify_output_config_measures_the_device_in_bytes_not_sectors'
 
 # The reserved-total sum's overflow arm is unreachable once the table
@@ -3445,10 +3492,59 @@ rust_case 'output-verify-capacity-in-bytes' "${SHARED_LIB}" \
 # admit the one table nothing before it refuses, and no test can reach
 # it without breaking the rule that precedes it. Established by watching
 # this case fail while it named the capacity test.
+#
+# The search string carries the comment line above the arm because
+# `None => false,` on its own is a substring of the same arm in
+# `OutputExtent::run_holds`, and the harness refuses a mutation with
+# two places to land.
 rust_survivor_case 'output-verify-reserved-total-overflow' "${SHARED_LIB}" \
-    '        None => false,' \
-    '        None => true, // MUTATED' \
+    '        // before this refuses.
+        None => false,' \
+    '        // before this refuses.
+        None => true, // MUTATED' \
     shared 'verify_output_config_refuses_a_table_the_device_has_no_room_for'
+
+# ---------------------------------------------------------------------
+# The per-extent sparse planner, in the `create` crate: the header and
+# the two grain directories a twoGbMaxExtentSparse extent is written
+# from. The directories' contents are the one part of such an extent
+# that no structural comparison against qemu-img covers, because the
+# structural parser reads neither copy.
+# ---------------------------------------------------------------------
+
+# Each directory addresses the grain tables immediately following
+# itself, so the two copies hold different entries. Filling both as
+# the redundant copy writes a primary directory that points into the
+# redundant copy's tables.
+rust_case 'create-sparse-directories-both-redundant' "${CREATE_SPARSE}" \
+    'vmdk::fill_grain_directory(&geometry, vmdk::GrainDirectoryCopy::Primary, 0, gd_region)' \
+    'vmdk::fill_grain_directory(&geometry, vmdk::GrainDirectoryCopy::Redundant, 0, gd_region) // MUTATED' \
+    create 'the_two_directories_hold_different_bytes'
+
+# The same confusion the other way round, and the one that only the
+# entry-by-entry test sees: a redundant directory addressing the
+# primary copy's tables.
+rust_case 'create-sparse-directories-both-primary' "${CREATE_SPARSE}" \
+    '        vmdk::GrainDirectoryCopy::Redundant,' \
+    '        vmdk::GrainDirectoryCopy::Primary, // MUTATED' \
+    create 'each_directory_addresses_the_tables_that_follow_it'
+
+# A redundant-directory offset of zero clears FLAG_USE_RGD, so the
+# header declares flags 1 and no redundant copy for an extent that has
+# one. Every qemu-created extent of every pinned version carries flags
+# 3.
+rust_case 'create-sparse-header-use-rgd' "${CREATE_SPARSE}" \
+    '        geometry.rgd_offset_sectors,' \
+    '        0, // MUTATED' \
+    create 'the_header_flags_declare_the_redundant_directory'
+
+# Every write in an extent's plan is its base plus a VMDK sector count,
+# so a base inside a sector puts the whole extent's metadata where no
+# whole-sector write can land.
+rust_case 'create-sparse-extent-base-is-a-whole-sector' "${CREATE_SPARSE}" \
+    '    if !opts.device_offset.is_multiple_of(SECTOR) {' \
+    '    if false && !opts.device_offset.is_multiple_of(SECTOR) { // MUTATED' \
+    create 'a_device_offset_that_is_not_a_whole_sector_is_refused'
 
 # ---------------------------------------------------------------------
 # Totals

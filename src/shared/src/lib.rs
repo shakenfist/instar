@@ -4144,6 +4144,19 @@ impl CreateResult {
     /// can compose. Distinguished from ERROR_BACKING_SIZE_TOO_LARGE,
     /// which is about a size the *target format* cannot address.
     pub const ERROR_PARENT_SIZE_MISMATCH: u32 = 15;
+    /// The output extent table the host published is not one the guest
+    /// will write through: [`verify_output_config`] refused it, or an
+    /// extent's reserved run has no room for the metadata the target
+    /// format needs inside it -- a rule only the operation that
+    /// computes that format's geometry can check. Every cause is
+    /// instar disagreeing with itself about a layout instar computed,
+    /// so unlike every code above it, it reports nothing about the
+    /// image or the options the user asked for. One code for all of
+    /// them because the codes carry no payload (#580) and the guest
+    /// has already printed which rule failed through `debug_print`:
+    /// splitting it per rule would multiply the host's rendering
+    /// without telling the user anything the one message does not.
+    pub const ERROR_OUTPUT_CONFIG_UNSOUND: u32 = 16;
 
     /// True if magic matches.
     pub fn is_valid(&self) -> bool {
@@ -6210,6 +6223,39 @@ impl OutputExtent {
     pub fn has_known_kind(&self) -> bool {
         self.kind == Self::KIND_FLAT || self.kind == Self::KIND_SPARSE
     }
+
+    /// Whether this extent's reserved run has room for the whole of
+    /// its span as well as `metadata_length` bytes of metadata in
+    /// front of it.
+    ///
+    /// A sparse extent's grains are addressed from the end of its
+    /// metadata, so a run that holds the metadata but not all of the
+    /// span is an extent whose last grains land in the next extent's
+    /// file. No reader of the finished image could notice: every file
+    /// is present and every length is plausible, and the bytes are in
+    /// the wrong one. So a writer asks this before it writes a byte,
+    /// and refuses the whole output rather than the one extent.
+    ///
+    /// The caller states the metadata length instead of this type
+    /// computing it. The length is a property of one format's
+    /// geometry, and this crate has no dependencies and so cannot
+    /// compute a VMDK one; giving it the geometry would also put one
+    /// format's arithmetic into a structure every operation's output
+    /// uses. The rule is the comparison, which is here and tested
+    /// here; the geometry stays with the writer that computed it.
+    ///
+    /// A flat extent has no metadata, so zero is the length to pass
+    /// for one, and the question reduces to the span fitting in the
+    /// run.
+    pub fn run_holds(&self, metadata_length: u64) -> bool {
+        match metadata_length.checked_add(self.virtual_span) {
+            Some(needed) => needed <= self.reserved_length,
+            // A total that does not fit a u64 is more than any run
+            // holds. Checked rather than added, because a wrapped
+            // total compares small and would pass.
+            None => false,
+        }
+    }
 }
 
 /// Description of a multi-extent output, written by the host at
@@ -6777,7 +6823,19 @@ pub unsafe fn verify_sector_sizes(call_table: &CallTable, device_count: usize) -
 ///    count of zero.
 /// 4. **A table that is not the layout the host lays out**, by
 ///    [`OutputConfig::extents_are_sound`].
-/// 5. **A table the output device has no room for.** The reserved runs
+/// 5. **A reserved run that is not a whole number of the output
+///    device's sectors.** Rule 8 of
+///    [`OutputConfig::extents_are_sound`] holds every run to a whole
+///    [`VMDK_SECTOR_SIZE`], which is the unit a descriptor states a
+///    span in; the device the guest writes through need not have
+///    512-byte sectors, and a run that is not a whole number of *its*
+///    sectors puts a run boundary inside a device sector. Every write
+///    covering that sector then spans two runs and is refused, so the
+///    sector is unwritable for the life of the image. The predicate
+///    takes `&self` and cannot ask the device how large its sectors
+///    are, which is why the stricter rule lives here and not beside
+///    the rule it tightens.
+/// 6. **A table the output device has no room for.** The reserved runs
 ///    tile the device from zero, so their total is the device address
 ///    the last extent's run ends at, and a device shorter than that
 ///    has extents whose bytes have nowhere to go.
@@ -6789,6 +6847,10 @@ pub unsafe fn verify_sector_sizes(call_table: &CallTable, device_count: usize) -
 /// anything about the image the user asked for: the host computes this
 /// layout and publishes it, so a page the guest declines is a host
 /// error, and a caller reports it as such and not as a bad input.
+/// [`CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND`] is the one code a
+/// create sends for all of them: the message each refusal prints is
+/// the detail a developer reads with `--verbose`, and the host renders
+/// the code as the single line the user gets.
 ///
 /// # Safety
 ///
@@ -6832,6 +6894,34 @@ pub unsafe fn verify_output_config(call_table: &CallTable) -> Option<&'static Ou
         );
         return None;
     }
+    // Read once, and used by both of the checks below: they are two
+    // questions about one device, and asking it twice would let them
+    // be answered differently.
+    let device_sector = (call_table.get_output_sector_size)() as u64;
+    // Tightens rule 8 of `extents_are_sound`, which holds a run to a
+    // whole 512-byte VMDK sector because that is the unit a descriptor
+    // states a span in. The guest writes in whole device sectors, so a
+    // run boundary inside one leaves a sector no write can reach: a
+    // write covering it spans two runs and is refused rather than
+    // divided.
+    //
+    // A device that claims a sector size of zero has its table refused
+    // here too: no non-zero run is a multiple of zero, and rule 5 has
+    // already refused a zero run. A refusal is the right answer for a
+    // device whose sectors have no size, and it costs no branch of its
+    // own -- `is_multiple_of` answers for a zero divisor rather than
+    // dividing by it, which a `%` here would do and fault on.
+    if !config
+        .extents()
+        .iter()
+        .all(|extent| extent.reserved_length.is_multiple_of(device_sector))
+    {
+        (call_table.debug_print)(
+            b"verify_output_config: output config reserves a run that is not whole output device sectors\n\0"
+                .as_ptr(),
+        );
+        return None;
+    }
     // The device's capacity is a sector count, as every other reader
     // of it treats it, so the comparison is made in bytes: a reserved
     // total held against a sector count would accept a table whose
@@ -6840,8 +6930,7 @@ pub unsafe fn verify_output_config(call_table: &CallTable) -> Option<&'static Ou
     // Saturating, because a device whose byte count does not fit a u64
     // is larger than any total that does, and that is the answer the
     // comparison wants rather than a refusal.
-    let device_bytes = (call_table.get_output_capacity)()
-        .saturating_mul((call_table.get_output_sector_size)() as u64);
+    let device_bytes = (call_table.get_output_capacity)().saturating_mul(device_sector);
     let fits = match config.extents().iter().try_fold(0u64, |total, extent| {
         total.checked_add(extent.reserved_length)
     }) {
@@ -9895,6 +9984,78 @@ mod tests {
         assert!(!config.extents_are_sound());
     }
 
+    /// One sparse extent reserving `reserved_length` bytes for a span
+    /// of `virtual_span`. The kind is stated because the rule being
+    /// asked about is the one only a sparse extent has metadata for,
+    /// but `run_holds` reads neither the kind nor the offset: it is
+    /// the two lengths and the caller's figure.
+    fn reserved_extent(reserved_length: u64, virtual_span: u64) -> OutputExtent {
+        OutputExtent {
+            device_offset: 0,
+            reserved_length,
+            virtual_span,
+            kind: OutputExtent::KIND_SPARSE,
+            _reserved: 0,
+        }
+    }
+
+    #[test]
+    fn output_extent_run_holds_a_span_and_metadata_that_exactly_fill_it() {
+        // The boundary, and the reason this is a method with tests
+        // rather than a comparison inline in the writer. The host
+        // reserves a run as the span plus the metadata rounded up to a
+        // sector, so every run instar lays out for an extent whose
+        // metadata is already a whole number of sectors is this case
+        // exactly -- and a rule that refused it would refuse every
+        // image instar writes.
+        let extent = reserved_extent(2 << 20, (2 << 20) - 65536);
+        assert!(extent.run_holds(65536));
+
+        // The same at the smallest shape the rule has an answer for:
+        // a run that is all metadata and no span, and one that is all
+        // span and no metadata.
+        assert!(reserved_extent(512, 0).run_holds(512));
+        assert!(reserved_extent(512, 512).run_holds(0));
+    }
+
+    #[test]
+    fn output_extent_run_one_byte_short_of_its_span_and_metadata_is_refused() {
+        // A byte is the whole difference between an extent whose last
+        // grain is in its own file and one whose last grain is in its
+        // neighbour's, so the rule is tested a byte either side of
+        // where it answers rather than only well clear of it.
+        let extent = reserved_extent((2 << 20) - 1, (2 << 20) - 65536);
+        assert!(!extent.run_holds(65536));
+        assert!(!reserved_extent(511, 0).run_holds(512));
+        assert!(!reserved_extent(511, 512).run_holds(0));
+    }
+
+    #[test]
+    fn output_extent_run_with_room_to_spare_holds_its_span_and_metadata() {
+        // Not the boundary: a run reserved far larger than the extent
+        // needs, which is what a run rounded up to a sector from a
+        // metadata length that is not one looks like.
+        let extent = reserved_extent(1 << 30, 1 << 20);
+        assert!(extent.run_holds(65536));
+        assert!(extent.run_holds(0));
+    }
+
+    #[test]
+    fn output_extent_run_refuses_a_metadata_length_that_overflows_the_span() {
+        // A total that does not fit a u64 is more than any run holds.
+        // Added rather than checked, it would wrap to something small
+        // and compare below the run, so the extent asking for the
+        // most room of any would be the one accepted.
+        let extent = reserved_extent(u64::MAX, u64::MAX - 511);
+        assert!(!extent.run_holds(512));
+        assert!(!extent.run_holds(u64::MAX));
+
+        // The run is as large as a u64 goes, so everything that does
+        // not overflow is held: the refusal above is the overflow and
+        // not the comparison.
+        assert!(extent.run_holds(511));
+    }
+
     #[test]
     fn output_config_rejects_a_version_it_does_not_know() {
         // Operation binaries are separate files loaded at run time, so
@@ -10262,6 +10423,23 @@ mod tests {
 
     unsafe extern "C" fn s_out_secsz_4096() -> usize {
         4096
+    }
+
+    /// The sector size `convert` gives an output device by default,
+    /// and the one a run of whole 512-byte sectors need not be a whole
+    /// number of. `create` forces 512, so this is the size the gate's
+    /// device-sector rule exists for and the only way to reach it.
+    unsafe extern "C" fn s_out_secsz_65536() -> usize {
+        65536
+    }
+
+    /// A device that claims its sectors have no size. Not something
+    /// any host publishes; here because the gate asks whether a run is
+    /// a multiple of this number, and the spelling of that question
+    /// that divides would fault on it -- in a guest, a halt with no
+    /// result sent.
+    unsafe extern "C" fn s_out_secsz_0() -> usize {
+        0
     }
 
     /// A `debug_print` for the tests that are about what the gate
@@ -10739,6 +10917,125 @@ mod tests {
                 b"verify_output_config: output config extent table is not what the host lays out\n\0"
             ),
             "an unsound table has its own message"
+        );
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_run_that_is_not_whole_device_sectors() {
+        // The gap this closes: `extents_are_sound` holds a run to a
+        // whole 512-byte VMDK sector, because that is the unit a
+        // descriptor states a span in, and the device the guest writes
+        // through need not have 512-byte sectors. A run of whole
+        // 512-byte sectors that is not a whole *device* sector puts a
+        // run boundary inside a device sector, and every write
+        // covering that sector spans two runs and is refused -- so the
+        // sector is unwritable for the life of the image, with nothing
+        // reporting a failure. The host refuses such a table when it
+        // lays one out, which is what makes this unreachable rather
+        // than absent; this test is the whole of what holds the guest
+        // to the same rule.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        // Room to spare at either sector size, so the only thing under
+        // test is the per-run rule and not the capacity check after it.
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        // 129 sectors of 512: a whole number of VMDK sectors, and one
+        // VMDK sector past a whole 65536-byte device sector. The
+        // smallest such excess there is, so a rule that rounded
+        // instead of refusing could not agree with this.
+        static ODD_RUNS: OutputConfig = flat_output_page(2, 65536 + 512);
+        unsafe extern "C" fn odd_runs() -> ConfigResult {
+            ConfigResult {
+                ptr: &ODD_RUNS as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+        // The same shape with runs of two whole device sectors, which
+        // the rule must admit: a rule that refused every table at a
+        // 65536-byte sector size would pass the refusal above while
+        // making the sector size unusable.
+        static WHOLE_DEVICE_SECTOR_RUNS: OutputConfig = flat_output_page(2, 2 * 65536);
+        unsafe extern "C" fn whole_device_sector_runs() -> ConfigResult {
+            ConfigResult {
+                ptr: &WHOLE_DEVICE_SECTOR_RUNS as *const OutputConfig as *const u8,
+                len: OUTPUT_CONFIG_MAX_SIZE,
+            }
+        }
+
+        // The predicate takes `&self` and cannot ask the device how
+        // large its sectors are, so it approves this table and must go
+        // on approving it: the gate is where the device is known, and
+        // the asymmetry is the point rather than an oversight.
+        assert!(
+            ODD_RUNS.extents_are_sound(),
+            "the table breaks no rule a function on the structure can check"
+        );
+
+        let call_table = stub_call_table(odd_runs, roomy, s_out_secsz_65536, record);
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_none(),
+            "a run that is not whole device sectors leaves a sector no write can reach"
+        );
+        assert!(
+            SEEN.says(
+                b"verify_output_config: output config reserves a run that is not whole output device sectors\n\0"
+            ),
+            "the device-sector refusal has its own message, not the capacity one"
+        );
+
+        // The same table on a 512-byte device is sound, which is what
+        // makes this a rule about the device and not about the table.
+        // It is also why `create`, forced to a 512-byte sector size,
+        // cannot reach the refusal above.
+        let call_table = stub_call_table(odd_runs, roomy, s_out_secsz_512, s_dbg_nowhere);
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_some(),
+            "every run is a whole sector of a 512-byte device"
+        );
+
+        let call_table = stub_call_table(
+            whole_device_sector_runs,
+            roomy,
+            s_out_secsz_65536,
+            s_dbg_nowhere,
+        );
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_some(),
+            "runs of whole device sectors are what the rule is there to admit"
+        );
+    }
+
+    #[test]
+    fn verify_output_config_refuses_a_device_whose_sectors_have_no_size() {
+        // A sector size of zero is not a device any host publishes; it
+        // is here because the run rule asks whether a run is a
+        // multiple of it. `is_multiple_of` answers that without
+        // dividing, so a zero reaches a refusal rather than a divide
+        // fault -- which in a guest is a triple fault and a halt with
+        // no result sent, not an error the host can render.
+        static SEEN: MessageLog = MessageLog::new();
+        unsafe extern "C" fn record(message: *const u8) {
+            SEEN.record(message);
+        }
+        unsafe extern "C" fn roomy() -> u64 {
+            1 << 20
+        }
+
+        let call_table = stub_call_table(s_sound_output_page, roomy, s_out_secsz_0, record);
+        assert!(
+            unsafe { verify_output_config(&call_table) }.is_none(),
+            "a sound table on a device with no sector size is still refused"
+        );
+        assert!(
+            SEEN.says(
+                b"verify_output_config: output config reserves a run that is not whole output device sectors\n\0"
+            ),
+            "the run rule refuses it, rather than the capacity check reading a device of no bytes"
         );
     }
 

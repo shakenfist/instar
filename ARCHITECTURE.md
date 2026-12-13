@@ -141,16 +141,21 @@ chain, the new backing chain, and so on. See
 discovers backing chains in the first place.
 
 Writing an output as a set of extent files concatenated behind a
-single device, mirroring the read side, is work in progress. The ABI
+single device, mirroring the read side, is how one subformat is
+written and is still work in progress for the rest. The ABI
 is defined — an `OutputConfig` structure at `OUTPUT_CONFIG_ADDR` that
-states each extent's reserved run of the device — and the host now
+states each extent's reserved run of the device — the host
 lays out those runs, writes the page, and routes a write to the one
 extent whose run contains it, refusing rather than dividing one that
-would span two. The guest can resolve a position in that table and
-gate it before use (`OutputConfig::locate_virtual` and
-`verify_output_config` in `src/shared`). What is still missing is a
-caller: no operation asks for a multi-extent output, so every output
-today is a single file. How a span of the
+would span two, and the guest resolves a position in that table and
+gates it before use (`OutputConfig::locate_virtual` and
+`verify_output_config` in `src/shared`). `create -f vmdk -o
+subformat=twoGbMaxExtentSparse` is its one caller: the host cuts the
+disk into extents and writes the descriptor last, the guest writes
+each extent's header and both of its grain directories, and the image
+is several files. Every other output is still a single file, or — for
+the flat VMDK subformats — several files the host writes with no guest
+and no extent table. How a span of the
 virtual disk differs from the run reserved for it is set out in
 [docs/vmdk/vmdk-format.md](docs/vmdk/vmdk-format.md). What such an
 output's failure leaves behind is decided by ordering rather than by a
@@ -162,7 +167,7 @@ neither can leave a descriptor pointing at a half-written set. See
 [docs/plans/PLAN-multi-extent-vmdk.md](docs/plans/PLAN-multi-extent-vmdk.md)
 for the plan and
 [docs/vmdk/vmdk-extents.md](docs/vmdk/vmdk-extents.md) for the read
-side, which does work.
+side.
 
 Commit is the only v1 operation that opens an **input** device RW: the
 overlay attaches at input slot 0 RW so the guest's overlay-clear pass
@@ -206,7 +211,8 @@ Measurable target formats are raw, qcow2, vmdk and vpc (VHD), plus vhdx
 where qemu-img has no `measure` implementation at all. Creatable target
 formats are raw, qcow2, vmdk (monolithicSparse and streamOptimized in
 the guest, monolithicFlat and twoGbMaxExtentFlat written on the
-host), vpc (dynamic and fixed) and vhdx (dynamic and fixed).
+host, twoGbMaxExtentSparse between the two), vpc (dynamic and fixed)
+and vhdx (dynamic and fixed).
 Backing-file references are supported on qcow2, vmdk, vpc and vhdx.
 Of those four, qemu-img
 permits backing references only on qcow2 and vmdk -- it refuses `-b`

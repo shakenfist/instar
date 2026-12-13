@@ -422,11 +422,6 @@ impl BackingStore {
     /// recorded or opened, so an empty record means nothing was made.
     /// `open_vmdk_split_extents` reads it that way to tell a refusal
     /// from an I/O failure.
-    ///
-    /// No operation asks for a multi-extent output yet, so nothing
-    /// outside this module's tests calls this; the allowance comes off
-    /// with the first caller.
-    #[allow(dead_code)]
     pub fn open_concatenated_rw(
         extents: &[(PathBuf, u64)],
         created: &mut CreatedOutputFiles,
@@ -920,11 +915,6 @@ impl BackingStore {
     /// [`BackingStore::write_at`] answers *is* recorded, including a
     /// write whose end overflows `u64`, which is why that end is
     /// computed inside the concatenated arm rather than before it.
-    ///
-    /// No operation asks for a multi-extent output yet, so nothing
-    /// outside this module's tests calls this; the allowance comes off
-    /// with the first caller.
-    #[allow(dead_code)]
     pub fn finish_extents(&mut self, true_lengths: &[Option<u64>]) -> io::Result<FinalisedExtents> {
         let Storage::Concatenated { members, writes } = &mut self.storage else {
             return Err(io::Error::new(
@@ -1737,9 +1727,17 @@ mod tests {
 
     /// The store's boundaries and the table the guest is handed come
     /// from the same layout, which is the only thing that makes a write
-    /// the host routed land where the guest resolved it. They are two
-    /// arguments rather than one value today (#1069), so this is the
-    /// test that pairs them: every run the table names is one member's
+    /// the host routed land where the guest resolved it.
+    ///
+    /// They used to be four independently supplied quantities -- the
+    /// requests, a sector size, the member lengths and the device's
+    /// capacity -- and this test's job was to pair them for one layout.
+    /// It now has only one quantity to work from: the table carries the
+    /// capacity and the sector size, and `OutputExtentTable::members` is
+    /// the only thing that turns it into the store's members. So the
+    /// test can no longer express a disagreement, and what it asserts is
+    /// what remains to be shown -- that the one value really is the
+    /// store's boundaries: every run the table names is one member's
     /// worth of one file, and every boundary it publishes is one the
     /// store refuses to write across.
     #[test]
@@ -1766,28 +1764,25 @@ mod tests {
             },
         ];
         let table = crate::layout_output_extents(&requests, 2048).expect("three extents lay out");
+        let extents = table.extents();
 
-        let paths: Vec<PathBuf> = (0..table.len())
+        let paths: Vec<PathBuf> = (0..extents.len())
             .map(|i| dir.path().join(format!("extent{i}")))
             .collect();
-        let members: Vec<(PathBuf, u64)> = paths
-            .iter()
-            .cloned()
-            .zip(table.iter().map(|e| e.reserved_length))
-            .collect();
+        let members = table.members(&paths).expect("one file per extent");
         let mut store =
             BackingStore::open_concatenated_rw(&members, &mut CreatedOutputFiles::default())
                 .expect("the laid-out runs open as a store");
 
         assert_eq!(
             store.size(),
-            crate::output_device_capacity(&table),
+            table.device_capacity(),
             "the store and the device the table was laid out in are different sizes"
         );
 
         // Each run, written whole at the offset the table publishes,
         // fills exactly its own file.
-        for (index, extent) in table.iter().enumerate() {
+        for (index, extent) in extents.iter().enumerate() {
             let byte = 0xA0 | index as u8;
             store
                 .write_at(
@@ -1798,7 +1793,7 @@ mod tests {
         }
         for (index, path) in paths.iter().enumerate() {
             let contents = std::fs::read(path).unwrap();
-            assert_eq!(contents.len(), table[index].reserved_length as usize);
+            assert_eq!(contents.len(), extents[index].reserved_length as usize);
             assert!(
                 contents.iter().all(|&b| b == (0xA0 | index as u8)),
                 "the write for extent {index} did not land in its own file"
@@ -1809,7 +1804,7 @@ mod tests {
         // not write across. A fresh store per boundary, because the
         // first refusal makes the store's failure stick and every
         // later write is then refused for that instead.
-        for extent in &table[1..] {
+        for extent in &extents[1..] {
             let mut fresh =
                 BackingStore::open_concatenated_rw(&members, &mut CreatedOutputFiles::default())
                     .expect("the laid-out runs open as a store");

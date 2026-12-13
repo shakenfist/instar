@@ -44,8 +44,9 @@ use shared::{
 
 use create::{
     footer_fallback_applies, parent_format_matches, plan_qcow2, plan_vhd, plan_vhdx, plan_vmdk,
-    BackingRef, CreateError, FixedVhdxPlan, MetadataPlan, Qcow2CreateOpts, VhdCreateOpts,
-    VhdSubformat, VhdxCreateOpts, VhdxPlan, VhdxSubformat, VmdkCreateOpts, VmdkSubformat,
+    plan_vmdk_sparse_extent, BackingRef, CreateError, FixedVhdxPlan, MetadataPlan, Qcow2CreateOpts,
+    VhdCreateOpts, VhdSubformat, VhdxCreateOpts, VhdxPlan, VhdxSubformat, VmdkCreateOpts,
+    VmdkSparseExtentOpts, VmdkSubformat,
 };
 
 // ---------------------------------------------------------------------------
@@ -135,6 +136,11 @@ fn map_create_error(e: CreateError) -> u32 {
         // qcow2 + extended_l2 + non-Off mode, which the validator
         // also catches via the per-target ceiling check.
         CreateError::PreallocationUnsupported => CreateResult::ERROR_INVALID_OPTION,
+        // Not an option code: nothing the user passed can cause an
+        // extent layout refusal, because instar lays a multi-extent
+        // output's extent table out itself. This is the code whose
+        // rendered message says exactly that.
+        CreateError::InvalidExtentLayout => CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND,
     }
 }
 
@@ -471,26 +477,67 @@ fn qcow2_opts_from<'a>(
     }
 }
 
+/// The `CreateConfig::vmdk_subformat` numbers, as the host's `-o
+/// subformat` and `--subformat` parsers assign them. Named because the
+/// guest routes two of them to one writer, one to another, and has to
+/// refuse the rest, and a bare number in that routing is one a reader
+/// has to open another crate to check. Issue #1026 is the typed
+/// subformat that would make the numbering unmistakable.
+const VMDK_SUBFORMAT_MONOLITHIC_SPARSE: u8 = 0;
+const VMDK_SUBFORMAT_STREAM_OPTIMIZED: u8 = 1;
+const VMDK_SUBFORMAT_MONOLITHIC_FLAT: u8 = 2;
+const VMDK_SUBFORMAT_TWO_GB_MAX_EXTENT_SPARSE: u8 = 3;
+const VMDK_SUBFORMAT_TWO_GB_MAX_EXTENT_FLAT: u8 = 4;
+
+/// The grain the image is written with: the size the user asked for,
+/// or qemu-img's own default when they asked for none. One home for
+/// that default on this side, because the split-sparse writer resolves
+/// it to compute a geometry and the monolithic planner resolves it from
+/// the same field; the constant itself is the vmdk crate's, because the
+/// host resolves the same field to reserve room for the metadata the
+/// geometry describes.
+fn vmdk_grain_size(config: &CreateConfig) -> u32 {
+    if config.vmdk_grain_size == 0 {
+        vmdk::DEFAULT_GRAIN_SIZE as u32
+    } else {
+        config.vmdk_grain_size
+    }
+}
+
+/// Translate `CreateConfig` into `crates/create::VmdkCreateOpts`.
+///
+/// # Errors
+///
+/// [`CreateResult::ERROR_INVALID_OPTION`] for a subformat number no
+/// parser of the host's produces. Every number one of them does
+/// produce has an arm of its own and travels as the subformat it is,
+/// so one this guest does not write is refused by `plan_vmdk` under
+/// its own name. The arms carry more weight than their length
+/// suggests: a `_` arm resolving to a subformat would emit a
+/// `monolithicSparse` image for some other request and report
+/// success, which is the one failure no reader of the result can
+/// notice.
 fn vmdk_opts_from<'a>(
     config: &CreateConfig,
     virtual_size: u64,
     backing: Option<BackingRef<'a>>,
     parent_cid: Option<u32>,
-) -> VmdkCreateOpts<'a> {
-    VmdkCreateOpts {
+) -> Result<VmdkCreateOpts<'a>, u32> {
+    let subformat = match config.vmdk_subformat {
+        VMDK_SUBFORMAT_MONOLITHIC_SPARSE => VmdkSubformat::MonolithicSparse,
+        VMDK_SUBFORMAT_STREAM_OPTIMIZED => VmdkSubformat::StreamOptimized,
+        VMDK_SUBFORMAT_MONOLITHIC_FLAT => VmdkSubformat::MonolithicFlat,
+        VMDK_SUBFORMAT_TWO_GB_MAX_EXTENT_SPARSE => VmdkSubformat::TwoGbMaxExtentSparse,
+        VMDK_SUBFORMAT_TWO_GB_MAX_EXTENT_FLAT => VmdkSubformat::TwoGbMaxExtentFlat,
+        _ => return Err(CreateResult::ERROR_INVALID_OPTION),
+    };
+    Ok(VmdkCreateOpts {
         virtual_size,
-        subformat: match config.vmdk_subformat {
-            1 => VmdkSubformat::StreamOptimized,
-            _ => VmdkSubformat::MonolithicSparse,
-        },
-        grain_size: if config.vmdk_grain_size == 0 {
-            65536
-        } else {
-            config.vmdk_grain_size
-        },
+        subformat,
+        grain_size: vmdk_grain_size(config),
         backing,
         parent_cid,
-    }
+    })
 }
 
 /// Read the parent vmdk's descriptor and extract its CID for the
@@ -1064,6 +1111,33 @@ pub unsafe extern "C" fn _start() -> u64 {
     let scratch =
         core::slice::from_raw_parts_mut(CREATE_SCRATCH as *mut u8, GUEST_CREATE_SCRATCH_LIMIT);
 
+    // A split sparse VMDK is written here and returns, rather than
+    // joining the dispatch below, because that dispatch binds one plan
+    // and one unit size from one planner call and this image is one
+    // plan per extent file. The dispatch's VMDK arm is left able to see
+    // the subformat, so a number that somehow reached both is refused
+    // there rather than written twice.
+    if matches!(target, ImageFormat::Vmdk4)
+        && config.vmdk_subformat == VMDK_SUBFORMAT_TWO_GB_MAX_EXTENT_SPARSE
+    {
+        return match emit_vmdk_split_sparse(call_table, config, scratch) {
+            Ok((bytes_written, device_bytes)) => {
+                send_result(
+                    call_table,
+                    config.target_format,
+                    virtual_size,
+                    bytes_written,
+                    device_bytes,
+                    vmdk_grain_size(config),
+                    CreateResult::ERROR_OK,
+                );
+                (call_table.send_complete)(b"create\0".as_ptr(), bytes_written, true);
+                bytes_written
+            }
+            Err(code) => fail_with(call_table, config.target_format, code),
+        };
+    }
+
     // The size the image records, reported back to the host. Only VHDX
     // records a different size from the one asked for.
     let mut recorded_virtual_size = virtual_size;
@@ -1092,7 +1166,10 @@ pub unsafe extern "C" fn _start() -> u64 {
             } else {
                 None
             };
-            let opts = vmdk_opts_from(config, virtual_size, backing_ref, parent_cid);
+            let opts = match vmdk_opts_from(config, virtual_size, backing_ref, parent_cid) {
+                Ok(o) => o,
+                Err(code) => return fail_with(call_table, config.target_format, code),
+            };
             let unit = opts.grain_size;
             match plan_vmdk(&opts, scratch) {
                 Ok(p) => (p, unit),
@@ -1405,6 +1482,200 @@ unsafe fn write_sector_aligned(
         }
     }
     Some(true)
+}
+
+/// Write the metadata of every extent of a `twoGbMaxExtentSparse`
+/// VMDK, returning the bytes written and the furthest byte of the
+/// output device they reach.
+///
+/// Such an image is one sparse VMDK per extent file, and the output is
+/// one device whose address space is those files laid end to end. So
+/// this walks the output extent table and plans one extent at a time:
+/// a `MetadataPlan` describes a single file and holds fewer writes
+/// than 64 extents need between them. Each extent is the three writes
+/// `plan_vmdk_sparse_extent` returns and nothing else, for the reasons
+/// on that function.
+///
+/// The table is the only thing that says where an extent's file begins
+/// on the device, so it is read before any geometry is computed, and
+/// every write is addressed as that extent's `device_offset` plus a
+/// file offset. `OutputConfig::locate_virtual` is no use here, as its
+/// own doc comment says: a sparse extent's metadata does not live at a
+/// virtual offset at all.
+///
+/// # Errors
+///
+/// [`CreateResult::ERROR_INVALID_OPTION`] for a grain outside the
+/// range the format has or for a backing file, which are the only two
+/// things here the user chose. Every other refusal is
+/// [`CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND`] -- instar disagreeing
+/// with itself about a layout instar computed, which is what that code
+/// says and why it names no size or option -- or
+/// [`CreateResult::ERROR_WRITE_FAILED`] when the device refuses a
+/// write. Which rule failed is printed as it is refused, because the
+/// codes carry no payload.
+///
+/// # Safety
+///
+/// `call_table` must be valid and the output device attached.
+unsafe fn emit_vmdk_split_sparse(
+    call_table: &CallTable,
+    config: &CreateConfig,
+    scratch: &mut [u8],
+) -> Result<(u64, u64), u32> {
+    (call_table.verbose_print)(b"create: writing vmdk split sparse extents\n\0".as_ptr());
+
+    // An extent of a split image carries no parent fields, and the
+    // descriptor that would record a parent is written by the host and
+    // not here, so a backing reference reaching this writer would be
+    // dropped without a word -- a full image delivered as a
+    // differencing one. The host refuses one for this subformat before
+    // the guest runs; this is the second opinion on that.
+    if config.has_backing() {
+        (call_table.debug_print)(
+            b"create: vmdk split sparse cannot record a backing file\n\0".as_ptr(),
+        );
+        return Err(CreateResult::ERROR_INVALID_OPTION);
+    }
+
+    // The grain is checked in the bytes the user asked for, before
+    // anything divides it into sectors: 4097 is not a grain any image
+    // is written with, and dividing first would accept it as 4096. The
+    // per-extent planner checks it again; checking here is what makes
+    // the division below exact, and keeps the refusal an option error
+    // rather than a layout one.
+    let grain_size = vmdk_grain_size(config);
+    if !grain_size.is_power_of_two()
+        || u64::from(grain_size) < vmdk::MIN_GRAIN_SIZE
+        || u64::from(grain_size) > vmdk::MAX_GRAIN_SIZE
+    {
+        (call_table.debug_print)(
+            b"create: vmdk split sparse grain size is not a power of two in 4 KiB..=64 KiB\n\0"
+                .as_ptr(),
+        );
+        return Err(CreateResult::ERROR_INVALID_OPTION);
+    }
+    let grain_size_sectors = u64::from(grain_size) / shared::VMDK_SECTOR_SIZE;
+
+    // Read once, before a geometry is computed from anything in it. A
+    // table the gate declines is the host disagreeing with itself, and
+    // the gate has already printed which of its rules failed.
+    let output = match shared::verify_output_config(call_table) {
+        Some(output) => output,
+        None => return Err(CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND),
+    };
+
+    // Every write planned below is a whole number of 512-byte VMDK
+    // sectors at an offset that is a multiple of 512, which is a whole
+    // number of the output device's sectors only while that device's
+    // sector divides 512. `create` forces 512 and refuses any other
+    // `--sector-size`, so it holds for every create instar runs -- but
+    // the device is asked rather than assumed, because on one with
+    // larger sectors `write_plan` would write a whole sector out of a
+    // buffer shorter than one. A device claiming a sector size of zero
+    // is refused by the same test, since nothing but zero is a
+    // multiple of zero -- and `is_multiple_of` answers for a zero
+    // divisor rather than dividing by it, which a `%` here would do.
+    let device_sector = (call_table.get_output_sector_size)() as u64;
+    if !shared::VMDK_SECTOR_SIZE.is_multiple_of(device_sector) {
+        (call_table.debug_print)(
+            b"create: vmdk split sparse needs an output sector no larger than a VMDK sector\n\0"
+                .as_ptr(),
+        );
+        return Err(CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND);
+    }
+
+    let mut bytes_written: u64 = 0;
+    let mut device_bytes: u64 = 0;
+    for extent in output.extents() {
+        // Every extent of this subformat is a sparse VMDK in its own
+        // right. A flat entry here is a table laid out for a different
+        // image: its file would be left without a header at all, while
+        // the descriptor the host writes afterwards names it as sparse,
+        // and nothing opening the result could say why it does not
+        // parse. Refusing instead makes the rule below total -- every
+        // extent reaching it is sparse.
+        if extent.kind != shared::OutputExtent::KIND_SPARSE {
+            (call_table.debug_print)(
+                b"create: vmdk split sparse output extent is not a sparse extent\n\0".as_ptr(),
+            );
+            return Err(CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND);
+        }
+        // Exact: the gate holds every span to a whole 512-byte sector
+        // and refuses a zero one.
+        let capacity_sectors = extent.virtual_span / shared::VMDK_SECTOR_SIZE;
+        // One geometry answers the room question below, and the
+        // planner computes the same one from the same three inputs, so
+        // the extent is checked against the layout it is written with.
+        // Nothing the user passed can be refused here -- the grain is
+        // checked above and the capacity is instar's own, out of the
+        // table -- so a refusal is about the layout and not the
+        // request.
+        let geometry = match vmdk::sparse_geometry(
+            capacity_sectors,
+            grain_size_sectors,
+            vmdk::DEFAULT_NUM_GTES_PER_GT,
+        ) {
+            Ok(geometry) => geometry,
+            Err(_) => {
+                (call_table.debug_print)(
+                    b"create: vmdk split sparse extent has no sparse geometry\n\0".as_ptr(),
+                );
+                return Err(CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND);
+            }
+        };
+
+        // An extent's reserved run has to hold its metadata and the
+        // whole of its span, or the extent's last grains land in the
+        // next extent's file. `run_holds` is that rule and is where it
+        // is tested; the metadata length is handed to it because the
+        // output-config types have no dependencies and so cannot
+        // compute a vmdk geometry themselves.
+        //
+        // The host reserves every run as the span plus the metadata
+        // rounded up to a sector, so nothing the command line can ask
+        // for reaches this refusal. That is what it is for: a second
+        // opinion on a host that has disagreed with itself, and the
+        // only way to reach it is to hand the guest a table the host
+        // would not have written.
+        if !extent.run_holds(geometry.metadata_len_bytes) {
+            (call_table.debug_print)(
+                b"create: vmdk split sparse extent run has no room for its span and metadata\n\0"
+                    .as_ptr(),
+            );
+            return Err(CreateResult::ERROR_OUTPUT_CONFIG_UNSOUND);
+        }
+
+        let opts = VmdkSparseExtentOpts {
+            device_offset: extent.device_offset,
+            capacity_sectors,
+            grain_size,
+            num_gtes_per_gt: vmdk::DEFAULT_NUM_GTES_PER_GT,
+        };
+        // Reborrowed per extent: a plan borrows the scratch its bytes
+        // were staged in, and each extent's is written out before the
+        // next is staged over the top of it.
+        let plan = match plan_vmdk_sparse_extent(&opts, &mut *scratch) {
+            Ok(plan) => plan,
+            Err(e) => return Err(map_create_error(e)),
+        };
+        match write_plan(call_table, &plan) {
+            Some(n) => bytes_written = bytes_written.saturating_add(n),
+            None => return Err(CreateResult::ERROR_WRITE_FAILED),
+        }
+        // The plan's offsets are device-absolute, so this is how far up
+        // the device the extent's metadata reaches. The extents are in
+        // ascending device order and so the last one's is the largest;
+        // taken as a maximum regardless, so the figure does not depend
+        // on that order. It is not a file length: a split image has no
+        // single file, and the host trims each extent to its own
+        // metadata length afterwards.
+        if plan.minimum_file_size > device_bytes {
+            device_bytes = plan.minimum_file_size;
+        }
+    }
+
+    Ok((bytes_written, device_bytes))
 }
 
 /// Emit a failure result + send_complete and return 0. Pulled out so
