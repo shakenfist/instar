@@ -145,10 +145,7 @@ fixed-size stack allocations.
 ## Users of This Crate
 
 The VMM (`src/vmm`, with the `std` feature) and the guest core
-(`src/core`) both depend on this crate. It began in the prototypes below.
-
-| Prototype | Direction | Usage |
-|-----------|-----------|-------|
-| [virtio-block2](../prototypes/virtio-block2.md) | Guest → VMM | Status, progress, errors |
-| [virtio-block3](../prototypes/virtio-block3.md) | Bidirectional | Status + configuration |
-| [info](https://github.com/shakenfist/instar/tree/develop/prototypes/info) | Bidirectional | Config + InfoResultMessage |
+(`src/core`) both depend on this crate. It began in the
+[prototypes](https://github.com/shakenfist/instar/tree/develop/prototypes)
+(`virtio-block2`, `virtio-block3` and `info`), which carried status, progress,
+errors and configuration between the guest and the VMM.
