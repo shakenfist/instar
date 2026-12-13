@@ -374,12 +374,15 @@ impl BackingStore {
     /// write, and a read back of a just-written byte then depends on
     /// getting the bookkeeping right.
     ///
-    /// A member is opened without `O_TRUNC`, but it is extended to its
-    /// declared length either way, which shortens a file that was
-    /// longer. This is therefore not a safe way to open a file whose
-    /// contents matter: refusing a target that already exists is the
-    /// caller's rule rather than this one's, because only the caller
-    /// knows whether it derived the path or was handed it.
+    /// A member that already exists is emptied: opened with `O_TRUNC`
+    /// and then extended to its declared run, so every byte of the run
+    /// reads zero until something writes it. This is therefore not a
+    /// safe way to open a file whose contents matter -- refusing a
+    /// target that already exists is the caller's rule rather than this
+    /// one's, because only the caller knows whether it derived the path
+    /// or was handed it -- but it is what makes the run mean the same
+    /// thing whether the file was found or made, which every caller
+    /// that skips writing a source's zero ranges depends on.
     ///
     /// A member that is not a regular file is refused by the extension:
     /// `set_len` fails with `EINVAL` on a FIFO or a device node, and
@@ -496,6 +499,22 @@ impl BackingStore {
             // appears, with no timeout, so the operation would hang
             // rather than fail. On a regular file the flag does nothing.
             //
+            // Truncated, so a member that was already there starts
+            // empty. Extending a shorter file to its run would leave
+            // whatever it held showing through every part of the run
+            // nothing writes -- and a writer that skips the source's
+            // zero ranges writes nothing over most of a sparse image,
+            // so the result would be somebody else's bytes inside an
+            // image that reads as complete. Every caller writing
+            // through this store treats the run as reading zero where
+            // it wrote nothing, which is true of a file it created and
+            // only made true of one it found by truncating it. The
+            // single-file output constructor truncates for the same
+            // reason; extending without it is how a conversion onto a
+            // derived extent that already existed came to leave the
+            // old contents under the new image's holes, where
+            // qemu-img 10.0.13 leaves zeros.
+            //
             // The mode is the one every output file opened through
             // `CreatedOutputFiles` gets, so an extent and the
             // descriptor that names it are not left with different
@@ -505,6 +524,7 @@ impl BackingStore {
                 .read(true)
                 .write(true)
                 .create(true)
+                .truncate(true)
                 .mode(0o644)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(path)?;
