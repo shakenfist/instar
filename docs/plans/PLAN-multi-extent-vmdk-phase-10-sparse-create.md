@@ -675,8 +675,13 @@ Falsifiable items. The ones about qemu-img name the measurement.
 20. `docs/create.md` no longer lists `twoGbMaxExtentSparse` as rejected
     nor the split subformats as future work;
     `docs/vmdk/vmdk-extents.md` no longer says no operation asks for a
-    multi-extent output; `docs/quirks.md` records decision 2 and
-    decision 11.
+    multi-extent output; `docs/quirks.md` records decision 11 and
+    records **nothing** for decision 2 or decision 12. (As written this
+    item asked for a decision 2 entry; gate 1 retired that, because
+    step 10a measured the three-region write as parity on content and
+    on allocation both, so there is no divergence to disclose and an
+    entry would state a false one. Amended here rather than left
+    contradicting the gate-1 note under `## Execution notes`.)
 21. No fact about the four regions, the geometry or the zero tables is
     stated differently on two pages: the master plan's phase 10
     section, this plan, `docs/vmdk/vmdk-format.md` and the crate doc

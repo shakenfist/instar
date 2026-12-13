@@ -22,20 +22,25 @@
 //!
 //! Every grain table a freshly created extent holds is zero, since
 //! nothing is allocated at create time. So there is no table to
-//! compute: a caller writes `grain_table_region_sectors` of zeros
-//! twice, and the only per-index content in the metadata is the two
-//! directories, which [`fill_grain_directory`] computes one bounded
-//! buffer at a time.
+//! compute, and the create planner writes none: it leaves both
+//! `grain_table_region_sectors` regions as holes in a file that was
+//! already extended to length, which is what qemu-img leaves there
+//! too, measured with `filefrag` and `SEEK_HOLE` on qemu's own output.
+//! `grain_table_region_sectors` is therefore how much room the regions
+//! take, not a length anything writes. The only per-index content in
+//! the metadata is the two directories, which [`fill_grain_directory`]
+//! computes one bounded buffer at a time.
 //!
 //! # Sectors
 //!
 //! A VMDK counts in 512-byte sectors whatever the sector size of the
-//! device it is read from or written to, and the guest writes through a
-//! device whose sector size is commonly 65536. The two do not divide
-//! each other, so every field here is named `*_sectors` and means a
-//! VMDK sector; turning these boundaries into device-sector-aligned
-//! writes is the caller's job, and `metadata_len_bytes` is the one
-//! field that is not a sector count.
+//! device it is read from or written to. `create` forces a 512-byte
+//! output device, so on the one path that writes these regions today
+//! the two agree; `convert`'s output device defaults to 65536, where
+//! they do not divide each other. So every field here is named
+//! `*_sectors` and means a VMDK sector; turning these boundaries into
+//! device-sector-aligned writes is the caller's job, and
+//! `metadata_len_bytes` is the one field that is not a sector count.
 
 use crate::{DESC_SECTORS, VMDK_SECTOR};
 
