@@ -855,6 +855,75 @@ session made it then. The clause now says phase 8 set the value from
 the same policy as the rest, keeping sixty seconds and deriving it from
 the read budget and the connect timeout beneath it.
 
+### Step 8f, 2026-12-13 AEDT
+
+Measured before changing anything, which the row asked for and which
+changed the answer: the step set out able to report "the existing checks
+contain this" and instead found an overflow.
+
+Advertised `Content-Range` totals against a test server, every run under
+`timeout` and every convert under `ulimit -f`, with 822 GiB free before
+and after:
+
+| Advertised total | info | map | convert -O raw |
+|---|---|---|---|
+| 2^60 | rc 0, "virtual size: 1 EiB" | rc 0, one extent of 0x1000000000000000 | no error, still running at 60 s (rc 124) |
+| 2^63 - 1 | rc 0, 8 EiB | rc 0 | not run |
+| u64::MAX | rc 0, **"virtual size: 0 B"**, file length 16 EiB | rc 1, "source format unrecognised" | rc 1, "input image has zero virtual size" |
+
+Two separate wrongs. A 2^60 claim is believed and reported as a one
+exbibyte image that converts for ever -- at the measured 600 MB/s of
+zeros, decades -- which is a lie a user can see and act on. A claim
+within 511 bytes of `u64::MAX` is reported as an **empty image**,
+because `sector_rounded_length` computes `length.div_ceil(512) * 512`
+and the multiply wraps to zero. Verified independently in Python over
+the boundary: `u64::MAX - 512` is exact, `u64::MAX - 511` and above give
+0. Note this is the *release* face of it. `div_ceil` does not overflow,
+so the wrap is in the multiply, which panics under debug overflow
+checks; the measurements used the release binary.
+
+The bound is `MAX_SOURCE_LEN = i64::MAX`, filtered where the total is
+parsed, refused as an unusable reply with **no new status and no wire
+change** -- which matters, because 8e spent the last free status value.
+Why that number and not a round one: every other caller of
+`sector_rounded_length` takes a filesystem-derived length, and a file
+length cannot exceed a signed offset, so the local path has this
+invariant for free and the remote path was the only way to break it. The
+bound gives the remote path the same invariant rather than inventing a
+size policy. A test asserts `i64::MAX` itself is still carried as a
+capacity, so the refusal covers only what no object can be.
+
+Management session checks, re-run rather than read from the report:
+`make test-rust-one RUST_TEST_CRATE=instar-fetch` 147 passed across four
+result blocks, 0 failed, aggregated by script; both new tests seen `ok`
+by name. End-to-end against an independently written probe server, only
+the two over-bound totals say "the source could not be opened", while
+`i64::MAX` and a 1 GiB control both open and then fail identically on
+the probe server's own deliberately mismatched range -- so the bound
+refuses at open above `i64::MAX` and nowhere below it. `pre-commit` 23
+passed.
+
+Two things the step reported and the session checked rather than
+accepted. The source-size ratchet's `THRESHOLD` is 1500 lines, and
+`remote/tests.rs` now sits at exactly 1500: the step trimmed its own
+additions from 1508 rather than grandfathering the file into
+`tools/source-size-baseline`, which is the right way round, and the diff
+confirms nothing existing was removed. The next line added to that file
+must either be paid for elsewhere in it or justified in the baseline.
+And the apparent doubling of the Length column in `map`'s human output
+at a 16-character value is a column that joins its neighbour, not a
+wrong number.
+
+**Left for the operator, not filed.** Hardening
+`sector_rounded_length` itself with a checked or saturating multiply is
+a separate small fix. It is **not reachable today**: every caller passes
+a real file length. The argument for filing it anyway is that the class
+recurred once already -- the remote capacity was a new caller that was
+not filesystem-derived, and it reached the wrap -- so the function is a
+trap for the next such caller. Because "unreachable" and "worth an
+issue" pull in opposite directions, this is put to Michael rather than
+filed on the step's say-so.
+
 ## Back brief
 
 Before executing any step of this plan, please back brief the operator
