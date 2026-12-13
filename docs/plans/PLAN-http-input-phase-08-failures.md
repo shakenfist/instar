@@ -924,6 +924,77 @@ trap for the next such caller. Because "unreachable" and "worth an
 issue" pull in opposite directions, this is put to Michael rather than
 filed on the step's say-so.
 
+### Step 8g, 2026-12-13 AEDT
+
+The user-facing account went to `docs/remote-input.md` as decision 8
+said, in three sections -- what the progress line says and the several
+reasons nothing is drawn, what a failure names, and the deadlines and
+retry budget -- with the protocol page taking the new status, the counts
+that move with it, the `ErrorKind` it maps to and a derivation for the
+reply timeout, and `docs/info.md` taking the rate-limiting case it had
+been sweeping into "any other status".
+
+**One instruction in the step's own row was wrong and was
+countermanded.** The row said `docs/usage.md`'s "Progress:
+Percentage-based progress for convert, commit" was "now incomplete --
+fix it". That file is *qemu-img Usage Analysis*, an analysis of how
+oVirt, Proxmox and OpenStack call qemu-img, and the line sits under
+"Key Patterns for Instar" -> "Must Support": it is a parity requirement
+for the machine-readable `(XX.XX/100%)` output those projects parse,
+which other lines in the same file describe. This phase's progress is a
+human-facing stderr redraw that deliberately carries no percentage, so
+adding it there would have put an unrelated feature into a requirements
+list. The file is untouched and the row's instruction is recorded here
+as mistaken rather than done.
+
+**Three premises checked before the step ran, two of them stale.** The
+"reserved range is now empty" paragraph is **still true** -- 8e moved
+both constants, so `FIRST` 15 against `LAST` 14 is still what an empty
+range looks like -- and was flagged as not-to-be-fixed. `docs/info.md`'s
+stall paragraph says a read gets forty-five seconds "over all its
+attempts and pauses", which was **false when written** and which 8e's
+fix made true, so the documentation needed no change there; the code
+caught up to the doc. The status-table counts were verified by counting
+rather than taken from 8e's report: statuses 6 to 13 are the eight that
+describe a remote source, `Overloaded` is the ninth, and the enum holds
+fifteen values.
+
+**Two claims the step wrote were tightened in review, both of the
+overclaiming kind this step was warned about.** It wrote that "a failed
+request is retried until the read has made four attempts". Tracing
+`classify`, only `Attempt::ConnectionLost` re-enters the retry loop: a
+timeout and a TLS failure return `Attempt::Final`, and so does every
+HTTP status the server actually answered with, so the sentence was wrong
+in three ways. It now says a request whose connection is lost is
+retried, and that a request the server answers is not retried whatever
+it answers. It also wrote that nothing is drawn "when the input was
+opened only to be probed and never read at length"; `finish()` returns
+early unless a line was drawn and the first draw waits on the 250 ms
+throttle, so the true condition is any run that ends before the first
+redraw falls due, which covers a probe but also any small input.
+
+**Claims the step reported as unverified and the session then
+verified.** That a 429 is not retried at open or mid-read: confirmed by
+reading the retry loop, where `refusal_at_open` and `refusal_after_open`
+both produce a `Failure` that becomes `Attempt::Final` and returns
+without a sleep. That `Overloaded` maps to `ErrorKind::Other`: confirmed
+in `client.rs`'s module table, its match arm and two tests. The
+deadline figures: `attempt` 15 s, `operation` 45 s, `retries` 3 so four
+attempts, `backoff` 100 ms, `CONNECT_TIMEOUT` 10 s,
+`DEFAULT_REPLY_TIMEOUT` 60 s, all read from the constants. The pauses
+0.1, 0.4 and 1.6 s: `pause(retry)` is `backoff * 4^(retry - 1)`, which
+gives exactly those three.
+
+`AGENTS.md` was judged to need no line, the same conclusion phase 7
+reached for its own convention: nothing here is a convention an agent
+could not infer, and the behaviour now has a home in
+`docs/remote-input.md`.
+
+Checks: `pre-commit run --all-files` 23 passed. Both of the row's hard
+constraints print nothing -- the plan/step grep over `git diff
+origin/develop...HEAD -- src/ docs/ tests/ ':!docs/plans'`, and a
+`file.rs:NNN` grep over the documentation diff.
+
 ## Back brief
 
 Before executing any step of this plan, please back brief the operator
