@@ -593,7 +593,7 @@ there is a confined process to put it in.
 | 6. Cache and prefetch | [PLAN-http-input-phase-06-prefetch.md](PLAN-http-input-phase-06-prefetch.md) | Complete | 4e579ebd, df33a60a |
 | 7. Operation scope and the refusal policy | [PLAN-http-input-phase-07-scope.md](PLAN-http-input-phase-07-scope.md) | Complete | 6f47a250 |
 | 8. Failure semantics and UX | [PLAN-http-input-phase-08-failures.md](PLAN-http-input-phase-08-failures.md) | Complete | 1159aa5a |
-| 9. Tests and fuzzing | PLAN-http-input-phase-09-tests.md | Not started | |
+| 9. Tests and fuzzing | [PLAN-http-input-phase-09-tests.md](PLAN-http-input-phase-09-tests.md) | In progress | |
 | 10. Documentation and threat model | PLAN-http-input-phase-10-docs.md | Not started | |
 | 11. Chain fetcher reuse | PLAN-http-input-phase-11-reuse.md | Not started | |
 | 12. Whole-body sources and `--spool` | PLAN-http-input-phase-12-spool.md | Not started | |
@@ -1235,12 +1235,54 @@ is.
 1500-line threshold, so the next addition to it must either be paid for within
 the file or justified in `tools/source-size-baseline`.
 
-**9. Tests and fuzzing.** An integration HTTP fixture; a
-fault-injecting server covering no-range, truncation, an `ETag`
-change mid-transfer, 429 and a stall; a confinement test that reads
-`/proc/<pid>/fd` and asserts the sandbox denies what it should; and
-a `cargo-fuzz` target for the framing parser, which is the only new
-untrusted parse in the privileged process.
+**9. Tests and fuzzing.** This section asked, until the phase was
+planned, for an integration HTTP fixture; a fault-injecting server
+covering no-range, truncation, an `ETag` change mid-transfer, 429 and a
+stall; a confinement test that reads `/proc/<pid>/fd` and asserts the
+sandbox denies what it should; and a `cargo-fuzz` target for the framing
+parser, "which is the only new untrusted parse in the privileged
+process". The phase 9 survey found three of those four shipped in earlier
+phases, and the fourth's justification false.
+
+What shipped, and where. The fixture is `tests/helpers/range_server.py`,
+built in phase 5, whose own plan said the full rig would be phase 9; it
+serves ranged replies with `If-Range` handling, serves over TLS with a
+minted chain, counts requests and records the range and condition of each
+read. All five named faults are injected by it today, across phases 5 and
+8, each with an integration test, and each with a Rust-level analogue
+against a mock. The `/proc/<pid>/fd` reads arrived in phase 4, which
+declined `PR_SET_DUMPABLE 0` and so left the child's `/proc` readable by
+its parent on purpose: four tests assert the exact descriptor set, the
+rlimits, and that `no_new_privs` and `Seccomp` are set. The framing
+parser's fuzz target arrived in phase 2, as this plan already records
+where it discusses the protocol, and it is registered in the nightly
+coverage-fuzz list.
+
+What did not ship is the half those tests do not reach. Every
+confinement test in the tree runs in the false-positive direction -- it
+asks whether the policy lets the fetcher do its job, and the `/proc`
+tests assert policy state rather than policy effect. Nothing attempts
+something the policy forbids and asserts it was stopped, so the deny-all
+Landlock ruleset is never shown to deny a path, the eleven-syscall
+allowlist is never shown to kill on a twelfth, and `RLIMIT_NPROC 0` is
+never shown to prevent a fork. A policy that was accidentally permissive
+would pass every test here. That is phase 9's centre.
+
+And the framing parser is **not** the only new untrusted parse in the
+privileged process. `parse_http_url` parses the URL text a user supplies,
+and the resolved-address classifier parses DNS answers, which an attacker
+chooses -- it is the loopback, link-local and RFC1918 deny that phase 5
+turned from advice into a boundary by having the privileged side resolve,
+police, pin and connect. Neither had a fuzz target. The part of the claim
+that holds is that the privileged side never parses HTTP response
+headers: those are in the confined half, which is the point of the
+partition.
+
+The phase therefore covers the denial tests, fuzz targets for those two
+privileged parses, a fixture that can vary its behaviour per request --
+which is what reaching `compare`'s untested "no result received" arm
+needs -- and the `subTest` reporting decision recorded in Future work
+below.
 
 **10. Documentation and threat model.** `docs/remote-input.md`, which
 phase 7 created once nine more operations accepted a URL and there was
