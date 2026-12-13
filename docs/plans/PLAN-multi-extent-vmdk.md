@@ -731,7 +731,7 @@ this table whether it is merged.
 | 7. Guest-side output extent resolution | [PLAN-multi-extent-vmdk-phase-07-core.md](PLAN-multi-extent-vmdk-phase-07-core.md) | Complete | b675416a |
 | 8. VMM: extent lifecycle and safety | [PLAN-multi-extent-vmdk-phase-08-vmm.md](PLAN-multi-extent-vmdk-phase-08-vmm.md) | Complete | 12ec80d5 |
 | 9. Streaming grain tables | [PLAN-multi-extent-vmdk-phase-09-grain-tables.md](PLAN-multi-extent-vmdk-phase-09-grain-tables.md) | Complete | 05455088 |
-| 10. Sparse create | [PLAN-multi-extent-vmdk-phase-10-sparse-create.md](PLAN-multi-extent-vmdk-phase-10-sparse-create.md) | In progress | |
+| 10. Sparse create | [PLAN-multi-extent-vmdk-phase-10-sparse-create.md](PLAN-multi-extent-vmdk-phase-10-sparse-create.md) | Complete | 05484d88 |
 | 11. convert -O vmdk multi-extent | PLAN-multi-extent-vmdk-phase-11-convert.md | Not started | |
 | 12. measure | PLAN-multi-extent-vmdk-phase-12-measure.md | Not started | |
 | 13. check and resize | PLAN-multi-extent-vmdk-phase-13-check-resize.md | Not started | |
