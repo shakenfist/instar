@@ -193,12 +193,14 @@ pub(super) fn vmdk_flat_extent_path(
         .ok_or_else(|| format!("internal error: {op}: monolithicFlat derived no extent name"))
 }
 
-/// Refuse what a split VMDK create cannot write, and derive what it
-/// will write, before anything is opened.
+/// Cut a split VMDK into extents and derive their names, refusing a
+/// size instar cannot write, before anything is opened.
 ///
 /// Returns the extent layout the descriptor and the extent lengths come
-/// from, and the derived names. Three things are refused here rather
-/// than part-way through a write that has already made files:
+/// from, and the derived names. Nothing here is one writer's policy:
+/// every caller that writes a split image refuses these two sizes, and
+/// refuses them here rather than part-way through a write that has
+/// already made files.
 ///
 /// A size needing more extents than the guest's extent table holds.
 /// That table is a fixed array of `vmdk::MAX_EXTENTS` entries, so an
@@ -210,23 +212,7 @@ pub(super) fn vmdk_flat_extent_path(
 ///
 /// A zero virtual size, which lays out zero extents and would emit a
 /// descriptor with no extent lines at all. The reader refuses that too.
-///
-/// A derived extent path that already exists. The descriptor is the
-/// path the user named and create has always overwritten it, but
-/// `<stem>-f001<ext>` and its siblings are instar's invention, and
-/// truncating a file nobody named is not something to do on instar's
-/// word alone. qemu-img truncates them in place, so this is a
-/// deliberate divergence, and the cost is that re-running a failed
-/// create means removing the extents by hand.
-///
-/// The existence test is advisory against anyone else who can write to
-/// the output's directory, as the cleanup helpers' test is: between the
-/// stat and the create they could put a file at the path. The output
-/// path and its directory are the invoking user's choice, which puts
-/// that party outside the untrusted-image threat model this project
-/// defends. A dangling symlink counts as present, because creating
-/// through one writes to a file the user never named.
-fn vmdk_split_create_plan(
+pub(super) fn vmdk_split_layout_and_paths(
     output: &Path,
     virtual_size: u64,
     kind: vmdk::SplitKind,
@@ -255,6 +241,42 @@ fn vmdk_split_create_plan(
     }
 
     let paths = vmdk_extent_paths(output, naming, op)?;
+    Ok((layout, paths))
+}
+
+/// Plan a split VMDK create: the cutting every writer shares, plus the
+/// one refusal that is create's alone.
+///
+/// A derived extent path that already exists. The descriptor is the
+/// path the user named and create has always overwritten it, but
+/// `<stem>-f001<ext>` and its siblings are instar's invention, and
+/// truncating a file nobody named is not something to do on instar's
+/// word alone. qemu-img truncates them in place, so this is a
+/// deliberate divergence, and the cost is that re-running a failed
+/// create means removing the extents by hand. It is create's and not a
+/// property of the subformat: a writer whose contract is to truncate
+/// the output it was given calls `vmdk_split_layout_and_paths` and does
+/// not come through here.
+///
+/// The existence test is advisory against anyone else who can write to
+/// the output's directory, as the cleanup helpers' test is: between the
+/// stat and the create they could put a file at the path. The output
+/// path and its directory are the invoking user's choice, which puts
+/// that party outside the untrusted-image threat model this project
+/// defends. A dangling symlink counts as present, because creating
+/// through one writes to a file the user never named.
+///
+/// Every derived path is tested before this returns, so a create
+/// refused for any of the three reasons has made nothing.
+fn vmdk_split_create_plan(
+    output: &Path,
+    virtual_size: u64,
+    kind: vmdk::SplitKind,
+    op: &str,
+) -> Result<(vmdk::SplitLayout, VmdkExtentPaths), String> {
+    let (layout, paths) = vmdk_split_layout_and_paths(output, virtual_size, kind, op)?;
+    let subformat = VmdkExtentNaming::Split(layout).subformat();
+
     for (path, _) in &paths.extents {
         if std::fs::symlink_metadata(path).is_ok() {
             return Err(format!(
