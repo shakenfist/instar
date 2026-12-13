@@ -330,6 +330,26 @@ cannot be an oracle for it. `docs/quirks.md` already says so, from
 phase 10. The composition rule in decision 5 is what makes it correct;
 unit tests cover it, and no pin can.
 
+**12. instar's convert descriptor is its text, and is not padded to
+match qemu's.** Found in review, not by a step, and measured in
+`## Measurements`: qemu's convert pads the descriptor file up to a
+multiple of 512 with NULs, but only when it wrote data -- an empty
+source gets a descriptor file exactly as long as its text, and a
+source with one data block in it gets the same text padded. That is
+the rewrite-on-close step 11a found, and the padding is an artefact
+of it.
+
+instar does not reproduce it. Matching it would mean deciding a
+descriptor file's length by whether the input happened to contain a
+non-zero byte, so two images alike in every other respect would get
+descriptors of different lengths; and instar writes its descriptor
+exactly once, last, so it has no rewrite to pad. instar's descriptor
+is the text in both operations, which is internally consistent and is
+byte-identical to qemu's *create* descriptor. The divergence is
+confined to the padding of a NUL-terminated text file, so every reader
+parses both identically. Definition-of-done item 1 says text for this
+reason, and 11i documents it.
+
 ## Steps
 
 Steps run in order. 11c depends on 11b's split, 11d on 11c, and the
@@ -367,10 +387,12 @@ writes to the same worktree and most of them run `pre-commit`.
 Falsifiable items. Each one is checked and reported as passed or
 failed; an item that could not be checked is reported as unchecked.
 
-1. `instar convert -O vmdk --subformat twoGbMaxExtentFlat` writes a
-   descriptor plus `-sNNN.vmdk` extents byte-identical to qemu-img
-   10.0.13's for every pinned case, descriptor compared with CID
-   substituted.
+1. `instar convert -O vmdk --subformat twoGbMaxExtentFlat` writes
+   extents byte-identical to qemu-img 10.0.13's for every pinned case,
+   and a descriptor whose **text** is identical with the CID
+   substituted. The text, not the file: qemu's convert pads the
+   descriptor file and instar's does not, which decision 12 settles
+   and `## Measurements` records.
 2. The same for `--subformat twoGbMaxExtentSparse`.
 3. `qemu-img info` and `qemu-img check` are clean on instar's output
    for both subformats, and `check` prints "No errors were found on
@@ -573,6 +595,28 @@ the same write with `EFBIG` instead. The distinction matters only if
 qemu's error path differs by errno, which nothing here suggests.
 
 ## Execution notes
+
+### Step 11c, reviewed 2026-12-14
+
+Re-measured in the management session against qemu-img 10.0.13, on a
+5 GiB source with four 8 MiB data blocks: all three extents of
+`--subformat twoGbMaxExtentFlat` are `cmp`-identical to qemu's, the
+descriptor text differs only at the CID, `qemu-img check` reports "No
+errors were found on the image.", and the descriptor and extents are
+mode 0644 as qemu's are.
+
+The descriptor file's length is the one thing that is not identical,
+and the step's report did not separate the text from the file. qemu's
+convert descriptor file is `round_up(text, 512)` when it wrote data
+and exactly `text` when it did not, measured over five cases: a 1 GiB
+empty source gives 349 bytes of text in a 349-byte file and a 1 GiB
+source with one data block gives the same 349 bytes in a 512-byte
+file; 21 GiB gives 690 in 690 and 690 in 1024; the 5 GiB case gives
+418 in 512. instar writes 418 in 418. Decision 12 settles it as a
+divergence instar keeps. Neither the pins nor a pin-driven test would
+have caught this, because the pinned `descriptor` field is normalised
+text with no byte length beside it.
+
 
 ### The back brief, 2026-12-14
 
