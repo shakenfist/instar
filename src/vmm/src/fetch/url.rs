@@ -29,6 +29,15 @@ use std::net::Ipv6Addr;
 
 use fetch_protocol::{Scheme, MAX_HOST_LEN, MAX_REQUEST_TARGET_LEN};
 
+/// What stands in for a URL's query wherever the URL is written into a
+/// message rather than into a result.
+///
+/// One fixed literal, chosen once and used everywhere, because the two
+/// obvious alternatives are worse than saying nothing: a length tells a
+/// reader how long the signature was, and a hash of the query is a verifier
+/// for the value it was meant to hide.
+const REDACTED_QUERY: &str = "<redacted>";
+
 /// The port an `http` URL means when it names none.
 const HTTP_PORT: u16 = 80;
 
@@ -60,7 +69,7 @@ fn default_port(scheme: Scheme) -> u16 {
 /// There is no URL string kept here, which is deliberate: every consumer wants
 /// one of these fields, and keeping the original beside them would invite a
 /// second parse of it somewhere that disagreed with this one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RemoteTarget {
     /// Which protocol to speak, which also chooses the default port.
     scheme: Scheme,
@@ -133,6 +142,44 @@ impl RemoteTarget {
         )
     }
 
+    /// The whole URL with its query replaced by the fixed marker.
+    ///
+    /// The form a message uses, because a query is where every signed-URL
+    /// scheme in common use carries its credential -- S3 presigned, Azure
+    /// SAS, GCS signed -- while userinfo, the other place one could be, is
+    /// refused outright by the parser. The scheme, host and path survive: a
+    /// message that identifies nothing is a worse failure than one that
+    /// identifies too much, and they are what make a message about an input
+    /// recognisable as being about *this* input.
+    pub fn redacted_url(&self) -> String {
+        format!(
+            "{}://{}{}",
+            scheme_name(self.scheme),
+            self.host_header,
+            self.redacted_target()
+        )
+    }
+
+    /// The request target with any query replaced by the fixed marker.
+    ///
+    /// The boundary comes from the target the parse produced rather than
+    /// from a search of a reassembled URL, where a `?` could as easily have
+    /// come from the authority. Within the target the first `?` is the
+    /// boundary and nothing else can be: a query runs to the end of the URL,
+    /// so a later `?` is a character in a value, and a `#` cannot appear at
+    /// all because the parser refuses a fragment rather than dropping it.
+    ///
+    /// A query that is present and empty is replaced too. Rendering `?` as
+    /// `?` would say that the query held nothing, and one rule that cannot
+    /// be read for a hint is worth more than a byte of accuracy about a
+    /// query nobody wrote.
+    fn redacted_target(&self) -> String {
+        match self.target.find('?') {
+            Some(query) => format!("{}?{REDACTED_QUERY}", &self.target[..query]),
+            None => self.target.clone(),
+        }
+    }
+
     /// The refusal for a place that needs a local path for an input that has
     /// none.
     ///
@@ -148,6 +195,29 @@ impl RemoteTarget {
             "instar does not accept {}:// inputs here; pass a local path",
             scheme_name(self.scheme)
         )
+    }
+}
+
+/// Written by hand rather than derived, and redacting the query exactly as
+/// [`RemoteTarget::redacted_url`] does.
+///
+/// A derived `Debug` is a second route to the credential, independent of
+/// every message this module words: it reaches a terminal through any
+/// `{:?}` of this struct or of anything holding one, including the
+/// `InputSource` enum it is a variant of, and through an `assert_eq!` or an
+/// `expect` that renders one on failure. Nothing on an error path formats
+/// one today, which is why this costs nothing now and is worth having
+/// before something does. Every other field is printed as it is: the point
+/// is the query and not the struct.
+impl std::fmt::Debug for RemoteTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteTarget")
+            .field("scheme", &self.scheme)
+            .field("host", &self.host)
+            .field("host_header", &self.host_header)
+            .field("port", &self.port)
+            .field("target", &self.redacted_target())
+            .finish()
     }
 }
 
@@ -396,6 +466,79 @@ mod tests {
         // query is passed through byte for byte rather than normalised.
         let target = parsed("example.com/d.qcow2?X-Sig=a%2Fb&exp=1");
         assert_eq!(target.target(), "/d.qcow2?X-Sig=a%2Fb&exp=1");
+    }
+
+    #[test]
+    fn the_redacted_url_keeps_everything_but_the_query() {
+        // The scheme, the authority and the path survive, so the message
+        // this goes into still names the user's input.
+        assert_eq!(
+            parsed("example.com/images/disk.qcow2?X-Sig=a%2Fb&exp=1").redacted_url(),
+            "http://example.com/images/disk.qcow2?<redacted>"
+        );
+        assert_eq!(
+            parse_http_url(Scheme::Https, "example.com:8443/d.img?sig=secret")
+                .expect("a well-formed URL")
+                .redacted_url(),
+            "https://example.com:8443/d.img?<redacted>"
+        );
+    }
+
+    #[test]
+    fn a_url_with_no_query_is_the_same_redacted_or_not() {
+        // Nothing to hide and so nothing added: a redacted name that said
+        // `?<redacted>` for every input would teach a reader to ignore it.
+        for rest in [
+            "example.com/images/disk.qcow2",
+            "example.com",
+            "[::1]:8080/d",
+        ] {
+            let target = parsed(rest);
+            assert_eq!(target.redacted_url(), target.url(), "{rest}");
+        }
+    }
+
+    #[test]
+    fn an_empty_query_is_redacted_like_any_other() {
+        // `?` with nothing after it is a query that is present and empty.
+        // It is replaced too, so that the marker's presence says a query was
+        // there and never how much was in it.
+        assert_eq!(
+            parsed("example.com/d.img?").redacted_url(),
+            "http://example.com/d.img?<redacted>"
+        );
+        assert_eq!(
+            parsed("example.com?").redacted_url(),
+            "http://example.com/?<redacted>"
+        );
+    }
+
+    #[test]
+    fn a_question_mark_inside_the_query_does_not_end_it() {
+        // A query runs to the end of the URL, so only the first `?` is a
+        // boundary and everything after it goes, however it is spelled. A
+        // `#` cannot reach here at all -- the parser refuses a fragment --
+        // so an escaped one is the only way to write it and it is inside the
+        // query like any other character.
+        assert_eq!(
+            parsed("example.com/d.img?a=1?2&b=%23c").redacted_url(),
+            "http://example.com/d.img?<redacted>"
+        );
+        assert!(refusal("example.com/d.img?a=1#frag").contains("fragment"));
+    }
+
+    #[test]
+    fn the_debug_form_redacts_the_query_too() {
+        // The second route to the same string: a `{:?}` of this struct, or
+        // of anything holding one.
+        let shown = format!("{:?}", parsed("example.com/d.img?sig=secret"));
+        assert!(shown.contains("<redacted>"), "{shown}");
+        assert!(!shown.contains("secret"), "{shown}");
+        // Everything else a reader of a debug line wants is still there.
+        assert!(
+            shown.contains("example.com") && shown.contains("/d.img"),
+            "{shown}"
+        );
     }
 
     #[test]

@@ -58,9 +58,48 @@ const TRUST_ANCHOR_VAR: &str = "INSTAR_FETCH_TRUST_ANCHOR";
 /// For a path, and for a `file://` URL, it is the path: the printer
 /// canonicalises it, so a URL naming a local file and the path it names
 /// produce the same output down to the byte. For a remote input it is the URL
-/// as the parse understood it, because there is nothing else it could be and
-/// because that is what `qemu-img info` prints for an `http` source.
+/// as the parse understood it **with its query replaced by a fixed marker**,
+/// because a query is where a signed URL carries its credential.
+///
+/// # Why the redacting one is the default
+///
+/// A remote input's name reaches a dozen failure messages, and a failure
+/// message is the text somebody pastes into a bug report or an issue tracker
+/// without thinking about what is in it. The two names could as easily have
+/// been spelled the other way round, with the plain one here and the safe one
+/// asked for by a longer name; this way round is deliberate, because then a
+/// site added later that reaches for the obvious name gets the safe one, and
+/// a leak needs somebody to type [`input_display_unredacted`] on an error
+/// path rather than merely to not know this exists.
+///
+/// What survives is the scheme, the host and the path, so a message still
+/// names the input the user gave it. A message that identifies nothing would
+/// be a worse failure than one that identifies too much.
 pub fn input_display(source: &InputSource) -> String {
+    match source {
+        InputSource::Path(path) | InputSource::FileUrl(path) => path.to_string_lossy().into_owned(),
+        InputSource::Url(target) => target.redacted_url(),
+    }
+}
+
+/// The name an input is reported under in a **result**: the whole URL,
+/// query and all.
+///
+/// For a result that names its own subject, and for nothing else. Two of
+/// the four callers are `qemu-img` output parity, which prints a remote
+/// source's URL: `info`'s `image:` line and `map`'s extent rows. The other
+/// two are instar's own -- the `filename` member `check --output json` and
+/// `bench --output json` each emit, which `qemu-img` has no equivalent of
+/// and which `docs/bench.md` documents as the image "as given". All four
+/// are the answer to a question the user asked about one specific URL, and
+/// a report naming a different string from the one they passed is a report
+/// their tooling cannot match up with the request it made.
+///
+/// A result goes to stdout, which is why the asymmetry is principled rather
+/// than lazy: stdout is what was asked for, and stderr is a failure report
+/// that travels. Named the long way round on purpose -- calling this is a
+/// deliberate act, and a call to it on a path that can fail is a bug.
+pub fn input_display_unredacted(source: &InputSource) -> String {
     match source {
         InputSource::Path(path) | InputSource::FileUrl(path) => path.to_string_lossy().into_owned(),
         InputSource::Url(target) => target.url(),
@@ -334,23 +373,37 @@ mod tests {
     /// because it has nothing else.
     #[test]
     fn an_input_is_named_by_its_path_or_by_its_url() {
+        for named in [input_display, input_display_unredacted] {
+            assert_eq!(
+                named(&classify_input("/images/disk.qcow2").expect("a path")),
+                "/images/disk.qcow2"
+            );
+            assert_eq!(
+                named(&classify_input("file:///images/disk.qcow2").expect("a file URL")),
+                "/images/disk.qcow2"
+            );
+            // A default port and an empty path are canonicalised rather than
+            // echoed, because the parse is what the request was built from.
+            assert_eq!(
+                named(&classify_input("http://example.org:80").expect("a URL")),
+                "http://example.org/"
+            );
+        }
+    }
+
+    /// The name a message uses has no query in it, and the name a result
+    /// uses has the whole one: the same input, named two ways, and which
+    /// function was called is the only difference between them.
+    #[test]
+    fn a_remote_input_is_named_without_its_query_unless_it_is_asked_for() {
+        let source = classify_input("https://example.org/d.qcow2?sig=SECRET").expect("a URL");
         assert_eq!(
-            input_display(&classify_input("/images/disk.qcow2").expect("a path")),
-            "/images/disk.qcow2"
+            input_display(&source),
+            "https://example.org/d.qcow2?<redacted>"
         );
         assert_eq!(
-            input_display(&classify_input("file:///images/disk.qcow2").expect("a file URL")),
-            "/images/disk.qcow2"
-        );
-        assert_eq!(
-            input_display(&classify_input("https://example.org/d.qcow2?sig=1").expect("a URL")),
-            "https://example.org/d.qcow2?sig=1"
-        );
-        // A default port and an empty path are canonicalised rather than
-        // echoed, because the parse is what the request was built from.
-        assert_eq!(
-            input_display(&classify_input("http://example.org:80").expect("a URL")),
-            "http://example.org/"
+            input_display_unredacted(&source),
+            "https://example.org/d.qcow2?sig=SECRET"
         );
     }
 

@@ -71,9 +71,12 @@ mod address;
 mod confine;
 mod connect;
 mod input;
+mod progress;
 mod scope;
 mod spawn;
 mod url;
+
+use progress::ReadProgress;
 
 use url::parse_http_url;
 
@@ -87,7 +90,8 @@ pub use spawn::spawn_file_fetcher;
 // The host-side reads of an input, which an operation asks for by name
 // rather than performing itself.
 pub use input::{
-    input_display, open_info_input, reads_as_vmdk_descriptor, vmdk_flat_preflight, OpenedInput,
+    input_display, input_display_unredacted, open_info_input, reads_as_vmdk_descriptor,
+    vmdk_flat_preflight, OpenedInput,
 };
 
 // Which argument of which operation may name a URL. Consulted once, before
@@ -285,14 +289,51 @@ pub struct RemoteSource {
     /// whole of the value's useful life, and `None` only while it is being
     /// torn down or if the init exchange never completed.
     client: Option<FetchClient>,
+    /// What has been read from this input, and what the user has been told
+    /// about it. Per-source because the final line belongs to the end of this
+    /// source's life, which is this type's `Drop` and nothing else's.
+    progress: ReadProgress,
 }
 
 impl RemoteSource {
+    /// A source owning `child`, with no client until the init exchange
+    /// produces one.
+    ///
+    /// Separate from attaching the client so that a caller can own the child
+    /// -- and therefore be certain of reaping it -- before running the
+    /// fallible exchange that produces the client.
+    fn new(child: Child) -> Self {
+        Self {
+            child,
+            client: None,
+            // Replaced wholesale once the capacity is known; a source whose
+            // init never completes reads nothing and reports nothing.
+            progress: ReadProgress::new(0),
+        }
+    }
+
+    /// Adopt the client the init exchange produced.
+    ///
+    /// The progress counter is built here rather than in [`new`] because this
+    /// is the first moment the capacity it counts against exists, and the
+    /// first moment a byte could be read.
+    ///
+    /// [`new`]: RemoteSource::new
+    fn attach_client(&mut self, client: FetchClient) {
+        self.progress = ReadProgress::new(client.capacity());
+        self.client = Some(client);
+    }
+
     /// The client, for reading the input's bytes.
     pub fn client_mut(&mut self) -> &mut FetchClient {
         self.client
             .as_mut()
             .expect("the client is taken only while the source is being dropped")
+    }
+
+    /// The byte counter, for the read path to tell what it served.
+    pub fn progress_mut(&mut self) -> &mut ReadProgress {
+        &mut self.progress
     }
 
     /// The size of the input in bytes, as the fetcher advertised it at init.
@@ -405,6 +446,17 @@ fn reaped_fetcher_note(pid: u32, status: ExitStatus) -> Option<String> {
 
 impl Drop for RemoteSource {
     fn drop(&mut self) {
+        // The last line of the progress display, before anything else this
+        // teardown might print. `Drop` is the only honest place for it: the
+        // operations do not share an "the input is finished with" moment --
+        // a read can be the last one because the image was converted, because
+        // the guest refused it, or because a `?` unwound out of the middle --
+        // and this is the one point every one of those passes through. It
+        // runs before the reap so that the line is not interleaved with a
+        // note about a killed fetcher, and `finish` is idempotent and silent
+        // for a source that read nothing.
+        self.progress.finish();
+
         // Closing the socket is how the fetcher is asked to stop: its `recv`
         // returns zero and it exits zero. Nothing is sent to it, because a
         // message would need an answer and the point here is to stop waiting

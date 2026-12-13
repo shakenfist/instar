@@ -1194,9 +1194,50 @@ fn vhd_footer_checksum_error(decoder: &SerialDecoder, input: &str) -> Option<Str
 /// loops used to treat that differently: the chain-discovery one failed
 /// with generic text, and `instar info` itself printed nothing and
 /// exited 0. Both now fail, and name the reason when the guest gave one.
-fn info_without_a_result(decoder: &SerialDecoder, input: &str) -> String {
-    vhd_footer_checksum_error(decoder, input)
-        .unwrap_or_else(|| "No info result received from guest".to_string())
+///
+/// `io_error` is what the backing store said if it refused a read of the
+/// input. The VHD footer refusal outranks it, because that marker is the
+/// guest's own diagnosis of what it read, where a failed read means it
+/// read nothing; either outranks the generic text.
+fn info_without_a_result(decoder: &SerialDecoder, input: &str, io_error: Option<&str>) -> String {
+    if let Some(refusal) = vhd_footer_checksum_error(decoder, input) {
+        return refusal;
+    }
+    match io_error {
+        Some(reason) => input_read_failure_error(
+            "info",
+            "the input image",
+            input,
+            reason,
+            "no information was read",
+        ),
+        None => "No info result received from guest".to_string(),
+    }
+}
+
+/// The error for an operation whose read of an input the backing store
+/// refused, when the guest sent no result and so named no offset.
+///
+/// This is [`SerialDecoder::io_failure_error`]'s sentence without the
+/// offset: `info` and `check` do not report the failed sector the way
+/// `convert`, `dd` and `copy` do, because the guest sends no result at all
+/// when its first read fails, so the reason is all there is to add and
+/// for a remote input it is the whole story. `which` says which image,
+/// `path` is the name the input is reported under -- always from
+/// `fetch::input_display`, which redacts a URL -- and `outcome` what did
+/// not happen. `compare` does not use this: its guest reports a failed read
+/// as a flagged result that names the side and the offset.
+fn input_read_failure_error(
+    op: &str,
+    which: &str,
+    path: &str,
+    reason: &str,
+    outcome: &str,
+) -> String {
+    format!(
+        "{op}: reading {which}, {}, failed: {reason}; {outcome}",
+        terminal_safe_path(Path::new(path))
+    )
 }
 
 /// Maximum serial decoder buffer size: frame header + max protobuf message
@@ -1935,8 +1976,15 @@ mod guest_exception_tests {
         // printed nothing at all.
         let decoder = super::SerialDecoder::new();
         assert_eq!(
-            super::info_without_a_result(&decoder, "x.vhd"),
+            super::info_without_a_result(&decoder, "x.vhd", None),
             "No info result received from guest"
+        );
+        // A recorded read failure is named, and a footer refusal still
+        // wins over it.
+        assert_eq!(
+            super::info_without_a_result(&decoder, "x.vhd", Some("Input/output error")),
+            "info: reading the input image, x.vhd, failed: Input/output error; \
+             no information was read"
         );
 
         let msg = guest_protocol::error_message(
@@ -1953,11 +2001,13 @@ mod guest_exception_tests {
         }
         assert!(decoder.vhd_footer_checksum_refused);
         assert_eq!(decoder.last_differencing_refusal, None);
-        let text = super::info_without_a_result(&decoder, "x.vhd");
-        assert!(
-            text.starts_with("Could not open 'x.vhd': Incorrect header checksum"),
-            "{text}"
-        );
+        for io_error in [None, Some("Input/output error")] {
+            let text = super::info_without_a_result(&decoder, "x.vhd", io_error);
+            assert!(
+                text.starts_with("Could not open 'x.vhd': Incorrect header checksum"),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -4513,7 +4563,13 @@ fn execute_info_operation_on(
         thread.stop();
     }
 
-    captured_result.ok_or_else(|| info_without_a_result(&serial_decoder, input_name).into())
+    captured_result.ok_or_else(|| {
+        // One input device, so the reason came from the file `input_name`
+        // names and nothing else. An operation that attaches a chain cannot
+        // say that, and check says so differently for that reason.
+        let reason = device_set.io_error_for(true);
+        info_without_a_result(&serial_decoder, input_name, reason.as_deref()).into()
+    })
 }
 
 /// What the caller will do with the chain it asks for.
@@ -8448,14 +8504,14 @@ mod chain_config_writer_tests {
             fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
         (
             dir,
-            ImageInput::Standalone(StandaloneImage {
+            ImageInput::Standalone(Box::new(StandaloneImage {
                 opened,
                 name: "https://host/image".to_string(),
                 format,
                 virtual_size: 1 << 20,
                 actual_size: 4096,
                 cluster_size,
-            }),
+            })),
         )
     }
 
@@ -10210,7 +10266,14 @@ enum ImageInput {
     Chain(BackingChain),
     /// One image with no chain behind it, already open. What an input with
     /// no path reduces to: see [`describe_standalone_image`].
-    Standalone(StandaloneImage),
+    ///
+    /// Boxed, where the chain beside it is already a pointer: the described
+    /// image carries an open input, and a remote one carries a fetcher, a
+    /// client and a byte counter with it, so held inline the variant made
+    /// every `ImageInput` -- including the chain case, which is three words
+    /// -- the size of the largest thing a standalone input can be. One
+    /// allocation per input is not a cost anything here can measure.
+    Standalone(Box<StandaloneImage>),
 }
 
 impl ImageInput {
@@ -10301,9 +10364,14 @@ fn resolve_image_input(
             .map_err(|e| chain_error(&e))?;
             Ok(ImageInput::Chain(chain))
         }
-        fetch::InputSource::FileUrl(_) | fetch::InputSource::Url(_) => Ok(ImageInput::Standalone(
-            describe_standalone_image(source, name, sector_size, verbose)?,
-        )),
+        fetch::InputSource::FileUrl(_) | fetch::InputSource::Url(_) => {
+            Ok(ImageInput::Standalone(Box::new(describe_standalone_image(
+                source,
+                name,
+                sector_size,
+                verbose,
+            )?)))
+        }
     }
 }
 
@@ -10339,7 +10407,7 @@ fn attach_image_input_read_only(
                 image.actual_size,
                 image.cluster_size,
             );
-            open_standalone_device(image, sector_size as u64, device_set, io_events, 0, label)?;
+            open_standalone_device(*image, sector_size as u64, device_set, io_events, 0, label)?;
             write_single_image_chain_config(
                 guest_mem,
                 format,
@@ -10411,7 +10479,7 @@ fn open_image_input_devices(
             open_chain_devices(&chain, sector_size, device_set, io_events, start_idx, label)
         }
         ImageInput::Standalone(image) => {
-            open_standalone_device(image, sector_size, device_set, io_events, start_idx, label)?;
+            open_standalone_device(*image, sector_size, device_set, io_events, start_idx, label)?;
             Ok(1)
         }
     }
@@ -10479,14 +10547,14 @@ mod image_input_tests {
             fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
         (
             dir,
-            ImageInput::Standalone(StandaloneImage {
+            ImageInput::Standalone(Box::new(StandaloneImage {
                 opened,
                 name: name.to_string(),
                 format,
                 virtual_size: 1 << 20,
                 actual_size: 4096,
                 cluster_size,
-            }),
+            })),
         )
     }
 
@@ -10670,7 +10738,11 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
     // `run_info` does it. The scope policy has already refused a URL under
     // `-w`, so a URL reaching here benches a read.
     let input_source = fetch::classify_input(&invocation.filename)?;
+    // Two names for the one input: the redacted one for everything that
+    // reports a failure, and the whole URL for the `filename` member of the
+    // JSON result, which names the image the measurement was taken against.
     let input_name = fetch::input_display(&input_source);
+    let result_name = fetch::input_display_unredacted(&input_source);
 
     // Bench takes no format hint: discovery walks backing files by running
     // the sandboxed info op per image and auto-detects each format, and an
@@ -10795,7 +10867,7 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
             "{}",
             render_bench_json(
                 &invocation.params,
-                &input_name,
+                &result_name,
                 &top_format_name,
                 result.flushes_issued as u32,
                 elapsed_secs,
@@ -16791,9 +16863,13 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // argument naming a scheme instar does not serve has to say so, rather
     // than being opened as a path and reported as a missing file.
     let input_source = fetch::classify_input(&args.input)?;
-    // The name the result is reported under: the path for an input that has
-    // one, and the URL for an input that has not.
+    // The name a failure is reported under: the path for an input that has
+    // one, and for an input that has not, the URL without its query.
     let input_display = fetch::input_display(&input_source);
+    // The name the *result* is reported under, which is the whole URL: the
+    // `image:` line is what `qemu-img info` prints for a remote source, and
+    // it answers a question the user asked about that exact URL.
+    let result_name = fetch::input_display_unredacted(&input_source);
 
     // Handle --chain flag: discover and display backing file chain
     if args.chain {
@@ -16885,9 +16961,12 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // descriptor from any other image means reading its first bytes, and for
     // a remote input the only way to read a byte is through the fetcher.
     let vmdk_flat_resolved = fetch::vmdk_flat_preflight(&input_source, &mut input)?;
+    // The redacted name, not the argument as typed: a verbose run's
+    // diagnostics are stderr like any failure, and a line naming the input
+    // has no more need of the credential in its query than a failure has.
     debug!(
         "Input: {} ({} bytes, {} sectors @ {} bytes/sector)",
-        args.input,
+        input_display,
         input_size,
         input_size / args.sector_size as u64,
         args.sector_size
@@ -17153,7 +17232,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                                 saw_info_result = true;
                                 print_info_result(
                                     &msg,
-                                    &input_display,
+                                    &result_name,
                                     input_size,
                                     input.disk_size,
                                     args.ignore_quirks,
@@ -17266,7 +17345,10 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
         return Err(error.into());
     }
     if !saw_info_result {
-        return Err(info_without_a_result(&serial_decoder, &input_display).into());
+        let reason = device_set.io_error_for(true);
+        return Err(
+            info_without_a_result(&serial_decoder, &input_display, reason.as_deref()).into(),
+        );
     }
 
     Ok(())
@@ -17957,9 +18039,14 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // bytes are read, and it is settled before anything is opened, as
     // `run_info` does it.
     let input_source = fetch::classify_input(&args.input)?;
-    // The name the input is reported under: the path for an input that has
-    // one, and the URL for an input that has not.
+    // The name a refusal or a failure is reported under: the path for an
+    // input that has one, and for an input that has not, the URL without its
+    // query.
     let input_name = fetch::input_display(&input_source);
+    // The name the *result* is reported under, which is the whole URL: the
+    // JSON report's `filename` member names the image that was checked, so
+    // it has to be the one the user asked about.
+    let result_name = fetch::input_display_unredacted(&input_source);
 
     // An input with no path has no chain, and `--chain` is refused for one
     // rather than answered about the top image alone. A backing reference is
@@ -18370,7 +18457,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
                                 {
                                     print_check_result(
                                         &msg,
-                                        &input_name,
+                                        &result_name,
                                         &args.output,
                                         args.unsafe_quirks,
                                     );
@@ -18486,7 +18573,27 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // 3 = leaks only. We compute these from the post-repair counts.
     match check_exit {
         // No result was received from the guest: treat as a failure.
-        None => Err("image check failed: no result received".into()),
+        None => Err(match device_set.io_error_for(true) {
+            // Which file the reason came from is not recorded: a chain is
+            // attached as one input device per member, the first with a
+            // recorded failure is the one reported, and `input_name` is
+            // always the top of the chain. So a chain is named as a chain
+            // rather than having a backing member's failure blamed on the
+            // overlay. A single input is one device and the name is exact.
+            Some(reason) => input_read_failure_error(
+                "check",
+                if chain.is_some() {
+                    "the input image or its backing chain"
+                } else {
+                    "the input image"
+                },
+                &input_name,
+                &reason,
+                "the image was not checked",
+            ),
+            None => "image check failed: no result received".to_string(),
+        }
+        .into()),
         Some(exit) => {
             // Unsupported format: mirror `qemu-img check`, which exits 63
             // (EXIT_NOT_SUPPORTED) with a "does not support checks"
@@ -22990,9 +23097,13 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // bytes are read, and it is settled before anything is opened, as
     // `run_info` does it.
     let input_source = fetch::classify_input(&args.input)?;
-    // The name the result is reported under: the path for an input that has
-    // one, and the URL for an input that has not.
+    // The name a refusal is reported under: the path for an input that has
+    // one, and for an input that has not, the URL without its query.
     let input_display = fetch::input_display(&input_source);
+    // The name the *result* is reported under, which is the whole URL: every
+    // row of `map`'s human output ends in the input's name, as `qemu-img
+    // map` prints it, and that is an answer rather than a diagnostic.
+    let result_name = fetch::input_display_unredacted(&input_source);
 
     // --- VMDK descriptor source rejection --------------------------------
     // A policy refusal, and the only thing standing between `map` and a
@@ -23244,7 +23355,7 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // the streaming path clean (documented in docs/quirks.md).
     let stdout = std::io::stdout();
     let mut writer = std::io::BufWriter::new(stdout.lock());
-    let mut renderer = MapRenderer::new(&mut writer, &args.output, input_display.clone(), &profile);
+    let mut renderer = MapRenderer::new(&mut writer, &args.output, result_name, &profile);
     renderer.begin()?;
 
     let mut map_result: Option<guest_::MapResultMessage> = None;

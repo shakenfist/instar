@@ -133,25 +133,45 @@ pub const MIN_BLOCK_SIZE: u32 = 512;
 /// allow.
 pub const BLOCK_SIZE_GRANULARITY: u32 = 512;
 
+/// The largest capacity a source may be said to have: the largest file
+/// offset, `i64::MAX`.
+///
+/// Nothing else in instar bounds an image's size, so this is the one place a
+/// size chosen elsewhere is checked before it becomes a device size. It is
+/// not a policy about how big an image may be: no object has more bytes than
+/// a signed offset can name, so a larger figure is not a large image but a
+/// malformed answer. Unrefused, a capacity near `u64::MAX` wraps to zero when
+/// the privileged side rounds a length up to a whole sector, and the image is
+/// then reported as empty rather than refused.
+///
+/// It lives in the wire crate because both ends measure against it: the
+/// fetcher refuses a server that states such a size in a `Content-Range`,
+/// which is where the better message comes from, and the privileged side
+/// refuses an init reply carrying one, which is where the invariant is
+/// actually held. The fetcher is the untrusted half of the partition, so a
+/// bound it alone applied would bound only a hostile server and not a hostile
+/// fetcher.
+pub const MAX_SOURCE_CAPACITY: u64 = i64::MAX as u64;
+
 /// First status value reserved for later use and refused today.
 ///
 /// **The reserved range is empty.** Values 6 to 11 were reserved for a
 /// fetcher that speaks to something further away than a file, and all six are
-/// now defined on [`Status`]; 12 and 13 were defined after them, without
-/// having been reserved first, because two further things a remote source can
-/// do turned out to need a sentence each. So there is nothing between the
+/// now defined on [`Status`]; 12, 13 and 14 were defined after them, without
+/// having been reserved first, because three further things a remote source
+/// can do turned out to need a sentence each. So there is nothing between the
 /// last defined status and the first value a peer may not send. The two
 /// constants are kept rather than deleted because the range is the mechanism
 /// -- reserving the next batch is a change to these numbers and to the enum,
 /// and the test that walks the range keeps working whether it is empty or
 /// not.
-pub const RESERVED_STATUS_FIRST: u32 = 14;
+pub const RESERVED_STATUS_FIRST: u32 = 15;
 
 /// Last status value reserved for later use and refused today.
 ///
 /// Below [`RESERVED_STATUS_FIRST`], which is what an empty range looks like.
 /// See that constant.
-pub const RESERVED_STATUS_LAST: u32 = 13;
+pub const RESERVED_STATUS_LAST: u32 = 14;
 
 /// Size of an encoded [`InitRequest`].
 pub const INIT_REQUEST_LEN: usize = 16;
@@ -175,13 +195,13 @@ pub const READ_REPLY_LEN: usize = 24;
 /// Values 6 to 11 were reserved for a fetcher that speaks to something
 /// further away than a file, in the order `NOT_FOUND`, `FORBIDDEN`,
 /// `RANGE_UNSUPPORTED`, `SOURCE_CHANGED`, `NETWORK`, `TIMEOUT`. All six are
-/// now defined, in that order, with `NOT_PINNABLE` following them at 12 and
-/// `REDIRECTED` at 13, so the reserved range is empty; see
-/// [`RESERVED_STATUS_FIRST`]. Adding the next one is the same deliberate
+/// now defined, in that order, with `NOT_PINNABLE` following them at 12,
+/// `REDIRECTED` at 13 and `OVERLOADED` at 14, so the reserved range is empty;
+/// see [`RESERVED_STATUS_FIRST`]. Adding the next one is the same deliberate
 /// change it always was: this enum, [`Status::from_u32`], and the sentence
 /// the privileged side renders from the number.
 ///
-/// Eight of these describe a remote source, and none of them carries anything
+/// Nine of these describe a remote source, and none of them carries anything
 /// the source said. A server's status line, its reason phrase, its headers
 /// and its body all stop at the fetcher; what crosses the socket is one of
 /// these numbers.
@@ -255,6 +275,22 @@ pub enum Status {
     /// did, and sharing a number with those meant sharing their sentence,
     /// which named no redirect and offered nothing to do about one.
     Redirected = 13,
+    /// The source asked to be asked again later: it is rate-limiting
+    /// requests, or is temporarily unable to serve them.
+    ///
+    /// Its own number for the reason the two above have theirs, and the
+    /// reason is sharper here. Every read after the open is conditional on
+    /// the validator the open pinned, so without a number of its own this
+    /// answer mid-read is indistinguishable from the object having been
+    /// replaced, and a user is told their image changed underneath a read
+    /// when all that happened was a server declining to be read this fast. A
+    /// statement about the request rate is not a statement about the object,
+    /// so it cannot share a number with one.
+    ///
+    /// Distinct from [`Self::Timeout`], which is the source not answering,
+    /// and from [`Self::Network`], which is the connection to it failing:
+    /// here the source answered promptly, and what it said was "not now".
+    Overloaded = 14,
 }
 
 impl Status {
@@ -280,6 +316,7 @@ impl Status {
             11 => Ok(Self::Timeout),
             12 => Ok(Self::NotPinnable),
             13 => Ok(Self::Redirected),
+            14 => Ok(Self::Overloaded),
             _ => Err(ProtocolError::UnknownStatus { status: raw }),
         }
     }
@@ -395,6 +432,18 @@ pub enum ProtocolError {
         /// The bound in force.
         max: usize,
     },
+    /// A peer claimed a capacity above [`MAX_SOURCE_CAPACITY`].
+    ///
+    /// Separate from [`Self::LengthTooLarge`], which measures one transfer
+    /// against the negotiated block: this is the size of the whole source,
+    /// measured against a constant, and a figure that fails it is one no
+    /// object can have.
+    CapacityTooLarge {
+        /// The capacity the peer claimed.
+        capacity: u64,
+        /// The bound in force.
+        max: u64,
+    },
     /// A field that cannot be meaningfully empty was empty.
     FieldEmpty {
         /// Which field, as a literal from this crate.
@@ -502,6 +551,11 @@ impl fmt::Display for ProtocolError {
                 f,
                 "the peer proposed a {block_size}-byte block, below the \
                  {MIN_BLOCK_SIZE}-byte minimum"
+            ),
+            Self::CapacityTooLarge { capacity, max } => write!(
+                f,
+                "the peer claims a source of {capacity} bytes, past the {max} a file offset \
+                 can name"
             ),
             Self::UnknownScheme { scheme } => {
                 write!(f, "fetch open request names unknown scheme {scheme}")
@@ -790,6 +844,23 @@ impl InitReply {
             capacity: get_u64(datagram, Self::CAPACITY_OFF),
             flags,
         })
+    }
+
+    /// The capacity this reply advertises, if it is one a source can have.
+    ///
+    /// Judged here rather than in [`InitReply::decode`] for the reason the
+    /// block size is: a reply whose status is an error carries no meaningful
+    /// capacity, and the privileged side wants to report that status rather
+    /// than a size complaint. Once the status is `Ok`, this is what decides
+    /// whether the figure is one to size a device from.
+    pub fn accepted_capacity(&self) -> Result<u64, ProtocolError> {
+        if self.capacity > MAX_SOURCE_CAPACITY {
+            return Err(ProtocolError::CapacityTooLarge {
+                capacity: self.capacity,
+                max: MAX_SOURCE_CAPACITY,
+            });
+        }
+        Ok(self.capacity)
     }
 
     /// Clamp the fetcher's proposed block size to what this side can carry.

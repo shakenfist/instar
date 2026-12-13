@@ -74,7 +74,15 @@ enum Storage {
     /// A fetcher holding the bytes, reached one read at a time over a
     /// socket. Owning the source here is what ties the child's lifetime to
     /// the device's: when the store goes, so does the process serving it.
-    Remote(RemoteSource),
+    ///
+    /// Boxed because a remote source is an order of magnitude larger than
+    /// either variant above it -- it owns a protocol client with its own
+    /// receive buffer, its reconnector and its progress counter -- and
+    /// every `Storage` would otherwise be as large as the largest of them
+    /// wherever one is moved. One allocation per remote input, of which a
+    /// run has a handful, buys a three-word enum, and keeps the next field
+    /// added to the protocol client from being a lint failure in this file.
+    Remote(Box<RemoteSource>),
 }
 
 /// What has become of writes to a store spanning several files.
@@ -571,7 +579,7 @@ impl BackingStore {
     pub fn open_remote(source: RemoteSource) -> Self {
         let capacity = source.capacity();
         Self {
-            storage: Storage::Remote(source),
+            storage: Storage::Remote(Box::new(source)),
             capacity,
             current_size: capacity,
             sparse: false,
@@ -601,8 +609,21 @@ impl BackingStore {
             // single-file arm below applies past the end of its file; a
             // second implementation of it here could only differ from the
             // first.
+            //
+            // This is also where the bytes a remote input has served are
+            // counted, because it is the only place that sees both a read and
+            // the capacity it is a fraction of. The number is what the
+            // privileged side handed the guest, not what came over the
+            // network: the fetcher serves some of these reads out of its own
+            // cache and fetches more than it is asked for around the others,
+            // and nothing in the protocol reports what it actually received.
+            // A failed read served nothing, so it is not counted.
             Storage::Remote(source) => {
-                return source.client_mut().read_at(offset, buf);
+                let read = source.client_mut().read_at(offset, buf);
+                if read.is_ok() {
+                    source.progress_mut().record(buf.len() as u64);
+                }
+                return read;
             }
         };
 

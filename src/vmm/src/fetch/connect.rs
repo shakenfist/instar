@@ -63,21 +63,13 @@ use std::time::{Duration, Instant};
 
 use fetch_protocol::{
     FetchClient, OpenRequest, ReconnectReply, ReconnectRequest, Reconnector, SeqPacketSocket,
-    Status, MAX_UNANSWERED_CONNECTIONS,
+    Status, CONNECT_TIMEOUT, MAX_UNANSWERED_CONNECTIONS,
 };
 
 use super::address::{self, Allowance};
 use super::spawn::{self, ChildBacking, StartedFetcher, FETCHER_BINARY};
 use super::url::RemoteTarget;
 use super::RemoteSource;
-
-/// How long one connection attempt may take.
-///
-/// A deliberate bound rather than the kernel's own, which is a TCP
-/// retransmission schedule measured in minutes: an address that is not
-/// answering is a failure, and finding that out quickly is what leaves room in
-/// the budget below for the replacements.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long the connections made since the source last answered may take
 /// together.
@@ -479,11 +471,8 @@ fn spawn_remote_fetcher_binary(
 
     // The child is alive from here, so it is owned by a value whose `Drop`
     // reaps it before anything else can fail.
-    let mut source = RemoteSource {
-        child,
-        client: None,
-    };
-    source.client = Some(open_and_init(
+    let mut source = RemoteSource::new(child);
+    source.attach_client(open_and_init(
         socket,
         target,
         endpoint,

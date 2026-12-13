@@ -659,6 +659,13 @@ fn read_source(
         }
     }
     payload.truncate(filled);
+    // The request is answered. A source that bounds a request's time or its
+    // attempts is told here rather than inside its own read, because the loop
+    // above is the only place that knows how many of its reads one request
+    // took: a read crossing a cached block's boundary comes back short and
+    // goes round again, and a budget cleared per read would start afresh on
+    // the second lap.
+    source.answered();
     let status = if filled < length {
         Status::ShortRead
     } else {
@@ -710,6 +717,63 @@ mod tests {
             let end = (start + buf.len()).min(self.bytes.len());
             buf[..end - start].copy_from_slice(&self.bytes[start..end]);
             Ok(end - start)
+        }
+    }
+
+    /// A source that answers a bounded number of bytes at a time, counting
+    /// the calls it took and the requests it was told were answered.
+    ///
+    /// The two counts are the distinction the budget rests on: one protocol
+    /// request can take several calls into a source, and a source that bounds
+    /// how long it may spend needs to know which calls were the same request.
+    /// A real one short-reads at a cached block's boundary; this one does it
+    /// every `stride` bytes, which is the same shape without a server.
+    struct Segmented {
+        capacity: u64,
+        stride: usize,
+        /// Fail the call with this one-based number, if any.
+        fail_on: Option<usize>,
+        reads: usize,
+        answered: usize,
+    }
+
+    impl Segmented {
+        fn new(capacity: u64, stride: usize, fail_on: Option<usize>) -> Self {
+            Self {
+                capacity,
+                stride,
+                fail_on,
+                reads: 0,
+                answered: 0,
+            }
+        }
+    }
+
+    impl Source for Segmented {
+        fn capacity(&self) -> u64 {
+            self.capacity
+        }
+
+        fn identity(&self) -> Identity {
+            Identity::Descriptor
+        }
+
+        fn read_at(&mut self, buf: &mut [u8], _offset: u64) -> Result<usize, Failure> {
+            self.reads += 1;
+            if self.fail_on == Some(self.reads) {
+                return Err(Failure::with(
+                    Status::IoError,
+                    Class::FileRead,
+                    Detail::Os(io::Error::from_raw_os_error(libc::EIO)),
+                ));
+            }
+            let take = buf.len().min(self.stride);
+            buf[..take].fill(0xA5);
+            Ok(take)
+        }
+
+        fn answered(&mut self) {
+            self.answered += 1;
         }
     }
 
@@ -917,6 +981,30 @@ mod tests {
         let (status, payload) = read_source(&mut source, &request(16, 0)).expect("reads");
         assert_eq!(status, Status::Ok);
         assert!(payload.is_empty());
+    }
+
+    /// One protocol request is closed once, however many calls into the
+    /// source it took to answer -- which is what makes a source's deadline
+    /// and attempt count bound the request rather than the call.
+    #[test]
+    fn a_request_answered_by_several_calls_is_closed_once() {
+        let mut source = Segmented::new(4096, 16, None);
+        let (status, payload) = read_source(&mut source, &request(0, 64)).expect("reads");
+        assert_eq!(status, Status::Ok);
+        assert_eq!(payload.len(), 64);
+        assert_eq!(source.reads, 4, "the request took four calls");
+        assert_eq!(source.answered, 1, "and was closed once");
+    }
+
+    /// A request that failed is not closed: it is the one whose budget has to
+    /// still be standing, because the privileged side may ask for those bytes
+    /// again.
+    #[test]
+    fn a_failed_request_is_not_closed() {
+        let mut source = Segmented::new(4096, 16, Some(2));
+        read_source(&mut source, &request(0, 64)).expect_err("fails");
+        assert_eq!(source.reads, 2);
+        assert_eq!(source.answered, 0, "a failed request was closed");
     }
 
     /// A source that fails chooses the status the peer is told, and the

@@ -49,6 +49,24 @@ pub trait Source {
     /// `&mut self` because a source reached over a connection has one, and
     /// reading moves it.
     fn read_at(&mut self, buf: &mut [u8], offset: u64) -> Result<usize, Failure>;
+
+    /// The request now being answered has been answered.
+    ///
+    /// One request can take several calls to [`Source::read_at`]: a read
+    /// crossing a cached block's boundary comes back short and the serving
+    /// loop asks again, and so does a window the cache could not get in one
+    /// attempt. A source that bounds how long it may spend, or how many
+    /// attempts it may make, bounds the request rather than the call -- so it
+    /// needs to be told where one request ends, which no number of bytes can
+    /// tell it. The serving loop says so here, once, and only for a request
+    /// it answered: a request that failed is the one whose budget must still
+    /// be standing, because what the privileged side does with a failure is
+    /// its own business.
+    ///
+    /// Nothing is required of a source with nothing to bound, which is why
+    /// this does nothing by default: a file is read in one call and a read of
+    /// it cannot time out.
+    fn answered(&mut self) {}
 }
 
 /// What pins a source, so that the bytes read first and the bytes read last

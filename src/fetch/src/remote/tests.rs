@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use fetch_protocol::INIT_REPLY_LEN;
+use fetch_protocol::{DEFAULT_REPLY_TIMEOUT, INIT_REPLY_LEN};
 
 use super::*;
 use crate::cache::CachingSource;
@@ -346,6 +346,11 @@ fn everything_said_about(failure: &Failure) -> String {
 }
 
 /// Read `len` bytes at `offset` and check them against the image.
+///
+/// Closes the request afterwards, as the serving loop does, so that a test
+/// reading in a loop is reading a request at a time: without that the first
+/// read's budget would still be open and every later read would be charged to
+/// it.
 fn read_and_check(source: &mut HttpSource<'_>, offset: usize, len: usize) {
     let mut buf = vec![0u8; len];
     let read = source
@@ -353,6 +358,7 @@ fn read_and_check(source: &mut HttpSource<'_>, offset: usize, len: usize) {
         .expect("the read succeeds");
     assert_eq!(read, len);
     assert_eq!(buf, image()[offset..offset + len]);
+    source.answered();
 }
 
 #[test]
@@ -490,11 +496,11 @@ fn a_refusal_at_open_is_a_status_and_carries_nothing_the_server_said() {
         (308, Status::Redirected),
         (408, Status::Timeout),
         (504, Status::Timeout),
+        (429, Status::Overloaded),
+        (503, Status::Overloaded),
         (400, Status::IoError),
         (416, Status::IoError),
-        (429, Status::IoError),
         (500, Status::IoError),
-        (503, Status::IoError),
     ] {
         let rig = Rig::new(0, move |_, _| Act::Reply(planted(code)));
         let failure = rig.open().err().expect("refused");
@@ -648,6 +654,14 @@ fn a_partial_reply_that_is_not_the_range_asked_for_is_refused() {
             ),
         ),
         (
+            "a total no object can have",
+            response(
+                "206 Partial Content",
+                &[("Content-Range", "bytes 0-0/9223372036854775808")],
+                one,
+            ),
+        ),
+        (
             "two Content-Range headers",
             response(
                 "206 Partial Content",
@@ -687,6 +701,20 @@ fn a_partial_reply_that_is_not_the_range_asked_for_is_refused() {
         assert_eq!(failure.class, Class::UnusableReply, "{what}");
         assert!(rig.asked().is_empty(), "{what}");
     }
+}
+
+/// The bound refuses what no object can be and does not choose how large an
+/// image may be: the largest signed offset is carried as stated.
+#[test]
+fn the_largest_nameable_total_is_still_a_size() {
+    let rig = Rig::new(0, |request, _| {
+        let (first, last) = request.range();
+        let range = format!("bytes {first}-{last}/{}", i64::MAX);
+        let headers = [("Content-Range", range.as_str()), ("ETag", TAG)];
+        let body = &image()[first..=last];
+        Act::Reply(response("206 Partial Content", &headers, body))
+    });
+    assert_eq!(rig.open().expect("opens").capacity(), i64::MAX as u64);
 }
 
 /// A server that accepts the request and then says nothing is a timeout the
@@ -751,6 +779,10 @@ const BLOCKS: usize = IMAGE_LEN / CACHE_UNIT as usize;
 const CACHE_UNIT: u32 = 1024;
 
 /// Read one cached block and check its bytes against the image.
+///
+/// Closes the request afterwards, as the serving loop does, so that a test
+/// reading several blocks is reading several requests: a block read without
+/// that would leave its budget open and the next read would continue it.
 fn read_block(source: &mut CachingSource<HttpSource<'_>>, block: usize) {
     let offset = block * CACHE_UNIT as usize;
     let mut buf = vec![0u8; CACHE_UNIT as usize];
@@ -759,6 +791,7 @@ fn read_block(source: &mut CachingSource<HttpSource<'_>>, block: usize) {
         .expect("the read succeeds");
     assert_eq!(read, CACHE_UNIT as usize, "a short read of block {block}");
     assert_eq!(buf, image()[offset..offset + CACHE_UNIT as usize]);
+    source.answered();
 }
 
 /// How many of the requests `server` saw asked for more than one block.
@@ -878,6 +911,305 @@ fn a_server_that_stops_answering_fails_once_the_window_has_grown() {
     let requests = rig.server.requests();
     assert_eq!(requests.len(), 5, "{requests:?}");
     assert_eq!(requests[4].range(), (2048, 3071));
+}
+
+/// Open a source over `limits` rather than the quick ones, for the tests
+/// that need a particular relationship between the two bounds.
+fn open_with(rig: &Rig, limits: Limits) -> HttpSource<'_> {
+    HttpSource::open(
+        &Confined::for_tests(),
+        &rig.control,
+        &rig.request(),
+        rig.connect(),
+        &rig.reporter,
+        limits,
+    )
+    .expect("opens")
+}
+
+/// A narrowed retry runs inside what is left of the read's deadline rather
+/// than under a fresh one.
+///
+/// The bound on a read used to be measured by each call into the source from
+/// its own start, and answering one read takes two calls whenever the cache
+/// narrows a window it could not get. So a read could spend nearly the whole
+/// of `operation` losing a window and then nearly the whole of it again on
+/// the single block it narrowed to -- more, in total, than the privileged
+/// side waits for a reply at all, which is the defect this proves is gone.
+///
+/// The limits make the difference a fact rather than a margin. `operation`
+/// is one attempt plus a quarter, so a window that times out leaves the
+/// retry a quarter of an attempt: it is cut short, which is reported as the
+/// read running out rather than as this server stalling, and the whole read
+/// ends inside `operation`. Under the old behaviour the retry was given a
+/// whole attempt of its own and the read took twice as long and blamed the
+/// server. The narrowing room is passed in far larger than any of these
+/// numbers on purpose, because the gate that declines a narrowing with no
+/// time left would otherwise answer before the deadline could.
+#[test]
+fn a_narrowed_retry_runs_inside_what_is_left_of_the_read() {
+    let limits = Limits {
+        attempt: Duration::from_millis(400),
+        operation: Duration::from_millis(500),
+        retries: 2,
+        backoff: Duration::from_millis(5),
+    };
+    let rig = Rig::new(3, |request, before| {
+        if before < 2 {
+            return honest(request, before);
+        }
+        Act::ReplyThenStall(Vec::new(), SILENCE)
+    });
+    let mut source =
+        CachingSource::new(open_with(&rig, limits), CACHE_UNIT, Duration::from_secs(60));
+    read_block(&mut source, 0);
+
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let started = Instant::now();
+    let failure = source
+        .read_at(&mut buf, u64::from(CACHE_UNIT))
+        .expect_err("stalls");
+    let took = started.elapsed();
+
+    // The probe, block 0, the window, and the block it narrowed to.
+    let requests = rig.server.requests();
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    assert_eq!(requests[2].range(), (1024, 3071), "the window");
+    assert_eq!(requests[3].range(), (1024, 2047), "narrowed to the block");
+    assert_eq!(windowed_requests(&rig.server), 1, "{requests:?}");
+
+    // One read's worth of waiting for both of them together. The margin is
+    // for a loopback round trip and a replacement connection, and is well
+    // under the attempt the retry would have been given of its own.
+    assert!(
+        took < limits.operation + Duration::from_millis(250),
+        "the read took {took:?}, past the {:?} a read is given",
+        limits.operation
+    );
+    // An attempt cut short because the read's time was already spent found a
+    // read that ran out, not a server that stalled.
+    assert_eq!(failure.status, Status::Network);
+    assert_eq!(failure.class, Class::RetriesExhausted);
+}
+
+/// A narrowed retry draws on the attempts the read has left, so one read
+/// never asks for more connections than the privileged side will grant it.
+///
+/// The other half of the same defect. The retry was a fresh exchange with a
+/// fresh count, so a read that narrowed had the retries of two reads: at the
+/// production limits that is eight connections asked for against the four
+/// the privileged side allows, and the surplus could only ever be refused.
+///
+/// `operation` is long here so that nothing stops this but the count. The
+/// window stalls, which is the read's first failed attempt; every request
+/// after it has its connection dropped, which is the failure a retry is for.
+#[test]
+fn a_narrowed_retry_draws_on_the_attempts_the_read_has_left() {
+    let limits = Limits {
+        attempt: Duration::from_millis(400),
+        operation: Duration::from_secs(10),
+        retries: 2,
+        backoff: Duration::from_millis(5),
+    };
+    let rig = Rig::new(usize::MAX, |request, before| match before {
+        0 | 1 => honest(request, before),
+        2 => Act::ReplyThenStall(Vec::new(), SILENCE),
+        _ => Act::HangUp,
+    });
+    let mut source =
+        CachingSource::new(open_with(&rig, limits), CACHE_UNIT, Duration::from_secs(60));
+    read_block(&mut source, 0);
+
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let failure = source
+        .read_at(&mut buf, u64::from(CACHE_UNIT))
+        .expect_err("gives up");
+    assert_eq!(failure.status, Status::Network);
+    assert_eq!(failure.class, Class::RetriesExhausted);
+
+    // The window's timeout was the first of the read's three attempts, so
+    // two are left for the narrowed retry and the third ends it. Each of
+    // those two costs one replacement connection; the window and block 0
+    // cost none, because the connection they used was handed over at open.
+    assert_eq!(rig.asked(), vec![1, 2]);
+    assert_eq!(
+        rig.server.requests().len(),
+        5,
+        "{:?}",
+        rig.server.requests()
+    );
+}
+
+/// One protocol request is one budget, however many calls into the source it
+/// takes to answer.
+///
+/// A request that crosses a cached block's boundary is answered with two
+/// calls: the cache serves to the end of the block it holds and the serving
+/// loop asks again for the rest. Both calls are the same request as far as
+/// the privileged side is concerned -- it is waiting out one reply timeout
+/// for both -- so both draw on one deadline and one set of attempts. This
+/// reads the two blocks as the serving loop does and counts what the server
+/// was asked, which is the only place the difference shows: with a budget per
+/// call the second block would start afresh and get a third attempt.
+#[test]
+fn a_request_crossing_a_block_boundary_spends_one_budget() {
+    let limits = Limits {
+        attempt: Duration::from_millis(400),
+        operation: Duration::from_secs(10),
+        retries: 2,
+        backoff: Duration::from_millis(5),
+    };
+    // The probe, then one lost connection in the first block and nothing but
+    // lost connections in the second.
+    let rig = Rig::new(usize::MAX, |request, before| match before {
+        0 | 2 => honest(request, before),
+        _ => Act::HangUp,
+    });
+    // One block to a fetch, so that every request the server sees is an
+    // attempt at a block rather than a window or a narrowing of one.
+    let mut source = CachingSource::with_window_cap(
+        open_with(&rig, limits),
+        CACHE_UNIT,
+        Duration::from_secs(60),
+        1,
+    );
+
+    // The serving loop's shape: read until the request is filled, then say
+    // the request is answered. Starting half a block in is what makes this
+    // one request over two blocks.
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let offset = u64::from(CACHE_UNIT) / 2;
+    let mut filled = 0;
+    let failure = loop {
+        match source.read_at(&mut buf[filled..], offset + filled as u64) {
+            Ok(0) => panic!("the source ran out inside its own capacity"),
+            Ok(read) => filled += read,
+            Err(failure) => break failure,
+        }
+        assert!(
+            filled < buf.len(),
+            "the second block was served, not refused"
+        );
+    };
+
+    assert_eq!(filled, CACHE_UNIT as usize / 2, "the first block's half");
+    assert_eq!(failure.status, Status::Network);
+    assert_eq!(failure.class, Class::RetriesExhausted);
+    // The probe, two attempts at the first block, and the two the second has
+    // left of this request's three.
+    assert_eq!(
+        rig.server.requests().len(),
+        5,
+        "{:?}",
+        rig.server.requests()
+    );
+}
+
+/// A request that follows an answered one starts with the whole of its
+/// budget, through the cache as well as without it.
+///
+/// The other half of the rule the test above pins: the budget spans one
+/// request, so it both carries across the calls of one request and is gone by
+/// the next. A failure that cost the first request an attempt leaves the
+/// second with all of its own -- which is what makes a long read of a flaky
+/// server a sequence of bounded requests rather than one budget spent on its
+/// first few blocks.
+#[test]
+fn an_answered_request_leaves_the_next_one_a_whole_budget() {
+    let limits = Limits {
+        attempt: Duration::from_millis(400),
+        operation: Duration::from_secs(10),
+        retries: 2,
+        backoff: Duration::from_millis(5),
+    };
+    // The probe, one lost connection in the first block, then nothing but
+    // lost connections.
+    let rig = Rig::new(usize::MAX, |request, before| match before {
+        0 | 2 => honest(request, before),
+        _ => Act::HangUp,
+    });
+    let mut source = CachingSource::with_window_cap(
+        open_with(&rig, limits),
+        CACHE_UNIT,
+        Duration::from_secs(60),
+        1,
+    );
+
+    // One request, answered on its retry: `read_block` closes it as the
+    // serving loop does.
+    read_block(&mut source, 0);
+
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let failure = source
+        .read_at(&mut buf, u64::from(CACHE_UNIT))
+        .expect_err("gives up");
+    assert_eq!(failure.status, Status::Network);
+    assert_eq!(failure.class, Class::RetriesExhausted);
+    // The probe, two attempts at the first block, and all three of the
+    // second request's own: the first request's failure went with it.
+    assert_eq!(
+        rig.server.requests().len(),
+        6,
+        "{:?}",
+        rig.server.requests()
+    );
+}
+
+/// A server asking to be asked again later says so, and says so mid-read
+/// without claiming the source changed.
+///
+/// Mid-read is the sharp half. Every read after the open is conditional on
+/// the validator the open pinned, so any answer but a `206` was read as the
+/// object having been replaced -- which told a user that their image had
+/// changed underneath a read when all that had happened was a server
+/// declining to be read this fast. A statement about the request rate is not
+/// a statement about the object.
+///
+/// Both answers are the ones a server plants text in, and none of that text
+/// is anywhere in what this process knows about the failure: the three-digit
+/// status is a number and it is all that is kept.
+#[test]
+fn a_server_asking_to_slow_down_is_not_a_source_that_changed() {
+    for status in [429u16, 503] {
+        let at_open = Rig::new(0, move |_, _| Act::Reply(planted(status)));
+        let failure = at_open.open().err().expect("refused");
+        assert_eq!(failure.status, Status::Overloaded, "{status} at open");
+        assert_eq!(failure.class, Class::Overloaded, "{status} at open");
+        let said = everything_said_about(&failure);
+        assert!(
+            said.contains(&status.to_string()),
+            "{status} at open: {said}"
+        );
+        assert!(!said.contains(MARKER), "{status} at open: {said}");
+        assert_eq!(at_open.server.requests().len(), 1, "{status} at open");
+
+        let mid_read = Rig::new(0, move |request, before| {
+            if before == 0 {
+                return honest(request, before);
+            }
+            Act::Reply(planted(status))
+        });
+        let mut source = mid_read.open().expect("opens");
+        let mut buf = vec![0u8; 512];
+        let failure = source.read_at(&mut buf, 0).expect_err("refused");
+        assert_ne!(
+            failure.status,
+            Status::SourceChanged,
+            "{status} mid-read is reported as the source changing"
+        );
+        assert_eq!(failure.status, Status::Overloaded, "{status} mid-read");
+        assert_eq!(failure.class, Class::Overloaded, "{status} mid-read");
+        let said = everything_said_about(&failure);
+        assert!(
+            said.contains(&status.to_string()),
+            "{status} mid-read: {said}"
+        );
+        assert!(!said.contains(MARKER), "{status} mid-read: {said}");
+        // Answered, not retried: a server that asked for fewer requests does
+        // not get another one.
+        assert_eq!(mid_read.server.requests().len(), 2, "{status} mid-read");
+        assert!(mid_read.asked().is_empty(), "{status} mid-read");
+    }
 }
 
 /// A body that stops before its declared length is a connection that broke.
@@ -1037,9 +1369,52 @@ fn a_server_that_closes_without_saying_so_costs_each_read_one_retry() {
 /// One read's attempts are the protocol's number, which is also what the
 /// privileged side counts to before it refuses a connection. If this process
 /// allowed itself more, the surplus could only ever be refused.
+///
+/// The equality is of a request's attempts and not of one call's, which is
+/// the distinction that matters: one request can take several calls into the
+/// source. `a_narrowed_retry_draws_on_the_attempts_the_read_has_left` and
+/// `a_request_crossing_a_block_boundary_spends_one_budget` measure that
+/// against a server rather than asserting it about constants.
 #[test]
 fn a_real_read_has_as_many_attempts_as_the_privileged_side_allows_connections() {
     assert_eq!(Limits::PRODUCTION.retries + 1, MAX_UNANSWERED_CONNECTIONS);
+}
+
+/// One read fits inside the time the privileged side waits for a reply, with
+/// room left for the one connection attempt that can still be outstanding
+/// when a read's time runs out.
+///
+/// The other cross-end relationship, asserted for the same reason as the one
+/// above: both numbers are chosen against each other, and a number chosen
+/// against a comment drifts. It holds only while both bounds span a whole
+/// request. A budget per call into the source would let one request reach
+/// `operation` once for every call it took -- seventy-five seconds for a
+/// narrowed window, ninety for a request crossing a cached block's boundary,
+/// against the sixty the privileged side waits -- so this is the arithmetic
+/// the reply timeout is settled by rather than a restatement of it.
+///
+/// The slack is checked against ten seconds because that is what the
+/// privileged side spends on one connection attempt. It is not imported from
+/// there: that constant belongs to the process that connects, which this one
+/// does not link, and the dependency goes the other way round.
+#[test]
+fn one_read_fits_inside_the_reply_the_privileged_side_waits_for() {
+    // The privileged side's own constant, not a copy of its value: a copy
+    // would keep agreeing with itself after the original moved, which is the
+    // one way this assertion could pass while the relation it guards broke.
+    let privileged_connect_timeout = fetch_protocol::CONNECT_TIMEOUT;
+    let operation = Limits::PRODUCTION.operation;
+    assert!(
+        operation < DEFAULT_REPLY_TIMEOUT,
+        "a read may take {operation:?} of the {DEFAULT_REPLY_TIMEOUT:?} a reply is given"
+    );
+    assert!(
+        DEFAULT_REPLY_TIMEOUT - operation >= privileged_connect_timeout,
+        "a read taking all of its {operation:?} leaves only {:?} of the \
+         {DEFAULT_REPLY_TIMEOUT:?} a reply is given, which is less than the \
+         {privileged_connect_timeout:?} a replacement connection may take",
+        DEFAULT_REPLY_TIMEOUT - operation
+    );
 }
 
 /// The privileged side decides whether there is another connection. When it

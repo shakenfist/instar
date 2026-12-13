@@ -115,23 +115,23 @@
 //! refinement to reach for if a source is ever seen to pay the whole of that
 //! cost for a brief slow patch.
 //!
-//! The retry carries its own connection allowance, because it is a fresh
-//! exchange: one read that narrows can ask for up to eight replacement
-//! connections against the privileged side's limit of four, and its time is
-//! likewise not drawn from the first fetch's. Both residuals are tracked in
-//! #1072.
+//! The retry carries no allowance of its own. A read is bounded twice, once
+//! per request and once over all of a read's requests, pauses and replacement
+//! connections, and the second bound belongs to the read rather than to one
+//! call into the source: the narrowed retry continues the window's deadline
+//! and its attempt count instead of starting fresh ones. So narrowing a
+//! window cannot make one read outlast the time a read is given, and cannot
+//! make it ask for more replacement connections than the privileged side will
+//! grant it.
 //!
 //! The retry is also declined when the fetch that failed has already spent
-//! the time the read had. A read is bounded twice, once per request and once
-//! over all of a read's requests, pauses and replacement connections; and the
-//! second bound is measured by each call into the source from its own start,
-//! so a retry issued from here would run under a fresh bound of its own
-//! rather than inside the one the read is already under. A window that failed
-//! early leaves room for another attempt and is narrowed. One that failed
-//! with the read's time all but spent is not, and the read answers with the
-//! timeout it has, which is what it would have answered before the window
-//! existed. The room is what the limits say it is rather than a number
-//! written here, so it follows them if either of them changes.
+//! the time the read had. With the bounds shared, a retry made then could
+//! only send a request that times out short of one attempt, so answering with
+//! the failure already in hand is better than spending a round trip to
+//! rediscover it: a window that failed early leaves room for another attempt
+//! and is narrowed, and one that failed with the read's time all but spent is
+//! not. The room is what the limits say it is rather than a number written
+//! here, so it follows them if either of them changes.
 //!
 //! Only a timeout narrows, and only a fetch that really did ask for more than
 //! one block -- a window clamped to a ragged tail is already a single request
@@ -234,8 +234,9 @@ pub struct CachingSource<S: Source> {
     /// The bytes the cache may hold.
     bound: u64,
     /// How long a fetch that failed may have taken for a narrowed retry of it
-    /// to still fit inside the time one read is given. A fetch that took this
-    /// long or longer is not narrowed, whatever it asked for.
+    /// to have a whole attempt's worth of the read's time left to run in. A
+    /// fetch that took this long or longer is not narrowed, whatever it asked
+    /// for, because the retry could then only time out short.
     narrowing_room: Duration,
     /// The most blocks one fetch may ask for. Falls to one, for the rest of
     /// this source, when a window times out: a server that could not deliver
@@ -344,8 +345,9 @@ impl<S: Source> CachingSource<S> {
                 // request is given, asked for again as the one block the
                 // outstanding read is waiting for. Nothing else is retried; a
                 // request that was already a single block is not; and neither
-                // is one that took so long that a second would run past the
-                // time this read has. The module documentation has all three.
+                // is one that took so long that a second has no whole attempt
+                // left of the read's time to run in. The module documentation
+                // has all three.
                 if failure.status != Status::Timeout
                     || self.span(index, window) <= self.unit
                     || started.elapsed() >= self.narrowing_room
@@ -512,6 +514,13 @@ impl<S: Source> Source for CachingSource<S> {
         let take = available.min(buf.len());
         buf[..take].copy_from_slice(&block[within..within + take]);
         Ok(take)
+    }
+
+    /// Passed through: the cache bounds nothing itself, and the source it
+    /// wraps is the one whose budget a short read at a block boundary would
+    /// otherwise reopen.
+    fn answered(&mut self) {
+        self.inner.answered();
     }
 }
 
