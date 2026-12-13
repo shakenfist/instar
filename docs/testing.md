@@ -3034,7 +3034,7 @@ guards. See the VHD and VHDX notes in
 [chain-config.md](chain-config.md#format-specific-notes) for the
 composing path being guarded.
 
-There are **239 cases**, in twenty-two groups. The prose below
+There are **240 cases**, in twenty-two groups. The prose below
 describes each group, with sub-totals nested inside the larger ones; this
 table is the flat version, so the sum can be checked in one pass. The
 headline, `EXPECTED_CASES` and the case count the script itself reports
@@ -3063,11 +3063,11 @@ total, so it is the figure to re-derive if two numbers disagree.
 | VHDX metadata | 6 |
 | VHD footer copy | 4 |
 | partial last block | 4 |
-| output extent table | 11 |
+| output extent table | 12 |
 | output locate and verify | 16 |
 | multi-extent output, host side | 24 |
 | split sparse create | 4 |
-| **total** | **239** |
+| **total** | **240** |
 
 Forty-seven cover the writer. Twenty-four mutate a library crate
 (`create`, `vhd`, `vhdx`) and are caught by a Rust unit or round-trip
@@ -3524,7 +3524,7 @@ in `tests/test_vhdx_fixed_fixtures.py`. The fourth counts
 fill their last chunk, and is caught by the `vhdx` crate's test at
 each group edge.
 
-The last group is **11 output-extent cases**, guarding the table of
+The last group is **12 output-extent cases**, guarding the table of
 extents the host hands the guest to describe a multi-extent output. Ten
 weaken one of the ten rules the guest checks before it trusts the
 table, and each is caught by the one unit test in the `shared` crate that
@@ -3547,6 +3547,25 @@ the read side holds that invariant by rounding every extent's file
 length up to a sector before laying the next extent after it, and a
 boundary inside a sector would leave a sector of the output that no
 write could reach.
+
+The twelfth is not a table rule either. `OutputExtent::run_holds` is
+the room rule a writer of sparse extents asks before it writes a byte:
+whether an extent's reserved run holds the whole of its span as well as
+the metadata length the caller states. The caller states that length
+because the `shared` crate has no dependencies and cannot compute a
+VMDK geometry, which is also why the rule is a method here and not a
+clause of `extents_are_sound`. The case narrows `<=` to `<`, refusing a
+run its span and metadata exactly fill — which is every run instar lays
+out, since the host reserves each one as the span plus the metadata
+rounded up to a sector. That reservation rule is why the `create`
+operation's call is unreachable from the command line, and the rule
+moved to the `shared` crate for exactly that reason: with the
+comparison inline in the operation, replacing the whole condition with
+`true` left all 17 integration tests of the split sparse subformat
+passing, because the operation is excluded from the workspace and has
+no unit tests where it lives. The guest's call stays as defence in
+depth against a host that disagrees with itself, and the arithmetic is
+now tested where a test can run.
 
 The next group is **16 output-locate and verify cases**, guarding
 `OutputConfig::locate_virtual` and `verify_output_config`. Four weaken

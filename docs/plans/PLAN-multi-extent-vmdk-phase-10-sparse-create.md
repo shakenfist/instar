@@ -765,9 +765,48 @@ Replay script, which rebuilds everything from an empty directory:
 transcript beside it. The scripts are session scratch and are not
 committed; what they established is recorded above.
 
-### Step 10h
+### Step 10h, 2026-12-13
 
-The mutation table lands here. Nothing yet.
+Six mutations, five killed by the test aimed at them. Four ran through
+`tools/mutate-differencing.sh`, which already carried cases for them;
+the rest were hand-mutated from a copy, with the file restored from
+that copy and the restore verified by `md5sum`. Every integration run
+was a single module, classified with `tools/ci/check-stestr-run.sh`
+rather than read off the totals block.
+
+| Mutation | Killed by | Aimed? |
+|---|---|---|
+| The two grain directory copies swapped | `the_two_directories_hold_different_bytes`, `each_directory_addresses_the_tables_that_follow_it`, and the Python directory assertion | Yes |
+| `rgd_offset_sectors` passed as 0, dropping the redundant-directory flag | `the_header_flags_declare_the_redundant_directory`; the pin and structure tests catch it on the Python side | Yes, in Rust |
+| `finish_extents` given `None`, leaving extents at their full run | `test_every_extent_is_exactly_its_overhead_long`, and the whole-pin comparison | Yes |
+| The guest's run check relaxed from `<=` to `<` | about ten of the seventeen tests, because the host reserves exactly the amount the relaxed check then refuses | **No -- a boundary kill, not a test aimed at a short run** |
+| The device-sector rule removed from the gate | `verify_output_config_refuses_a_run_that_is_not_whole_device_sectors` and `..._refuses_a_device_whose_sectors_have_no_size` | Yes |
+| An exhaustive subformat match made a wildcard again | `only_the_guest_written_vmdk_subformats_reach_the_guest_dispatch` | Yes |
+
+**A seventh mutation, added beyond the brief, survived.** With the
+guest's run check replaced by `true` rather than loosened to `<`, all
+seventeen tests passed. The `<=`-to-`<` kill above is therefore about
+the exact-fit boundary and not about refusing a short run at all: the
+rule the check exists for was **untested**.
+
+That made definition-of-done item 12 false as written -- it promises a
+test drives the refusal -- and the check could not be tested where it
+sat. It is unreachable from the CLI by construction, because the host
+reserves on the same rule, and `src/operations/create` is excluded
+from both workspace clippy and `make test-rust`, so there is no
+unit-test harness in that crate either. The predicate was therefore
+moved to a method on `shared::OutputExtent`, which `make test-rust`
+does cover, with the metadata length supplied by the caller so that
+`src/shared` keeps its zero dependencies -- the same constraint that
+kept the rule out of `verify_output_config` in the first place. The
+guest's use of it stays unreachable, which is correct: it is defence
+against a host that disagrees with itself, and the rule is now tested
+even though that path is not.
+
+Recorded rather than quietly fixed because the survivor is the
+finding. A mutation suite that only ever confirms what its author
+expected is not evidence, and this one earned its cost on the one
+case nobody had asked for.
 
 ## Execution notes
 

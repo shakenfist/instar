@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=239
+EXPECTED_CASES=240
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -3206,6 +3206,21 @@ rust_case 'output-config-version-gate' "${SHARED_LIB}" \
     '        self.magic == Self::MAGIC && self.extent_count > 0 // MUTATED' \
     shared 'output_config_rejects_a_version_it_does_not_know'
 
+# Not a table rule either but the room rule an extent's writer asks
+# before it writes a byte, which is a method on the entry so that it
+# has somewhere to be tested: the operation that calls it is a
+# freestanding binary excluded from the workspace, and the command line
+# cannot reach the refusal because the host reserves every run on the
+# same rule. The mutation is the boundary and not the direction, `<`
+# for `<=`, which refuses a run its span and metadata exactly fill --
+# every run instar lays out. Replacing the whole condition with `true`
+# while it was inline in the operation was survived by all 17
+# integration tests of the subformat, which is why the rule moved here.
+rust_case 'output-extent-run-holds-exact-fit' "${SHARED_LIB}" \
+    '            Some(needed) => needed <= self.reserved_length,' \
+    '            Some(needed) => needed < self.reserved_length, // MUTATED' \
+    shared 'output_extent_run_holds_a_span_and_metadata_that_exactly_fill_it'
+
 # The host half of a multi-extent output: the concatenated writer, the
 # layout the guest is handed, the open path that refuses before it
 # creates anything, and the ordering that keeps a descriptor from
@@ -3477,9 +3492,16 @@ rust_case 'output-verify-capacity-in-bytes' "${SHARED_LIB}" \
 # admit the one table nothing before it refuses, and no test can reach
 # it without breaking the rule that precedes it. Established by watching
 # this case fail while it named the capacity test.
+#
+# The search string carries the comment line above the arm because
+# `None => false,` on its own is a substring of the same arm in
+# `OutputExtent::run_holds`, and the harness refuses a mutation with
+# two places to land.
 rust_survivor_case 'output-verify-reserved-total-overflow' "${SHARED_LIB}" \
-    '        None => false,' \
-    '        None => true, // MUTATED' \
+    '        // before this refuses.
+        None => false,' \
+    '        // before this refuses.
+        None => true, // MUTATED' \
     shared 'verify_output_config_refuses_a_table_the_device_has_no_room_for'
 
 # ---------------------------------------------------------------------

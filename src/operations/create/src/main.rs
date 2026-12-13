@@ -1626,24 +1626,19 @@ unsafe fn emit_vmdk_split_sparse(
         };
 
         // An extent's reserved run has to hold its metadata and the
-        // whole of its span: the grains covering the span are
-        // addressed from the end of the metadata, so a short run is an
-        // extent whose last grains land in the next extent's file,
-        // which no reader of the finished image could notice. The host
-        // reserves every run on this rule already, and this is the
-        // independent second opinion on it. It cannot live in the
-        // output-config gate, which has no dependencies and so cannot
-        // compute a vmdk geometry -- and a gate every operation shares
-        // is the wrong home for one format's arithmetic anyway.
-        let needed = geometry.metadata_len_bytes.checked_add(extent.virtual_span);
-        let room = match needed {
-            Some(needed) => needed <= extent.reserved_length,
-            // A total that does not fit a u64 is more than any run
-            // holds. Checked rather than added, because a wrapped
-            // total compares small and would pass.
-            None => false,
-        };
-        if !room {
+        // whole of its span, or the extent's last grains land in the
+        // next extent's file. `run_holds` is that rule and is where it
+        // is tested; the metadata length is handed to it because the
+        // output-config types have no dependencies and so cannot
+        // compute a vmdk geometry themselves.
+        //
+        // The host reserves every run as the span plus the metadata
+        // rounded up to a sector, so nothing the command line can ask
+        // for reaches this refusal. That is what it is for: a second
+        // opinion on a host that has disagreed with itself, and the
+        // only way to reach it is to hand the guest a table the host
+        // would not have written.
+        if !extent.run_holds(geometry.metadata_len_bytes) {
             (call_table.debug_print)(
                 b"create: vmdk split sparse extent run has no room for its span and metadata\n\0"
                     .as_ptr(),

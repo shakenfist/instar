@@ -6223,6 +6223,39 @@ impl OutputExtent {
     pub fn has_known_kind(&self) -> bool {
         self.kind == Self::KIND_FLAT || self.kind == Self::KIND_SPARSE
     }
+
+    /// Whether this extent's reserved run has room for the whole of
+    /// its span as well as `metadata_length` bytes of metadata in
+    /// front of it.
+    ///
+    /// A sparse extent's grains are addressed from the end of its
+    /// metadata, so a run that holds the metadata but not all of the
+    /// span is an extent whose last grains land in the next extent's
+    /// file. No reader of the finished image could notice: every file
+    /// is present and every length is plausible, and the bytes are in
+    /// the wrong one. So a writer asks this before it writes a byte,
+    /// and refuses the whole output rather than the one extent.
+    ///
+    /// The caller states the metadata length instead of this type
+    /// computing it. The length is a property of one format's
+    /// geometry, and this crate has no dependencies and so cannot
+    /// compute a VMDK one; giving it the geometry would also put one
+    /// format's arithmetic into a structure every operation's output
+    /// uses. The rule is the comparison, which is here and tested
+    /// here; the geometry stays with the writer that computed it.
+    ///
+    /// A flat extent has no metadata, so zero is the length to pass
+    /// for one, and the question reduces to the span fitting in the
+    /// run.
+    pub fn run_holds(&self, metadata_length: u64) -> bool {
+        match metadata_length.checked_add(self.virtual_span) {
+            Some(needed) => needed <= self.reserved_length,
+            // A total that does not fit a u64 is more than any run
+            // holds. Checked rather than added, because a wrapped
+            // total compares small and would pass.
+            None => false,
+        }
+    }
 }
 
 /// Description of a multi-extent output, written by the host at
@@ -9949,6 +9982,78 @@ mod tests {
         let mut config = output_config(2);
         config.extents[1].virtual_span = 4097;
         assert!(!config.extents_are_sound());
+    }
+
+    /// One sparse extent reserving `reserved_length` bytes for a span
+    /// of `virtual_span`. The kind is stated because the rule being
+    /// asked about is the one only a sparse extent has metadata for,
+    /// but `run_holds` reads neither the kind nor the offset: it is
+    /// the two lengths and the caller's figure.
+    fn reserved_extent(reserved_length: u64, virtual_span: u64) -> OutputExtent {
+        OutputExtent {
+            device_offset: 0,
+            reserved_length,
+            virtual_span,
+            kind: OutputExtent::KIND_SPARSE,
+            _reserved: 0,
+        }
+    }
+
+    #[test]
+    fn output_extent_run_holds_a_span_and_metadata_that_exactly_fill_it() {
+        // The boundary, and the reason this is a method with tests
+        // rather than a comparison inline in the writer. The host
+        // reserves a run as the span plus the metadata rounded up to a
+        // sector, so every run instar lays out for an extent whose
+        // metadata is already a whole number of sectors is this case
+        // exactly -- and a rule that refused it would refuse every
+        // image instar writes.
+        let extent = reserved_extent(2 << 20, (2 << 20) - 65536);
+        assert!(extent.run_holds(65536));
+
+        // The same at the smallest shape the rule has an answer for:
+        // a run that is all metadata and no span, and one that is all
+        // span and no metadata.
+        assert!(reserved_extent(512, 0).run_holds(512));
+        assert!(reserved_extent(512, 512).run_holds(0));
+    }
+
+    #[test]
+    fn output_extent_run_one_byte_short_of_its_span_and_metadata_is_refused() {
+        // A byte is the whole difference between an extent whose last
+        // grain is in its own file and one whose last grain is in its
+        // neighbour's, so the rule is tested a byte either side of
+        // where it answers rather than only well clear of it.
+        let extent = reserved_extent((2 << 20) - 1, (2 << 20) - 65536);
+        assert!(!extent.run_holds(65536));
+        assert!(!reserved_extent(511, 0).run_holds(512));
+        assert!(!reserved_extent(511, 512).run_holds(0));
+    }
+
+    #[test]
+    fn output_extent_run_with_room_to_spare_holds_its_span_and_metadata() {
+        // Not the boundary: a run reserved far larger than the extent
+        // needs, which is what a run rounded up to a sector from a
+        // metadata length that is not one looks like.
+        let extent = reserved_extent(1 << 30, 1 << 20);
+        assert!(extent.run_holds(65536));
+        assert!(extent.run_holds(0));
+    }
+
+    #[test]
+    fn output_extent_run_refuses_a_metadata_length_that_overflows_the_span() {
+        // A total that does not fit a u64 is more than any run holds.
+        // Added rather than checked, it would wrap to something small
+        // and compare below the run, so the extent asking for the
+        // most room of any would be the one accepted.
+        let extent = reserved_extent(u64::MAX, u64::MAX - 511);
+        assert!(!extent.run_holds(512));
+        assert!(!extent.run_holds(u64::MAX));
+
+        // The run is as large as a u64 goes, so everything that does
+        // not overflow is held: the refusal above is the overflow and
+        // not the comparison.
+        assert!(extent.run_holds(511));
     }
 
     #[test]
