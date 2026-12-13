@@ -55,6 +55,7 @@ KIND_VHDX_CONVERT = 'vhdx-convert'
 KIND_PREALLOC = 'prealloc'
 KIND_VMDK_FLAT = 'vmdk-flat'
 KIND_VMDK_MULTI = 'vmdk-multi'
+KIND_VMDK_CONVERT = 'vmdk-convert'
 
 PREALLOC_MODES = ('off', 'falloc', 'full', 'metadata')
 
@@ -103,6 +104,17 @@ CONVERT_SOURCE_BLOCK = 8 * 1024 * 1024
 CONVERT_SOURCE_DATA_BLOCKS = (1, 3, 6)
 CONVERT_SOURCE_FILL = 0x5A
 
+# A split VMDK's extents are capped at 2 GiB (qemu 7.0.0
+# block/vmdk.c:2364), so a convert case that is to produce more than one
+# extent needs a source larger than that. The source stays mostly holes: one
+# data block early in every extent and nothing else, which is enough for each
+# extent's grain tables to carry both populated and zero entries while the
+# whole source costs a few tens of MiB to write.
+SPLIT_EXTENT_BYTES = 2 * 1024 * 1024 * 1024
+# A convert case states its source's length the way a create case states its
+# size, so the two read alike in the table.
+SIZE_MULTIPLIERS = {'M': 1024 * 1024, 'G': 1024 * 1024 * 1024}
+
 # Every qemu-img invocation gets this long before it counts as a hang. The
 # largest case writes an 8 MiB BAT; nothing should take more than seconds.
 COMMAND_TIMEOUT = 300
@@ -140,6 +152,11 @@ VHD_FOOTER_VOLATILE = ((24, 4), (64, 4), (68, 16))
 VMDK4_MAGIC = b'KDMV'
 VMDK4_HEADER_READ = 44
 SECTOR_SIZE = 512
+# A grain directory and a grain table are arrays of 32-bit sector offsets,
+# and the header states how many entries one table holds at +44
+# (`num_gtes_per_gt`, `VMDK4Header`, qemu 7.0.0 block/vmdk.c:79-94).
+GRAIN_ENTRY_BYTES = 4
+VMDK4_GTE_PER_GT_OFFSET = 44
 
 # A run of BAT runs is folded into one repeat entry in the pin file only
 # when the pattern repeats at least this often; the pattern is at most
@@ -195,11 +212,31 @@ def _vmdk_multi_pair(size: str) -> list:
     return [_vmdk_multi('twoGbMaxExtentSparse', size), _vmdk_multi('twoGbMaxExtentFlat', size)]
 
 
+def _size_bytes(size: str) -> int:
+    """`64M` or `5G` as a byte count."""
+    match = re.fullmatch(r'(\d+)([MG])', size)
+    if not match:
+        raise PinError(f'{size} is not a size such as 64M or 5G')
+    return int(match.group(1)) * SIZE_MULTIPLIERS[match.group(2)]
+
+
+def _vmdk_convert(subformat: str, size: str) -> dict:
+    short = 'sparse' if subformat.endswith('Sparse') else 'flat'
+    return {'name': f'vmdk-convert-{short}-{size}', 'kind': KIND_VMDK_CONVERT,
+            'options': f'subformat={subformat}', 'source_size': _size_bytes(size)}
+
+
+def _vmdk_convert_pair(size: str) -> list:
+    """The same source size in both split subformats, sparse first."""
+    return [_vmdk_convert('twoGbMaxExtentSparse', size), _vmdk_convert('twoGbMaxExtentFlat', size)]
+
+
 # The commands whose results are pinned. Each is a dict with a unique
 # `name`, a `kind` (which decides what `run_case` measures), and the
 # arguments: for `vhdx-create`, `vmdk-flat` and `vmdk-multi` the argv
 # between `create` and the image path, plus the size; for `vhdx-convert`
-# the `-o` value; for `prealloc` the format, its other options and the
+# the `-o` value; for `vmdk-convert` the `-o` value and the length of the
+# source to convert; for `prealloc` the format, its other options and the
 # image suffix. A `vmdk-multi` case may also carry `existing`, files to
 # create in the image's directory before the command runs. Adding a case is
 # a row here and a re-run of tools/sweep-qemu-create.py --write.
@@ -289,6 +326,14 @@ CASES = [
                 existing=[f'{IMAGE_STEM}-s002.vmdk']),
     _vmdk_multi('twoGbMaxExtentFlat', '5G', suffix='-existing-extent',
                 existing=[f'{IMAGE_STEM}-f002.vmdk']),
+
+    # The split subformats as convert targets, where the grain tables carry
+    # the data's placement rather than the zeros a create leaves. The source
+    # sizes give one extent, two whole extents, and three extents whose last
+    # is a 1 GiB remainder.
+    *_vmdk_convert_pair('1G'),
+    *_vmdk_convert_pair('4G'),
+    *_vmdk_convert_pair('5G'),
 ]
 
 CASES_BY_NAME = {case['name']: case for case in CASES}
@@ -402,12 +447,18 @@ def _run_vhdx_create(qemu_img, case: dict, workdir: Path) -> dict:
     return result
 
 
-def write_convert_source(path: Path) -> None:
-    """Write the sparse raw source the convert cases read."""
+def write_convert_source(path: Path, size: int = CONVERT_SOURCE_SIZE, blocks=CONVERT_SOURCE_DATA_BLOCKS) -> None:
+    """Write the sparse raw source a convert case reads.
+
+    `size` bytes, zero but for a whole `CONVERT_SOURCE_BLOCK` of
+    `CONVERT_SOURCE_FILL` at each index in `blocks`. The defaults are the
+    64 MiB source the VHDX cases read, whose pinned results depend on it
+    byte for byte.
+    """
     fill = bytes([CONVERT_SOURCE_FILL]) * CONVERT_SOURCE_BLOCK
     with open(path, 'wb') as f:
-        f.truncate(CONVERT_SOURCE_SIZE)
-        for block in CONVERT_SOURCE_DATA_BLOCKS:
+        f.truncate(size)
+        for block in blocks:
             f.seek(block * CONVERT_SOURCE_BLOCK)
             f.write(fill)
 
@@ -640,8 +691,22 @@ def normalise_descriptor(text: str) -> str:
     becomes `$EXTENT<n>`, numbered from 1 in descriptor order, so a
     descriptor with several extents pins their order and count as well as
     their declared sector counts.
+
+    A descriptor is a NUL-terminated string in a block of its own, so the
+    text ends at the first NUL and what follows is padding. Cutting there is
+    what makes a converted image's descriptor comparable at all, for two
+    separately measured reasons. The descriptor's own length varies: qemu
+    formats the CID with `%x` rather than a fixed width, so a CID whose top
+    nibble is zero is seven digits and the text is a byte shorter --
+    18 descriptors of 300 at 10.0.13. And a convert occasionally leaves a
+    stray byte past the terminator, about one in 300 at 10.0.13 and 10.2.0
+    and three in 300 at 10.1.3, where a create leaves none in 300. Both are
+    the block, not the text. Comparing a descriptor against another writer's
+    therefore means comparing the normalised text and never the block or its
+    length. Trailing newlines before the terminator are text and are still
+    compared.
     """
-    text = re.sub(r'^CID=[0-9a-fA-F]+$', f'CID={CID_PLACEHOLDER}', text, flags=re.MULTILINE)
+    text = re.sub(r'^CID=[0-9a-fA-F]+$', f'CID={CID_PLACEHOLDER}', text.split('\0')[0], flags=re.MULTILINE)
     counter = itertools.count(1)
     lines = []
     for line in text.split('\n'):
@@ -748,6 +813,31 @@ def _place_existing(workdir: Path, names) -> list:
     return kept
 
 
+def _describe_split_image(image: Path, result: dict) -> Optional[list]:
+    """Fill `result` with the descriptor and the extents it names, and return those extents.
+
+    None if the descriptor could not be read, in which case the parse error
+    is in `result['structure']`.
+    """
+    try:
+        text, _ = read_descriptor(image)
+        # The extent filenames are read before the descriptor is normalised,
+        # because normalising replaces them.
+        declared = descriptor_extents(text)
+    except VmdkParseError as e:
+        result['structure'] = {'parse_error': str(e)}
+        return None
+    result['descriptor'] = normalise_descriptor(text)
+    result['extent_names'] = [None if one['filename'] is None else _extent_name(one['filename'])
+                              for one in declared]
+    result['extent_lengths'] = [_extent_length(image.parent, one['filename']) for one in declared]
+    if any(one['kind'] == VMDK_SPARSE_EXTENT for one in declared):
+        # A sparse extent has a header whose fields decide how it is walked,
+        # and nothing in the descriptor says what they are.
+        result['structure'] = _vmdk_structure(image)
+    return declared
+
+
 def _run_vmdk_multi(qemu_img, case: dict, workdir: Path) -> dict:
     """Create a split VMDK and record the descriptor and the extents it names."""
     image = workdir / f'{IMAGE_STEM}.vmdk'
@@ -757,24 +847,139 @@ def _run_vmdk_multi(qemu_img, case: dict, workdir: Path) -> dict:
               'extent_names': None, 'extent_lengths': None, 'existing_kept_lengths': None, 'structure': None}
     if kept:
         result['existing_kept_lengths'] = [os.path.getsize(link) for link in kept]
+    if proc.returncode == 0:
+        _describe_split_image(image, result)
+    return result
+
+
+def _split_source_blocks(size: int) -> tuple:
+    """The `CONVERT_SOURCE_BLOCK` indices a split-convert source of `size` bytes holds data at.
+
+    The first three are the VHDX convert source's, so the first extent has
+    the same interior holes; every later extent gets one block, a whole
+    block past its own start, so each extent's grain tables carry both
+    populated and zero entries and not only the first extent's. A block
+    that would not fit whole is left out.
+    """
+    def fits(block):
+        return (block + 1) * CONVERT_SOURCE_BLOCK <= size
+
+    blocks = [block for block in CONVERT_SOURCE_DATA_BLOCKS if fits(block)]
+    per_extent = SPLIT_EXTENT_BYTES // CONVERT_SOURCE_BLOCK
+    extents = (size + SPLIT_EXTENT_BYTES - 1) // SPLIT_EXTENT_BYTES
+    blocks += [block for block in (extent * per_extent + 1 for extent in range(1, extents)) if fits(block)]
+    return tuple(blocks)
+
+
+def _read_entries(handle, offset_sectors: int, count: int, what: str) -> list:
+    """`count` little-endian 32-bit entries at `offset_sectors` of an open extent."""
+    handle.seek(offset_sectors * SECTOR_SIZE)
+    raw = handle.read(count * GRAIN_ENTRY_BYTES)
+    if len(raw) != count * GRAIN_ENTRY_BYTES:
+        raise VmdkParseError(f'{what}: read {len(raw)} of {count * GRAIN_ENTRY_BYTES} bytes '
+                             f'at sector {offset_sectors}')
+    return list(struct.unpack(f'<{count}I', raw))
+
+
+def _entry_runs(entries: list) -> list:
+    """`entries` folded into `[first index, count, first value, stride]` runs.
+
+    A grain table is mostly long runs: zeros where the input had holes, and
+    an arithmetic progression where consecutive grains were placed one after
+    another. Folding them is what makes a 32768-entry table a few numbers in
+    the pin instead of a page of them, and it loses nothing: a run of one
+    entry is a run with a zero stride.
+    """
+    runs = []
+    index = 0
+    while index < len(entries):
+        first = entries[index]
+        stride = entries[index + 1] - first if index + 1 < len(entries) and first and entries[index + 1] else 0
+        count = 1
+        while index + count < len(entries) and entries[index + count] == first + stride * count:
+            count += 1
+        runs.append([index, count, first, stride if count > 1 else 0])
+        index += count
+    return runs
+
+
+def _grain_placement(directory: Path, filename: str, header: dict) -> dict:
+    """Where a sparse extent's two grain directories say its grains are.
+
+    The entries are read from the file, because the placement is the whole
+    question a convert's output answers and no header field states it: an
+    unallocated grain's entry is zero, and an allocated one holds the sector
+    at which its grain was put. Both directories are read, so an image whose
+    redundant tables disagree with its primary ones is visible rather than
+    half-measured.
+    """
+    grain = header['grain_size_sectors']
+    capacity = header['capacity_sectors']
+    try:
+        # Resolved as `_extent_length` resolves it, so a descriptor naming a
+        # file outside its own directory is a recorded parse error rather
+        # than a read of whatever is at that path.
+        path = Path(resolve_extent_path(filename, directory, f'extent {filename}'))
+        with open(path, 'rb') as f:
+            head = f.read(VMDK4_GTE_PER_GT_OFFSET + GRAIN_ENTRY_BYTES)
+            if len(head) < VMDK4_GTE_PER_GT_OFFSET + GRAIN_ENTRY_BYTES:
+                raise VmdkParseError(f'{filename}: no VMDK4 header')
+            per_table = struct.unpack_from('<I', head, VMDK4_GTE_PER_GT_OFFSET)[0]
+            if grain <= 0 or per_table <= 0:
+                raise VmdkParseError(f'{filename}: grain {grain} sectors, {per_table} entries per table')
+            tables = -(-capacity // (grain * per_table))
+            placement = {'entries_per_table': per_table, 'tables': tables}
+            for which in ('gd', 'rgd'):
+                directory = _read_entries(f, header[f'{which}_offset_sectors'], tables, f'{which} directory')
+                entries = []
+                for table, start in enumerate(directory):
+                    entries.extend(_read_entries(f, start, per_table, f'{which} table {table}') if start
+                                   else [0] * per_table)
+                placement[f'{which}_directory_runs'] = _entry_runs(directory)
+                placement[f'{which}_table_runs'] = _entry_runs(entries)
+                placement[f'{which}_allocated_grains'] = sum(1 for entry in entries if entry)
+            return placement
+    except (OSError, VmdkParseError) as e:
+        return {'parse_error': str(e)}
+
+
+def _grain_placements(image: Path, declared: list, structure: dict) -> Optional[list]:
+    """`_grain_placement` for each sparse extent of a split image, in descriptor order."""
+    extents = structure.get('extents')
+    if not isinstance(extents, list) or len(extents) != len(declared):
+        return None
+    placements = []
+    for one, summary in zip(declared, extents):
+        if one['kind'] != VMDK_SPARSE_EXTENT or not isinstance(summary.get('header'), dict):
+            placements.append(None)
+            continue
+        placements.append(_grain_placement(image.parent, one['filename'], summary['header']))
+    return placements
+
+
+def _run_vmdk_convert(qemu_img, case: dict, workdir: Path) -> dict:
+    """Convert a sparse raw source to a split VMDK and record what was written.
+
+    The same fields as a split create, plus where the grains went, and
+    qemu's own verdict on the result: `check` that it is well formed and
+    `compare` that it still holds the source's data.
+    """
+    source = workdir / SOURCE_NAME
+    write_convert_source(source, case['source_size'], _split_source_blocks(case['source_size']))
+    image = workdir / f'{IMAGE_STEM}.vmdk'
+    proc = run_command([qemu_img, 'convert', '-f', 'raw', '-O', 'vmdk', '-o', case['options'], source, image],
+                       workdir)
+    result = {'rc': proc.returncode, 'stderr': normalise_stderr(proc.stderr, workdir), 'descriptor': None,
+              'extent_names': None, 'extent_lengths': None, 'structure': None, 'grains': None,
+              'check_rc': None, 'compare_rc': None}
     if proc.returncode != 0:
         return result
-    try:
-        text, _ = read_descriptor(image)
-        # The extent filenames are read before the descriptor is normalised,
-        # because normalising replaces them.
-        declared = descriptor_extents(text)
-    except VmdkParseError as e:
-        result['structure'] = {'parse_error': str(e)}
-        return result
-    result['descriptor'] = normalise_descriptor(text)
-    result['extent_names'] = [None if one['filename'] is None else _extent_name(one['filename'])
-                              for one in declared]
-    result['extent_lengths'] = [_extent_length(image.parent, one['filename']) for one in declared]
-    if any(one['kind'] == VMDK_SPARSE_EXTENT for one in declared):
-        # A sparse extent has a header whose fields decide how it is walked,
-        # and nothing in the descriptor says what they are.
-        result['structure'] = _vmdk_structure(image)
+    declared = _describe_split_image(image, result)
+    if declared is not None and isinstance(result['structure'], dict):
+        result['grains'] = _grain_placements(image, declared, result['structure'])
+    result['check_rc'] = _check_rc(qemu_img, 'vmdk', image, workdir)
+    result['compare_rc'] = run_command([qemu_img, 'compare', '-f', 'raw', '-F', 'vmdk', source, image],
+                                      workdir).returncode
     return result
 
 
@@ -784,6 +989,7 @@ RUNNERS = {
     KIND_PREALLOC: _run_prealloc,
     KIND_VMDK_FLAT: _run_vmdk_flat,
     KIND_VMDK_MULTI: _run_vmdk_multi,
+    KIND_VMDK_CONVERT: _run_vmdk_convert,
 }
 
 
