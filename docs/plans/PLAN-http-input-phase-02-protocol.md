@@ -497,7 +497,7 @@ happen.
     request, whereas this peer is untrusted and killable, so a fetcher
     that accepts a request and never answers would otherwise hang the
     privileged process for ever and defeat the partition. Sixty seconds
-    is a placeholder rather than a policy; deadlines and caps are phase
+    is settled rather than deferred; deadlines and caps are phase
     8's subject, and it should set this from the same policy as the
     rest.
 12. **Step 2d's tests live in `src/fetch/tests/`, not in

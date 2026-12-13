@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use fetch_protocol::INIT_REPLY_LEN;
+use fetch_protocol::{DEFAULT_REPLY_TIMEOUT, INIT_REPLY_LEN};
 
 use super::*;
 use crate::cache::CachingSource;
@@ -490,11 +490,11 @@ fn a_refusal_at_open_is_a_status_and_carries_nothing_the_server_said() {
         (308, Status::Redirected),
         (408, Status::Timeout),
         (504, Status::Timeout),
+        (429, Status::Overloaded),
+        (503, Status::Overloaded),
         (400, Status::IoError),
         (416, Status::IoError),
-        (429, Status::IoError),
         (500, Status::IoError),
-        (503, Status::IoError),
     ] {
         let rig = Rig::new(0, move |_, _| Act::Reply(planted(code)));
         let failure = rig.open().err().expect("refused");
@@ -880,6 +880,190 @@ fn a_server_that_stops_answering_fails_once_the_window_has_grown() {
     assert_eq!(requests[4].range(), (2048, 3071));
 }
 
+/// Open a source over `limits` rather than the quick ones, for the tests
+/// that need a particular relationship between the two bounds.
+fn open_with(rig: &Rig, limits: Limits) -> HttpSource<'_> {
+    HttpSource::open(
+        &Confined::for_tests(),
+        &rig.control,
+        &rig.request(),
+        rig.connect(),
+        &rig.reporter,
+        limits,
+    )
+    .expect("opens")
+}
+
+/// A narrowed retry runs inside what is left of the read's deadline rather
+/// than under a fresh one.
+///
+/// The bound on a read used to be measured by each call into the source from
+/// its own start, and answering one read takes two calls whenever the cache
+/// narrows a window it could not get. So a read could spend nearly the whole
+/// of `operation` losing a window and then nearly the whole of it again on
+/// the single block it narrowed to -- more, in total, than the privileged
+/// side waits for a reply at all, which is the defect this proves is gone.
+///
+/// The limits make the difference a fact rather than a margin. `operation`
+/// is one attempt plus a quarter, so a window that times out leaves the
+/// retry a quarter of an attempt: it is cut short, which is reported as the
+/// read running out rather than as this server stalling, and the whole read
+/// ends inside `operation`. Under the old behaviour the retry was given a
+/// whole attempt of its own and the read took twice as long and blamed the
+/// server. The narrowing room is passed in far larger than any of these
+/// numbers on purpose, because the gate that declines a narrowing with no
+/// time left would otherwise answer before the deadline could.
+#[test]
+fn a_narrowed_retry_runs_inside_what_is_left_of_the_read() {
+    let limits = Limits {
+        attempt: Duration::from_millis(400),
+        operation: Duration::from_millis(500),
+        retries: 2,
+        backoff: Duration::from_millis(5),
+    };
+    let rig = Rig::new(3, |request, before| {
+        if before < 2 {
+            return honest(request, before);
+        }
+        Act::ReplyThenStall(Vec::new(), SILENCE)
+    });
+    let mut source =
+        CachingSource::new(open_with(&rig, limits), CACHE_UNIT, Duration::from_secs(60));
+    read_block(&mut source, 0);
+
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let started = Instant::now();
+    let failure = source
+        .read_at(&mut buf, u64::from(CACHE_UNIT))
+        .expect_err("stalls");
+    let took = started.elapsed();
+
+    // The probe, block 0, the window, and the block it narrowed to.
+    let requests = rig.server.requests();
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    assert_eq!(requests[2].range(), (1024, 3071), "the window");
+    assert_eq!(requests[3].range(), (1024, 2047), "narrowed to the block");
+    assert_eq!(windowed_requests(&rig.server), 1, "{requests:?}");
+
+    // One read's worth of waiting for both of them together. The margin is
+    // for a loopback round trip and a replacement connection, and is well
+    // under the attempt the retry would have been given of its own.
+    assert!(
+        took < limits.operation + Duration::from_millis(250),
+        "the read took {took:?}, past the {:?} a read is given",
+        limits.operation
+    );
+    // An attempt cut short because the read's time was already spent found a
+    // read that ran out, not a server that stalled.
+    assert_eq!(failure.status, Status::Network);
+    assert_eq!(failure.class, Class::RetriesExhausted);
+}
+
+/// A narrowed retry draws on the attempts the read has left, so one read
+/// never asks for more connections than the privileged side will grant it.
+///
+/// The other half of the same defect. The retry was a fresh exchange with a
+/// fresh count, so a read that narrowed had the retries of two reads: at the
+/// production limits that is eight connections asked for against the four
+/// the privileged side allows, and the surplus could only ever be refused.
+///
+/// `operation` is long here so that nothing stops this but the count. The
+/// window stalls, which is the read's first failed attempt; every request
+/// after it has its connection dropped, which is the failure a retry is for.
+#[test]
+fn a_narrowed_retry_draws_on_the_attempts_the_read_has_left() {
+    let limits = Limits {
+        attempt: Duration::from_millis(400),
+        operation: Duration::from_secs(10),
+        retries: 2,
+        backoff: Duration::from_millis(5),
+    };
+    let rig = Rig::new(usize::MAX, |request, before| match before {
+        0 | 1 => honest(request, before),
+        2 => Act::ReplyThenStall(Vec::new(), SILENCE),
+        _ => Act::HangUp,
+    });
+    let mut source =
+        CachingSource::new(open_with(&rig, limits), CACHE_UNIT, Duration::from_secs(60));
+    read_block(&mut source, 0);
+
+    let mut buf = vec![0u8; CACHE_UNIT as usize];
+    let failure = source
+        .read_at(&mut buf, u64::from(CACHE_UNIT))
+        .expect_err("gives up");
+    assert_eq!(failure.status, Status::Network);
+    assert_eq!(failure.class, Class::RetriesExhausted);
+
+    // The window's timeout was the first of the read's three attempts, so
+    // two are left for the narrowed retry and the third ends it. Each of
+    // those two costs one replacement connection; the window and block 0
+    // cost none, because the connection they used was handed over at open.
+    assert_eq!(rig.asked(), vec![1, 2]);
+    assert_eq!(
+        rig.server.requests().len(),
+        5,
+        "{:?}",
+        rig.server.requests()
+    );
+}
+
+/// A server asking to be asked again later says so, and says so mid-read
+/// without claiming the source changed.
+///
+/// Mid-read is the sharp half. Every read after the open is conditional on
+/// the validator the open pinned, so any answer but a `206` was read as the
+/// object having been replaced -- which told a user that their image had
+/// changed underneath a read when all that had happened was a server
+/// declining to be read this fast. A statement about the request rate is not
+/// a statement about the object.
+///
+/// Both answers are the ones a server plants text in, and none of that text
+/// is anywhere in what this process knows about the failure: the three-digit
+/// status is a number and it is all that is kept.
+#[test]
+fn a_server_asking_to_slow_down_is_not_a_source_that_changed() {
+    for status in [429u16, 503] {
+        let at_open = Rig::new(0, move |_, _| Act::Reply(planted(status)));
+        let failure = at_open.open().err().expect("refused");
+        assert_eq!(failure.status, Status::Overloaded, "{status} at open");
+        assert_eq!(failure.class, Class::Overloaded, "{status} at open");
+        let said = everything_said_about(&failure);
+        assert!(
+            said.contains(&status.to_string()),
+            "{status} at open: {said}"
+        );
+        assert!(!said.contains(MARKER), "{status} at open: {said}");
+        assert_eq!(at_open.server.requests().len(), 1, "{status} at open");
+
+        let mid_read = Rig::new(0, move |request, before| {
+            if before == 0 {
+                return honest(request, before);
+            }
+            Act::Reply(planted(status))
+        });
+        let mut source = mid_read.open().expect("opens");
+        let mut buf = vec![0u8; 512];
+        let failure = source.read_at(&mut buf, 0).expect_err("refused");
+        assert_ne!(
+            failure.status,
+            Status::SourceChanged,
+            "{status} mid-read is reported as the source changing"
+        );
+        assert_eq!(failure.status, Status::Overloaded, "{status} mid-read");
+        assert_eq!(failure.class, Class::Overloaded, "{status} mid-read");
+        let said = everything_said_about(&failure);
+        assert!(
+            said.contains(&status.to_string()),
+            "{status} mid-read: {said}"
+        );
+        assert!(!said.contains(MARKER), "{status} mid-read: {said}");
+        // Answered, not retried: a server that asked for fewer requests does
+        // not get another one.
+        assert_eq!(mid_read.server.requests().len(), 2, "{status} mid-read");
+        assert!(mid_read.asked().is_empty(), "{status} mid-read");
+    }
+}
+
 /// A body that stops before its declared length is a connection that broke.
 /// The source asks for another connection and reads the range again, and the
 /// bytes it returns are the whole range.
@@ -1037,9 +1221,50 @@ fn a_server_that_closes_without_saying_so_costs_each_read_one_retry() {
 /// One read's attempts are the protocol's number, which is also what the
 /// privileged side counts to before it refuses a connection. If this process
 /// allowed itself more, the surplus could only ever be refused.
+///
+/// This equality was true of one call into the source and not of a read,
+/// which could make two: the count belongs to the read now, and
+/// `a_narrowed_retry_draws_on_the_attempts_the_read_has_left` is where that
+/// is measured against a server rather than asserted about constants.
 #[test]
 fn a_real_read_has_as_many_attempts_as_the_privileged_side_allows_connections() {
     assert_eq!(Limits::PRODUCTION.retries + 1, MAX_UNANSWERED_CONNECTIONS);
+}
+
+/// One read fits inside the time the privileged side waits for a reply, with
+/// room left for the one connection attempt that can still be outstanding
+/// when a read's time runs out.
+///
+/// The other cross-end relationship, asserted for the same reason as the one
+/// above: both numbers are chosen against each other, and a number chosen
+/// against a comment drifts. It did not hold before a read's bounds were made
+/// to span the whole read -- a read that narrowed a window could reach
+/// `operation` plus `operation - attempt`, seventy-five seconds against the
+/// sixty the privileged side waits -- so this is the arithmetic that settles
+/// the reply timeout rather than merely restating it.
+///
+/// The slack is checked against ten seconds because that is what the
+/// privileged side spends on one connection attempt. It is not imported from
+/// there: that constant belongs to the process that connects, which this one
+/// does not link, and the dependency goes the other way round.
+#[test]
+fn one_read_fits_inside_the_reply_the_privileged_side_waits_for() {
+    // The privileged side's own constant, not a copy of its value: a copy
+    // would keep agreeing with itself after the original moved, which is the
+    // one way this assertion could pass while the relation it guards broke.
+    let privileged_connect_timeout = fetch_protocol::CONNECT_TIMEOUT;
+    let operation = Limits::PRODUCTION.operation;
+    assert!(
+        operation < DEFAULT_REPLY_TIMEOUT,
+        "a read may take {operation:?} of the {DEFAULT_REPLY_TIMEOUT:?} a reply is given"
+    );
+    assert!(
+        DEFAULT_REPLY_TIMEOUT - operation >= privileged_connect_timeout,
+        "a read taking all of its {operation:?} leaves only {:?} of the \
+         {DEFAULT_REPLY_TIMEOUT:?} a reply is given, which is less than the \
+         {privileged_connect_timeout:?} a replacement connection may take",
+        DEFAULT_REPLY_TIMEOUT - operation
+    );
 }
 
 /// The privileged side decides whether there is another connection. When it

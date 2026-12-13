@@ -69,11 +69,12 @@
 //! | `Timeout`          | `TimedOut`          | the source did not answer in time            |
 //! | `NotPinnable`      | `Unsupported`       | the source offers nothing to detect a change by |
 //! | `Redirected`       | `Unsupported`       | the source answered with a redirect, which is never followed |
+//! | `Overloaded`       | `Other`             | the source asked to be asked again later       |
 //!
 //! A reply that cannot be decoded, names an unknown status or id, or carries
 //! the wrong amount of payload is `InvalidData`.
 //!
-//! The eight remote statuses render the same way as the five local ones, and
+//! The nine remote statuses render the same way as the five local ones, and
 //! that is the property worth stating: each sentence is a literal from this
 //! file, chosen by a number. A remote source answers with a status line, a
 //! reason phrase, headers and a body, and none of them appears in any
@@ -92,7 +93,37 @@ use crate::wire::{
 };
 
 /// How long a whole read may take before the client gives up on the peer.
-const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+///
+/// Sixty seconds, and the number is derived rather than round. A fetcher
+/// reading a remote source bounds one read of one block at forty-five
+/// seconds, over all of that read's attempts, pauses and replacement
+/// connections. It stops starting new work once that is spent, and the
+/// longest thing it can still be waiting for at that moment is one
+/// replacement connection, which the privileged side spends at most ten
+/// seconds making. So the latest a well-behaved fetcher answers one block is
+/// fifty-five seconds after it was asked, and the remaining five cover the
+/// request reaching it and the reply coming back.
+///
+/// That arithmetic is only true because the fetcher's budget spans a whole
+/// read. It used to restart whenever answering one read took the fetcher more
+/// than one call into its source -- which is what the block cache does when
+/// it narrows a window it could not get -- so a single block could cost
+/// forty-five seconds plus thirty more and overrun this timeout without
+/// anything being wrong with the fetcher. Fixing that is what settled this
+/// number instead of raising it: a timeout chosen to accommodate a hole is a
+/// timeout that stops bounding anything.
+///
+/// It bounds a whole call, which may be several blocks, and that is
+/// deliberate even though several blocks could each take fifty-five seconds
+/// legitimately. A peer that spends a whole block's budget is a peer that is
+/// failing, and a read of sixteen blocks that is going to take a quarter of
+/// an hour is one this side is right to give up on rather than wait out.
+///
+/// Public for the same reason [`crate::MAX_UNANSWERED_CONNECTIONS`] is: a
+/// fetcher's own budget is chosen against this number, and a number chosen
+/// against a comment is a number that drifts. The fetcher asserts the
+/// relationship instead.
+pub const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The least time left on a read's deadline that is worth a round trip.
 ///
@@ -174,6 +205,19 @@ fn status_error(status: Status, what: &str) -> Option<io::Error> {
              so a change to it part-way through a read could not be detected, and instar \
              will not read it",
         ),
+        // Says who asked for what, because the thing to do about it is not
+        // instar's to do: reading an image is tens of thousands of ranged
+        // requests, so a source that is rate-limiting or overloaded is one to
+        // read again later rather than one to wait out mid-read. The kind is
+        // `Other` because nothing above this acts on it, and none of the
+        // kinds that describe this side's own sockets would be true of a
+        // reply the source sent promptly.
+        Status::Overloaded => (
+            io::ErrorKind::Other,
+            "the source asked instar to slow down: it answered that it is rate-limiting \
+             requests or is temporarily unavailable, rather than refusing the read, so this \
+             is a source to read again when it is not",
+        ),
     };
     Some(io::Error::new(kind, format!("fetch {what}: {sentence}")))
 }
@@ -189,7 +233,18 @@ pub struct FetchClient {
     reply_timeout: Duration,
     /// Reused for every reply: a header plus at most one block.
     recv_buf: Vec<u8>,
-    /// Set once an exchange has failed, after which this client is done.
+    /// Why the first exchange that failed did, after which this client is
+    /// done. `None` while it is still usable.
+    ///
+    /// The reason is kept and not just the fact, because a caller may swallow
+    /// the failure that ends a client and the next caller is then the one who
+    /// has to explain it. That is not hypothetical: the host side asks
+    /// whether an input's first bytes are a VMDK descriptor, and a read that
+    /// fails is not a descriptor, so the question is asked with the error
+    /// discarded. Whatever reads next used to be told only that this
+    /// connection could not be reused -- correct, and useless, because the
+    /// thing the user needed to know had already been thrown away. Every
+    /// later read now leads with the reason the connection died.
     ///
     /// A request that was sent but not answered -- a timeout, a socket
     /// error, a reply that did not decode -- leaves the stream with an
@@ -202,7 +257,7 @@ pub struct FetchClient {
     /// cannot be resynchronised without knowing how many answers are
     /// outstanding, which is exactly what has been lost. So the first
     /// failure ends the client, and the caller opens another one.
-    failed: bool,
+    failure: Option<String>,
     /// What answers the fetcher's requests for a replacement connection, and
     /// is told when a request has been answered. `None` for a source that
     /// has no connection to replace, to which such a request is an error.
@@ -283,7 +338,7 @@ impl FetchClient {
             capacity: reply.capacity,
             next_id: 1,
             reply_timeout: DEFAULT_REPLY_TIMEOUT,
-            failed: false,
+            failure: None,
             recv_buf: vec![0u8; buf_len],
             reconnector,
         })
@@ -394,17 +449,37 @@ impl FetchClient {
         )
     }
 
-    /// One request and its reply, for at most one block.
+    /// One request and its reply, for at most one block, recording the reason
+    /// if it is the exchange that ends this client.
+    ///
+    /// The recording is here rather than at each way out of [`Self::exchange`]
+    /// because every way out that is not the last one ends the client: one
+    /// place that captures whatever came back cannot be given a path it does
+    /// not cover, and a path added later cannot forget to record itself.
     fn read_block(&mut self, deadline: Instant, offset: u64, chunk: &mut [u8]) -> io::Result<()> {
-        if self.failed {
+        if let Some(reason) = &self.failure {
+            // The cause first, because the cause is what the reader needs:
+            // this sentence is often the one an operation prints, and a user
+            // reading it wants to know why the source stopped answering
+            // rather than that a socket has been retired.
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "this fetch connection already failed and cannot be reused",
+                format!("{reason}; the fetch connection could not be used again afterwards"),
             ));
         }
-        // Anything that returns early from here on leaves an answer owed on
-        // the socket, so every path out but the last one ends the client.
-        self.failed = true;
+        let outcome = self.exchange(deadline, offset, chunk);
+        if let Err(err) = &outcome {
+            self.failure = Some(err.to_string());
+        }
+        outcome
+    }
+
+    /// Send one read request and take its reply.
+    ///
+    /// Returning `Err` leaves an answer owed on the socket, which is why
+    /// [`Self::read_block`] turns any error from here into the end of the
+    /// client.
+    fn exchange(&mut self, deadline: Instant, offset: u64, chunk: &mut [u8]) -> io::Result<()> {
         // What is left of the read's deadline is what this block gets.
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining < MIN_REPLY_WINDOW {
@@ -476,7 +551,6 @@ impl FetchClient {
             ));
         }
         chunk.copy_from_slice(payload);
-        self.failed = false;
         // Here and nowhere earlier: the status has been checked and the
         // payload is the length that was asked for. A fetcher cannot claim
         // progress with anything less than an answer.
@@ -969,6 +1043,37 @@ mod tests {
         Ok(())
     }
 
+    /// A source asking to be asked again later gets a sentence that says so,
+    /// and gets it instead of the three sentences it could have been given
+    /// and would have been wrong in.
+    ///
+    /// The one that matters is `SourceChanged`, which is what a `429` or a
+    /// `503` arriving part-way through a read used to be reported as: a
+    /// statement that the user's image had been replaced underneath them,
+    /// made because a server rate-limited one request. The other two are the
+    /// statuses that look adjacent and are not -- the source did answer, and
+    /// the connection to it did not fail.
+    #[test]
+    fn overloaded_status_says_the_source_asked_instar_to_slow_down() -> io::Result<()> {
+        error_status_case(Status::Overloaded, io::ErrorKind::Other, "slow down")?;
+        let overloaded = status_error(Status::Overloaded, "read")
+            .expect("an error")
+            .to_string();
+        assert!(
+            overloaded.contains("rate-limiting") && overloaded.contains("unavailable"),
+            "the sentence does not say which answer the server gave: {overloaded}"
+        );
+        assert!(
+            !overloaded.contains("changed"),
+            "the sentence still claims the source changed: {overloaded}"
+        );
+        for other in [Status::SourceChanged, Status::Timeout, Status::Network] {
+            let sentence = status_error(other, "read").expect("an error").to_string();
+            assert_ne!(overloaded, sentence, "{other:?} renders the same sentence");
+        }
+        Ok(())
+    }
+
     /// Every status renders a sentence, and the sentence is this crate's.
     ///
     /// The status vocabulary exists so that a user reading about a failure is
@@ -995,6 +1100,7 @@ mod tests {
             Status::Timeout,
             Status::NotPinnable,
             Status::Redirected,
+            Status::Overloaded,
         ];
         let mut sentences = Vec::new();
         for status in every {
@@ -1117,6 +1223,7 @@ mod tests {
             (Status::Timeout, io::ErrorKind::TimedOut),
             (Status::NotPinnable, io::ErrorKind::Unsupported),
             (Status::Redirected, io::ErrorKind::Unsupported),
+            (Status::Overloaded, io::ErrorKind::Other),
         ];
         for (status, kind) in cases {
             let (client, handle) = spawn_peer(InitReply::new(status, 0, 0), |_| {})?;
@@ -1159,12 +1266,20 @@ mod tests {
         handle.join().expect("peer thread");
         Ok(())
     }
-    /// A failed exchange ends the client rather than leaving it usable.
+    /// A failed exchange ends the client rather than leaving it usable, and
+    /// every read after it still names the failure that ended it.
     ///
     /// The request that failed is still owed an answer, so a later read on
     /// the same connection could be handed the stale reply. The first
-    /// failure is reported as itself; every attempt after it says the
-    /// connection is finished.
+    /// failure is reported as itself; every attempt after it leads with that
+    /// same reason and then says the connection is finished.
+    ///
+    /// Carrying the reason forward is not decoration. A caller may swallow
+    /// the failure that ends a client -- the host side asks whether an
+    /// input's first bytes are a VMDK descriptor with the error discarded --
+    /// and whatever reads next is then the only thing left to explain what
+    /// went wrong. Told only that a connection could not be reused, it
+    /// reports something true and useless.
     #[test]
     fn a_failed_exchange_ends_the_connection() {
         let (client, handle) = spawn_peer(InitReply::new(Status::Ok, BLOCK, CAPACITY), |sock| {
@@ -1195,8 +1310,14 @@ mod tests {
             .expect_err("a failed client must refuse further reads");
         assert_eq!(second.kind(), io::ErrorKind::BrokenPipe);
         assert!(
-            second.to_string().contains("already failed"),
+            second.to_string().contains("could not be used again"),
             "unexpected second error: {second}"
+        );
+        // The real cause, repeated, and ahead of the sentence about the
+        // connection: this is the message an operation prints.
+        assert!(
+            second.to_string().starts_with(&first.to_string()),
+            "the second error does not lead with the first failure's reason: {second}"
         );
 
         drop(client);

@@ -59,6 +59,9 @@ pub enum Class {
     NoValidator,
     /// A source whose identity or size is no longer what was pinned.
     SourceChanged,
+    /// A source that answered that it is being asked too often, or is
+    /// temporarily unable to answer.
+    Overloaded,
     /// A source that answered with a status this process has no use for.
     UnexpectedStatus,
     /// A reply that was well formed but not the range that was asked for.
@@ -121,6 +124,10 @@ impl Class {
             }
             Self::SourceChanged => {
                 "the source is no longer the one that was pinned when it was opened"
+            }
+            Self::Overloaded => {
+                "the source asked to be asked again later, by answering that it is \
+                 rate-limiting requests or is temporarily unavailable"
             }
             Self::UnexpectedStatus => "the source answered with a status that cannot be used",
             Self::UnusableReply => {

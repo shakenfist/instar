@@ -74,7 +74,16 @@ enum Storage {
     /// A fetcher holding the bytes, reached one read at a time over a
     /// socket. Owning the source here is what ties the child's lifetime to
     /// the device's: when the store goes, so does the process serving it.
-    Remote(RemoteSource),
+    ///
+    /// Boxed because a remote source is an order of magnitude larger than
+    /// either variant above it -- it owns a protocol client with its own
+    /// receive buffer, its reconnector and its progress counter -- and
+    /// every `Storage` would otherwise be as large as the largest of them
+    /// wherever one is moved. One allocation per remote input, of which a
+    /// run has a handful, buys a three-word enum; and it is what stops the
+    /// next field added to the protocol client being a lint failure in this
+    /// file, which is how this box came to be here.
+    Remote(Box<RemoteSource>),
 }
 
 /// What has become of writes to a store spanning several files.
@@ -571,7 +580,7 @@ impl BackingStore {
     pub fn open_remote(source: RemoteSource) -> Self {
         let capacity = source.capacity();
         Self {
-            storage: Storage::Remote(source),
+            storage: Storage::Remote(Box::new(source)),
             capacity,
             current_size: capacity,
             sparse: false,

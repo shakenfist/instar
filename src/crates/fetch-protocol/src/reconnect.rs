@@ -58,6 +58,20 @@ use crate::wire::ReconnectRequest;
 /// See the module documentation for why both ends use this one number.
 pub const MAX_UNANSWERED_CONNECTIONS: u32 = 4;
 
+/// How long one connection attempt to a remote source may take.
+///
+/// A deliberate bound rather than the kernel's own, which is a TCP
+/// retransmission schedule measured in minutes: an address that is not
+/// answering is a failure, and finding that out quickly is what leaves room
+/// for the replacements.
+///
+/// Here rather than in the privileged side that enforces it for the same
+/// reason as the number above: the fetcher's per-read budget has to leave
+/// room for one of these inside the reply window, and a budget computed
+/// against a copy of this number would keep agreeing with the copy after the
+/// original moved. The fetcher asserts that relation against this constant.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The privileged side's means of replacing a remote source's connection.
 ///
 /// Held by the protocol client, which is where requests for a replacement

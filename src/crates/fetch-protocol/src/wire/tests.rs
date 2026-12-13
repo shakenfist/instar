@@ -176,22 +176,61 @@ fn the_remote_statuses_are_at_the_values_that_were_reserved() {
     assert_eq!(Status::Timeout.as_u32(), 11);
 }
 
-/// The two statuses added after the reserved six follow them in the order
-/// they were added, and each is its own number rather than a second meaning
-/// for one of theirs.
+/// The statuses added after the reserved six follow them in the order they
+/// were added, and each is its own number rather than a second meaning for
+/// one of theirs.
 ///
 /// A number is all the privileged side has to choose a sentence by, so two
 /// different refusals sharing one would be two different things a user is
-/// told the same thing about. Both were `Unsupported` once, which is exactly
-/// that defect, and this is what stops either going back.
+/// told the same thing about. The first two were `Unsupported` once and the
+/// third was `SourceChanged` mid-read, which is exactly that defect, and this
+/// is what stops any of them going back.
 #[test]
 fn the_statuses_added_after_the_reserved_six_follow_them() {
     assert_eq!(Status::NotPinnable.as_u32(), 12);
     assert_eq!(Status::Redirected.as_u32(), 13);
-    assert_eq!(Status::Redirected.as_u32(), RESERVED_STATUS_LAST);
+    assert_eq!(Status::Overloaded.as_u32(), 14);
+    assert_eq!(Status::Overloaded.as_u32(), RESERVED_STATUS_LAST);
     assert_ne!(Status::NotPinnable, Status::Unsupported);
     assert_ne!(Status::Redirected, Status::Unsupported);
     assert_ne!(Status::Redirected, Status::NotPinnable);
+    assert_ne!(Status::Overloaded, Status::SourceChanged);
+    assert_ne!(Status::Overloaded, Status::Timeout);
+    assert_ne!(Status::Overloaded, Status::Network);
+}
+
+/// Every value the enum defines decodes back to itself, so a status added to
+/// the enum without an arm in [`Status::from_u32`] -- which would make a
+/// reply carrying it undecodable at the other end -- fails here.
+///
+/// The list is written out rather than iterated, because there is nothing to
+/// iterate: the point of the closed set is that the enum has no reflection
+/// over its own variants, and a new status is added by hand in both places.
+#[test]
+fn every_defined_status_decodes_from_its_own_wire_value() {
+    for status in [
+        Status::Ok,
+        Status::BadRequest,
+        Status::Unsupported,
+        Status::OutOfRange,
+        Status::ShortRead,
+        Status::IoError,
+        Status::NotFound,
+        Status::Forbidden,
+        Status::RangeUnsupported,
+        Status::SourceChanged,
+        Status::Network,
+        Status::Timeout,
+        Status::NotPinnable,
+        Status::Redirected,
+        Status::Overloaded,
+    ] {
+        assert_eq!(Status::from_u32(status.as_u32()), Ok(status));
+        assert!(
+            status.as_u32() < RESERVED_STATUS_FIRST,
+            "{status:?} is at or past the first value a peer may not send"
+        );
+    }
 }
 
 #[test]

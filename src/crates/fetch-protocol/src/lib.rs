@@ -56,8 +56,8 @@ pub mod reconnect;
 pub mod socket;
 pub mod wire;
 
-pub use client::FetchClient;
-pub use reconnect::{Reconnector, MAX_UNANSWERED_CONNECTIONS};
+pub use client::{FetchClient, DEFAULT_REPLY_TIMEOUT};
+pub use reconnect::{Reconnector, CONNECT_TIMEOUT, MAX_UNANSWERED_CONNECTIONS};
 pub use socket::{Datagram, SeqPacketSocket, DATAGRAM_OVERHEAD, MAX_PASSED_FDS};
 pub use wire::{
     expect_fd_count, negotiate_block_size, InitReply, InitRequest, OpenRequest, ProtocolError,

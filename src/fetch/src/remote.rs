@@ -55,6 +55,11 @@
 //! [`MAX_UNANSWERED_CONNECTIONS`], which the privileged side enforces from
 //! its end with the same number, so the two cannot disagree about when to
 //! stop.
+//!
+//! Both bounds are on the read and not on one call into the source, which
+//! matters because the block cache above answers one read with two calls when
+//! it narrows a window. The second call continues the first's deadline and
+//! its attempt count; see [`ReadBudget`].
 
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
@@ -94,6 +99,14 @@ use link::{Adopter, Link, NoResolver};
 /// and stays under the minute. An answer of [`Status::Timeout`] or
 /// [`Status::Network`] that arrives is worth more than a silence the
 /// privileged side has to time.
+///
+/// Both bounds are on the read being answered and not on one call into the
+/// source. That distinction is the whole of why the sum above is true: a
+/// caller may answer one read with more than one call -- the block cache
+/// narrows a window it could not get and asks again -- and a bound measured
+/// from each call's own start would let such a pair run to nearly twice
+/// `operation`, past the minute the privileged side waits. [`Wire`] therefore
+/// holds what the read has spent and charges every call against it.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// The longest one request may take, start to last byte. A server that
@@ -134,14 +147,13 @@ impl Limits {
     ///
     /// For a caller that answers one read with more than one call into the
     /// source, which is what the block cache does when it narrows a window it
-    /// could not get: each call measures `operation` from its own start, so a
-    /// second call starts a fresh bound rather than fitting inside the first
-    /// one's. Gating the retry on this much room buys one narrowing rather
-    /// than an unbounded run of them; it does not bound the pair. The retry is
-    /// still bounded by `operation` from its own start, so the pair can reach
-    /// about `operation` plus `operation - attempt`, which is more than the
-    /// privileged side's reply timeout. That residual is tracked in #1072; a
-    /// real bound would derive the room from that timeout minus `operation`.
+    /// could not get. The second call is bounded by what is left of the
+    /// read's own deadline, so the pair cannot outlast `operation` however
+    /// this is answered; what this decides is whether making the call is
+    /// worth anything. A read with less than one attempt's worth of time left
+    /// can only send a request that times out short, so it is better to
+    /// answer with the failure already in hand than to spend a round trip
+    /// finding out.
     pub fn room_for_another_attempt(&self) -> Duration {
         self.operation.saturating_sub(self.attempt)
     }
@@ -225,8 +237,47 @@ fn classify(err: ureq::Error) -> Attempt {
     }
 }
 
+/// A server asking to be asked again later, whether the source is open yet
+/// or not.
+///
+/// `429` is the rate limit and `503` is the server saying it cannot serve
+/// this now; both are statements about the request rather than about the
+/// object, which is why neither can be read as the object having changed and
+/// why they share a status of their own.
+///
+/// # `Retry-After` is read by nobody
+///
+/// Both answers may carry it, and this process ignores it. Three reasons,
+/// and the first is the one that decides it. Honouring the header means a
+/// server choosing how long this process sleeps; clamping that to the time a
+/// read has left would bound it, but the clamp is what makes it worthless.
+/// A read is given tens of seconds and an image is tens of thousands of
+/// reads, while a rate limiter asks for tens of seconds to minutes: a sleep
+/// short enough to fit inside one read is not the delay that was asked for,
+/// and a sleep long enough to be the delay leaves the read no time to happen
+/// in. Second, waiting it out is wrong even where it would fit, because the
+/// next read would meet the same limit: what a rate-limited source needs is
+/// to be read later, which is the user's decision and not this process's.
+/// Third, the value is text the server chose, and nothing a server chose
+/// reaches this process's behaviour anywhere else -- not a reason phrase, not
+/// a header, not a body. So the failure is answered at once, with a status
+/// whose sentence says what the server asked for, and the user decides.
+fn asked_to_slow_down(status: u16) -> Option<Failure> {
+    match status {
+        429 | 503 => Some(Failure::with(
+            Status::Overloaded,
+            Class::Overloaded,
+            Detail::HttpStatus(status),
+        )),
+        _ => None,
+    }
+}
+
 /// What a status other than `206` means when it answers the opening request.
 fn refusal_at_open(status: u16) -> Failure {
+    if let Some(failure) = asked_to_slow_down(status) {
+        return failure;
+    }
     let (answer, class) = match status {
         // The server ignored the range and is sending the whole body.
         200 => (Status::RangeUnsupported, Class::RangeIgnored),
@@ -246,17 +297,53 @@ fn refusal_at_open(status: u16) -> Failure {
 
 /// What a status other than `206` means once the source has been opened.
 ///
-/// One answer for all of them. The request was conditional on the validator
-/// pinned at open, so a server still serving that object answers `206`; a
-/// `200` is the server sending a different object whole, and a `412`, a
-/// `404` or anything else is the object that was opened no longer being
-/// there to read.
+/// Nearly one answer for all of them. The request was conditional on the
+/// validator pinned at open, so a server still serving that object answers
+/// `206`; a `200` is the server sending a different object whole, and a
+/// `412`, a `404` or anything else is the object that was opened no longer
+/// being there to read.
+///
+/// The exception is a server asking to be asked again later. That reasoning
+/// holds only for answers that are *about the object*, and a `429` or a `503`
+/// is not one: the object may be exactly where it was and perfectly
+/// unchanged. Telling a user that their image was replaced underneath a read
+/// because the server rate-limited one request would be a false statement
+/// about their data, which is worse than no statement at all.
 fn refusal_after_open(status: u16) -> Failure {
+    if let Some(failure) = asked_to_slow_down(status) {
+        return failure;
+    }
     Failure::with(
         Status::SourceChanged,
         Class::SourceChanged,
         Detail::HttpStatus(status),
     )
+}
+
+/// What the read being answered has spent of the two bounds it is under.
+///
+/// Held across calls into the source rather than taken afresh by each,
+/// because a caller may answer one read with more than one call: the block
+/// cache narrows a window it could not get and asks for a single block
+/// instead. Both bounds belong to the read, so the narrowed retry runs inside
+/// what the window left of them rather than starting its own -- without this,
+/// one read could take about `operation` plus `operation - attempt` and ask
+/// for twice the replacement connections the privileged side allows it.
+///
+/// It is cleared when a read is answered and not when one fails, because a
+/// failed read is exactly the one the caller may ask again. So a read that
+/// follows a failed read starts with what the failed one left rather than
+/// with the whole of both bounds, which is stricter and never looser. Nothing
+/// reaches that case in a real run: the privileged side's client retires
+/// itself on its first failure and sends no further read, which is why this
+/// is written down rather than guarded against.
+#[derive(Clone, Copy)]
+struct ReadBudget {
+    /// When this read must have stopped starting new requests.
+    deadline: Instant,
+    /// Attempts of this read that produced no reply, whichever call into the
+    /// source made them.
+    failures: u32,
 }
 
 /// The HTTP client, the one connection, and the way to ask for another.
@@ -274,6 +361,9 @@ struct Wire<'a> {
     /// How many replacement connections have been asked for, over the life
     /// of the source. It numbers the requests and bounds nothing.
     replacements: u32,
+    /// What the read now being answered has spent. `None` between reads, so
+    /// the next one starts with the whole of both bounds.
+    read: Option<ReadBudget>,
 }
 
 impl<'a> Wire<'a> {
@@ -350,6 +440,7 @@ impl<'a> Wire<'a> {
             reporter,
             limits,
             replacements: 0,
+            read: None,
         })
     }
 
@@ -358,41 +449,52 @@ impl<'a> Wire<'a> {
     ///
     /// `pinned` is the validator the request is made conditional on, and is
     /// `None` only for the request that opens the source.
+    ///
+    /// The time and the attempts this spends come out of the read's budget
+    /// and not out of a fresh one, so a caller that calls twice to answer one
+    /// read -- the block cache narrowing a window -- gets the remainder of
+    /// the first call's bounds rather than a second helping of them. The
+    /// budget is cleared when a read is answered, by [`Self::answered`].
     fn exchange(
         &mut self,
         first: u64,
         buf: &mut [u8],
         pinned: Option<&Validator>,
     ) -> Result<Reply, Failure> {
-        let started = Instant::now();
-        let mut failures = 0u32;
+        let deadline = self.deadline();
         loop {
             if !self.link.has_connection() {
                 self.replace_connection()?;
             }
-            let left = self.limits.operation.saturating_sub(started.elapsed());
+            let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(Failure::new(Status::Network, Class::RetriesExhausted));
             }
             let cut_short = left < self.limits.attempt;
+            let failures = self.failures();
             match self.attempt(first, buf, pinned, left.min(self.limits.attempt)) {
                 Ok(reply) => return Ok(reply),
                 // An attempt that ran out of time because earlier failures
                 // had already used the time up did not find a stalled
-                // server; it found a read that ran out of retries.
+                // server; it found a read that ran out of retries. "Earlier"
+                // includes earlier calls into this source for the same read,
+                // which is what the count being the read's makes true.
                 Err(Attempt::Final(failure))
                     if failure.status == Status::Timeout && cut_short && failures > 0 =>
                 {
                     return Err(Failure::new(Status::Network, Class::RetriesExhausted));
                 }
-                Err(Attempt::Final(failure)) => return Err(failure),
+                Err(Attempt::Final(failure)) => {
+                    self.note_failure();
+                    return Err(failure);
+                }
                 Err(Attempt::ConnectionLost(kind)) => {
                     self.reporter
                         .once(Class::ConnectionLost, &Detail::Kind(kind));
-                    failures += 1;
+                    let failures = self.note_failure();
                     let pause = self.limits.pause(failures);
                     if failures > self.limits.retries
-                        || started.elapsed().saturating_add(pause) >= self.limits.operation
+                        || pause >= deadline.saturating_duration_since(Instant::now())
                     {
                         return Err(Failure::with(
                             Status::Network,
@@ -404,6 +506,49 @@ impl<'a> Wire<'a> {
                 }
             }
         }
+    }
+
+    /// When the read now being answered must stop starting requests, opening
+    /// a budget for it if this is its first call into the source.
+    fn deadline(&mut self) -> Instant {
+        match self.read {
+            Some(budget) => budget.deadline,
+            None => {
+                let deadline = Instant::now() + self.limits.operation;
+                self.read = Some(ReadBudget {
+                    deadline,
+                    failures: 0,
+                });
+                deadline
+            }
+        }
+    }
+
+    /// Attempts of this read that have produced no reply so far.
+    fn failures(&self) -> u32 {
+        self.read.map_or(0, |budget| budget.failures)
+    }
+
+    /// Count an attempt that produced no reply, and return the new count.
+    fn note_failure(&mut self) -> u32 {
+        match &mut self.read {
+            Some(budget) => {
+                budget.failures = budget.failures.saturating_add(1);
+                budget.failures
+            }
+            None => 0,
+        }
+    }
+
+    /// The read being answered is finished, so the next one starts with the
+    /// whole of its bounds.
+    ///
+    /// Called where a read is answered and nowhere else. A read that failed
+    /// deliberately leaves its budget standing: the caller may be about to
+    /// ask again as part of answering the same read, and that second ask is
+    /// the thing the budget exists to cover.
+    fn answered(&mut self) {
+        self.read = None;
     }
 
     /// Make one request and read its reply, without retrying anything.
@@ -548,7 +693,11 @@ impl<'a> HttpSource<'a> {
     ) -> Result<Self, Failure> {
         let mut wire = Wire::new(control, request, stream, reporter, limits)?;
         let mut first_byte = [0u8; 1];
-        match wire.exchange(0, &mut first_byte, None)? {
+        let opened = wire.exchange(0, &mut first_byte, None)?;
+        // Whatever the open spent is the open's. The first read is a read of
+        // its own and starts with the whole of what a read is given.
+        wire.answered();
+        match opened {
             Reply::Partial {
                 total, validator, ..
             } => match validator {
@@ -585,6 +734,7 @@ impl Source for HttpSource<'_> {
             .unwrap_or(usize::MAX)
             .min(buf.len());
         if want == 0 {
+            self.wire.answered();
             return Ok(0);
         }
         match self
@@ -599,6 +749,11 @@ impl Source for HttpSource<'_> {
                 if total != self.capacity || contradicts_pin {
                     return Err(Failure::new(Status::SourceChanged, Class::SourceChanged));
                 }
+                // The bytes are in hand, so this read is over: what it spent
+                // of its deadline and of its attempts is not charged to the
+                // next one. A read that failed leaves both standing, because
+                // the caller may ask again to answer the same read.
+                self.wire.answered();
                 Ok(want)
             }
             Reply::Other(status) => Err(refusal_after_open(status)),

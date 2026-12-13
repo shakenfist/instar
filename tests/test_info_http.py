@@ -648,6 +648,108 @@ class TestInfoOverHttp(InstarTestBase):
             f'the redirect\'s sentence does not say what to do about one: {redirect!r}'
         )
 
+    def test_a_server_asking_to_slow_down_says_so_at_open(self):
+        """A 429 and a 503 on the probe each say the server asked instar to wait.
+
+        Both used to fall through to the sentence for a source instar could
+        not read, which named nothing a user could act on. There is one
+        sentence for the pair because they are one condition -- a server
+        saying "not now" about the request rather than anything about the
+        object -- and it says which of the two answers arrived.
+        """
+        path = self._fixture('cirros-qcow2')
+        for behaviour in (range_server.BEHAVIOUR_RATE_LIMITED,
+                          range_server.BEHAVIOUR_UNAVAILABLE):
+            with self.subTest(behaviour=behaviour):
+                server, target, stdout, stderr, rc, seconds = self._serve_and_run(
+                    path, behaviour=behaviour)
+                self.assertNotEqual(0, rc, f'{target} must not succeed; stdout={stdout!r}')
+                self.assertEqual('', stdout, f'{behaviour} printed an image report')
+                self.assertIn(
+                    'asked instar to slow down', stderr,
+                    f'{behaviour} did not say the server asked instar to wait: {stderr!r}'
+                )
+                self.assertNotIn(
+                    'failed to read its source', stderr,
+                    f'{behaviour} is still the unexplained-status sentence: {stderr!r}'
+                )
+                self.assertEqual(
+                    1, server.requests,
+                    f'{behaviour} took {server.requests} requests rather than being refused '
+                    f'on the probe'
+                )
+                # `Retry-After` named ten minutes and the run did not wait:
+                # the delay a rate limiter asks for is longer than any
+                # deadline instar has, so the header is read by nobody and
+                # the answer comes back at once for the user to act on.
+                self.assertLess(
+                    seconds, BOUNDED_SECONDS,
+                    f'{behaviour} took {seconds:.1f}s, so something waited'
+                )
+
+    def test_a_server_asking_to_slow_down_mid_read_does_not_blame_the_image(self):
+        """A throttled block read is not the source changing underneath it.
+
+        The sharp half. Every read after the probe is conditional on the
+        validator the probe pinned, so any answer but a 206 was reported as
+        the object having been replaced -- telling a user that their image
+        changed while it was being read, when all that happened was a server
+        declining to be read this fast. That is a false statement about their
+        data, and it is the one asserted against here by absence.
+        """
+        path = self._fixture('cirros-qcow2')
+        server, target, stdout, stderr, rc, seconds = self._serve_and_run(
+            path, behaviour=range_server.BEHAVIOUR_RATE_LIMITED_PAST_PROBE)
+        self.assertNotEqual(0, rc, f'{target} must not succeed; stdout={stdout!r}')
+        self.assertIn(
+            'asked instar to slow down', stderr,
+            f'a throttled read did not say the server asked instar to wait: {stderr!r}'
+        )
+        self.assertNotIn(
+            'changed while it was being read', stderr,
+            f'a throttled read still claims the image changed: {stderr!r}'
+        )
+        self.assertGreater(
+            server.requests, 1,
+            'the probe was not answered, so this is the refusal at open rather than mid-read'
+        )
+        self.assertLess(
+            seconds, BOUNDED_SECONDS,
+            f'a throttled read took {seconds:.1f}s, so something waited'
+        )
+
+    def test_a_truncated_body_names_what_went_wrong_and_not_the_socket(self):
+        """The reason a user is given is the read that failed, not its aftermath.
+
+        A source whose every block read stops part-way through is retried
+        over replacement connections and then given up on, which retires the
+        fetch connection. The host side then asks whether the input's first
+        bytes are a VMDK descriptor, a question asked with the error
+        discarded because a read that fails is not a descriptor -- so the
+        guest's own first read is the one whose message a user sees, and that
+        read never reached the source at all. It used to report only that the
+        connection could not be reused: true, and useless, because what the
+        user needed to know had already been thrown away.
+        """
+        path = self._fixture('cirros-qcow2')
+        _server, target, stdout, stderr, rc, seconds = self._serve_and_run(
+            path, behaviour=range_server.BEHAVIOUR_SHORT_BODY)
+        self.assertNotEqual(0, rc, f'{target} must not succeed; stdout={stdout!r}')
+        self.assertLess(
+            seconds, BOUNDED_SECONDS,
+            f'a truncated body took {seconds:.1f}s to fail, so some bound did not fire'
+        )
+        self.assertIn(
+            'could not be re-established', stderr,
+            f'the message does not name the read that failed: {stderr!r}'
+        )
+        error = [line for line in stderr.splitlines() if line.startswith('Error:')]
+        self.assertEqual(1, len(error), f'expected one error line: {stderr!r}')
+        self.assertNotIn(
+            'already failed', error[0],
+            f'the error leads with the retired connection rather than the cause: {error[0]!r}'
+        )
+
     def test_a_redirect_is_named_as_one_rather_than_quoted(self):
         """Both halves say 'redirect' and neither repeats the server's words.
 
