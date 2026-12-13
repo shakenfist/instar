@@ -175,6 +175,18 @@ const MAX_RESPONSE_HEADERS: usize = 16 * 1024;
 /// validator and the fixed headers.
 const REQUEST_BUFFER: usize = 16 * 1024;
 
+/// The largest size a source may state for itself: the largest file offset,
+/// `i64::MAX`.
+///
+/// Nothing else in instar bounds an image's size, and a server states its own
+/// in `Content-Range`, so this is the one place a number it chose is checked
+/// before it becomes a device size. It is not a policy about how big an image
+/// may be: no object has more bytes than a signed offset can name, so a
+/// larger claim is not a large image but a malformed reply. Unrefused, a total
+/// near `u64::MAX` wraps to zero when the host rounds a length up to a sector,
+/// and the image is then reported as empty rather than refused.
+const MAX_SOURCE_LEN: u64 = i64::MAX as u64;
+
 /// How long an unused connection is kept for the next request.
 ///
 /// Long, deliberately. A replacement costs a round trip to the privileged
@@ -587,7 +599,10 @@ impl<'a> Wire<'a> {
         let range = single(headers, &CONTENT_RANGE)
             .and_then(parse_content_range)
             .ok_or_else(unusable)?;
-        let total = range.total.ok_or_else(unusable)?;
+        let total = range
+            .total
+            .filter(|total| *total <= MAX_SOURCE_LEN)
+            .ok_or_else(unusable)?;
         if range.first != first || range.last != last || is_content_encoded(headers) {
             return Err(unusable());
         }

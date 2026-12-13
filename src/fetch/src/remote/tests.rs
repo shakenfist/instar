@@ -648,6 +648,14 @@ fn a_partial_reply_that_is_not_the_range_asked_for_is_refused() {
             ),
         ),
         (
+            "a total no object can have",
+            response(
+                "206 Partial Content",
+                &[("Content-Range", "bytes 0-0/9223372036854775808")],
+                one,
+            ),
+        ),
+        (
             "two Content-Range headers",
             response(
                 "206 Partial Content",
@@ -687,6 +695,20 @@ fn a_partial_reply_that_is_not_the_range_asked_for_is_refused() {
         assert_eq!(failure.class, Class::UnusableReply, "{what}");
         assert!(rig.asked().is_empty(), "{what}");
     }
+}
+
+/// The bound refuses what no object can be and does not choose how large an
+/// image may be: the largest signed offset is carried as stated.
+#[test]
+fn the_largest_nameable_total_is_still_a_size() {
+    let rig = Rig::new(0, |request, _| {
+        let (first, last) = request.range();
+        let range = format!("bytes {first}-{last}/{}", i64::MAX);
+        let headers = [("Content-Range", range.as_str()), ("ETag", TAG)];
+        let body = &image()[first..=last];
+        Act::Reply(response("206 Partial Content", &headers, body))
+    });
+    assert_eq!(rig.open().expect("opens").capacity(), i64::MAX as u64);
 }
 
 /// A server that accepts the request and then says nothing is a timeout the
