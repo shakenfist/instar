@@ -1900,7 +1900,7 @@ pub enum ImageFormat {
     /// VDI format (VirtualBox, magic: 0xbeda107f at offset 64)
     Vdi = 8,
     /// QED format (magic: 0x00444551 "QED\0"). Read-refused by
-    /// policy — qemu does not deprecate QED, see docs/quirks.md
+    /// policy — qemu does not deprecate QED, see docs/quirks/detection.md
     /// ("QED Read-Refusal Is Policy").
     Qed = 9,
     /// ISO 9660 format (CD/DVD image, magic: "CD001" at offset 0x8001)

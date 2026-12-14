@@ -78,7 +78,7 @@ fraction that is not a whole number of bytes rounds to the nearest
 byte, halves upwards. A hexadecimal value is accepted, without a
 multiplier suffix after it: `bs=0x1000` is 4096 and `bs=0x10M` is
 refused. See
-[docs/quirks.md § The size grammar on the command line](quirks.md#the-size-grammar-on-the-command-line)
+[docs/quirks/output.md § The size grammar on the command line](quirks/output.md#the-size-grammar-on-the-command-line)
 for the full grammar and the places it differs from qemu-img.
 
 Tokens without an `=` separator or with an unrecognised key are

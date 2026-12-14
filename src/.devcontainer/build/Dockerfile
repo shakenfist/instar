@@ -19,7 +19,7 @@
 # It deliberately does NOT carry the test/fuzz tooling (qemu-utils, the
 # libyal *-utils parsers, cargo-fuzz, cargo-audit, gh) — that lives on
 # the separate dev/test image (src/.devcontainer/Dockerfile). See
-# the container sections of docs/development.md.
+# the container sections of docs/development/building.md.
 #
 # NOTE: debian:bullseye is minimal and ships no compiler, unlike the
 # devcontainers base image the dev image builds on — build-essential is
@@ -36,7 +36,7 @@
 # That instruction is not unconditional, it just is not yours to decide
 # alone. The successors and what each costs in support matrix are
 # written up under "bullseye reached end of life: apt is pinned to a
-# snapshot" in docs/development.md. Read that before changing this
+# snapshot" in docs/development/building.md. Read that before changing this
 # line -- bookworm is NOT a drop-in, it drops Rocky 9.
 FROM debian:bullseye
 
@@ -51,7 +51,7 @@ FROM debian:bullseye
 # So apt is pointed at a FROZEN snapshot.debian.org timestamp instead,
 # chosen just after the last bullseye-security publication so the image
 # gets the final security state of the suite. This is the option
-# docs/development.md names as the one to reach for when the deadline
+# docs/development/building.md names as the one to reach for when the deadline
 # arrives before a decision does: it keeps glibc 2.31 and the published
 # support matrix exactly as they are, and costs a build toolchain that
 # no longer receives updates. That trade is deliberate -- the shipped
@@ -111,7 +111,7 @@ RUN rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources && \
 #   VER_FLG_WEAK and emits the plain "libc.so.6(GLIBC_2.25)(64bit)".
 #   This is latent until a toolchain starts marking glibc version needs
 #   weak -- nightly-2026-08-17 did, and broke the whole RPM half of the
-#   matrix. See docs/development.md, "RPM dependency generation".
+#   matrix. See docs/development/building.md, "RPM dependency generation".
 RUN apt-get update && apt-get install -y \
     build-essential \
     ca-certificates \

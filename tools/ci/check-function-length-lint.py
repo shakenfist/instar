@@ -28,7 +28,7 @@ repository's rule is stricter -- no `allow` at all, reason or not --
 and an empty or missing `reason` on an `expect` is a defect the audit
 does not look for either, because it does not scan `expect` at all.
 Both halves of the stricter rule were prose in AGENTS.md until this
-guard; see "Function length" in docs/development.md.
+guard; see "Function length" in docs/development/conventions.md.
 
 Attributes are found by matching brackets rather than line by line,
 because rustfmt wraps a long one: every one of the eleven
@@ -292,7 +292,7 @@ def main():
             print(f'ERROR: {problem}', file=sys.stderr)
         print(f'check-function-length-lint: {len(problems)} problem(s) found.',
               file=sys.stderr)
-        print('See "Function length" in docs/development.md.', file=sys.stderr)
+        print('See "Function length" in docs/development/conventions.md.', file=sys.stderr)
         return 1
 
     print(f'check-function-length-lint: {len(thresholds)} clippy.toml files agree on '

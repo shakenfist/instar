@@ -11,7 +11,7 @@ makes possible:
 * the subcommand policy divergences that are deliberately NOT lifted for
   qcow (check rc-63; map/measure refusals — qemu supports both on qcow1,
   instar refuses by scope, see the "`check`, `map`, and `measure`" QCOW1
-  entry in docs/quirks.md);
+  entry in docs/quirks/qcow1.md);
 * the encrypted (AES, crypt_method=1) posture: info succeeds and prints
   the encrypted line, data ops refuse cleanly;
 * the misdetection-regression guard: a fresh qcow image now reports
@@ -255,7 +255,7 @@ class TestQcow1SubcommandPolicy(Qcow1SmokeBase):
         """map refuses a qcow source (recorded divergence: qemu supports it).
 
         map support for QCOW1 is deliberately out of scope (see the QCOW1
-        "`check`, `map`, and `measure`" entry in docs/quirks.md). Detection
+        "`check`, `map`, and `measure`" entry in docs/quirks/qcow1.md). Detection
         routes the image to Qcow1, which map's guest has no arm for, so it
         refuses with "source format unrecognised".
         """

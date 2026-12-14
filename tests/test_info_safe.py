@@ -88,7 +88,7 @@ def _generate_scenarios():
                     # 8.1.0-8.1.5 refuse at open while every other version
                     # (and instar, uniformly) zero-fills — see
                     # "A profile where qemu-img itself refused the image" in
-                    # docs/testing.md.
+                    # docs/testing/qemu-versions.md.
                     meta_path = baseline_path.with_name(f'{image_id}.meta.json')
                     if meta_path.exists():
                         with open(meta_path) as mf:

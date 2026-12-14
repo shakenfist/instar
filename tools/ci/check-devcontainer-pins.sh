@@ -112,7 +112,7 @@ fi
 # against the dependency set its author released it with, so a broken
 # transitive dependency published upstream cannot reach the image. A pin
 # without --locked still re-resolves the whole tree, and
-# docs/development.md, AGENTS.md and both Dockerfiles all state --locked
+# docs/development/building.md, AGENTS.md and both Dockerfiles all state --locked
 # as a rule; without a check, deleting it from one line -- or adding a
 # new `cargo install` without it -- passes pre-commit and CI in silence
 # and restores exactly the failure mode.
@@ -391,7 +391,7 @@ if [ "$problems" -ne 0 ]; then
     echo "" >&2
     echo "Every cargo tool install in the devcontainer images must run with" >&2
     echo "--locked and take its version from an ARG that Renovate can see." >&2
-    echo "See docs/development.md, 'Cargo tool pinning'." >&2
+    echo "See docs/development/building.md, 'Cargo tool pinning'." >&2
     exit 1
 fi
 

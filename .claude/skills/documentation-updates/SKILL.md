@@ -77,7 +77,7 @@ When adding detection for a new format:
 These are frequently forgotten - always check:
 
 1. **`--extra-detail` changes** - Update the supported formats list
-2. **Quirk behavior changes** - Update `docs/quirks.md`
+2. **Quirk behavior changes** - Update the subject page under `docs/quirks/`, or the command page's "Known divergences" section; `docs/quirks.md` indexes both
 3. **Error message changes** - Document new error conditions
 4. **Output format changes** - Update `docs/output-formats.md`
 

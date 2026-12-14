@@ -406,7 +406,7 @@ impl VhdFooter {
     ///
     /// The measured table across qemu-img 6.0.0 to 10.2.0, including
     /// the rule's change at 10.0 for creator applications outside that
-    /// list, is in the VHD virtual size section of `docs/quirks.md`.
+    /// list, is in the VHD virtual size section of `docs/quirks/output.md`.
     /// instar applies the 10.0+ rule on every profile.
     ///
     /// Having this here is the point of it: `info` implemented the rule

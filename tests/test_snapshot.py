@@ -987,7 +987,7 @@ class TestSnapshotErrorPaths(TestSnapshotSmoke):
         """``-l`` on a qed image: non-zero exit.
 
         QED is read-refused as deliberate policy (see the "QED
-        Read-Refusal Is Deliberate Policy" section of docs/quirks.md).
+        read-refusal as policy" section of docs/quirks/detection.md).
         snapshot is qcow2-only; a QED source (recognised by its offset-0 header
         magic) is refused just like raw/vmdk/vhdx above.
         """

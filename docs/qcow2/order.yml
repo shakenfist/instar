@@ -1,0 +1,9 @@
+title: qcow2 format
+pages:
+  - qcow2-format.md: Format specification
+  - qcow2-l1l2-tables.md: L1 and L2 tables
+  - qcow2-refcount.md: Reference counting
+  - qcow2-snapshots.md: Snapshots
+  - qcow2-compression.md: Compression
+  - qcow2-encryption.md: Encryption
+  - qcow2-write-planner.md: Write planner and executor

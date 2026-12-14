@@ -11,7 +11,7 @@ source-image formats measure refuses.
 The baseline comparisons call ``assertEqual(instar_output, baseline)``,
 so a failure labels instar's output "reference" and the qemu-img
 baseline "actual" -- the reverse of what the words suggest. See
-docs/testing.md, "Adding or refreshing one baseline".
+docs/testing/qemu-versions.md, "Adding or refreshing one baseline".
 """
 
 import json
@@ -1321,7 +1321,7 @@ class TestMeasureNewFormatRefusal(TestMeasureSmoke):
         """measure refuses a qed-simple source (header-detected).
 
         instar keeps QED read-refused as deliberate policy (see
-        docs/quirks.md "QED read-refusal as policy").  QED's
+        docs/quirks/detection.md "QED read-refusal as policy").  QED's
         offset-0 header magic is recognised by the guest probe but has
         no reader arm, so it lands in the same default arm as
         bochs/cloop/parallels and is reported as "source image is

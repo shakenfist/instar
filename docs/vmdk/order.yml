@@ -1,0 +1,6 @@
+title: VMDK format
+pages:
+  - vmdk-format.md: Format specification
+  - vmdk-extents.md: Extents and descriptors
+  - vmdk-grain-tables.md: Grain tables
+  - vmdk-compression.md: Compression and streamOptimized

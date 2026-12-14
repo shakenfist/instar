@@ -69,7 +69,7 @@ case "$PKG_FILE" in
         # repositories: a mirror serving metadata that names repodata it
         # has already rotated away fails this leg for reasons that have
         # nothing to do with the package. See "Distro mirrors and dnf"
-        # in docs/development.md.
+        # in docs/development/ci.md.
         INSTALL_CMD="/dnf.sh install -y --setopt=install_weak_deps=False /pkg/${PKG_FILE}"
         ;;
     *)

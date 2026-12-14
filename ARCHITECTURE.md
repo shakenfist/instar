@@ -194,16 +194,16 @@ documented in
 
 | Topic | Document |
 |-------|----------|
-| VMM and guest internals, call table, memory map, prototype approaches | [docs/guest-architecture.md](docs/guest-architecture.md) |
+| VMM and guest internals, call table, memory map | [docs/guest-architecture.md](docs/guest-architecture.md) |
 | What each format parser supports | [docs/format-internals.md](docs/format-internals.md) |
 | qemu-img parity and coverage matrix | [docs/format-coverage.md](docs/format-coverage.md) |
-| Image-handling CVE catalogue | [docs/security.md](docs/security.md) |
+| Security model, format auto-detection, image-handling CVE catalogue | [docs/security.md](docs/security.md) |
 | Unsafe-code audit results | [docs/security-audits.md](docs/security-audits.md) |
 | Safe versus unsafe quirks | [docs/quirks.md](docs/quirks.md) |
-| Building, dev containers, toolchain pinning, CI | [docs/development.md](docs/development.md) |
-| Tests, test images, fuzzing | [docs/testing.md](docs/testing.md) |
+| Building, dev containers, toolchain pinning, conventions, CI, releases | [docs/development.md](docs/development.md) and its parts |
+| Tests, test images, fuzzing | [docs/testing.md](docs/testing.md) and its parts |
 | Backing chain discovery and config | [docs/chain-discovery.md](docs/chain-discovery.md), [docs/chain-config.md](docs/chain-config.md) |
-| Why Rust | [docs/rust-rationale.md](docs/rust-rationale.md) |
+| Why Rust | [Decision 13](docs/commentary/architectural-decisions.md#decision-13-rust-for-the-vmm-and-the-guest) of the architectural decisions |
 
 [docs/index.md](docs/index.md) is the full index.
 
@@ -233,7 +233,7 @@ Per-format feature detail is in
 [docs/format-internals.md](docs/format-internals.md); the parity matrix
 against qemu-img and the per-operation matrix are both in
 [docs/format-coverage.md](docs/format-coverage.md); documented writer
-divergences are in [docs/quirks.md](docs/quirks.md).
+divergences are indexed from [docs/quirks.md](docs/quirks.md).
 
 ## Verification strategy
 

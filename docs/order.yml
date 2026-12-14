@@ -1,0 +1,37 @@
+# Root pages, ordered by audience: people running instar, then people
+# deploying or securing it, then people working on its code. This list
+# is also what shakenfist.com publishes: a root page left out of it is
+# not copied there at all. Each subdirectory has its own order.yml,
+# without which it drops out of the navigation.
+- index.md: Introduction
+- installation.md: Installation
+- configuration.md: Configuration
+- remote-input.md: Remote input
+- info.md: instar info
+- chain-discovery.md: Backing chains (instar info --chain)
+- check.md: instar check
+- compare.md: instar compare
+- convert.md: instar convert
+- dd.md: instar dd
+- measure.md: instar measure
+- create.md: instar create
+- resize.md: instar resize
+- rebase.md: instar rebase
+- commit.md: instar commit
+- map.md: instar map
+- snapshot.md: instar snapshot
+- amend.md: instar amend
+- bitmap.md: instar bitmap
+- bench.md: instar bench
+- output-formats.md: Output formats and qemu-img versions
+- quirks.md: Differences from qemu-img
+- format-coverage.md: Format coverage
+- security.md: Security model
+- security-audits.md: Security audits
+- platform-usage.md: How platforms use qemu-img
+- technology-primer.md: Technology primer
+- development.md: Development
+- testing.md: Testing
+- guest-architecture.md: Guest and VMM architecture
+- chain-config.md: Chain config protocol
+- format-internals.md: Per-format implementation notes

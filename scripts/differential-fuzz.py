@@ -444,7 +444,7 @@ def _maybe_compress_qcow1(rng, image_path, iteration, workdir):
     (still `image_path`-named) compressed file; `compressed` records
     whether that happened, for attrs/log diagnostics.
 
-    Verified qemu quirk (docs/quirks.md, "QCOW1 convert-from"): this
+    Verified qemu quirk (docs/quirks/qcow1.md): this
     command writes a fully valid
     compressed qcow image but exits 1 with empty stderr, on every
     spot-checked qemu version. Tolerating rc 0 *or* 1 for exactly this
@@ -1106,7 +1106,7 @@ def op_check(instar_bin, instar_copy, qemu_copy, fmt, timeout,
 # FULLY_PRESENT at its fixed offset, while `qemu-img convert -o
 # subformat=fixed` appends new data after the preallocated region and
 # leaves the untouched entries ZERO. That difference is intended and
-# documented (docs/quirks.md, the VHDX sections), so comparing the two
+# documented (docs/create.md, the vhdx divergences), so comparing the two
 # convert outputs would report it on every iteration. The pin of what qemu
 # *creates* is the layout instar means to reproduce, and the pin is checked
 # across every qemu build rather than against whichever one is installed.
@@ -4437,7 +4437,7 @@ def _map_window_args(rng, virtual_size_bytes):
 
     25% chance each of being set, 64 KiB cluster-aligned to dodge the
     documented "instar clips bytes, qemu-img clips clusters" quirk
-    in docs/quirks.md.
+    in docs/map.md.
     """
     args = []
     align = 64 * 1024
@@ -4461,7 +4461,7 @@ def op_map(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
 
     Raw is gated out: instar emits one fully-allocated extent while
     qemu-img walks SEEK_HOLE — a documented divergence (see
-    docs/quirks.md) that would noise-flood the fuzzer. The same
+    docs/map.md) that would noise-flood the fuzzer. The same
     posture as `op_info`'s raw skip.
 
     DMG is gated out for the SAME reason as raw, not a new one: instar's
@@ -4594,7 +4594,7 @@ def _run_qemu_io(args, timeout=30, cwd=None):
 # tools stamp different creation times. Nonzero matters: with date_sec == 0,
 # `instar snapshot -l` prints a blank DATE column while `qemu-img snapshot
 # -l` renders the epoch in local time (degenerate input; see
-# docs/quirks.md). With 0x60000000 both tools print '2021-01-14 19:25:36'
+# docs/snapshot.md). With 0x60000000 both tools print '2021-01-14 19:25:36'
 # (host-local) and -l output is byte-identical.
 SNAPSHOT_NORM_DATE_SEC = 0x60000000
 SNAPSHOT_NORM_DATE_NSEC = 0
@@ -4673,10 +4673,10 @@ def _snapshot_pick_arg(rng, live):
 
 
 # Divergence-avoidance table. Each documented instar<->qemu snapshot
-# divergence (docs/quirks.md, snapshot sections) is avoided by
+# divergence (docs/snapshot.md, "Parity with qemu-img") is avoided by
 # generation, never absorbed by weakening the comparator:
 #
-# | Avoided input | Behaviour difference | docs/quirks.md entry |
+# | Avoided input | Behaviour difference | docs/snapshot.md entry |
 # |---|---|---|
 # | `-c ''` (empty name) | qemu accepts; instar refuses | "snapshot
 # |   -c (create) quirks" — names >255 bytes refused, empty name
@@ -4736,7 +4736,7 @@ def _snapshot_chain_picker(rng):
     # Avoidance row 7: 512-byte clusters only pair with 4M images
     # (exactly the tools/snapshot-*-matrix.sh pairing). instar v1 never
     # allocates new refblocks or grows the refcount table
-    # (docs/quirks.md, "Create may exhaust the image's existing
+    # (docs/snapshot.md, "Create may exhaust the image's existing
     # refblocks"), so at 512-byte clusters a larger image's
     # per-create L1 copy (32 clusters at 64M) exhausts the base
     # image's present refblocks within a few creates while qemu
@@ -4808,7 +4808,7 @@ def _snapshot_normalize_table(path):
     diverged by exactly the 2 pad bytes after a 70-byte entry.
     Both images are valid — the padding is dead bytes — so this is
     comparator-handled like the freed-cluster discard rule, not an
-    instar bug (see docs/quirks.md).
+    instar bug (see docs/snapshot.md).
 
     Called immediately after every successful create AND delete
     (both rewrite the table), on BOTH images. Per-step, NOT
@@ -4938,7 +4938,7 @@ def _snapshot_compare_bytes(inst_path, qemu_path):
     assert_byte_identical (tools/snapshot-*-matrix.sh): the files
     must agree over their common prefix, and the longer file's tail
     must be all zero (the sector-granular file-tail quirk —
-    docs/quirks.md, "The created file may be physically larger than
+    docs/snapshot.md, "The created file may be physically larger than
     qemu-img's"). Returns None on identity or a detail dict.
 
     Dead-cluster rule: differing bytes confined to clusters whose
@@ -4948,7 +4948,7 @@ def _snapshot_compare_bytes(inst_path, qemu_path):
     write half-refreshed COPIED flags into an about-to-be-freed L2
     when metadata-cache pressure (512-byte clusters) forces an
     eviction flush mid-walk, while instar never writes freed
-    clusters at all (docs/quirks.md, "Freed-cluster bytes may differ
+    clusters at all (docs/snapshot.md, "Freed-cluster bytes may differ
     from qemu-img's"; issue #381). Both sides' refcount structures
     are live clusters, so a disagreement about what IS free still
     surfaces as a normal prefix mismatch.
@@ -5009,7 +5009,7 @@ def _snapshot_compare_bytes(inst_path, qemu_path):
 def _snapshot_qemu_image_opts(path):
     """qemu-img side image spec: protocol-level discard disabled so
     qemu leaves stale bytes in freed clusters exactly like instar
-    does (docs/quirks.md, "Freed-cluster bytes may differ from
+    does (docs/snapshot.md, "Freed-cluster bytes may differ from
     qemu-img's", under both -d and -a). With discard suppressed the
     post-op images are bit-for-bit identical (as the
     tools/snapshot-*-matrix.sh harnesses demonstrate).
@@ -5032,7 +5032,7 @@ def op_snapshot(instar_bin, instar_copy, qemu_copy, fmt, timeout,
     # implements modern name-only delete semantics
     # (bdrv_snapshot_find); older qemu-img resolved delete arguments
     # ID-first via the since-removed
-    # bdrv_snapshot_delete_by_id_or_name (docs/quirks.md, "-d
+    # bdrv_snapshot_delete_by_id_or_name (docs/snapshot.md, "-d
     # matches by NAME only" cross-version note).
     version = qemu_img_version()
     if version < (4, 0):
@@ -5199,7 +5199,7 @@ def _snapshot_compare_list_output(instar_bin, inst_path, timeout,
 
     Version gate (b): requires qemu >= 9.0 — qemu 8.x prints
     `VM SIZE` / 2-digit clock hours while instar implements the 9.0
-    layout (docs/quirks.md, "Cross-version listing format"). Below
+    layout (docs/snapshot.md, "Cross-version listing format"). Below
     9.0 the check silently skips (logged once); byte identity still
     carries the oracle.
     """

@@ -74,7 +74,7 @@ QCOW2_MAGIC = b'QFI\xfb'
 OPERATIONS = ('convert', 'compare', 'map', 'check', 'measure')
 
 _COMPRESSED_MAP = ('instar map reports compressed clusters with compressed: false and a host offset; see '
-                   'docs/quirks.md "qcow2 compressed clusters report compressed: false" and the compressed '
+                   'docs/map.md "qcow2 compressed clusters report compressed: false" and the compressed '
                    'entries of KNOWN_MAP_DIVERGENCES in tests/test_map.py')
 
 # (operation, fixture) -> why instar does not yet agree with qemu-img.

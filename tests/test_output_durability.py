@@ -222,7 +222,7 @@ class TestAFailedFlushIsReported(StraceInjectionMixin, InstarTestBase):
     The other classes here count the flush a run issues. This one fails
     it. `flush_one_output` returning `Err` for a regular file is new
     behaviour -- it changes the exit status, and for `create` it deletes
-    the output -- and docs/quirks.md's "A flush that fails" states a
+    the output -- and docs/quirks/output.md's "A flush that fails" states a
     deliberately *opposite* outcome per subcommand:
 
     | Subcommand | After a failed flush |

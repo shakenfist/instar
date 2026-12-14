@@ -207,7 +207,7 @@ class TestRebaseErrorPaths(TestRebaseSmoke):
         """A qed overlay is refused by the probe, byte-unchanged.
 
         instar keeps QED read-refused as deliberate policy (see
-        docs/quirks.md "QED read-refusal as policy").  QED's
+        docs/quirks/detection.md "QED read-refusal as policy").  QED's
         offset-0 header magic is recognised by the overlay probe, which
         has no QED arm, so the rebase is refused before any write (even
         with `-u`, whose unsafe path is reached only after the format

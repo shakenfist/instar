@@ -293,7 +293,7 @@ jobs:
 
           1. Read AGENTS.md to understand the project structure and testing approach
           2. Read the /instar-add-test-image skill at .claude/skills/instar-add-test-image/SKILL.md
-          3. Read docs/quirks.md to understand known qemu-img compatibility quirks
+          3. Read docs/quirks.md, and the pages it links, to understand known qemu-img compatibility quirks
 
           PROMPT_EOF
 
@@ -346,7 +346,7 @@ jobs:
           1. Diagnose what's causing test failures (if any)
           2. Fix instar code if needed (src/vmm/src/main.rs, src/operations/info/)
           3. If fixing reveals a new qemu-img quirk:
-             - Document in docs/quirks.md
+             - Document it under docs/quirks/ or on the command page (docs/quirks.md says which)
              - Create docs/image_notes/<image-id>.md
              - Update docs/image_notes/README.md
           4. Add any new images to the test suite

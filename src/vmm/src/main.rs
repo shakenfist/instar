@@ -559,7 +559,7 @@ fn qemu_size_suffix_mul(suffix: u8) -> Option<u64> {
 /// that it warned and accepted, making `0x10g` 16 GiB. The boundary
 /// was measured across all 80 builds -- warn-and-accept through
 /// 7.2.22, refused at 8.0.0 -- and instar takes the 8.0.0 rule on
-/// every profile, which the size-grammar section of `docs/quirks.md`
+/// every profile, which the size-grammar section of `docs/quirks/output.md`
 /// records as the one remaining divergence for an emulated qemu
 /// older than that. A fraction (`0x10.0`) is refused on every
 /// version.
@@ -626,7 +626,7 @@ fn parse_qemu_hex_size(digits: &str) -> Result<u64, QemuImgSizeError> {
 /// part (`.5M` is 524288) where qemu 7.0.0's `qemu_strtou64` refused
 /// it, and refuses a multiplier suffix on a hex number (`0x10M`) where
 /// 7.0.0 warned and accepted. The boundary for that one is 8.0.0; see
-/// the size-grammar section of `docs/quirks.md`.
+/// the size-grammar section of `docs/quirks/output.md`.
 ///
 /// Returns the structured failure reason rather than a display string;
 /// `bench`'s message contract distinguishes the two (see
@@ -8715,7 +8715,7 @@ enum Commands {
     Info(InfoArgs),
     /// Copy/convert disk images
     Copy(CopyArgs),
-    /// Check image structural integrity (partial L2 validation; see docs/quirks.md)
+    /// Check image structural integrity (partial L2 validation; see docs/quirks/output.md)
     Check(CheckArgs),
     /// Compare two disk images sector by sector
     Compare(CompareArgs),

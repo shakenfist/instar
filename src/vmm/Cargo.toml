@@ -99,7 +99,7 @@ assets = [
 # and otherwise falls back to a builtin `ldd -v` parser that mangles
 # WEAK version references into uninstallable "[WEAK]" dependencies. The
 # build image therefore installs rpm so the first path is always taken
-# -- do not drop it. See docs/development.md, "RPM dependency
+# -- do not drop it. See docs/development/building.md, "RPM dependency
 # generation".
 [package.metadata.generate-rpm]
 auto-req = "auto"

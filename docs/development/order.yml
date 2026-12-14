@@ -1,0 +1,6 @@
+title: Development, in detail
+pages:
+  - building.md: Building, containers and toolchains
+  - conventions.md: Code conventions and checks
+  - ci.md: CI and GitHub automation
+  - releases.md: Releases

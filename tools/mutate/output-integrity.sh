@@ -10,9 +10,9 @@
 #
 # These cases live here rather than in tools/mutate-differencing.sh
 # because that harness exists for the differencing writers and readers
-# and asserts its own case counts against docs/testing.md; this is the
-# set for one change, kept runnable so later rounds can re-run it and
-# add to it rather than re-improvising the mutations.
+# and asserts its own case counts against docs/testing/differencing.md;
+# this is the set for one change, kept runnable so later rounds can
+# re-run it and add to it rather than re-improvising the mutations.
 #
 # Every file is restored from a copy taken before the run, never with
 # `git checkout`, which would discard uncommitted work in the same

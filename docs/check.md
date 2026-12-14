@@ -187,7 +187,7 @@ For VHDX images, check validates:
   part is measured from the block's position in the virtual disk, so
   `check` accepts some fixed images `qemu-img check` calls truncated;
   see "VHDX partial last block past the first chunk" in
-  [quirks.md](quirks.md).
+  [quirks/image-structure.md](quirks/image-structure.md).
 - A payload block naming file offset zero, or a byte range
   overlapping any region the image's own region table declares (the
   BAT region, the metadata region, or one this build does not

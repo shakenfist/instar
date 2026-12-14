@@ -168,7 +168,7 @@ class TestCommitErrorPaths(TestCommitSmoke):
         """A qed overlay is refused by the format probe, byte-unchanged.
 
         instar keeps QED read-refused as deliberate policy (see
-        docs/quirks.md "QED read-refusal as policy").  QED's
+        docs/quirks/detection.md "QED read-refusal as policy").  QED's
         offset-0 header magic is recognised by the overlay format probe,
         which has no QED arm (commit is qcow2/vmdk only), so the commit
         is refused before any backing byte changes.  Unlike

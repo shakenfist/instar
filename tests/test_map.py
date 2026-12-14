@@ -27,7 +27,7 @@ from `TestMapSmoke`:
 The baseline comparisons call ``assertEqual(instar_output, baseline)``,
 so a failure labels instar's output "reference" and the qemu-img
 baseline "actual" -- the reverse of what the words suggest. See
-docs/testing.md, "Adding or refreshing one baseline".
+docs/testing/qemu-versions.md, "Adding or refreshing one baseline".
 """
 
 import json
@@ -153,7 +153,7 @@ def _safe_tier_images():
 # maps an image_id to (output_type_pattern, reason). The factory
 # below skips matching (image, output_type) pairs with the
 # documented reason rather than failing. These are deliberate
-# divergences (see docs/quirks.md "map subcommand quirks") rather
+# divergences (see docs/map.md "Known divergences from qemu-img") rather
 # than real bugs.
 #
 # Categories captured:
@@ -204,7 +204,7 @@ KNOWN_MAP_DIVERGENCES = {
     # nb_sectors-1 in bits 54-61 which our L2_OFFSET_MASK
     # doesn't strip, so file offsets for compressed clusters
     # are wrong on top of the compressed: false divergence.
-    # See docs/quirks.md "map subcommand quirks" + docs/map.md's
+    # See docs/map.md "Known divergences from qemu-img" and its
     # future-work list.
     # Note: qcow2-zstd was a candidate divergence (compressed-
     # cluster reporting deferred), but the actual fixture happens
@@ -291,7 +291,7 @@ KNOWN_MAP_DIVERGENCES = {
     # human mode ("File contains external, encrypted or compressed clusters"),
     # so the baseline records rc=1 and the human scenario skips on that.
     #
-    # Both shapes are in docs/quirks.md, "VHDX blocks in a zero state are
+    # Both shapes are in docs/map.md, "VHDX blocks in a zero state are
     # reported as `zero: true`".
     'vhdx-fixed-16M':
         ('json', 'instar reports zero-state VHDX blocks as zero; '
@@ -765,7 +765,7 @@ class TestMapErrorPaths(TestMapSmoke):
         """map refuses a qed-simple source (header-detected).
 
         QED is read-refused by policy (see "QED read-refusal as policy"
-        in docs/quirks.md).  QED's
+        in docs/quirks/detection.md).  QED's
         offset-0 header magic is recognised by the guest probe but has
         no reader arm, so it lands in the same default arm as
         bochs/cloop/parallels and is refused with "source format

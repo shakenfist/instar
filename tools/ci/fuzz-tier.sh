@@ -15,7 +15,7 @@
 # When the deep duration computed from the budget would fall below the
 # fast-tier floor, the run no longer fits its time budget usefully — that
 # is the signal to shard targets across multiple CI jobs rather than keep
-# cutting per-target time (see docs/testing.md, "CI integration").
+# cutting per-target time (see docs/testing/coverage-fuzzing.md, "CI integration").
 #
 # A plan never asks for more than its budget, though. When the budget
 # cannot give every target even the fast-tier slice, every target gets an

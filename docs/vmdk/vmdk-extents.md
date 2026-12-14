@@ -345,7 +345,7 @@ instar recognises these VMDK input variants:
 
 `info`, `check`, `compare` and `convert` read all three. `map` and
 `measure` refuse every descriptor-driven source; see
-[quirks.md](../quirks.md#vmdk-multi-extent-sources-are-refused).
+[map.md](../map.md#vmdk-multi-extent-sources-are-refused).
 
 ## Writing a multi-extent VMDK
 

@@ -2624,7 +2624,7 @@ class TestCheckQedRefusal(InstarTestBase):
 
     QED is read-refused by deliberate policy -- there is no demand for
     it and oslo.utils bans it outright (see "QED read-refusal as policy"
-    in docs/quirks.md): QED keeps its info/detection path but has no
+    in docs/quirks/detection.md): QED keeps its info/detection path but has no
     reader.  check does not
     link the chain reader and its own format dispatch has no QED arm.
     Unlike DMG (a koly-trailer probe that check never sees, so check

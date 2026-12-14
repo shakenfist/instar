@@ -24,7 +24,7 @@ host-side read of image bytes belongs in that list.
 | How do the VMM and guest work? | [docs/guest-architecture.md](docs/guest-architecture.md) |
 | What does each format parser support? | [docs/format-internals.md](docs/format-internals.md) |
 | How does it compare to qemu-img? | [docs/format-coverage.md](docs/format-coverage.md) |
-| Which CVEs shaped the design? | [docs/security.md](docs/security.md) |
+| What is the threat model, and which CVEs shaped it? | [docs/security.md](docs/security.md) |
 | What did the unsafe-code audits find? | [docs/security-audits.md](docs/security-audits.md) |
 | Which quirks are safe and which are not? | [docs/quirks.md](docs/quirks.md) |
 | How do I build, lint and release? | [docs/development.md](docs/development.md) |
@@ -55,7 +55,7 @@ instar/
 ```
 
 Test images live in the separate `instar-testdata` repository, cloned
-beside this one (see [docs/testing.md](docs/testing.md)).
+beside this one (see [docs/testing/test-images.md](docs/testing/test-images.md)).
 
 The `info` prototype was promoted into `src/`; the rest of
 `prototypes/` remains as reference material, not shipped code.
@@ -81,15 +81,15 @@ Per-format feature detail is in
   three pages, or CI fails:** the `.rs` file, a `[[bin]]` stanza in
   `src/fuzz/Cargo.toml`, and the `TARGETS` array in
   `.github/workflows/coverage-fuzz.yml`; then the target count stated in
-  prose on `docs/testing.md`, `docs/security-audits.md` and
-  `docs/development.md`. The same script,
+  prose on `docs/testing/coverage-fuzzing.md`, `docs/security-audits.md`
+  and `docs/development/ci.md`. The same script,
   `tools/ci/check-fuzz-targets.sh`, checks all six, which means an
   otherwise-correct new target fails CI until the three sentences are
   bumped too. Reword one of them and it fails until `DOC_COUNTS` in the
   script is updated. Add the target to `FAST_TIER` in
   `tools/ci/fuzz-tier.sh` too if it is quick: that list is optional, so
   an omission silently spends deep-tier budget instead of failing. See
-  `docs/testing.md`.
+  `docs/testing/coverage-fuzzing.md`.
 
 - **Giving the chain reader a new input format is a lock-step change,
   and the detection switch goes last.** Adding a variant to
@@ -136,7 +136,7 @@ Per-format feature detail is in
   the .rpm's generated dependencies and make the package uninstallable,
   which nothing in the pull-request gate will catch — see "RPM
   dependency generation" in
-  [docs/development.md](docs/development.md).
+  [docs/development/building.md](docs/development/building.md).
 
 - **Devcontainer `cargo install` lines stay version-pinned and
   `--locked`.** An unpinned install re-resolves its whole dependency
@@ -145,7 +145,7 @@ Per-format feature detail is in
   must stay directly above its `ARG` to remain managed, and Renovate
   bumps a crate across both Dockerfiles in one PR — never bump one file
   alone. See "Cargo tool pinning" in
-  [docs/development.md](docs/development.md).
+  [docs/development/building.md](docs/development/building.md).
 
 - **A new integration test module needs a CI partition.**
   `tools/ci/check-test-partition.sh` fails if any `test_*.py` test is run
@@ -215,7 +215,7 @@ Per-format feature detail is in
   than split; a new file crossing 1,500 adds its line the same way. The
   `source-size-ratchet` pre-commit hook refuses the commit otherwise.
   Never buy the lines back by deleting comments or docstrings. See
-  "Source file size" in [docs/development.md](docs/development.md).
+  "Source file size" in [docs/development/conventions.md](docs/development/conventions.md).
 
 - **A function over 320 lines must say why it is long.** The workspace
   enables clippy's `too_many_lines` lint with a threshold of 320, so a
@@ -229,7 +229,7 @@ Per-format feature detail is in
   `tools/ci/check-function-length-lint.py` refuses an allow, and an
   expect with no reason, and keeps the thirteen `clippy.toml` copies of
   the threshold equal. See "Function length" in
-  [docs/development.md](docs/development.md).
+  [docs/development/conventions.md](docs/development/conventions.md).
 
 - **Diagrams of structure or flow are `mermaid` fences, not ASCII art**,
   and they fail at render time rather than at commit time, so run
@@ -237,14 +237,14 @@ Per-format feature detail is in
   its column alignment -- file trees, memory maps, register layouts, byte
   layouts, terminal output -- stays in a plain fence. `prototypes/*/README.md`
   is out of scope and keeps its original ASCII as a historical record.
-  See "Diagrams" in [docs/development.md](docs/development.md).
+  See "Diagrams" in [docs/development/conventions.md](docs/development/conventions.md).
 
 - **There is no `CHANGELOG.md`; do not recreate it**, even where an
   older plan in `docs/plans/` says to add an entry. Say what changed in
   the commit message and the affected `docs/` page; release notes are
   written on the GitHub release at release time. A pre-commit hook
   fails if the file reappears. See "Releases" in
-  [docs/development.md](docs/development.md).
+  [docs/development/releases.md](docs/development/releases.md).
 
 ## Adding a prototype
 

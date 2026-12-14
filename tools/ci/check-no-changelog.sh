@@ -6,7 +6,7 @@
 # every pair of pull requests in flight conflicted there, and the
 # record it kept is the commit messages and docs/ already. Release
 # notes are written on the GitHub release instead; see "Releases" in
-# docs/development.md. Older plans in docs/plans/ still say to add an
+# docs/development/releases.md. Older plans in docs/plans/ still say to add an
 # entry, and an agent following one that finds no file to append to is
 # as likely to create one somewhere plausible as at the root -- so the
 # match is any path component named CHANGELOG, CHANGELOG.md or a
@@ -41,7 +41,7 @@ if [ -n "${HITS}" ]; then
         echo "ERROR: changelog file in the tree: ${hit}" >&2
     done <<< "${HITS}"
     echo 'instar keeps no CHANGELOG.md. Describe the change in the commit' >&2
-    echo 'message and docs/; see "Releases" in docs/development.md.' >&2
+    echo 'message and docs/; see "Releases" in docs/development/releases.md.' >&2
     exit 1
 fi
 
