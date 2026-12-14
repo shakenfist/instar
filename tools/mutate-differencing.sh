@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=240
+EXPECTED_CASES=254
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -712,7 +712,8 @@ check_case_count() {
         "cases guarding map, measure and check##^(integration_case '(map|measure|check)-(vhd|vhdx)-refusal-removed'|rust_case 'vhdx-(map-extent|scan-block)-offset-|rust_case 'vhdx-bat-walk-|integration_case 'check-vhdx-(block|region)-)##\\*\\*[0-9]+ cases guard" \
         "refusal cases##^integration_case '(map|measure|check)-(vhd|vhdx)-refusal-removed'##\\*\\*[0-9]+ refusal cases\\*\\*" \
         "device-count cases##^integration_case '(bench|check)-chain-device-count-guard-removed'##\\*\\*[0-9]+ device-count cases\\*\\*" \
-        "multi-extent output, host side cases##^rust_case '(concat-|output-table-|output-write-|split-open-|descriptor-token-)##\\*\\*[0-9]+ multi-extent output, host side cases\\*\\*"
+        "multi-extent output, host side cases##^rust_case '(concat-|output-table-|output-write-|split-open-|descriptor-token-)##\\*\\*[0-9]+ multi-extent output, host side cases\\*\\*" \
+        "split convert cases##^(rust|integration)_case 'convert-split-##\\*\\*[0-9]+ split convert cases\\*\\*"
     do
         label="${spec%%##*}"
         pattern="${spec#*##}"
@@ -3545,6 +3546,138 @@ rust_case 'create-sparse-extent-base-is-a-whole-sector' "${CREATE_SPARSE}" \
     '    if !opts.device_offset.is_multiple_of(SECTOR) {' \
     '    if false && !opts.device_offset.is_multiple_of(SECTOR) { // MUTATED' \
     create 'a_device_offset_that_is_not_a_whole_sector_is_refused'
+
+# ---------------------------------------------------------------------
+# Split convert: the refusals and the sparse writer behind `convert -O
+# vmdk --subformat twoGbMaxExtent{Flat,Sparse}`.
+#
+# A mutation that nothing can reach is not a test that failed to
+# notice. The straddling-sector cases name the `vmdk` crate's own unit
+# tests for that reason: the host gives the output device the smaller
+# of the sector size and the grain, so the metadata region always ends
+# on a device-sector boundary and convert never produces a straddling
+# sector. A mutant of that rule judged through convert would survive
+# because nothing reaches it, which reads the same as a missing test.
+# ---------------------------------------------------------------------
+
+SPLIT_FLAT_TEST='test_convert_vmdk_split_flat'
+SPLIT_SPARSE_TEST='test_convert_vmdk_split_sparse'
+SPLIT_FLAT_REFUSALS="${SPLIT_FLAT_TEST}.TestConvertVmdkSplitFlatRefusals"
+SPLIT_SPARSE_REFUSALS="${SPLIT_SPARSE_TEST}.TestConvertVmdkSplitSparseRefusals"
+SPARSE_WRITER_LIB='src/crates/vmdk/src/sparse_writer.rs'
+VMM_VMDK_CONVERT_GUEST='src/operations/convert/src/vmdk_split.rs'
+
+# The 64-extent ceiling is one comparison in the layout both split
+# writers share. Removing it is asserted through convert's flat path
+# and its sparse path separately, because the sparse one derives a
+# geometry per extent and runs a guest writer the flat one does not,
+# and each reaches the comparison by its own route. The unit test is
+# the host's own, before any guest exists.
+rust_case 'convert-split-ceiling-unit' "${VMM_VMDK_CREATE}" \
+    '    if layout.extent_count > vmdk::MAX_EXTENTS as u64 {' \
+    '    if false && layout.extent_count > vmdk::MAX_EXTENTS as u64 { // MUTATED' \
+    instar 'one_byte_past_the_table_is_refused_before_anything_is_created'
+
+integration_case 'convert-split-ceiling-flat' "${VMM_VMDK_CREATE}" \
+    '    if layout.extent_count > vmdk::MAX_EXTENTS as u64 {' \
+    '    if false && layout.extent_count > vmdk::MAX_EXTENTS as u64 { // MUTATED' \
+    "${SPLIT_FLAT_REFUSALS}.test_one_byte_past_the_ceiling_is_refused_and_writes_nothing"
+
+integration_case 'convert-split-ceiling-sparse' "${VMM_VMDK_CREATE}" \
+    '    if layout.extent_count > vmdk::MAX_EXTENTS as u64 {' \
+    '    if false && layout.extent_count > vmdk::MAX_EXTENTS as u64 { // MUTATED' \
+    "${SPLIT_SPARSE_REFUSALS}.test_one_byte_past_the_ceiling_is_refused_and_writes_nothing"
+
+# One extent too many admitted rather than the whole refusal removed:
+# 128 GiB + 1 is exactly 65 extents, so a ceiling of 65 lets it through.
+integration_case 'convert-split-ceiling-off-by-one' "${VMM_VMDK_CREATE}" \
+    '    if layout.extent_count > vmdk::MAX_EXTENTS as u64 {' \
+    '    if layout.extent_count > vmdk::MAX_EXTENTS as u64 + 1 { // MUTATED' \
+    "${SPLIT_FLAT_REFUSALS}.test_one_byte_past_the_ceiling_is_refused_and_writes_nothing"
+
+# `-c` is refused for each split subformat by an arm of its own.
+integration_case 'convert-split-flat-compression-accepted' "${VMM_MAIN_LIB}" \
+    '                "twoGbMaxExtentFlat" => {
+                    if args.compress {' \
+    '                "twoGbMaxExtentFlat" => {
+                    if args.compress && false { // MUTATED' \
+    "${SPLIT_FLAT_REFUSALS}.test_compression_is_refused_with_the_split_subformat"
+
+integration_case 'convert-split-sparse-compression-accepted' "${VMM_MAIN_LIB}" \
+    '                "twoGbMaxExtentSparse" => {
+                    if args.compress {' \
+    '                "twoGbMaxExtentSparse" => {
+                    if args.compress && false { // MUTATED' \
+    "${SPLIT_SPARSE_REFUSALS}.test_compression_is_refused_with_the_split_subformat"
+
+# The subformat allowlist: the arm that admits each name. Misspelling
+# the name sends it to the "unsupported subformat" arm.
+integration_case 'convert-split-flat-subformat-not-admitted' "${VMM_MAIN_LIB}" \
+    '                "twoGbMaxExtentFlat" => {
+                    if args.compress {' \
+    '                "twoGbMaxExtentFlatMUTATED" => {
+                    if args.compress {' \
+    "${SPLIT_FLAT_TEST}.TestConvertVmdkSplitFlat.test_every_extent_holds_the_source_bytes_it_covers"
+
+integration_case 'convert-split-sparse-subformat-not-admitted' "${VMM_MAIN_LIB}" \
+    '                "twoGbMaxExtentSparse" => {
+                    if args.compress {' \
+    '                "twoGbMaxExtentSparseMUTATED" => {
+                    if args.compress {' \
+    "${SPLIT_FLAT_REFUSALS}.test_the_sparse_split_subformat_is_accepted_beside_this_one"
+
+# The straddling sector, judged against the crate's own test for the
+# reason given above. The rule is that it is written once, holding the
+# metadata tail and the first grain's leading bytes together.
+#
+# Emitting it as soon as the first grain has filled it, as any other
+# sector is, writes it again in `finish` with the metadata in it.
+# shellcheck disable=SC2016  # the backticks are source text, not a substitution.
+rust_case 'convert-split-straddle-emitted-early' "${SPARSE_WRITER_LIB}" \
+    '                    if !self.in_straddle {
+                        // `file_offset` is inside the sector that has' \
+    '                    if true { // MUTATED
+                        // `file_offset` is inside the sector that has' \
+    vmdk 'the_straddling_sector_is_written_once_with_metadata_and_grains_together'
+
+# Never writing it at all loses the metadata tail and the grain bytes
+# queued behind it.
+rust_case 'convert-split-straddle-never-written' "${SPARSE_WRITER_LIB}" \
+    '        if self.straddle_len != 0 {
+            self.placement' \
+    '        if false && self.straddle_len != 0 { // MUTATED
+            self.placement' \
+    vmdk 'the_straddling_sector_is_written_once_with_metadata_and_grains_together'
+
+# Starting the straddle buffer with nothing held lets the first grain
+# overwrite the room the metadata tail needs.
+rust_case 'convert-split-straddle-grains-over-metadata' "${SPARSE_WRITER_LIB}" \
+    '            held: straddle_len,' \
+    '            held: 0, // MUTATED' \
+    vmdk 'the_straddling_sector_is_written_once_with_metadata_and_grains_together'
+
+# The entry for a grain that was never allocated stays 0. A writer that
+# fills every entry reads back correctly and differs from qemu-img only
+# in bytes, so the unit test and the byte comparison are both named.
+rust_case 'convert-split-hole-entry-populated' "${SPARSE_WRITER_LIB}" \
+    '                    if self.is_allocated(next_grain) {' \
+    '                    if true { // MUTATED' \
+    vmdk 'a_hole_stays_zero_in_both_tables_and_takes_no_room'
+
+# The same entry through the guest: the crate is compiled into the
+# convert operation, so the pins test sees it with a rebuilt binary.
+integration_case 'convert-split-hole-entry-populated-guest' "${SPARSE_WRITER_LIB}" \
+    '                    if self.is_allocated(next_grain) {' \
+    '                    if true { // MUTATED' \
+    "${SPLIT_SPARSE_TEST}.TestConvertVmdkSplitSparsePins.test_the_whole_reduced_result_matches_the_pin"
+
+# Writing an all-zero grain instead of skipping it: the table entry is
+# then populated honestly and the file is longer, which no read-back
+# notices.
+integration_case 'convert-split-zero-grain-written' "${VMM_VMDK_CONVERT_GUEST}" \
+    '            let placed = if skip_zeros && is_all_zeros(data, grain_len) {' \
+    '            let placed = if false && skip_zeros && is_all_zeros(data, grain_len) { // MUTATED' \
+    "${SPLIT_SPARSE_TEST}.TestConvertVmdkSplitSparsePins.test_the_whole_reduced_result_matches_the_pin"
 
 # ---------------------------------------------------------------------
 # Totals

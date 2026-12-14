@@ -634,6 +634,22 @@ have caught this, because the pinned `descriptor` field is normalised
 text with no byte length beside it.
 
 
+### Step 11h
+
+`tools/mutate-differencing.sh` gained 14 `convert-split-*` cases
+(254 in all); all 14 were killed, none survived and none was BROKEN.
+They are: the 64-extent ceiling (host unit test, flat integration,
+sparse integration, and an off-by-one admitting 65), `-c` for each
+split subformat, the subformat allowlist arm for each, the straddling
+sector (emitted early, never written, grains over the metadata tail --
+all against the `vmdk` crate's own `the_straddling_sector_is_written_once_*`
+unit test, because convert cannot reach the rule), and the unallocated
+grain's table entry (crate unit test, the same mutation through a
+rebuilt guest against the pinned bytes, and a guest that writes
+all-zero grains instead of skipping them). The five cargo cases took
+21 s and the nine integration cases, each with its own `make instar`
+rebuild, 258 s.
+
 ### The back brief, 2026-12-14
 
 Michael answered all four points before step 11a ran, confirming the
