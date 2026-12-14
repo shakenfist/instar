@@ -1144,7 +1144,11 @@ that the next error site added to `main.rs` leaks only if somebody types the
 long name on an error path. The scope module learned about `-o`, so `create -o
 backing_file=<URL>` is refused by the existing `-b` sentence at the gate and
 `main.rs` is untouched. `info` and `check` now name the recorded read failure
-where they used to say "no result received from guest", which fixes #1041. A
+where they used to say "no result received from guest", which narrows but does
+not close #1041: a remote read that fails mid-transfer has an error to name,
+and a zero-length local file has none, so it still reports the generic sentence
+and exits 1 where `qemu-img` exits 63. Reaching that exit needs the guest to
+send a check result saying it detected no format, not a reworded host arm. A
 remote input shows a progress line on stderr when stderr is a terminal and
 nothing otherwise, so piped and CI output is byte-identical, and the same text
 goes to `debug!` on a verbose run. A read now has one budget, charging time and
