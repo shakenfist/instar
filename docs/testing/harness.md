@@ -663,8 +663,9 @@ so without that assertion the test would be measuring a successful run.
 
 ## Test modules
 
-Every `tests/test_*.py` module, one line each. A new module is added here
-in the same change.
+Every `tests/test_*.py` module, one line each. The list is complete, and
+`tools/ci/check-test-modules.py` fails when it and `tests/` disagree, so a
+new module is added here in the same change.
 
 - `tests/test_adversarial.py` - Adversarial image tests: compression bombs, circular
   backing chains, deep chains, integer overflow triggers, refcount order edges,
@@ -725,6 +726,10 @@ in the same change.
   LUKS-encrypted output with `--luks-encrypt-passphrase`)
 - `tests/test_convert_split_sparse.py` - Split-sparse VMDK images read byte
   for byte through the guest, which `info` on a descriptor cannot show
+- `tests/test_convert_vmdk_split_flat.py` - `convert -O vmdk --subformat
+  twoGbMaxExtentFlat` against qemu-img's own output
+- `tests/test_convert_vmdk_split_sparse.py` - `convert -O vmdk --subformat
+  twoGbMaxExtentSparse` against qemu-img's own output
 - `tests/test_copy_read_failure.py` - A failed read of the input must
   fail `copy` rather than give exit 0 and a short output file
   (`strace -e inject=read:error=EIO`); see "Failed Host Read Tests"
@@ -797,6 +802,10 @@ in the same change.
   safe mode can write into
 - `tests/test_rebase_chain_formats.py` - `instar rebase` over chains that
   are not all qcow2
+- `tests/test_remote_progress.py` - A remote input's progress display:
+  drawn only when stderr is a terminal, sent to the debug log otherwise
+- `tests/test_remote_redaction.py` - Failure messages name a remote input's
+  URL with its query string, which can carry a credential, redacted
 - `tests/test_resize.py` - Integration tests for `instar resize`: the
   `RESIZE_CASES` matrix against cross-version baselines, and the host CLI
   rejection contracts

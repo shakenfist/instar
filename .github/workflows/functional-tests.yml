@@ -155,6 +155,12 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: python3 -I tools/ci/check-install-versions.py
 
+      # Here for the same reason: the list it checks is in docs/, so a
+      # docs-only pull request can break it. Its tests run in ci-tooling.
+      - name: Check the documented test module list matches tests/
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: python3 -I tools/ci/check-test-modules.py
+
       # Here because it also checks the fuzz target count three docs
       # pages state, and a docs-only pull request skips ci-tooling. A
       # target missing from coverage-fuzz.yml's TARGETS array is never
