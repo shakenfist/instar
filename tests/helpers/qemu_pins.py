@@ -463,9 +463,28 @@ def write_convert_source(path: Path, size: int = CONVERT_SOURCE_SIZE, blocks=CON
             f.write(fill)
 
 
+def write_case_source(case, path: Path) -> None:
+    """Write the raw source `case` converts, exactly as its runner writes it.
+
+    A test that compares its own writer's conversion against a pinned one
+    has to read the bytes qemu read, and the source is part of the case
+    rather than of the result: a second derivation of it in the test is how
+    the two come to read different sources while every assertion still
+    names the same case. `case` is a `CASES` entry or its name; a case with
+    no `source_size` gets the 64 MiB default source.
+    """
+    if isinstance(case, str):
+        case = CASES_BY_NAME[case]
+    size = case.get('source_size')
+    if size is None:
+        write_convert_source(path)
+    else:
+        write_convert_source(path, size, _split_source_blocks(size))
+
+
 def _run_vhdx_convert(qemu_img, case: dict, workdir: Path) -> dict:
     source = workdir / SOURCE_NAME
-    write_convert_source(source)
+    write_case_source(case, source)
     image = workdir / f'{IMAGE_STEM}.vhdx'
     proc = run_command([qemu_img, 'convert', '-f', 'raw', '-O', 'vhdx', '-o', case['options'], source, image], workdir)
     result = {'rc': proc.returncode, 'stderr': normalise_stderr(proc.stderr, workdir), 'summary': None,
@@ -965,7 +984,7 @@ def _run_vmdk_convert(qemu_img, case: dict, workdir: Path) -> dict:
     `compare` that it still holds the source's data.
     """
     source = workdir / SOURCE_NAME
-    write_convert_source(source, case['source_size'], _split_source_blocks(case['source_size']))
+    write_case_source(case, source)
     image = workdir / f'{IMAGE_STEM}.vmdk'
     proc = run_command([qemu_img, 'convert', '-f', 'raw', '-O', 'vmdk', '-o', case['options'], source, image],
                        workdir)

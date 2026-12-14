@@ -824,33 +824,67 @@ class TestCreateVmdkSplitSparseRefusals(_SplitSparseBase):
             self.assertEqual(0, rc, stderr)
             self.assertEqual(CEILING_BYTES, json.loads(stdout)['virtual-size'])
 
-    def test_convert_and_measure_still_refuse_the_split_sparse_subformat(self):
-        """create learned the subformat; its siblings keep their own lists and their own refusals.
+    def _run_instar(self, *args, timeout=300):
+        cmd = [str(self.get_instar_binary()), *[str(one) for one in args]]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return result.stdout, result.stderr, result.returncode
 
-        `create`'s `--subformat` value list and `-o` parser gained
-        twoGbMaxExtentSparse, and convert and measure keep theirs. Nothing
-        shares a list between them, which is why a widening in one can leak
-        into another unnoticed: a subformat convert accepted but could not
-        emit would write a descriptor naming extents it never made.
+    def test_convert_still_refuses_the_split_sparse_subformat(self):
+        """convert refuses this subformat while accepting its flat sibling.
+
+        `create`, `convert` and `measure` each keep their own subformat list
+        and their own `-o` parser, and nothing shares a list between them, so
+        what each one takes is asserted against that one rather than inferred
+        from another. convert writes twoGbMaxExtentFlat -- a flat extent needs
+        no writer inside it, so the guest writes raw sectors through a
+        concatenation of the extent files -- and a sparse extent carries a
+        header, two grain directories and the grain tables that say where its
+        data went, which is a writer convert does not have.
+
+        So the refusal is the honest answer rather than a gap left by
+        oversight, and it names the subformats convert does take: accepting
+        the sparse one means rewriting this test deliberately, not finding
+        that it quietly began to pass.
+        """
+        with tempfile.TemporaryDirectory() as workdir:
+            source = Path(workdir) / 'in.raw'
+            self.run_instar_create('-q', '-f', 'raw', source, '1M')
+            out = Path(workdir) / 'out.vmdk'
+            _, stderr, rc = self._run_instar('convert', '-O', 'vmdk', '--subformat',
+                                             'twoGbMaxExtentSparse', source, out)
+            self.assertEqual(1, rc, stderr)
+            self.assertIn('twoGbMaxExtentSparse', stderr)
+            self.assertIn('monolithicSparse', stderr)
+            self.assertIn('twoGbMaxExtentFlat', stderr,
+                          'the refusal must name the split subformat convert does write')
+            self.assert_refusal_promises_nothing(stderr)
+            self.assertFalse(out.exists(), 'convert wrote an output it had refused')
+            self.assertEqual(['in.raw'], self.files_in(workdir))
+
+    def test_measure_still_refuses_the_split_sparse_subformat(self):
+        """measure refuses it by both spellings, naming what it does take.
+
+        measure answers what an image would cost before anything writes it,
+        and it has no answer for a subformat whose cost is spread over a set
+        of files rather than being one. Both spellings are asserted because
+        the `-o` parser and the `--subformat` value list are separate, so a
+        widening of one would leave the other refusing. The flat sibling's
+        half of this is in `test_create_vmdk_split_flat.py`, with its own
+        subformat, rather than being asserted twice here.
         """
         cases = (
-            ('convert --subformat', ('convert', '-O', 'vmdk', '--subformat', 'twoGbMaxExtentSparse'), 1),
-            ('measure -o subformat', ('measure', '-O', 'vmdk', '-o', 'subformat=twoGbMaxExtentSparse'), 1),
+            ('-o subformat', ('-o', 'subformat=twoGbMaxExtentSparse'), 1),
             # Refused by the argument parser rather than by instar's own
             # validation, which is why the exit code differs.
-            ('measure --subformat', ('measure', '-O', 'vmdk', '--subformat', 'twoGbMaxExtentSparse'), 2),
+            ('--subformat', ('--subformat', 'twoGbMaxExtentSparse'), 2),
         )
         with tempfile.TemporaryDirectory() as workdir:
             source = Path(workdir) / 'in.raw'
             self.run_instar_create('-q', '-f', 'raw', source, '1M')
             for name, args, expected_rc in cases:
                 with self.subTest(case=name):
-                    out = Path(workdir) / 'out.vmdk'
-                    extra = (out,) if args[0] == 'convert' else ()
-                    cmd = [str(self.get_instar_binary()), *args, str(source), *[str(one) for one in extra]]
-                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-                    self.assertEqual(expected_rc, result.returncode, result.stderr)
-                    self.assertIn('twoGbMaxExtentSparse', result.stderr)
-                    self.assertIn('monolithicSparse', result.stderr)
-                    self.assertFalse(out.exists(), f'{name} wrote an output it had refused')
+                    _, stderr, rc = self._run_instar('measure', '-O', 'vmdk', *args, source)
+                    self.assertEqual(expected_rc, rc, stderr)
+                    self.assertIn('twoGbMaxExtentSparse', stderr)
+                    self.assertIn('monolithicSparse', stderr)
             self.assertEqual(['in.raw'], self.files_in(workdir))

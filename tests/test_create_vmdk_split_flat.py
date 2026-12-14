@@ -415,14 +415,20 @@ class TestCreateVmdkSplitFlat(_SplitFlatBase):
                                  sum(one['sectors'] for one in self.declared_extents(descriptor)) * SECTOR)
 
 
-class TestSplitFlatIsCreateOnly(_SplitFlatBase):
-    """Only `create` knows this subformat; the sibling subcommands still refuse it.
+class TestSplitFlatBeyondCreate(_SplitFlatBase):
+    """The sibling subcommands: convert writes this subformat, and measure refuses it.
 
-    `create`'s `--subformat` value list gained twoGbMaxExtentFlat, and convert
-    and measure keep their own lists and their own `-o` parsers. Nothing shares
-    a list between them, which is exactly why a later widening could leak into
-    one of them unnoticed: a subformat convert accepted but could not emit
-    would write a descriptor naming extents it never made.
+    `create`, `convert` and `measure` each keep their own subformat list and
+    their own `-o` parser, and nothing shares a list between them. That is
+    exactly why each one is asserted here rather than inferred from another: a
+    subformat accepted where it cannot be emitted would write a descriptor
+    naming extents it never made, and one refused where it can be emitted is a
+    capability a user cannot reach.
+
+    What convert writes is `tests/test_convert_vmdk_split_flat.py`'s subject.
+    Only that it writes a split flat image at all is asserted here, so that a
+    tree in which convert accepts the subformat and quietly writes some other
+    kind of image cannot pass this file.
     """
 
     def run_instar(self, *args, timeout=300):
@@ -430,10 +436,27 @@ class TestSplitFlatIsCreateOnly(_SplitFlatBase):
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return result.stdout, result.stderr, result.returncode
 
-    def test_convert_and_measure_refuse_the_split_flat_subformat(self):
-        """Each refuses it by name, before writing anything, and says what it does take."""
+    def test_convert_writes_the_split_flat_subformat(self):
+        """convert accepts it and writes a descriptor and the extents it names."""
+        with tempfile.TemporaryDirectory() as workdir:
+            source = Path(workdir) / 'in.raw'
+            # 2049 MiB: the smallest size with more than one extent, so the
+            # cheapest conversion that is a split image rather than a
+            # descriptor and one file.
+            self.run_instar('create', '-q', '-f', 'raw', source, '2049M')
+            descriptor = Path(workdir) / 'out.vmdk'
+            _, stderr, rc = self.run_instar('convert', '-O', 'vmdk', '--subformat', 'twoGbMaxExtentFlat',
+                                            source, descriptor)
+            self.assertEqual(0, rc, stderr)
+            text, _ = read_descriptor(descriptor)
+            self.assertIn('createType="twoGbMaxExtentFlat"', text)
+            self.assertEqual(['in.raw', 'out-f001.vmdk', 'out-f002.vmdk', 'out.vmdk'], self.files_in(workdir))
+            self.assertEqual(['FLAT'] * 2, [one['kind'] for one in self.declared_extents(descriptor)])
+            self.assertEqual([EXTENT_BYTES, 1024 * 1024], self.extent_lengths(descriptor))
+
+    def test_measure_still_refuses_the_split_flat_subformat(self):
+        """measure refuses it by name, both ways of spelling it, and says what it does take."""
         cases = (
-            ('convert --subformat', ('convert', '-O', 'vmdk', '--subformat', 'twoGbMaxExtentFlat'), 1),
             ('measure -o subformat', ('measure', '-O', 'vmdk', '-o', 'subformat=twoGbMaxExtentFlat'), 1),
             # Refused by the argument parser rather than by instar's own
             # validation, which is why the exit code differs.
@@ -444,11 +467,8 @@ class TestSplitFlatIsCreateOnly(_SplitFlatBase):
             self.run_instar('create', '-q', '-f', 'raw', source, '1M')
             for name, args, expected_rc in cases:
                 with self.subTest(case=name):
-                    out = Path(workdir) / 'out.vmdk'
-                    extra = (out,) if args[0] == 'convert' else ()
-                    _, stderr, rc = self.run_instar(*args, source, *extra)
+                    _, stderr, rc = self.run_instar(*args, source)
                     self.assertEqual(expected_rc, rc, stderr)
                     self.assertIn('twoGbMaxExtentFlat', stderr)
                     self.assertIn('monolithicFlat', stderr)
-                    self.assertFalse(out.exists(), f'{name} wrote an output it had refused')
             self.assertEqual(['in.raw'], self.files_in(workdir))
