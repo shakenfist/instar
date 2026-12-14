@@ -155,8 +155,9 @@ twoGbMaxExtentSparse` are its callers: the host cuts the disk into
 extents and writes the descriptor last, the guest writes each extent's
 header and both of its grain directories (and, for convert, its grain
 tables), and the image is several files. Every other output is still a single file, or — for
-the flat VMDK subformats — several files the host writes with no guest
-and no extent table. How a span of the
+`create`'s flat VMDK subformats — several files the host writes with no
+guest and no extent table. `convert`'s flat path runs the guest against a
+Raw target over the concatenated store, with the table published. How a span of the
 virtual disk differs from the run reserved for it is set out in
 [docs/vmdk/vmdk-format.md](docs/vmdk/vmdk-format.md). What such an
 output's failure leaves behind is decided by ordering rather than by a

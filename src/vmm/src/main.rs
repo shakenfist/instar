@@ -21416,11 +21416,9 @@ fn execute_convert(
                 if let Some((ref flat_path, _)) = flat_extent_path {
                     remove_output_file(flat_path);
                 }
-                if let Some(split) = &split_output {
-                    for path in split.extent_paths() {
-                        remove_output_file(path);
-                    }
-                }
+                // Only the extents this run created: one it found was
+                // already on disk and is kept, as on the open-failure path.
+                split_opened.remove_created();
             }
             let op = if exec.window.is_some() {
                 "dd"

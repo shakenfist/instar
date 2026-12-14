@@ -153,7 +153,8 @@ refuses both.
   monolithicFlat above), and, for the sparse subformat only, a LUKS input.
 - **A pre-existing extent file is emptied in place**, not refused and not
   unlinked: this is what qemu-img does, and it differs from `create`, which
-  refuses (see [create.md](create.md#twogbmaxextentflat)).
+  refuses (see [create.md](create.md#twogbmaxextentflat)). A symlink at a
+  derived extent path is written through, and its target emptied.
 - **The descriptor is written last.** A convert that fails part-way leaves
   the extents it had written and no descriptor, so what remains cannot be
   opened as an image. qemu-img writes its descriptor first, so its failed

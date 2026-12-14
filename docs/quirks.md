@@ -1600,7 +1600,8 @@ create that proceeds, because that is the path the user typed. The cost
 is that re-running a failed create in the same directory needs the
 extent files removed by hand. `convert` to either split subformat does
 not refuse: it empties a pre-existing extent in place, as qemu-img
-does. See [create.md](create.md#twogbmaxextentflat).
+does, and writes through a symlink at a derived extent path, emptying
+its target, where `create` refuses it. See [create.md](create.md#twogbmaxextentflat).
 
 ### VMDK split flat create stops at 64 extents (128 GiB)
 

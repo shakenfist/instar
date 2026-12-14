@@ -359,7 +359,9 @@ table, opens the extent files as one device, publishes the table, and
 routes each guest write to the extent whose run contains it, and the
 guest resolves each extent from that table and writes its header and
 its two grain directories. `convert -O vmdk --subformat
-twoGbMaxExtentFlat` runs the same host layout with no guest, and
+twoGbMaxExtentFlat` runs the guest against a Raw target over the same
+concatenated extent store, with the extent table published, so the only
+thing the guest does not write is VMDK metadata, and
 `--subformat twoGbMaxExtentSparse` drives the same extent table with a
 per-extent writer that places grains the way qemu-img does, so the
 output is byte-identical to qemu-img 10.0.13's apart from the

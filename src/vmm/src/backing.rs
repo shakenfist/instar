@@ -524,10 +524,7 @@ impl BackingStore {
             // it wrote nothing, which is true of a file it created and
             // only made true of one it found by truncating it. The
             // single-file output constructor truncates for the same
-            // reason; extending without it is how a conversion onto a
-            // derived extent that already existed came to leave the
-            // old contents under the new image's holes, where
-            // qemu-img 10.0.13 leaves zeros.
+            // reason.
             //
             // The mode is the one every output file opened through
             // `CreatedOutputFiles` gets, so an extent and the
