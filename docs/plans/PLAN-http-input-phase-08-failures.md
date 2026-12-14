@@ -571,8 +571,11 @@ grow.
 
 ### Step 8c, 2026-12-13 AEDT
 
-`info` and `check` now name the recorded input-side read failure, and
-**#1041 is fixed**. The reason is passed in as a parameter --
+`info` and `check` now name the recorded input-side read failure.
+This step recorded that as fixing **#1041**; measurement on 2026-12-14
+showed it does not, because the issue's own reproduction -- a
+zero-length local file -- records no read failure to name and still
+exits 1 against `qemu-img`'s 63. The reason is passed in as a parameter --
 `info_without_a_result` gains an `Option<&str>` the caller fills from
 `device_set.io_error_for(true)` -- rather than the helper reaching for
 state, which keeps it a pure function of its arguments and leaves its
