@@ -30,6 +30,10 @@ use shared::{
 
 // LUKS key derivation is now in the luks crate
 
+// The split sparse VMDK writer, in a file of its own: it shares nothing
+// with the single-file VMDK writers below but the scratch layout.
+mod vmdk_split;
+
 // ================================================================
 // Scratch memory layout
 // ================================================================
@@ -76,7 +80,7 @@ struct ScratchLayout {
 }
 
 impl ScratchLayout {
-    fn new(output_cluster_size: usize) -> Self {
+    const fn new(output_cluster_size: usize) -> Self {
         let buf_size = if output_cluster_size > MAX_SECTOR_SIZE {
             output_cluster_size
         } else {
@@ -103,7 +107,7 @@ impl ScratchLayout {
     /// buffer that follows (see `staging_buf_addr`) — the staging buffer
     /// is unused during `init_chain_states`, so the overlap is safe.
     /// convert reads a single input chain, so at most one DMG device.
-    fn dmg_scratch_base(&self, input_device_count: usize) -> usize {
+    const fn dmg_scratch_base(&self, input_device_count: usize) -> usize {
         self.dynamic_start + input_device_count * 2 * MAX_SECTOR_SIZE
     }
 
@@ -111,7 +115,7 @@ impl ScratchLayout {
     /// `DMG_TABLE_REGION` so the persistent DMG chunk table can live below
     /// it (the table survives for the whole conversion; the staging buffer
     /// is the DMG init's transient plist/decode area, reused after init).
-    fn staging_buf_addr(&self, input_device_count: usize) -> usize {
+    const fn staging_buf_addr(&self, input_device_count: usize) -> usize {
         self.dmg_scratch_base(input_device_count) + qcow2::DMG_TABLE_REGION
     }
 }
@@ -231,6 +235,24 @@ pub unsafe extern "C" fn _start() -> u64 {
 
     if input_device_count < 1 || input_device_count > MAX_CHAIN_DEVICES {
         (call_table.debug_print)(b"convert: invalid device count\n\0".as_ptr());
+        (call_table.send_complete)(b"convert\0".as_ptr(), 0, false);
+        return 0;
+    }
+
+    // A split sparse output is several extent files behind one device,
+    // and only the split sparse writer lays them out. Any other writer
+    // would put one image at the start of the device, which is the first
+    // extent's file, and report success. So a request no writer here
+    // answers is refused before a path is chosen: the flag on a target
+    // that is not a VMDK, or with compression, which only the
+    // single-file streamOptimized writer does.
+    if config.is_valid()
+        && config.vmdk_split_sparse()
+        && (config.target_format() != ImageFormat::Vmdk4 || config.should_compress())
+    {
+        (call_table.debug_print)(
+            b"convert: split sparse vmdk output needs an uncompressed vmdk target\n\0".as_ptr(),
+        );
         (call_table.send_complete)(b"convert\0".as_ptr(), 0, false);
         return 0;
     }
@@ -546,7 +568,25 @@ pub unsafe extern "C" fn _start() -> u64 {
         }
         ImageFormat::Vmdk4 => {
             let grain_size = config.output_grain_size();
-            if config.should_compress() {
+            if config.vmdk_split_sparse() {
+                vmdk_split::convert_to_vmdk_split_sparse(
+                    call_table,
+                    chain_config,
+                    &mut chain_states,
+                    input_device_count,
+                    read_start,
+                    out_vsize,
+                    declared_512,
+                    sector_size,
+                    skip_zeros,
+                    aes_key.as_ref(),
+                    luks_key,
+                    luks_sector_size,
+                    grain_size,
+                    &mut bytes_read,
+                    &layout,
+                )
+            } else if config.should_compress() {
                 convert_to_vmdk_compressed(
                     call_table,
                     chain_config,
@@ -837,6 +877,18 @@ unsafe fn convert_native_luks(
                 }
             }
         }
+    }
+
+    // What follows writes the decrypted payload as raw sectors whatever
+    // the target format, which across a split sparse output's extent
+    // files would be a raw image reported as a converted one.
+    if config.vmdk_split_sparse() {
+        (call_table.debug_print)(
+            b"convert: split sparse vmdk output from a raw LUKS payload is not supported\n\0"
+                .as_ptr(),
+        );
+        (call_table.send_complete)(b"convert\0".as_ptr(), bytes_read, false);
+        return bytes_read;
     }
 
     (call_table.verbose_print)(b"convert: starting LUKS decryption\n\0".as_ptr());
@@ -1135,7 +1187,25 @@ unsafe fn convert_luks_wrapped_qcow2(
         }
         ImageFormat::Vmdk4 => {
             let grain_size = config.output_grain_size();
-            if config.should_compress() {
+            if config.vmdk_split_sparse() {
+                vmdk_split::convert_to_vmdk_split_sparse(
+                    &wrapped_ct,
+                    chain_config_mut,
+                    &mut chain_states,
+                    1,
+                    0,
+                    inner_virtual_size,
+                    inner_virtual_size,
+                    sector_size,
+                    skip_zeros,
+                    None,
+                    None,
+                    512,
+                    grain_size,
+                    bytes_read,
+                    layout,
+                )
+            } else if config.should_compress() {
                 convert_to_vmdk_compressed(
                     &wrapped_ct,
                     chain_config_mut,

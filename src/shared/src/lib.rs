@@ -2883,6 +2883,24 @@ impl ConvertConfig {
     /// the block state.
     pub const FLAG_VHDX_FIXED: u32 = 1 << 6;
 
+    /// Flag: Write a split sparse VMDK (`-O vmdk --subformat
+    /// twoGbMaxExtentSparse`).
+    ///
+    /// Set only for VMDK output. The output device is then several
+    /// extent files laid end to end, described by the [`OutputConfig`]
+    /// page, and the guest writes each one as a sparse VMDK of its own:
+    /// header, both grain directories and both copies of the grain
+    /// tables at the offsets qemu-img reserves for them, with the
+    /// grains packed after them in input order.
+    ///
+    /// The target format alone cannot say this. A split sparse image
+    /// and a `monolithicSparse` one are both `ImageFormat::Vmdk4`, and
+    /// a guest that wrote the single-file layout into such a device
+    /// would put a whole monolithic image in the first extent's file
+    /// and report success, so the guest routes on this bit and refuses
+    /// any combination it has no writer for.
+    pub const FLAG_VMDK_SPLIT_SPARSE: u32 = 1 << 7;
+
     /// Flag: Verbose logging
     pub const FLAG_VERBOSE: u32 = 1 << 31;
 
@@ -2931,6 +2949,12 @@ impl ConvertConfig {
     /// Check if the fixed VHDX subformat was requested.
     pub fn vhdx_fixed(&self) -> bool {
         (self.flags & Self::FLAG_VHDX_FIXED) != 0
+    }
+
+    /// Check if the output is a split sparse VMDK, written one extent
+    /// at a time through the output extent table.
+    pub fn vmdk_split_sparse(&self) -> bool {
+        (self.flags & Self::FLAG_VMDK_SPLIT_SPARSE) != 0
     }
 
     /// Check if compression is enabled
@@ -8607,6 +8631,51 @@ mod tests {
         // Pinned: appended only, never reordered.
         assert_eq!(DataFileEntryRefusal::STATUS_COMPRESSED, 1);
         assert_eq!(DataFileEntryRefusal::STATUS_HOST_OFFSET_MISMATCH, 2);
+    }
+
+    #[test]
+    fn convert_config_split_sparse_flag_is_a_bit_of_its_own() {
+        // The guest routes the VMDK target on this bit, so it must not
+        // be a bit another flag already means: sharing one would send
+        // every conversion carrying that flag through the split writer,
+        // or leave a split output to the single-file one.
+        assert_eq!(ConvertConfig::FLAG_VMDK_SPLIT_SPARSE, 1 << 7);
+        for other in [
+            ConvertConfig::FLAG_SKIP_ZEROS,
+            ConvertConfig::FLAG_COMPRESS,
+            ConvertConfig::FLAG_DECRYPT_AES,
+            ConvertConfig::FLAG_EXTENDED_L2,
+            ConvertConfig::FLAG_ENCRYPT_LUKS,
+            ConvertConfig::FLAG_DD_WINDOW,
+            ConvertConfig::FLAG_VHDX_FIXED,
+            ConvertConfig::FLAG_VERBOSE,
+        ] {
+            assert_eq!(ConvertConfig::FLAG_VMDK_SPLIT_SPARSE & other, 0);
+        }
+
+        let mut config = ConvertConfig::default_config();
+        assert!(!config.vmdk_split_sparse());
+
+        config.flags = !ConvertConfig::FLAG_VMDK_SPLIT_SPARSE;
+        assert!(
+            !config.vmdk_split_sparse(),
+            "every other bit set is not a split sparse output"
+        );
+
+        config.flags = ConvertConfig::FLAG_VMDK_SPLIT_SPARSE;
+        assert!(config.vmdk_split_sparse());
+        assert!(!config.should_skip_zeros());
+        assert!(!config.should_compress());
+        assert!(!config.extended_l2_output());
+        assert!(!config.encrypt_luks_output());
+        assert!(!config.has_dd_window());
+        assert!(!config.vhdx_fixed());
+
+        // The flag travels in the flags word the structure already had,
+        // so the layout the host writes field by field is the one it
+        // was: nothing moved and nothing grew.
+        assert_eq!(core::mem::offset_of!(ConvertConfig, flags), 4);
+        assert_eq!(core::mem::size_of::<ConvertConfig>(), 416);
     }
 
     #[test]

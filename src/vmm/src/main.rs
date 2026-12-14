@@ -144,6 +144,15 @@ const CONVERT_CONFIG_FLAG_ENCRYPT_LUKS: u32 = 1 << 4;
 const CONVERT_CONFIG_FLAG_DD_WINDOW: u32 = 1 << 5;
 // Mirrors ConvertConfig::FLAG_VHDX_FIXED in the shared crate.
 const CONVERT_CONFIG_FLAG_VHDX_FIXED: u32 = 1 << 6;
+// The bit the guest routes a split sparse VMDK output on, taken from the
+// shared crate rather than restated: a host setting a bit the guest does
+// not read would have it write a single-file image into the first extent
+// and report success.
+#[expect(
+    dead_code,
+    reason = "no convert driver asks the guest for a split sparse output yet"
+)]
+const CONVERT_CONFIG_FLAG_VMDK_SPLIT_SPARSE: u32 = shared::ConvertConfig::FLAG_VMDK_SPLIT_SPARSE;
 #[allow(dead_code)]
 const CONVERT_CONFIG_FLAG_VERBOSE: u32 = 1 << 31;
 
