@@ -58,6 +58,13 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   in a code fence or inline code, are left alone. `Check paths` runs it
   on every pull request, docs-only ones included; its tests are
   `tools/ci/test_check_doc_links.py`.
+- `test-module-list`, which runs `tools/ci/check-test-modules.py` and
+  fails when the "Test modules" section of
+  [the test harness](../testing/harness.md) and the `tests/test_*.py`
+  files on disk disagree: a module with no bullet, a bullet for a module
+  that does not exist, or a module listed twice. It is `always_run`
+  because deleting a module breaks it too. `Check paths` runs it in CI,
+  and its tests run in `ci-tooling`.
 
   These pages have two renderers and the two name a heading's anchor
   differently, so the checker accepts an anchor either of them
@@ -79,7 +86,7 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   devcontainer Dockerfiles disagree about the Rust nightly or about the
   version of any cargo tool they both install, if a `cargo install` line
   has lost its `--locked`, or if a version pin has stopped being visible
-  to Renovate. See "Cargo tool pinning" below.
+  to Renovate. See [Cargo tool pinning](building.md#cargo-tool-pinning).
 - `no-runtime-luks-create`, which fails when a Python or shell file
   under `tests/` mentions `encrypt.format=luks` or `luksFormat`, the
   marks of a test making a LUKS image at runtime. Use the prebuilt
@@ -372,7 +379,7 @@ the test-partition check below, plus
 for the coverage-fuzz helpers
 (see "Crash reporting" in [docs/testing/coverage-fuzzing.md](../testing/coverage-fuzzing.md)) and
 `tools/ci/test-check-devcontainer-pins.sh` for the devcontainer pin
-guard (see "Cargo tool pinning" above). It is
+guard (see [Cargo tool pinning](building.md#cargo-tool-pinning)). It is
 also the job named in `automated_reviewer`'s `needs` list, which is
 required to list every job that can fail a PR.
 
@@ -423,15 +430,16 @@ suite). See [running the tests](../testing/running.md).
 
 ## Scripts
 
+- `tools/ci/check-test-modules.py` - Holds the "Test modules" list in `docs/testing/harness.md` to the `tests/test_*.py` files on disk (the `test-module-list` hook); its tests, `tools/ci/test_check_test_modules.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
 - `scripts/differential-fuzz.py` - Differential fuzzing script (instar vs qemu-img + libyal)
 - `scripts/extract-fuzz-corpus.py` - Seeds + restores the coverage-fuzz corpus from instar-testdata
-- `tools/ci/apt-get.sh` - Runs `sudo apt-get`, waiting for apt's locks rather than failing on them; every host-side `apt-get` in CI goes through it (see "apt and its locks" above)
+- `tools/ci/apt-get.sh` - Runs `sudo apt-get`, waiting for apt's locks rather than failing on them; every host-side `apt-get` in CI goes through it (see [apt and its locks](ci.md#apt-and-its-locks))
 - `tools/ci/test-apt-get.sh` - Tests for that wrapper against a fake `apt-get`; the `ci-tooling` CI job runs it
-- `tools/ci/dnf.sh` - Runs `dnf`, retrying a repository-metadata failure rather than failing the job on it; every dnf that resolves against a distro repository goes through it (see "Distro mirrors and dnf" above)
+- `tools/ci/dnf.sh` - Runs `dnf`, retrying a repository-metadata failure rather than failing the job on it; every dnf that resolves against a distro repository goes through it (see [Distro mirrors and dnf](ci.md#distro-mirrors-and-dnf))
 - `tools/ci/test-dnf.sh` - Tests for that wrapper against a fake `dnf`, and that nothing in `tools/` or the workflows calls dnf around it; the `ci-tooling` CI job runs it
 - `tools/ci/install-docker.sh` - Installs the Docker client and daemon on a self-hosted runner, plus any extra packages passed as arguments (see "Self-hosted runners and Docker" above)
-- `tools/ci/install-gh-cli.sh` - Installs the GitHub CLI on a self-hosted runner if absent (see "Self-hosted runners and the GitHub CLI" above)
-- `tools/propose-release.sh`, `tools/tag-release.sh` - The two release steps: open the version-bump pull request, then tag the commit that merged it (see "Releases" above)
+- `tools/ci/install-gh-cli.sh` - Installs the GitHub CLI on a self-hosted runner if absent (see [Self-hosted runners and the GitHub CLI](ci.md#self-hosted-runners-and-the-github-cli))
+- `tools/propose-release.sh`, `tools/tag-release.sh` - The two release steps: open the version-bump pull request, then tag the commit that merged it (see [Releases](releases.md))
 - `tools/release-version.sh` - Reads and checks the release version in `src/vmm/Cargo.toml`; `check-version` in `release.yml` and `make check-version` run it
 - `tools/sign-release-tag.sh` - Re-signs the release tag with gitsign and force-pushes it; `sign-tag` in `release.yml` runs it on a throwaway runner
 - `tools/ci/fuzz-tier.sh` - Computes tiered nightly per-target fuzz durations, and the fuzzing budget left before the job's deadline
@@ -449,7 +457,7 @@ suite). See [running the tests](../testing/running.md).
 - `tools/ci/test-check-doc-phrases.sh` - Tests for that guard, including that it does not false-positive on legitimate strings like "the PLAN-map work" or "PLAN-differencing workflow"; the `ci-tooling` CI job runs it
 - `tools/ci/check-no-runtime-luks-create.sh` - Fails if a Python or shell file under `tests/` mentions `encrypt.format=luks` or `luksFormat`: a test that makes a LUKS image at runtime hits qemu-img's key-derivation timing flake in the merge queue (#905), so tests use the `qcow2-luks` fixture. It matches the option rather than a command shape, which has no bypass but means a file that only mentions it is exempted by name in the script; `tests/test_measure.py` is the one. Runs as the `no-runtime-luks-create` pre-commit hook and in the `ci-tooling` CI job
 - `tools/ci/test-check-no-runtime-luks-create.sh` - Tests for that guard: the two argv lists the fixture conversion deleted, a `]` inside the list, `cryptsetup luksFormat`, the exemption holding only for its named file, and a git failure exiting 2 rather than reading as clean; the `ci-tooling` CI job runs it
-- `tools/ci/check-no-changelog.sh` - Fails if any tracked path is a `CHANGELOG.md` or `CHANGELOG` in any case, at any depth (see "Releases" below). Runs as the `no-changelog` pre-commit hook and in `functional-tests.yml`'s `Check paths` job, which every pull request runs
+- `tools/ci/check-no-changelog.sh` - Fails if any tracked path is a `CHANGELOG.md` or `CHANGELOG` in any case, at any depth (see [Releases](releases.md)). Runs as the `no-changelog` pre-commit hook and in `functional-tests.yml`'s `Check paths` job, which every pull request runs
 - `tools/ci/test-check-no-changelog.sh` - Tests for that guard: the root file, a nested one, no extension, another case, and names that only contain the word; the `ci-tooling` CI job runs it
 - `tools/ci/check-no-named-temporary-file.sh` - Fails if a Python file under `tests/` names `NamedTemporaryFile`: a failed `convert`, `dd` or `copy` removes the empty output it created (#849), and on Python 3.10 and 3.11 the stdlib's cleanup then raises, which only the merge queue's older-Python legs see (#959). Tests use `ScratchFile` from `tests/helpers/scratch.py`, the one exempt file. Runs as the `no-named-temporary-file` pre-commit hook and in the `ci-tooling` CI job
 - `tools/ci/test-check-no-named-temporary-file.sh` - Tests for that guard: the refused-convert shape #959 was about, an import by name, a helper module, every hit counted, the exemption holding only for its named file, code outside `tests/` not read, and a git failure exiting 2 rather than reading as clean; the `ci-tooling` CI job runs it

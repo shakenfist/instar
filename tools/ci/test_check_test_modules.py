@@ -71,6 +71,17 @@ class CheckerTestCase(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('tests/test_delta.py is not listed', err)
 
+    def test_missing_tests_directory_is_a_problem_not_a_traceback(self):
+        shutil.rmtree(os.path.join(self.root, 'tests'))
+        code, err = self.run_checker()
+        self.assertEqual(1, code)
+        self.assertIn('no tests/ directory', err)
+
+    def test_module_in_a_subdirectory_is_not_scanned(self):
+        # tests/helpers/test_inner.py exists in the fixture and is unlisted.
+        code, _ = self.run_checker()
+        self.assertEqual(0, code)
+
     def test_listed_module_that_does_not_exist_fails(self):
         os.remove(os.path.join(self.root, 'tests', 'test_beta.py'))
         code, err = self.run_checker()

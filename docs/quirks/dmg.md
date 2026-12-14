@@ -19,7 +19,7 @@ an inconsistency — matches qemu exactly)
 
 #### Observed Behavior
 
-Every prior read-only format in this document (VDI, Parallels,
+Every prior read-only format ([VDI](vdi.md), Parallels,
 QCOW1) treats an unallocated or past-EOF region as **zero-fill**: a
 block-map miss, a discarded entry, or a read that lands past the
 declared capacity all resolve to zeros, matching qemu. DMG is the
@@ -342,7 +342,7 @@ in the `info` op's guest chain, as established). So
 `instar check` on a DMG image sees the UDIF container as `Raw` and
 refuses with `This image format (raw) does not support checks`,
 exit 63 — a message naming the *wrong* format, unlike every other
-graduated format in this document.
+graduated format.
 
 #### Why This Matters
 
@@ -355,7 +355,7 @@ wording differs, and qemu's message happens to omit a format name
 entirely. Chasing exact wording here would require wiring the koly
 probe into `check`'s dispatch for a cosmetic message-text gain with
 no functional difference, which was out of scope (see
-the retained-pass-through section above).
+the [retained pass-through](detection.md#dmg-pass-through-as-raw-in-the-in-place-ops-accepted-behaviour) entry).
 
 #### instar Behavior
 

@@ -255,8 +255,7 @@ Two things about that are worth knowing if you script against `check`:
   corruption, still writes a JSON object.
 
 `convert`, `dd`, `compare`, `bench` and `rebase` do compose a
-differencing source against its parent; see the "VHD/VHDX differencing"
-section of [quirks.md](quirks.md) for the per-operation record.
+differencing source against its parent; see the [VHD and VHDX differencing](quirks/differencing.md) page for the per-operation record.
 
 This refusal is deliberate, not merely unimplemented: `check` validates
 one image's structure, and a differencing child's own structure is

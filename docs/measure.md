@@ -407,8 +407,7 @@ it leaves to its parent could not be composed
 
 `instar info` is the exception — it reports the parent as a backing file
 instead of refusing. `convert`, `dd`, `compare`, `bench` and `rebase` do
-compose a differencing source against its parent; see the "VHD/VHDX
-differencing" section of [quirks.md](quirks.md) for the per-operation
+compose a differencing source against its parent; see the [VHD and VHDX differencing](quirks/differencing.md) page for the per-operation
 record.
 
 This refusal is deliberate, not merely unimplemented: `measure` reports

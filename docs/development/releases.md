@@ -202,7 +202,6 @@ so a proposal to add one should start from the reason it is absent.
   build to tap.
 - **musl static builds, and aarch64 packages.** Neither is planned.
   The glibc floor, not linking, is what decides which distributions
-  the release runs on -- see "Do not bump the release image's base"
-  above -- and aarch64 waits on test hardware, since a package built
+  the release runs on -- see [Do not bump the release image's base](building.md#do-not-bump-the-release-images-base) -- and aarch64 waits on test hardware, since a package built
   for an architecture nothing in CI can boot is a claim rather than a
   release.

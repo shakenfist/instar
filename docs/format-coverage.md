@@ -77,8 +77,8 @@ consolidated op × format matrix that the per-op tables further down
 (Resize / Rebase / Commit / DD, and the Other Format Safety Checks table)
 provide the detail behind.
 
-The underlying evidence for every divergence recorded here lives in the six
-`docs/quirks.md` format-coverage sections:
+The underlying evidence for every divergence recorded here lives in the
+[quirks](quirks.md) pages for format coverage:
 [Parallels, Bochs, cloop and DMG detection](quirks/detection.md#parallels-bochs-cloop-and-dmg-detection)
 (detection, the #444 detect-only refusal, DMG raw pass-through in the in-place
 ops),
@@ -105,7 +105,7 @@ when it does all three successfully, which would have understated the
 divergence set by three ops. A claim about qemu's capabilities is cheap to
 measure against the host binary or the per-version static builds in
 instar-testdata, and expensive to unpick once a table asserts it. So when
-extending the matrix, either point the cell at the `docs/quirks.md` section or
+extending the matrix, either point the cell at the [quirks](quirks.md) page or
 table row that already records the behaviour, or run both binaries against a
 fixture and tag the cell with the date and the qemu-img version you ran.
 
@@ -199,38 +199,38 @@ This matches qemu-img.
 ### Notes
 
 1. **VDI `check`** — instar refuses (exit 63, "does not support checks");
- qemu-img validates the VDI block map (rc 0). Recorded in quirks.md
- ("`check` Still Refuses VDI; `qemu-img check` Does Not").
+ qemu-img validates the VDI block map (rc 0). Recorded in
+ [quirks/vdi.md](quirks/vdi.md#check-still-refuses-vdi-qemu-img-check-does-not-future-work).
 2. **VDI / Parallels / QCOW1 `map` and `measure`** — instar refuses ("source
  format unrecognised" / "source image is unsupported format"); qemu-img
  supports both against these sources (rc 0). Deliberate scope divergence,
- tracked as future work; QCOW1's is recorded in quirks.md ("`check`, `map`, and `measure`"). Measured 2026-07-20 vs
+ tracked as future work; QCOW1's is recorded in [quirks/qcow1.md](quirks/qcow1.md). Measured 2026-07-20 vs
  qemu-img 10.0.11.
 3. **Parallels `check`** — instar refuses (exit 63); qemu-img has a Parallels
  check but **asserts and crashes** (`parallels_check_duplicate`) on
  adversarial BAT input on 10.x, where 6.0.0 reported cleanly — a real qemu
- regression. Recorded in quirks.md.
+ regression. Recorded in [quirks/parallels.md](quirks/parallels.md).
 4. **QCOW1 `check`** — genuine parity: **both** refuse (qemu's qcow driver has
  no check implementation; instar exits 63 with a "(qcow)"-named message,
- qemu with a shorter one). Recorded in quirks.md.
+ qemu with a shorter one). Recorded in [quirks/qcow1.md](quirks/qcow1.md).
 5. **DMG `check`** — both refuse (exit 63). instar's message names the format
  **"raw"**, not "dmg", because `check`'s own dispatch never runs the koly
- trailer probe. Recorded in quirks.md ("`check` Names the Format
+ trailer probe. Recorded in [quirks/dmg.md](quirks/dmg.md) ("`check` Names the Format
  '(raw)', Not '(dmg)'").
 6. **DMG `map` / `measure` / `resize`** — instar treats the UDIF container as a
  **raw** disk image (the koly probe is wired only into the `info`/convert
  chain, not these paths), so it returns success against the wrong bytes;
  qemu-img handles the real DMG for `map`/`measure`, and under filename-probe
  auto-detection also reads a `.dmg` as raw for `resize`. Recorded in
- quirks.md ("DMG Pass-Through as Raw in the In-Place Ops") and
+ [quirks/detection.md](quirks/detection.md) ("DMG Pass-Through as Raw in the In-Place Ops") and
 . Measured 2026-07-20.
 7. **QED (all cells)** — instar refuses every op except `info` **by policy**
  (nil demand + oslo.utils' explicit QED ban), not by inability. qemu-img
  performs convert / compare / dd / bench / check / map / measure / resize /
  rebase / commit on QED (all rc 0), so those are recorded divergences;
  `amend` / `snapshot` / `bitmap` are R= because qemu-img refuses them on QED
- too. Full per-op record in quirks.md ("QED Read-Refusal Is
- Deliberate Policy, Not a Parity Gap").
+ too. Full per-op record in
+ [quirks/detection.md](quirks/detection.md#qed-read-refusal-is-deliberate-policy-not-a-parity-gap).
 8. **VMDK / VHD / VHDX `resize` and VMDK `rebase` — instar-only** — qemu-img
  refuses these on every shipped version ("Image format driver does not
  support resize / rebase"); instar performs them (monolithicSparse for
@@ -245,7 +245,7 @@ This matches qemu-img.
 11. **Bochs / cloop convert / compare / dd / bench** — instar refuses via the
     #444 detect-only gate ("detected but not supported for reading (detection
     and info only)"); qemu-img reads both (rc 0). Bochs and cloop are
-    detect + info only in instar (see quirks.md). Measured 2026-07-20.
+    detect + info only in instar (see [quirks/detection.md](quirks/detection.md)). Measured 2026-07-20.
 12. **Bochs / cloop `map` and `measure`** — instar refuses both. qemu-img
     **measures** both (rc 0) — an R‡ divergence — but its `map` also refuses
     both ("File contains external, encrypted or compressed clusters"), so `map`
@@ -253,7 +253,7 @@ This matches qemu-img.
     2026-07-20.
 13. **ISO** — instar reads ISO as **raw** for convert / compare / dd / map /
     measure / resize, matching qemu-img (which has no ISO driver and also reads
-    it as raw) — the deliberate #444 ISO exemption (see quirks.md).
+    it as raw) — the deliberate #444 ISO exemption (see [quirks/detection.md](quirks/detection.md)).
     `check` is R= (both exit 63, instar naming "raw"). The one divergence is
     `bench`, which instar refuses ("bench: unsupported input format") where
     qemu-img benches the raw container (rc 0). Measured 2026-07-20.
@@ -282,7 +282,7 @@ This matches qemu-img.
     either ("Backing file not supported for file format 'vpc'" / `'vhdx'`),
     so there is no qemu-img oracle for this output. See the "VHD/VHDX
     differencing (parent composition)" section below and the "VHD/VHDX
-    differencing" section of quirks.md. Measured 2026-09-20.
+    differencing" section of [quirks/differencing.md](quirks/differencing.md). Measured 2026-09-20.
 18. **VHD / VHDX differencing — `check`, `map`, `measure`** — these three
     refuse when the source is a differencing VHD or VHDX, a sub-state of
     these rows rather than a separate format; `convert`, `compare`, `dd`
@@ -436,12 +436,12 @@ format driver does not support resize`. Coverage for those formats
 is via the internal consistency suite
 (`tests/test_resize.py:TestResizeConsistency`) rather than a
 cross-tool diff. See [docs/resize.md](resize.md) and the
-"resize subcommand quirks" section of [docs/quirks.md](quirks.md).
+[Known divergences from `qemu-img resize`](resize.md#known-divergences-from-qemu-img-resize).
 
 For sparse-format grow with `--preallocation=falloc|full`, instar
 preallocates only the newly-appended file region, not the entire
 data region of the new virtual size. Documented in
-[docs/quirks.md](quirks.md) as a deliberate divergence from
+[resize.md](resize.md#preallocation-covers-only-the-appended-file-region) as a deliberate divergence from
 qemu-img.
 
 ---
@@ -469,8 +469,7 @@ For vmdk — which `qemu-img rebase` rejects entirely with
 via instar's smoke tests (`TestRebaseSuccessPaths`)
 asserting the post-rebase descriptor records the new
 `parentFileNameHint`. See [docs/rebase.md](rebase.md) and
-the "rebase subcommand quirks" section of
-[docs/quirks.md](quirks.md).
+[Known divergences from `qemu-img rebase`](rebase.md#known-divergences-from-qemu-img-rebase).
 
 ---
 
@@ -499,9 +498,7 @@ currently expose vmdk monolithicSparse's
 `parentFileNameHint` via the `backing_file` field. The matrix and round-trip tests use explicit `-b base.vmdk` to
 sidestep this; once the info-side gap lifts (tracked as
 [#1007](https://github.com/shakenfist/instar/issues/1007)), the
-implicit form will work too. See [docs/commit.md](commit.md) and the "commit
-subcommand quirks" section of
-[docs/quirks.md](quirks.md).
+implicit form will work too. See [docs/commit.md](commit.md) and [Known divergences from `qemu-img commit`](commit.md#known-divergences-from-qemu-img-commit).
 
 ---
 
@@ -670,8 +667,7 @@ are surfaced as warnings rather than blocking PRs.
 
 - [oslo.utils format_inspector.py at 10.3.0](https://github.com/openstack/oslo.utils/blob/10.3.0/oslo_utils/imageutils/format_inspector.py)
 - [Glance format inspector module](https://docs.openstack.org/glance/latest/_modules/glance/common/format_inspector.html)
-- [security.md](security.md) - Why instar's detection-only approach is secure
-- [security.md](security.md) - Catalogue of image-handling CVEs
+- [security.md](security.md) - Catalogue of image-handling CVEs and why instar's detection-only approach is secure
 - [testing.md](testing.md) - Test framework documentation
 - [quirks.md](quirks.md) - Safe vs unsafe quirks classification
 

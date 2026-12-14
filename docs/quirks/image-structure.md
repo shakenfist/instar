@@ -193,8 +193,8 @@ read stale host bytes) — silent active-view corruption with blast
 radius rebase / convert / compare / bench. Fixed fix-first:
 `cluster_lookup` gained a `ClusterLookup::Zero` verdict and the chain
 reader zero-fills for it (both host == 0 and host != 0). See also the
-"qcow2 v3 standard-L2 `QCOW_OFLAG_ZERO` honoured (fixed)" entry in the
-map section for the parser-side twin.
+"qcow2 v3 standard-L2 `QCOW_OFLAG_ZERO` honoured (fixed)" entry in
+[map.md](../map.md#qcow2-v3-standard-l2-qcow_oflag_zero-honoured-fixed) for the parser-side twin.
 
 ### Known limitations / follow-ups
 

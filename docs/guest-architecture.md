@@ -411,8 +411,7 @@ provides a modular architecture with:
  from whichever image in the chain owns it; `create -b` itself
  refuses to build a new overlay on a differencing backing file,
  and `map`, `measure` and `check` still refuse a differencing
- source outright — see the "VHD/VHDX differencing" section of
- [quirks.md](quirks.md) for the per-op record. The host CLI
+ source outright — see the [VHD and VHDX differencing](quirks/differencing.md) page for the per-op record. The host CLI
  (`run_create` in `src/vmm/src/main.rs`, wired) handles
  the raw target entirely host-side via open + ftruncate +
  optional posix_fallocate; for every other format it opens the

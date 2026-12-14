@@ -202,7 +202,7 @@ for `check` validation (qemu-img check only supports QCOW2), and
 provides a third independent opinion for QCOW2. libyal tools are
 optional here — the fuzzer degrades gracefully when they are
 unavailable. That is not true of every use of libvhdi in this suite;
-see the differencing oracle cross-check below, which CI treats as
+see the [differencing oracle cross-check](differencing.md#differencing-oracle-cross-check), which CI treats as
 mandatory.
 
 ### Running locally
@@ -233,8 +233,8 @@ There is no post-merge run. One of 200 iterations used to follow every
 push to `develop` that touched `src/`, and was dropped as a fifth of
 the nightly's work bought with about 20 minutes of an `xl` runner per
 merge, from the pool the merge queue waits on. The same reasoning
-removed coverage-guided fuzzing's post-merge run; see "CI integration"
-under Coverage-Guided Fuzzing.
+removed coverage-guided fuzzing's post-merge run; see "CI integration" in
+[coverage-fuzzing.md](coverage-fuzzing.md).
 
 Both fuzzing jobs run on virtual-machine runners (`xl`) and not on
 bare metal, and that is a containment decision rather than a capacity

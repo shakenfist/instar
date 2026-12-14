@@ -93,7 +93,7 @@ pair of the two defaults -- a create has no data to lose, so rounding
 is a courtesy, whereas rounding a resize down would silently discard
 what lies past the rounded size and rounding it up would hand back a
 disk bigger than the one asked for. See the VHDX and VHD create-rounding
-entries in [quirks.md](quirks.md) for the rounding `create` applies.
+entries in [quirks/output.md](quirks/output.md) for the rounding `create` applies.
 
 A subtractive end-spec implies shrink, but `--shrink` must still be
 passed explicitly — it documents the user's intent to discard data

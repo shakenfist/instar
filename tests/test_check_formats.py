@@ -192,7 +192,7 @@ class TestCheckCorruptImages(InstarTestBase):
     - vhd-corrupt-disktype.vhd: VHD with invalid disk type (255)
 
     Tests will skip gracefully until images are created.
-    See docs/quirks.md "Test Images (Planned)" section for details.
+    See docs/quirks/detection.md "Test Images (Planned)" section for details.
     """
 
     def test_vmdk_corrupt_version(self):

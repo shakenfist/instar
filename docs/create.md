@@ -384,8 +384,7 @@ Honoured:
   *child*, though, is necessarily dynamic: `subformat=fixed` with a
   backing file is refused ("invalid option for target format"),
   because a fixed VHD has no dynamic header to record a parent in.
-  See [Backing-file semantics](#backing-file-semantics) below and the
-  "VHD/VHDX differencing" section of [quirks.md](quirks.md).
+  See [Backing-file semantics](#backing-file-semantics) below and the [VHD and VHDX differencing](quirks/differencing.md) page.
 
 - `preallocation` (off|falloc|full; `falloc` and `full` are no-ops, `metadata` is refused)
 
@@ -442,8 +441,7 @@ Honoured:
   bytes, measured) and says "The image size is too large for file
   format 'vhdx'". At some sizes qemu-img writes a fixed image it
   cannot open again, and instar writes the same one; see the
-  [VHDX partial last block](quirks/image-structure.md#vhdx-partial-last-block-past-the-first-chunk) entry
-  in quirks.md.
+  [VHDX partial last block](quirks/image-structure.md#vhdx-partial-last-block-past-the-first-chunk) entry.
 - `block_state_zero` (on|off, default on), which picks the state of a
   fixed image's BAT entries as above. Any other value is refused:
   `create: bad value 'bogus' for -o key 'block_state_zero' (expected on/off)`.
@@ -456,8 +454,7 @@ Honoured:
   `DataWriteGuid`. The parent must itself be a VHDX, checked the same
   way as vpc above: detection decides, and a mismatch (or a
   contradicting `-F`) is refused with `ERROR_PARENT_FORMAT_MISMATCH`.
-  See [Backing-file semantics](#backing-file-semantics) below and the
-  "VHD/VHDX differencing" section of [quirks.md](quirks.md).
+  See [Backing-file semantics](#backing-file-semantics) below and the [VHD and VHDX differencing](quirks/differencing.md) page.
 
 Accepted but no size effect:
 - `log_size`, which qemu-img honours; see
@@ -487,7 +484,7 @@ relative path is normalised into the Hyper-V convention before being
 written there (`/` becomes `\`, prefixed `.\`), while a POSIX-absolute
 path is kept verbatim under the Windows-defined locator key, because
 no honest Windows-style rendering of an absolute POSIX path exists.
-See the "VHD/VHDX differencing" section of [quirks.md](quirks.md) for
+See the [VHD and VHDX differencing](quirks/differencing.md) page for
 the rationale and the resulting path-length limits. The host resolves
 the path **relative to the new image's directory** when opening the
 backing file, so the resulting reference is portable across moves of
@@ -603,8 +600,7 @@ instar does not, so a parent qemu-img made as `64M` declares
 67,125,248 bytes and `-b parent.vhd ... 64M` is a mismatch.
 
 Two rules apply to the **parent path** a vpc or vhdx child records,
-both covered in full in the "VHD/VHDX differencing" section of
-[quirks.md](quirks.md):
+both covered in full in the [VHD and VHDX differencing](quirks/differencing.md) page:
 
 - A relative path containing a literal backslash is refused with
   `ERROR_PARENT_PATH_NOT_REPRESENTABLE`. The locator holds a Windows
@@ -635,8 +631,7 @@ differencing VHD or VHDX against its parent elsewhere in instar, so an
 overlay created outside instar on such a base — with `qemu-img rebase -u`,
 for example — is readable through those operations today; this refusal is
 `create`'s own restriction on what it will build, not a statement that
-instar cannot read the result. See the "VHD/VHDX differencing" section
-of [quirks.md](quirks.md).
+instar cannot read the result. See the [VHD and VHDX differencing](quirks/differencing.md) page.
 
 ## Preallocation modes
 
@@ -757,8 +752,7 @@ the detail of each divergence, and of several not listed here.
   differencing VHD or VHDX (`-b` with `-f vpc` / `-f vhdx`); qemu-img
   refuses to create either ("Backing file not supported for file
   format 'vpc'" / `'vhdx'`), so this is an instar-only capability with
-  no qemu-img oracle to compare against. See the "VHD/VHDX
-  differencing" section of [quirks.md](quirks.md).
+  no qemu-img oracle to compare against. See the [VHD and VHDX differencing](quirks/differencing.md) page.
 
 All `-o refcount_bits=` widths (1/2/4/8/16/32/64) are now written
 correctly: `build_header` derives `refcount_order` from `refcount_bits`

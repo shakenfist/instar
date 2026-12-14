@@ -517,7 +517,7 @@ Only the single-image in-place ops are affected, and only for DMG.
 (`test_dmg_{resized,measured,reads}_as_raw`): resize, map, and measure
 treat a DMG the same as any other raw-detected file. The DMG read work
 graduated DMG to a full chunk-table reader for convert/compare/dd/bench
-— see the DMG convert-from section below — but deliberately did **not** wire
+— see the [DMG convert-from section](dmg.md#dmg-convert-from-read-path) — but deliberately did **not** wire
 the koly probe into these in-place ops or their host prefix probes;
 their raw pass-through is explicitly retained, not merely left over.
 Wiring the koly trailer probe into the host in-place-op prefix probes
@@ -526,7 +526,7 @@ and the guest map/measure detection paths is tracked as
 has the same retained-raw-pass-through shape for a different reason —
 it refuses DMG outright (exit 63) rather than reading it, but still
 names the format "raw" because its own dispatch never runs the koly
-probe either; see the DMG convert-from section below.
+probe either; see the [DMG convert-from section](dmg.md#dmg-convert-from-read-path).
 
 ## QED read-refusal as policy
 

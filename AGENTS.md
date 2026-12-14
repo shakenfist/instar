@@ -159,7 +159,9 @@ Per-format feature detail is in
   `TestZstdBackingChain` depends on `INSTAR_REQUIRE_ZSTD`, must be
   claimed by a job that sets it: the pairing goes in `ENV_REQUIRED_BY`
   and is asserted, because an unset requirement turns the test back
-  into a skip, and a skip reads as a pass.
+  into a skip, and a skip reads as a pass. The module must also get a
+  bullet in the "Test modules" section of `docs/testing/harness.md`:
+  the `test-module-list` hook refuses the commit without one.
 
 - **A new vCPU must be given a guest CPUID.** A fresh KVM vCPU
   advertises no long mode, so since Linux 6.12.112 `KVM_SET_SREGS`

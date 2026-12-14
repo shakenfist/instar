@@ -268,7 +268,7 @@ make fuzz-coverage FUZZ_TARGET=fuzz_vhd_parent FUZZ_COVERAGE_FILTER=locator
 make snapshot-harnesses
 ```
 
-See the "Coverage-Guided Fuzzing" section below for the target list and the
+See [Testing: coverage-guided fuzzing](../testing/coverage-fuzzing.md) for the target list and the
 nightly CI rotation.
 
 **Running:**

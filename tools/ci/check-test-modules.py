@@ -8,6 +8,9 @@ be missing from the suite (issue 933): this reports each module the list
 omits, each entry naming a module that does not exist, and each entry
 listed twice, and exits 1 if there are any.
 
+Only the top level of tests/ is scanned: the harness runs the modules
+there, and tests/helpers/ holds support code that is not a test module.
+
 A bullet counts when it starts a line inside the section as
 "- `tests/test_<name>.py`". Other bullets, such as the supporting files
 after the list, are ignored.
@@ -57,8 +60,11 @@ def documented(root):
 
 
 def on_disk(root):
-    return sorted(name for name in os.listdir(os.path.join(root, TESTS_DIR))
-                  if MODULE_RE.match(name))
+    """Return the test modules in tests/, or None if there is no tests/."""
+    path = os.path.join(root, TESTS_DIR)
+    if not os.path.isdir(path):
+        return None
+    return sorted(name for name in os.listdir(path) if MODULE_RE.match(name))
 
 
 def check(root):
@@ -75,6 +81,8 @@ def check(root):
         else:
             seen[module] = number
     actual = on_disk(root)
+    if actual is None:
+        return [(0, f'no {TESTS_DIR}/ directory under {root}')]
     for number, module in listed:
         if module not in actual and seen.get(module) == number:
             problems.append((number, f'tests/{module} does not exist: '

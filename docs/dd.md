@@ -359,5 +359,5 @@ cannot be resolved — the file is missing, or outside the backing file
 allowlist — is refused the same way, during chain discovery rather than
 by the guest.
 
-See the "VHD/VHDX differencing" section of [quirks.md](quirks.md) for the
+See the [VHD and VHDX differencing](quirks/differencing.md) page for the
 per-operation record.

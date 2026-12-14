@@ -129,8 +129,7 @@ The default can also be set via `convert.sparse` in the config file.
   supported with VMDK (-O vmdk) or VHDX (-O vhdx) output`, and a VHDX
   subformat other than `dynamic` or `fixed` with `unsupported VHDX
   subformat '<v>' (supported: 'dynamic', 'fixed')`. This is the layout
-  of `qemu-img create -o subformat=fixed,block_state_zero=off`; see the
-  "VHDX partial last block" section of [quirks.md](quirks.md).
+  of `qemu-img create -o subformat=fixed,block_state_zero=off`; see the [VHDX partial last block](quirks/image-structure.md#vhdx-partial-last-block-past-the-first-chunk) entry.
 
 
 ### Split VMDK output
@@ -506,5 +505,5 @@ that cannot be resolved — the file is missing, or outside the backing
 file allowlist — discovery fails before any guest device is attached and
 `convert` reports that instead, again leaving no output file.
 
-See the "VHD/VHDX differencing" section of [quirks.md](quirks.md) for the
+See the [VHD and VHDX differencing](quirks/differencing.md) page for the
 per-operation record.

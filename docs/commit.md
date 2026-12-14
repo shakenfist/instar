@@ -175,9 +175,8 @@ that crash recovery is straightforward:
    "the overlay reads as empty against the new backing".
    This pass is **skipped when the overlay itself carries
    internal snapshots** (zeroing shared active metadata in
-   place would corrupt them — see [Snapshot-bearing images
-copy-on-write](#snapshot-bearing-images-copy-on-write-backing-preserved)): the
-   overlay is left byte-unchanged, its snapshots preserved,
+   place would corrupt them — see [Snapshot-bearing images copy-on-write](#snapshot-bearing-images-copy-on-write-backing-preserved)):
+   the overlay is left byte-unchanged, its snapshots preserved,
    and the committed clusters read identically through the
    new backing.
 
