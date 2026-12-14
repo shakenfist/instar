@@ -681,10 +681,7 @@ rationale for instar's refusal.
 
 #### instar Behavior
 
-**Documentation only**: the master plan's Open question 1 carries a
-dated RESOLVED addendum correcting the framing (the original question
-text itself is left as historical record); other repository docs that
-called QED "(deprecated)" without qualification have been corrected
-to state plainly that qemu does not deprecate it. QED
+**Documentation only**: the docs state plainly that qemu does not
+deprecate QED, rather than calling it "(deprecated)". QED
 detection and refusal behaviour is unchanged by this correction — it
 is a documentation-accuracy fix, not a functional one.

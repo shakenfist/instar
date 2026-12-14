@@ -204,7 +204,7 @@ This matches qemu-img.
 2. **VDI / Parallels / QCOW1 `map` and `measure`** — instar refuses ("source
  format unrecognised" / "source image is unsupported format"); qemu-img
  supports both against these sources (rc 0). Deliberate scope divergence,
- tracked as master-plan future work; QCOW1's is recorded in quirks.md ("`check`, `map`, and `measure`"). Measured 2026-07-20 vs
+ tracked as future work; QCOW1's is recorded in quirks.md ("`check`, `map`, and `measure`"). Measured 2026-07-20 vs
  qemu-img 10.0.11.
 3. **Parallels `check`** — instar refuses (exit 63); qemu-img has a Parallels
  check but **asserts and crashes** (`parallels_check_duplicate`) on
@@ -261,8 +261,8 @@ This matches qemu-img.
     form is blocked by the info-side `parentFileNameHint` gap. See the Commit
     Format Support table below.
 15. **Output side** — instar's write roster (raw / qcow2 / vmdk / vpc / vhdx)
-    is deliberately unchanged by this programme (master plan, "Explicitly out
-    of scope: write/create/output support for any new format"). qemu-img
+    is deliberately unchanged: write, create and output support for the
+    newly readable formats is out of scope. qemu-img
     additionally *creates* vdi / parallels / qcow / qed (rc 0), which instar
     refuses by scope (R‡). qemu-img itself refuses `create` for bochs / cloop /
     dmg ("Format driver ... does not support image creation"), so those are
@@ -307,9 +307,9 @@ $ qemu-img create -f vvfat /path/to/dir
 qemu-img: /path/to/dir: Format driver 'vvfat' does not support image creation
 ```
 
-This satisfies the master plan's success-criteria clause — "Bochs, cloop,
-vvfat (and QED …) produce clean, tested, documented refusals rather than
-misdetection as raw" — for vvfat by documented rationale rather than code:
+Bochs, cloop, vvfat and QED are meant to produce clean, tested,
+documented refusals rather than misdetection as raw. This meets that
+for vvfat by documented rationale rather than code:
 there is no on-disk artefact to misdetect, so no detection or refusal path is
 owed.
 

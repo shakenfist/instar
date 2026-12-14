@@ -313,8 +313,8 @@ share a cluster size (the new backing's qcow2 cluster size must
 equal the overlay's). If they differ, instar refuses with
 `ERROR_NEW_BACKING_INCOMPATIBLE`. qemu-img silently
 succeeds but the resulting overlay has inconsistent
-metadata; the master plan tracks this as a future
-hardening item. Use unsafe-mode rebase (`-u`) when the
+metadata; refusing it is tracked as future
+hardening work. Use unsafe-mode rebase (`-u`) when the
 caller knows the new backing's data is bit-identical to
 the old.
 
@@ -469,8 +469,8 @@ refcount table stages as a bounded prefix (the planner
 reads only the entries covering the staged refblocks), so
 large-cluster refcount tables no longer bound the run. The
 remaining ceiling is refcount exhaustion (`RebaseResult`
-error 10 — v1 never appends new refblocks); retiring it is
-the master plan's refcount-growth generalization.
+error 10 — v1 never appends new refblocks); retiring it
+needs refcount growth, which is future work.
 
 ### Deep-allocation safe rebase refuses on refcount exhaustion instead of hanging
 
@@ -487,8 +487,8 @@ promptly with `ERROR_REFCOUNT_EXHAUSTED`: ``the overlay's
 refcount blocks are full; v1 doesn't append new ones. Fall back
 to -u or use `qemu-img rebase` `` — qemu-img completes these (it
 grows the refcount table; v1 never appends refblocks). Retiring
-that capacity ceiling is the master plan's refcount-growth
-generalization. Note the exhaustion refusal is not
+that capacity ceiling needs refcount growth, which is future
+work. Note the exhaustion refusal is not
 byte-idempotent (semantically-inert data clusters are written
 before the guest refuses; the image stays check-clean); making
 envelope refusals mutation-free is folded into the ordering
@@ -574,7 +574,7 @@ qemu-img refuses for the same reason.
 ### LUKS-encrypted overlays / backings are refused
 
 Lifting the gap depends on the matching LUKS plumbing
-on the convert side (master-plan Future work).
+on the convert side, which is future work.
 
 ### `--object OBJDEF` and `--image-opts` are not implemented
 

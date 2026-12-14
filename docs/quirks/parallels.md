@@ -157,7 +157,7 @@ the extension's own magic. Pinned by unit tests and by the
 `parallels-ext-bad-magic` fixture (qemu also refuses this specific
 fixture, on its bad extension magic, so the fixture pins the refusal
 path without yet exercising the valid-extension divergence — there is
-no fixture for that case by design). Recorded as master-plan future
+no fixture for that case by design). Recorded as future
 work: Parallels format extensions / dirty bitmaps.
 
 ### `cluster_size` Reported Internally by `info`, Suppressed in Both Emitters
@@ -220,8 +220,8 @@ though the host gate for the other ops was lifted. Given qemu's own
 check is crash-prone on adversarial Parallels input on current
 versions, the refusal is the conservative,
 correct stance rather than a coverage gap to close blindly; the qemu
-`parallels_check_duplicate` assertion is recorded as master-plan
-future work to report upstream.
+`parallels_check_duplicate` assertion is recorded as future
+work to report upstream.
 
 ### Tracks Cap Corrected to 4186127 (Planning Research Was Off by 681)
 

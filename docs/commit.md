@@ -442,8 +442,8 @@ qemu-img info/check parity. Overlay-side staging caps are
 unchanged, so overlay-bound shapes refuse exactly as
 before. The remaining backing-side ceiling is refcount
 exhaustion (`CommitResult` error 11 — v1 never appends new
-refblocks); retiring it is the master plan's
-refcount-growth generalization.
+refblocks); retiring it needs refcount growth,
+which is future work.
 
 ### Refcount exhaustion is refused instead of grown
 
@@ -481,7 +481,7 @@ budget and returns `ERROR_SCRATCH_TOO_SMALL`. The
 differential fuzzer picker
 (`scripts/differential-fuzz.py:_commit_option_picker`)
 caps `cluster_size` at 64 KiB to match; lifting the
-guest-side limit is a master-plan TODO.
+guest-side limit is future work.
 
 ### `-d` / `-p` / `-r` / `-t` are not implemented
 

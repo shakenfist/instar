@@ -204,7 +204,7 @@ Pinned by `dmg-codec-bzip2`, `dmg-codec-lzfse`, and `dmg-codec-adc`
 (all `skip_qemu_img`, with the per-version build-dependence recorded
 honestly in each fixture's manifest description rather than
 asserting one qemu build as the oracle). bzip2/lzfse/ADC decode
-support is recorded as master-plan future work.
+support is recorded as future work.
 
 ### Chunk-Table Source: Both the XML-Plist and the Old Resource-Fork Paths, with Lenient (glib-Parity) Base64
 

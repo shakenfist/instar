@@ -345,7 +345,7 @@ just with a shorter message that omits the `"(qcow)"` parenthetical
 instar's generic not-supported wording always includes. `map` and
 `measure` remain refusals in instar, but qemu-img actually **supports
 both** on qcow1 sources — a deliberate divergence, not an accident,
-recorded as master-plan future work alongside the existing VDI and
+recorded as future work alongside the existing VDI and
 Parallels map/measure gaps.
 
 #### instar Behavior

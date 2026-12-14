@@ -1271,7 +1271,7 @@ without `-f`, so the matrix comparison naturally agrees on both sides.
   guest success, so a guest crash mid-emission doesn't leave a
   partial file.
 - Refactor convert to call into `crates/create/` for the metadata
-  emission step (master-plan future-work item).
+  emission step.
 
 For the per-format metadata layouts implemented today, see
 `src/crates/create/src/lib.rs` (the `plan_qcow2` / `plan_vmdk` /
