@@ -672,6 +672,30 @@ two doc comments where there was one. The same file notes
 against 1,691; that predates this phase and a loose entry only ever
 permits growth, so it was left alone.
 
+### Steps 11d and gate 2, 2026-12-14
+
+**Gate 2 passes, and the sparse half is cleared to start.** Verified
+in the management session by running instar and qemu-img 10.0.13
+against the same source at each pinned size, rather than by reading
+the suite's result: 1 GiB gives one extent, 4 GiB two and 5 GiB three,
+every extent `cmp`-identical to qemu's at all three, the descriptor
+text identical once the CID line is dropped, and `qemu-img check`
+reporting "No errors were found on the image." for each. The three
+suites run 14 of 14, 15 of 15 and 18 of 18 with no worker lost, and
+`make test-rust` is 3,768 passed over 84 binaries.
+
+The test that step 11c left failing is fixed, so the branch is green
+again; it was red for exactly one commit, which is recorded here
+because the history shows it.
+
+Two things the step surfaced that the plan had wrong or missing. The
+pins cannot supply extent bytes for a flat extent, corrected in the
+row. And convert's `--subformat` help text still listed only the three
+older subformats, which the step could not fix because it was scoped
+to tests; the management session fixed it in its own commit. Nothing
+asserts help text, so a flag can go on describing behaviour it no
+longer has -- worth remembering when 11f lifts the sparse refusal.
+
 ## Back brief
 
 Points for Michael before step 11a runs:
