@@ -610,6 +610,24 @@ which this host refuses; `RLIMIT_FSIZE` stands in for it, which fails
 the same write with `EFBIG` instead. The distinction matters only if
 qemu's error path differs by errno, which nothing here suggests.
 
+### The convert guest binary, before and after the sparse writer
+
+Measured with `make check-binary-sizes`, whose cap is 786,432 bytes:
+
+| Point | `convert.bin` | Of cap |
+|---|---|---|
+| Before the guest writer | 380,344 | 48% |
+| After it | 390,552 | 49% |
+| After the host driver | 390,552 | 49% |
+
+The writer cost 10,208 bytes. The figure is recorded because convert
+starts at roughly six times create's share of the same cap -- create,
+which the previous phase grew, sits at 8% -- so this phase's headroom
+was never the comfortable margin the create phases worked with, and
+the next operation to gain a writer should start from the measurement
+rather than from that precedent. The host driver added nothing, as
+expected: it runs outside the guest.
+
 ## Execution notes
 
 ### Step 11c, reviewed 2026-12-14
