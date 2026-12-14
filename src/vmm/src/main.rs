@@ -9491,8 +9491,10 @@ struct ConvertArgs {
     max_guest_memory: Option<String>,
 
     /// Output subformat. For -O vmdk: "monolithicSparse" (default),
-    /// "streamOptimized" (when -c), or "monolithicFlat" (descriptor +
-    /// raw extent file). For -O vhdx: "dynamic" (default) or "fixed".
+    /// "streamOptimized" (when -c), "monolithicFlat" (descriptor + raw
+    /// extent file), or "twoGbMaxExtentFlat" (descriptor + raw extent
+    /// files of 2GB each, at most 64 of them). For -O vhdx: "dynamic"
+    /// (default) or "fixed".
     #[arg(long, default_value = "")]
     subformat: String,
 
