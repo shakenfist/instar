@@ -141,8 +141,8 @@ chain, the new backing chain, and so on. See
 discovers backing chains in the first place.
 
 Writing an output as a set of extent files concatenated behind a
-single device, mirroring the read side, is how one subformat is
-written and is still work in progress for the rest. The ABI
+single device, mirroring the read side, is how the split VMDK
+subformats are written. The ABI
 is defined — an `OutputConfig` structure at `OUTPUT_CONFIG_ADDR` that
 states each extent's reserved run of the device — the host
 lays out those runs, writes the page, and routes a write to the one
@@ -150,12 +150,14 @@ extent whose run contains it, refusing rather than dividing one that
 would span two, and the guest resolves a position in that table and
 gates it before use (`OutputConfig::locate_virtual` and
 `verify_output_config` in `src/shared`). `create -f vmdk -o
-subformat=twoGbMaxExtentSparse` is its one caller: the host cuts the
-disk into extents and writes the descriptor last, the guest writes
-each extent's header and both of its grain directories, and the image
-is several files. Every other output is still a single file, or — for
-the flat VMDK subformats — several files the host writes with no guest
-and no extent table. How a span of the
+subformat=twoGbMaxExtentSparse` and `convert -O vmdk --subformat
+twoGbMaxExtentSparse` are its callers: the host cuts the disk into
+extents and writes the descriptor last, the guest writes each extent's
+header and both of its grain directories (and, for convert, its grain
+tables), and the image is several files. Every other output is still a single file, or — for
+`create`'s flat VMDK subformats — several files the host writes with no
+guest and no extent table. `convert`'s flat path runs the guest against a
+Raw target over the concatenated store, with the table published. How a span of the
 virtual disk differs from the run reserved for it is set out in
 [docs/vmdk/vmdk-format.md](docs/vmdk/vmdk-format.md). What such an
 output's failure leaves behind is decided by ordering rather than by a
@@ -211,7 +213,8 @@ Measurable target formats are raw, qcow2, vmdk and vpc (VHD), plus vhdx
 where qemu-img has no `measure` implementation at all. Creatable target
 formats are raw, qcow2, vmdk (monolithicSparse and streamOptimized in
 the guest, monolithicFlat and twoGbMaxExtentFlat written on the
-host, twoGbMaxExtentSparse between the two), vpc (dynamic and fixed)
+host, twoGbMaxExtentSparse between the two; `convert` writes all five
+as well), vpc (dynamic and fixed)
 and vhdx (dynamic and fixed).
 Backing-file references are supported on qcow2, vmdk, vpc and vhdx.
 Of those four, qemu-img

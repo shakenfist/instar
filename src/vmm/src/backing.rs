@@ -47,6 +47,18 @@ struct ConcatMember {
     declared_len: u64,
     /// Bytes actually readable from the file, never more than `declared_len`.
     readable_len: u64,
+    /// One past the furthest byte of this member any write has reached,
+    /// and zero while nothing has been written to it.
+    ///
+    /// Recorded because the length a sparse extent's file ends at is a
+    /// function of how much the *guest* allocated, which the host cannot
+    /// derive: the extent ends after its last allocated grain and only
+    /// the guest counted them. The writer places an extent's metadata at
+    /// the low offsets and writes it after the grains, so this mark is
+    /// the end of the last grain -- and of the metadata region for an
+    /// extent that allocated none -- which is the length the format
+    /// asks for.
+    high_water: u64,
 }
 
 /// Where a backing store's bytes come from.
@@ -330,6 +342,8 @@ impl BackingStore {
                 start,
                 declared_len: *declared_len,
                 readable_len,
+                // Read-only, so nothing will ever be written to it.
+                high_water: 0,
             });
             start = start.checked_add(*declared_len).ok_or_else(|| {
                 io::Error::new(
@@ -374,12 +388,15 @@ impl BackingStore {
     /// write, and a read back of a just-written byte then depends on
     /// getting the bookkeeping right.
     ///
-    /// A member is opened without `O_TRUNC`, but it is extended to its
-    /// declared length either way, which shortens a file that was
-    /// longer. This is therefore not a safe way to open a file whose
-    /// contents matter: refusing a target that already exists is the
-    /// caller's rule rather than this one's, because only the caller
-    /// knows whether it derived the path or was handed it.
+    /// A member that already exists is emptied: opened with `O_TRUNC`
+    /// and then extended to its declared run, so every byte of the run
+    /// reads zero until something writes it. This is therefore not a
+    /// safe way to open a file whose contents matter -- refusing a
+    /// target that already exists is the caller's rule rather than this
+    /// one's, because only the caller knows whether it derived the path
+    /// or was handed it -- but it is what makes the run mean the same
+    /// thing whether the file was found or made, which every caller
+    /// that skips writing a source's zero ranges depends on.
     ///
     /// A member that is not a regular file is refused by the extension:
     /// `set_len` fails with `EINVAL` on a FIFO or a device node, and
@@ -496,6 +513,19 @@ impl BackingStore {
             // appears, with no timeout, so the operation would hang
             // rather than fail. On a regular file the flag does nothing.
             //
+            // Truncated, so a member that was already there starts
+            // empty. Extending a shorter file to its run would leave
+            // whatever it held showing through every part of the run
+            // nothing writes -- and a writer that skips the source's
+            // zero ranges writes nothing over most of a sparse image,
+            // so the result would be somebody else's bytes inside an
+            // image that reads as complete. Every caller writing
+            // through this store treats the run as reading zero where
+            // it wrote nothing, which is true of a file it created and
+            // only made true of one it found by truncating it. The
+            // single-file output constructor truncates for the same
+            // reason.
+            //
             // The mode is the one every output file opened through
             // `CreatedOutputFiles` gets, so an extent and the
             // descriptor that names it are not left with different
@@ -505,6 +535,7 @@ impl BackingStore {
                 .read(true)
                 .write(true)
                 .create(true)
+                .truncate(true)
                 .mode(0o644)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(path)?;
@@ -516,6 +547,7 @@ impl BackingStore {
                 // Extended just above, so the whole declared span is on
                 // disk and there is no zero-filled tail to account for.
                 readable_len: *declared_len,
+                high_water: 0,
             });
             start = start.checked_add(*declared_len).ok_or_else(|| {
                 io::Error::new(
@@ -777,7 +809,31 @@ impl BackingStore {
 
         let within = offset - member.start;
         member.file.seek(SeekFrom::Start(within))?;
-        member.file.write_all(buf)
+        member.file.write_all(buf)?;
+        // After the write, so a member whose write failed does not claim
+        // to hold bytes it does not. `end` is inside the run, which the
+        // check above established, so this cannot overflow.
+        member.high_water = member.high_water.max(within + buf.len() as u64);
+        Ok(())
+    }
+
+    /// One past the furthest byte written to each member, in layout
+    /// order, for a caller whose final extent lengths are a function of
+    /// what the guest wrote rather than of what was planned.
+    ///
+    /// Only a writable concatenation has such a mark: every other store
+    /// is one file, or is read-only, and a caller asking either for the
+    /// marks of its extents has mistaken what it is holding.
+    pub fn extent_high_water_marks(&self) -> io::Result<Vec<u64>> {
+        match &self.storage {
+            Storage::Concatenated { members, .. } => {
+                Ok(members.iter().map(|member| member.high_water).collect())
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "only an output spanning several files has per-extent write marks",
+            )),
+        }
     }
 
     /// Write data to the backing store at the given offset.
@@ -916,10 +972,15 @@ impl BackingStore {
     /// `true_lengths` is one entry per member in layout order. `None`
     /// leaves a member at the reserved length it was opened with; a
     /// `Some` length shortens it to what the image really needs. The
-    /// lengths are the caller's to decide, because what a sparse extent
+    /// lengths are the caller's to decide, because what an extent
     /// finishes at is a property of the format being written and is
     /// measured against the formats' own writers rather than assumed
-    /// here. A list of the wrong length is a caller bug, refused rather
+    /// here. Where that length is a function of what the guest wrote
+    /// rather than of what was planned -- a sparse extent ends after its
+    /// last allocated grain, and only the guest counted them -- the
+    /// caller reads it from
+    /// [`BackingStore::extent_high_water_marks`] instead of deriving
+    /// it. A list of the wrong length is a caller bug, refused rather
     /// than padded or truncated, and so is a length past the member's
     /// reserved run: growing a member there would put bytes outside the
     /// span the output's extent table gave it.
@@ -1564,6 +1625,60 @@ mod tests {
                 "every member is its reserved length on disk before anything writes"
             );
         }
+    }
+
+    /// Each member's mark is the furthest byte written *to that member*,
+    /// counted from the start of its own file rather than of the store,
+    /// because the length a caller trims it to is a length of the file.
+    ///
+    /// A mark only ever rises, and a write that was refused does not
+    /// raise it: the mark says what the file holds, and a caller
+    /// trimming to a byte no write reached would publish an extent
+    /// ending in whatever the run was extended with.
+    #[test]
+    fn test_concatenated_write_marks_each_member_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _paths) = rw_three_members(dir.path());
+
+        assert_eq!(vec![0, 0, 0], store.extent_high_water_marks().unwrap());
+
+        store.write_at(1024, &[0x5a; 128]).expect("inside member 2");
+        store.write_at(0, &[0x5a; 64]).expect("inside member 0");
+        assert_eq!(vec![64, 0, 128], store.extent_high_water_marks().unwrap());
+
+        store.write_at(16, &[0x5a; 16]).expect("inside member 0");
+        assert_eq!(
+            vec![64, 0, 128],
+            store.extent_high_water_marks().unwrap(),
+            "a write behind the mark does not lower it"
+        );
+
+        store
+            .write_at(500, &[0x5a; 64])
+            .expect_err("a write spanning two members is refused");
+        assert_eq!(
+            vec![64, 0, 128],
+            store.extent_high_water_marks().unwrap(),
+            "a refused write marked a member it never wrote to"
+        );
+    }
+
+    /// Only a store spanning several files has per-extent marks. A
+    /// single-file store has one length and a caller asking it for marks
+    /// has mistaken what it is holding, so it is told rather than handed
+    /// an empty list it would read as "nothing was written".
+    #[test]
+    fn test_single_file_store_has_no_extent_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("one.raw");
+        std::fs::write(&path, [0u8; 512]).unwrap();
+        let store = BackingStore::open(&path, false, None, false).expect("one file opens");
+
+        let err = store
+            .extent_high_water_marks()
+            .expect_err("a single-file store has no extents")
+            .to_string();
+        assert!(err.contains("several files"), "{err}");
     }
 
     /// An extent and the descriptor that will name it are both files of

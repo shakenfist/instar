@@ -193,12 +193,14 @@ pub(super) fn vmdk_flat_extent_path(
         .ok_or_else(|| format!("internal error: {op}: monolithicFlat derived no extent name"))
 }
 
-/// Refuse what a split VMDK create cannot write, and derive what it
-/// will write, before anything is opened.
+/// Cut a split VMDK into extents and derive their names, refusing a
+/// size instar cannot write, before anything is opened.
 ///
 /// Returns the extent layout the descriptor and the extent lengths come
-/// from, and the derived names. Three things are refused here rather
-/// than part-way through a write that has already made files:
+/// from, and the derived names. Nothing here is one writer's policy:
+/// every caller that writes a split image refuses these two sizes, and
+/// refuses them here rather than part-way through a write that has
+/// already made files.
 ///
 /// A size needing more extents than the guest's extent table holds.
 /// That table is a fixed array of `vmdk::MAX_EXTENTS` entries, so an
@@ -210,23 +212,7 @@ pub(super) fn vmdk_flat_extent_path(
 ///
 /// A zero virtual size, which lays out zero extents and would emit a
 /// descriptor with no extent lines at all. The reader refuses that too.
-///
-/// A derived extent path that already exists. The descriptor is the
-/// path the user named and create has always overwritten it, but
-/// `<stem>-f001<ext>` and its siblings are instar's invention, and
-/// truncating a file nobody named is not something to do on instar's
-/// word alone. qemu-img truncates them in place, so this is a
-/// deliberate divergence, and the cost is that re-running a failed
-/// create means removing the extents by hand.
-///
-/// The existence test is advisory against anyone else who can write to
-/// the output's directory, as the cleanup helpers' test is: between the
-/// stat and the create they could put a file at the path. The output
-/// path and its directory are the invoking user's choice, which puts
-/// that party outside the untrusted-image threat model this project
-/// defends. A dangling symlink counts as present, because creating
-/// through one writes to a file the user never named.
-fn vmdk_split_create_plan(
+pub(super) fn vmdk_split_layout_and_paths(
     output: &Path,
     virtual_size: u64,
     kind: vmdk::SplitKind,
@@ -255,6 +241,42 @@ fn vmdk_split_create_plan(
     }
 
     let paths = vmdk_extent_paths(output, naming, op)?;
+    Ok((layout, paths))
+}
+
+/// Plan a split VMDK create: the cutting every writer shares, plus the
+/// one refusal that is create's alone.
+///
+/// A derived extent path that already exists. The descriptor is the
+/// path the user named and create has always overwritten it, but
+/// `<stem>-f001<ext>` and its siblings are instar's invention, and
+/// truncating a file nobody named is not something to do on instar's
+/// word alone. qemu-img truncates them in place, so this is a
+/// deliberate divergence, and the cost is that re-running a failed
+/// create means removing the extents by hand. It is create's and not a
+/// property of the subformat: a writer whose contract is to truncate
+/// the output it was given calls `vmdk_split_layout_and_paths` and does
+/// not come through here.
+///
+/// The existence test is advisory against anyone else who can write to
+/// the output's directory, as the cleanup helpers' test is: between the
+/// stat and the create they could put a file at the path. The output
+/// path and its directory are the invoking user's choice, which puts
+/// that party outside the untrusted-image threat model this project
+/// defends. A dangling symlink counts as present, because creating
+/// through one writes to a file the user never named.
+///
+/// Every derived path is tested before this returns, so a create
+/// refused for any of the three reasons has made nothing.
+fn vmdk_split_create_plan(
+    output: &Path,
+    virtual_size: u64,
+    kind: vmdk::SplitKind,
+    op: &str,
+) -> Result<(vmdk::SplitLayout, VmdkExtentPaths), String> {
+    let (layout, paths) = vmdk_split_layout_and_paths(output, virtual_size, kind, op)?;
+    let subformat = VmdkExtentNaming::Split(layout).subformat();
+
     for (path, _) in &paths.extents {
         if std::fs::symlink_metadata(path).is_ok() {
             return Err(format!(
@@ -292,34 +314,42 @@ pub(super) enum SplitOpenError {
     Io(std::io::Error),
 }
 
-/// Open the extent files of a split VMDK output as one writable store,
-/// after refusing everything that would make opening one unsafe.
+/// Open the extent files of a split VMDK output as one writable store.
 ///
-/// Every refusal `vmdk_split_create_plan` makes runs here, and runs to
-/// completion for every derived path before the first member is
-/// opened. That ordering is the point: `open_concatenated_rw` extends
-/// each member to its declared length, which shortens a file that was
-/// longer, so opening a derived extent that already exists destroys it.
-/// A loop that opened as it went would also leave the earlier members
-/// behind when it refused a later one, which nothing would then remove.
+/// The cut, the derived names and the table are the caller's, already
+/// made and already bounded. An opener that derived them itself would
+/// be deciding one writer's contract for every writer: create refuses a
+/// derived extent that already exists, convert empties it in place as
+/// qemu-img does, and a refusal made down here would reach whichever of
+/// them opened its extents through this function. So no refusal of that
+/// kind is made here, and the two paths cannot come to open a store
+/// differently, because there is only one opener and it makes no
+/// policy.
+///
+/// What is decided here is that the readings of the output this call
+/// was handed agree before a file is touched. `open_concatenated_rw`
+/// extends each member to its declared length, which shortens a file
+/// that was longer, and a loop that opened as it went would leave the
+/// earlier members behind when it refused a later one, which nothing
+/// would then remove.
 ///
 /// `table` is the laid-out output extent table, and it is the only
 /// thing this call takes a length or a size from: the store's member
-/// lengths are the table's reserved runs, and the virtual size the
-/// layout and the descriptor are derived from is the table's own spans.
-/// Taking a `virtual_size` beside the runs would be a second derivation
-/// of the extent spans, so a caller that computed either twice could
-/// open a store whose boundaries are not the ones the guest resolves
-/// against -- and both halves would be internally consistent, so
-/// nothing afterwards could notice.
+/// lengths are the table's reserved runs, and the part of the virtual
+/// disk the image covers is the table's own spans. Taking a
+/// `virtual_size` beside the runs would be a second derivation of the
+/// extent spans, so a caller that computed either twice could open a
+/// store whose boundaries are not the ones the guest resolves against
+/// -- and both halves would be internally consistent, so nothing
+/// afterwards could notice.
 ///
-/// The layout `vmdk::split_layout` gives for that size is then checked
-/// against the table extent by extent, because `SplitLayout` is the
-/// only thing that may say how a split image is cut (its own
-/// constructor is the single derivation of the extent size and the CHS
-/// geometry) and a table describing some other cutting is a caller bug
-/// rather than an image to write. The check is what makes the two
-/// agreeing a fact rather than a convention.
+/// `layout` is checked against the table extent by extent for the same
+/// reason, because `SplitLayout` is the only thing that may say how a
+/// split image is cut (its own constructor is the single derivation of
+/// the extent size and the CHS geometry) and a table describing some
+/// other cutting is a caller bug rather than an image to write. The
+/// check is what makes the two agreeing a fact rather than a
+/// convention, and it is what the caller gets for deriving them itself.
 ///
 /// Each member is recorded in `opened` as it is reached, so on `Io` the
 /// caller removes what this call made with `remove_created`. On
@@ -332,19 +362,12 @@ pub(super) enum SplitOpenError {
 /// only by a table assembled from parts in a test; it is kept because
 /// the two arms mean different things to a caller rendering them.
 pub(super) fn open_vmdk_split_extents(
-    output: &Path,
+    layout: &vmdk::SplitLayout,
+    paths: &VmdkExtentPaths,
     table: &crate::OutputExtentTable,
-    kind: vmdk::SplitKind,
     op: &str,
     opened: &mut CreatedOutputFiles,
-) -> Result<
-    (
-        vmdk::SplitLayout,
-        VmdkExtentPaths,
-        crate::backing::BackingStore,
-    ),
-    SplitOpenError,
-> {
+) -> Result<crate::backing::BackingStore, SplitOpenError> {
     // The size the image describes is the part of the virtual disk its
     // extents cover, which is the sum of the spans the descriptor will
     // state for them. The layout refused a run whose end overflowed and
@@ -362,8 +385,6 @@ pub(super) fn open_vmdk_split_extents(
             ))
         })?;
 
-    let (layout, paths) =
-        vmdk_split_create_plan(output, virtual_size, kind, op).map_err(SplitOpenError::Refused)?;
     if layout.extent_count != table.extents().len() as u64 {
         return Err(SplitOpenError::Refused(format!(
             "internal error: {op}: an output extent table of {} extents for a vmdk image \
@@ -410,7 +431,7 @@ pub(super) fn open_vmdk_split_extents(
             SplitOpenError::Io(e)
         }
     })?;
-    Ok((layout, paths, store))
+    Ok(store)
 }
 
 /// The monolithicFlat descriptor naming `extent_name`, for create and
@@ -833,11 +854,13 @@ pub(super) fn run_create_vmdk_split_sparse(
     let requested = parse_memory_size(size_str)?;
     let descriptor_path = Path::new(&args.filename);
 
-    // How the image is cut, with every refusal made before a file is
-    // opened. The opener derives the same cut from the table built
-    // below and refuses the two if they disagree, so this one is used
-    // only to ask for the extents.
-    let (cut, _) = vmdk_split_create_plan(
+    // How the image is cut and what its extents are called, with every
+    // refusal create makes -- the extent ceiling, a zero size, a name no
+    // descriptor could quote and a derived path that already exists --
+    // made here, before a file is opened. This is the one cut: the
+    // extents are asked for from it, the opener checks the table against
+    // it, and the descriptor states it.
+    let (cut, paths) = vmdk_split_create_plan(
         descriptor_path,
         requested,
         vmdk::SplitKind::Sparse,
@@ -893,15 +916,9 @@ pub(super) fn run_create_vmdk_split_sparse(
     // Armed before the first file is opened, so every return below
     // removes what this run created.
     let mut cleanup = crate::CreatedOutputCleanup::new();
-    let opened = open_vmdk_split_extents(
-        descriptor_path,
-        &table,
-        vmdk::SplitKind::Sparse,
-        "create",
-        cleanup.files(),
-    );
-    let (layout, paths, store) = match opened {
-        Ok(opened) => opened,
+    let opened = open_vmdk_split_extents(&cut, &paths, &table, "create", cleanup.files());
+    let store = match opened {
+        Ok(store) => store,
         Err(SplitOpenError::Refused(message)) => return Err(message.into()),
         Err(SplitOpenError::Io(e)) => {
             return Err(format!(
@@ -915,7 +932,7 @@ pub(super) fn run_create_vmdk_split_sparse(
     // The size the image describes: the request rounded up to a whole
     // sector, as every other create rounds it. The plan bounds the
     // extent count, so this is at most 128 GiB.
-    let virtual_size = layout.total_sectors * shared::VMDK_SECTOR_SIZE;
+    let virtual_size = cut.total_sectors * shared::VMDK_SECTOR_SIZE;
 
     let (core_code, operation_code) = crate::load_create_guest_code()?;
     let (_stub_input, stub_backing) = crate::open_create_stub_input(args.sector_size)?;
@@ -972,7 +989,7 @@ pub(super) fn run_create_vmdk_split_sparse(
         )
     })?;
 
-    let text = vmdk_split_descriptor_for_finished_extents(&layout, &paths, &finished, "create")?;
+    let text = vmdk_split_descriptor_for_finished_extents(&cut, &paths, &finished, "create")?;
     let mut descriptor = cleanup.files().open(descriptor_path, terminal_safe_path)?;
     descriptor.write_all(&text).map_err(|e| {
         format!(
@@ -1219,6 +1236,28 @@ mod vmdk_split_extent_paths_tests {
         )
     }
 
+    /// The three readings of a flat split output the opener takes: the
+    /// cut, the names derived from it, and the laid-out extent table.
+    ///
+    /// Derived the way a writer whose contract is to truncate its output
+    /// derives them -- through the shared function, without create's
+    /// pre-existing-path refusal -- so a test can hand the opener an
+    /// output whose extents are already on disk and see what the opener
+    /// itself does with them.
+    fn output(
+        dir: &Path,
+        bytes: u64,
+    ) -> (vmdk::SplitLayout, VmdkExtentPaths, crate::OutputExtentTable) {
+        let (layout, paths) = vmdk_split_layout_and_paths(
+            &dir.join("out.vmdk"),
+            bytes,
+            vmdk::SplitKind::Flat,
+            "test",
+        )
+        .expect("the size lays out");
+        (layout, paths, table(bytes))
+    }
+
     /// The laid-out output extent table for a flat split image of
     /// `bytes`: one request per extent of the layout, each covering the
     /// span that extent covers.
@@ -1259,75 +1298,50 @@ mod vmdk_split_extent_paths_tests {
         }
     }
 
-    /// The refusal that matters most: a derived extent that already
-    /// exists is refused, is left byte for byte as it was, and the
-    /// extents before it were never created, so the refusal ran for
-    /// every path before any member was opened.
+    /// The opener itself refuses no pre-existing extent, so a writer
+    /// whose contract is to truncate the output it was given gets a
+    /// store over the file that was there -- the same answer qemu-img's
+    /// convert gives, measured. A second link kept to the extent is what
+    /// shows the file was truncated in place rather than replaced, and
+    /// reading the run back is what shows it was *emptied*: a member
+    /// merely extended would leave the old bytes showing through every
+    /// part of the run the writer skips, which for a sparse source is
+    /// most of the image.
+    ///
+    /// Create's refusal of the same case has not gone anywhere: the two
+    /// tests of it now run the create driver, where that contract lives
+    /// (`a_pre_existing_third_extent_refuses_before_the_first_is_opened`
+    /// and `a_dangling_symlink_extent_refuses_before_any_member_is_opened`).
     #[test]
-    fn a_pre_existing_third_extent_refuses_before_the_first_is_opened() {
-        let dir = TempDir::new().unwrap();
-        let third = dir.path().join("out-f003.vmdk");
-        std::fs::write(
-            &third,
-            b"somebody else's data, longer than a sector would be shortened",
-        )
-        .unwrap();
-        let before = std::fs::read(&third).unwrap();
-        let mut opened = CreatedOutputFiles::default();
-
-        let err = open_vmdk_split_extents(
-            &dir.path().join("out.vmdk"),
-            &table(2 * EXTENT_BYTES + 1),
-            vmdk::SplitKind::Flat,
-            "create",
-            &mut opened,
-        )
-        .err()
-        .expect("the open must be refused");
-
-        let SplitOpenError::Refused(message) = err else {
-            panic!("expected a refusal, got {err:?}");
-        };
-        assert!(message.contains("out-f003.vmdk"), "{message}");
-        assert!(message.contains("already exists"), "{message}");
-        assert_eq!(
-            std::fs::read(&third).unwrap(),
-            before,
-            "the existing extent was touched"
-        );
-        assert!(
-            !dir.path().join("out-f001.vmdk").exists(),
-            "the first extent must not have been created"
-        );
-        assert!(
-            !dir.path().join("out-f002.vmdk").exists(),
-            "the second extent must not have been created"
-        );
-        assert!(opened.opened.is_empty(), "nothing was recorded as opened");
-    }
-
-    #[test]
-    fn a_dangling_symlink_extent_refuses_before_any_member_is_opened() {
+    fn the_opener_empties_a_pre_existing_extent_in_place() {
         let dir = TempDir::new().unwrap();
         let second = dir.path().join("out-f002.vmdk");
-        std::os::unix::fs::symlink(dir.path().join("nowhere"), &second).unwrap();
+        std::fs::write(&second, b"somebody else's data").unwrap();
+        let kept = dir.path().join("kept");
+        std::fs::hard_link(&second, &kept).unwrap();
         let mut opened = CreatedOutputFiles::default();
 
-        let err = open_vmdk_split_extents(
-            &dir.path().join("out.vmdk"),
-            &table(EXTENT_BYTES + 1),
-            vmdk::SplitKind::Flat,
-            "create",
-            &mut opened,
-        )
-        .err()
-        .expect("the open must be refused");
+        let (layout, paths, table) = output(dir.path(), EXTENT_BYTES + 1);
+        open_vmdk_split_extents(&layout, &paths, &table, "convert", &mut opened)
+            .expect("an extent that is already there is the caller's business, not the opener's");
 
-        assert!(matches!(err, SplitOpenError::Refused(_)), "{err:?}");
-        assert!(!dir.path().join("out-f001.vmdk").exists());
-        assert!(
-            !dir.path().join("nowhere").exists(),
-            "the link was written through"
+        assert_eq!(
+            std::fs::metadata(&kept).unwrap().len(),
+            table.extents()[1].reserved_length,
+            "the extent was replaced rather than truncated in place"
+        );
+        // Read bounded rather than whole: the run is two gigabytes.
+        let mut head = [0xffu8; 20];
+        std::io::Read::read_exact(&mut std::fs::File::open(&kept).unwrap(), &mut head).unwrap();
+        assert_eq!(
+            head, [0u8; 20],
+            "the extent kept what it held, so a hole in the image would read it back"
+        );
+        assert_eq!(
+            opened.opened.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
+            [true, false],
+            "the record says which extents this call made, which is what a caller \
+             cleaning up reads"
         );
     }
 
@@ -1365,7 +1379,6 @@ mod vmdk_split_extent_paths_tests {
     #[test]
     fn a_table_that_disagrees_with_the_layout_is_refused_with_nothing_opened() {
         let dir = TempDir::new().unwrap();
-        let output = dir.path().join("out.vmdk");
 
         // Two extents whose spans sum to less than one, so the layout
         // cuts the image into one extent and the table names two.
@@ -1375,15 +1388,10 @@ mod vmdk_split_extent_paths_tests {
             512,
         );
         let mut opened = CreatedOutputFiles::default();
-        let err = open_vmdk_split_extents(
-            &output,
-            &count,
-            vmdk::SplitKind::Flat,
-            "create",
-            &mut opened,
-        )
-        .err()
-        .expect("a table of the wrong extent count must be refused");
+        let (layout, paths, _) = output(dir.path(), 1536);
+        let err = open_vmdk_split_extents(&layout, &paths, &count, "create", &mut opened)
+            .err()
+            .expect("a table of the wrong extent count must be refused");
         let SplitOpenError::Refused(message) = err else {
             panic!("expected a refusal, got {err:?}");
         };
@@ -1400,15 +1408,10 @@ mod vmdk_split_extent_paths_tests {
             2 * EXTENT_BYTES,
             512,
         );
-        let err = open_vmdk_split_extents(
-            &output,
-            &spans,
-            vmdk::SplitKind::Flat,
-            "create",
-            &mut opened,
-        )
-        .err()
-        .expect("a table whose boundary is elsewhere must be refused");
+        let (layout, paths, _) = output(dir.path(), 2 * EXTENT_BYTES);
+        let err = open_vmdk_split_extents(&layout, &paths, &spans, "create", &mut opened)
+            .err()
+            .expect("a table whose boundary is elsewhere must be refused");
         let SplitOpenError::Refused(message) = err else {
             panic!("expected a refusal, got {err:?}");
         };
@@ -1448,15 +1451,10 @@ mod vmdk_split_extent_paths_tests {
             512,
         );
 
-        let err = open_vmdk_split_extents(
-            &dir.path().join("out.vmdk"),
-            &unsound,
-            vmdk::SplitKind::Flat,
-            "create",
-            &mut opened,
-        )
-        .err()
-        .expect("a run of no bytes must be refused");
+        let (layout, paths, _) = output(dir.path(), EXTENT_BYTES + 1);
+        let err = open_vmdk_split_extents(&layout, &paths, &unsound, "create", &mut opened)
+            .err()
+            .expect("a run of no bytes must be refused");
 
         let SplitOpenError::Refused(message) = err else {
             panic!("expected a refusal, got {err:?}");
@@ -1478,13 +1476,16 @@ mod vmdk_split_extent_paths_tests {
         let dir = TempDir::new().unwrap();
         // A directory that does not exist, so no derived path is
         // present to be refused and the failure happens at the open.
-        let output = dir.path().join("no-such-directory").join("out.vmdk");
+        let missing = dir.path().join("no-such-directory").join("out.vmdk");
         let mut opened = CreatedOutputFiles::default();
 
+        let (layout, paths) =
+            vmdk_split_layout_and_paths(&missing, EXTENT_BYTES + 1, vmdk::SplitKind::Flat, "test")
+                .expect("the size lays out");
         let err = open_vmdk_split_extents(
-            &output,
+            &layout,
+            &paths,
             &table(EXTENT_BYTES + 1),
-            vmdk::SplitKind::Flat,
             "create",
             &mut opened,
         )
@@ -1506,16 +1507,10 @@ mod vmdk_split_extent_paths_tests {
     fn a_clear_directory_opens_every_derived_extent_and_records_them() {
         let dir = TempDir::new().unwrap();
         let mut opened = CreatedOutputFiles::default();
-        let table = table(EXTENT_BYTES + 1);
+        let (layout, paths, table) = output(dir.path(), EXTENT_BYTES + 1);
 
-        let (layout, paths, store) = open_vmdk_split_extents(
-            &dir.path().join("out.vmdk"),
-            &table,
-            vmdk::SplitKind::Flat,
-            "create",
-            &mut opened,
-        )
-        .expect("nothing is in the way");
+        let store = open_vmdk_split_extents(&layout, &paths, &table, "create", &mut opened)
+            .expect("nothing is in the way");
 
         assert_eq!(layout.extent_count, 2);
         // The store is the device the table was laid out in, which is
@@ -1548,14 +1543,9 @@ mod vmdk_split_extent_paths_tests {
         let dir = TempDir::new().unwrap();
         let mut opened = CreatedOutputFiles::default();
 
-        let (layout, paths, mut store) = open_vmdk_split_extents(
-            &dir.path().join("out.vmdk"),
-            &table(EXTENT_BYTES + 1),
-            vmdk::SplitKind::Flat,
-            "create",
-            &mut opened,
-        )
-        .expect("nothing is in the way");
+        let (layout, paths, table) = output(dir.path(), EXTENT_BYTES + 1);
+        let mut store = open_vmdk_split_extents(&layout, &paths, &table, "create", &mut opened)
+            .expect("nothing is in the way");
 
         let finished = store
             .finish_extents(&[None, None])
@@ -1693,6 +1683,12 @@ mod vmdk_split_flat_writer_tests {
     //! it gives each extent, the descriptor bytes it writes, and that no
     //! descriptor exists until every extent does.
     //!
+    //! And for the create driver above it, which is where create's refusal
+    //! of a derived extent that is already on disk now has to be proved:
+    //! the refusal is the create *contract*, not a property of opening a
+    //! split store, so the tests of it run the driver end to end rather
+    //! than the opener the two subformats share with convert.
+    //!
     //! The extents are holes, so every length here is an apparent length.
     //! An allocated length or a disk-usage figure would be a property of
     //! the filesystem the test happens to run on, not of the writer.
@@ -1726,6 +1722,106 @@ mod vmdk_split_flat_writer_tests {
         std::fs::metadata(path)
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
             .len()
+    }
+
+    /// `instar create -f vmdk --subformat twoGbMaxExtentFlat OUTPUT SIZE`
+    /// as clap parses it, which is what the driver is handed.
+    fn create_args(output: &Path, size: &str) -> CreateArgs {
+        use clap::Parser;
+        let cli = crate::Cli::try_parse_from([
+            "instar".as_ref(),
+            "create".as_ref(),
+            "-f".as_ref(),
+            "vmdk".as_ref(),
+            "--subformat".as_ref(),
+            "twoGbMaxExtentFlat".as_ref(),
+            output.as_os_str(),
+            size.as_ref(),
+        ])
+        .expect("clap parse");
+        match cli.command {
+            crate::Commands::Create(args) => args,
+            other => panic!("expected Create, got {other:?}"),
+        }
+    }
+
+    /// The refusal that matters most, through the driver that owns it: a
+    /// derived extent that already exists is refused, is left byte for
+    /// byte as it was, and no earlier extent was created -- so the
+    /// refusal ran for every derived path before the driver opened a
+    /// file.
+    ///
+    /// Through `run_create_vmdk_split_flat` rather than through the plan
+    /// it calls, because what is being proved is the order the driver
+    /// does things in. The plan's own message is tested beside it, where
+    /// the wording is the subject; a driver that planned after it wrote
+    /// would pass that test and fail this one.
+    #[test]
+    fn a_pre_existing_third_extent_refuses_before_the_first_is_opened() {
+        let dir = TempDir::new().unwrap();
+        let descriptor = dir.path().join("out.vmdk");
+        let third = dir.path().join("out-f003.vmdk");
+        std::fs::write(
+            &third,
+            b"somebody else's data, longer than a sector would be shortened",
+        )
+        .unwrap();
+        let before = std::fs::read(&third).unwrap();
+
+        let err = run_create_vmdk_split_flat(&create_args(&descriptor, "5G"))
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.starts_with("create: "), "{err}");
+        assert!(err.contains("out-f003.vmdk"), "{err}");
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(
+            std::fs::read(&third).unwrap(),
+            before,
+            "the existing extent was touched"
+        );
+        assert!(
+            !dir.path().join("out-f001.vmdk").exists(),
+            "the first extent must not have been created"
+        );
+        assert!(
+            !dir.path().join("out-f002.vmdk").exists(),
+            "the second extent must not have been created"
+        );
+        assert!(
+            !descriptor.exists(),
+            "the descriptor must not have been created"
+        );
+    }
+
+    /// Creating through a dangling symlink would write a file the user
+    /// never named, so the driver refuses a link at a derived path
+    /// before it opens any extent, and the link is left unwritten.
+    #[test]
+    fn a_dangling_symlink_extent_refuses_before_any_member_is_opened() {
+        let dir = TempDir::new().unwrap();
+        let descriptor = dir.path().join("out.vmdk");
+        let second = dir.path().join("out-f002.vmdk");
+        std::os::unix::fs::symlink(dir.path().join("nowhere"), &second).unwrap();
+
+        let err = run_create_vmdk_split_flat(&create_args(&descriptor, "3G"))
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("out-f002.vmdk"), "{err}");
+        assert!(err.contains("already exists"), "{err}");
+        assert!(
+            !dir.path().join("out-f001.vmdk").exists(),
+            "the first extent must not have been created"
+        );
+        assert!(
+            !dir.path().join("nowhere").exists(),
+            "the link was written through"
+        );
+        assert!(
+            !descriptor.exists(),
+            "the descriptor must not have been created"
+        );
     }
 
     #[test]

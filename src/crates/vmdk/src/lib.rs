@@ -25,6 +25,16 @@ pub use geometry::{
     MAX_GRAIN_SIZE, MIN_GRAIN_SIZE,
 };
 
+// Writing a sparse extent's grains and grain tables through a device
+// whose sectors need not be VMDK sectors. A module of its own for the
+// same reasons the geometry is.
+mod sparse_writer;
+
+pub use sparse_writer::{
+    GrainPlacement, SectorSink, SparseExtentBuffers, SparseExtentOpts, SparseExtentWriter,
+    SparseWriteError, SPARSE_WRITER_SCRATCH_LEN,
+};
+
 // ============================================================================
 // VMDK4 binary header offsets (all little-endian)
 // ============================================================================

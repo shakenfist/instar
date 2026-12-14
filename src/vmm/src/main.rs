@@ -33,6 +33,7 @@ mod output_finish;
 mod stats;
 mod version;
 mod virtio;
+mod vmdk_convert;
 mod vmdk_create;
 
 use std::collections::VecDeque;
@@ -143,6 +144,11 @@ const CONVERT_CONFIG_FLAG_ENCRYPT_LUKS: u32 = 1 << 4;
 const CONVERT_CONFIG_FLAG_DD_WINDOW: u32 = 1 << 5;
 // Mirrors ConvertConfig::FLAG_VHDX_FIXED in the shared crate.
 const CONVERT_CONFIG_FLAG_VHDX_FIXED: u32 = 1 << 6;
+// The bit the guest routes a split sparse VMDK output on, taken from the
+// shared crate rather than restated: a host setting a bit the guest does
+// not read would have it write a single-file image into the first extent
+// and report success.
+const CONVERT_CONFIG_FLAG_VMDK_SPLIT_SPARSE: u32 = shared::ConvertConfig::FLAG_VMDK_SPLIT_SPARSE;
 #[allow(dead_code)]
 const CONVERT_CONFIG_FLAG_VERBOSE: u32 = 1 << 31;
 
@@ -9490,8 +9496,11 @@ struct ConvertArgs {
     max_guest_memory: Option<String>,
 
     /// Output subformat. For -O vmdk: "monolithicSparse" (default),
-    /// "streamOptimized" (when -c), or "monolithicFlat" (descriptor +
-    /// raw extent file). For -O vhdx: "dynamic" (default) or "fixed".
+    /// "streamOptimized" (when -c), "monolithicFlat" (descriptor + raw
+    /// extent file), "twoGbMaxExtentFlat" (descriptor + raw extent
+    /// files of 2GB each, at most 64 of them) or "twoGbMaxExtentSparse"
+    /// (the same, with each extent a sparse VMDK). For -O vhdx:
+    /// "dynamic" (default) or "fixed".
     #[arg(long, default_value = "")]
     subformat: String,
 
@@ -19552,6 +19561,23 @@ struct ConvertExecution {
     /// True for VMDK monolithicFlat output (descriptor + flat extent),
     /// which cannot be derived from `target_format` alone.
     is_vmdk_flat_output: bool,
+    /// True for VMDK twoGbMaxExtentFlat output: a descriptor and one
+    /// flat extent file per two gigabytes of virtual disk. Separate from
+    /// `is_vmdk_flat_output` because the two share the trick of handing
+    /// the guest a raw device and writing the descriptor afterwards, and
+    /// nothing else: one output file against a set of derived ones, one
+    /// extent name in the descriptor against a line per extent, and a
+    /// device that is one file against a device that is a concatenation
+    /// the guest must not write across.
+    is_vmdk_split_flat_output: bool,
+    /// True for VMDK twoGbMaxExtentSparse output: the same descriptor
+    /// and set of extent files, with every extent a sparse VMDK in its
+    /// own right. Separate from `is_vmdk_split_flat_output` because the
+    /// guest writes them, which is the one difference between the two
+    /// that reaches past the host: a flat output's guest is handed a raw
+    /// device, and this one's is handed the extent table and a flag
+    /// saying to write a VMDK into each of its runs.
+    is_vmdk_split_sparse_output: bool,
     /// Don't create the output file (`-n`); it must already exist.
     no_create: bool,
     /// Resolved input decrypt passphrase (QCOW2 AES or LUKS). Mutually
@@ -19763,14 +19789,20 @@ fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 
     // Validate --subformat for VMDK or VHDX output.
     //
-    // VMDK takes monolithicSparse / streamOptimized / monolithicFlat; VHDX
-    // takes dynamic / fixed. Any other target refuses a non-empty
-    // --subformat, and each target refuses the subformats of the other.
-    let (is_vmdk_flat_output, is_vhdx_fixed) = if !args.subformat.is_empty() {
+    // VMDK takes monolithicSparse / streamOptimized / monolithicFlat /
+    // twoGbMaxExtentFlat / twoGbMaxExtentSparse; VHDX takes dynamic /
+    // fixed. Any other target refuses a non-empty --subformat, and each
+    // target refuses the subformats of the other.
+    let (
+        is_vmdk_flat_output,
+        is_vmdk_split_flat_output,
+        is_vmdk_split_sparse_output,
+        is_vhdx_fixed,
+    ) = if !args.subformat.is_empty() {
         if is_vhdx_output {
             match args.subformat.as_str() {
-                "dynamic" => (false, false),
-                "fixed" => (false, true),
+                "dynamic" => (false, false, false, false),
+                "fixed" => (false, false, false, true),
                 other => {
                     return Err(format!(
                         "unsupported VHDX subformat '{other}' (supported: \
@@ -19788,14 +19820,44 @@ fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::erro
                                 .into(),
                         );
                     }
-                    (true, false)
+                    (true, false, false, false)
                 }
-                "monolithicSparse" | "streamOptimized" => (false, false),
+                // Neither split subformat can be compressed, and not
+                // because nothing has written it yet: compression
+                // packs grains at 512-byte granularity, which forces
+                // a 512-byte output device sector, and a split
+                // output's extent boundaries are laid out as whole
+                // device sectors. The two layouts are different
+                // images. qemu-img 10.0.13 refuses the combination
+                // too, with "invalid cluster size" -- measured -- but
+                // leaves two zero-length files where it had begun to
+                // create the output, which is the half-made output
+                // refusing here avoids.
+                "twoGbMaxExtentFlat" => {
+                    if args.compress {
+                        return Err(
+                            "compression (-c) is not supported with twoGbMaxExtentFlat subformat"
+                                .into(),
+                        );
+                    }
+                    (false, true, false, false)
+                }
+                "twoGbMaxExtentSparse" => {
+                    if args.compress {
+                        return Err(
+                            "compression (-c) is not supported with twoGbMaxExtentSparse subformat"
+                                .into(),
+                        );
+                    }
+                    (false, false, true, false)
+                }
+                "monolithicSparse" | "streamOptimized" => (false, false, false, false),
                 other => {
                     return Err(format!(
                         "unsupported VMDK subformat '{other}' (supported: \
                          'monolithicSparse', 'streamOptimized', \
-                         'monolithicFlat')"
+                         'monolithicFlat', 'twoGbMaxExtentFlat', \
+                         'twoGbMaxExtentSparse')"
                     )
                     .into());
                 }
@@ -19806,7 +19868,7 @@ fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::erro
             );
         }
     } else {
-        (false, false)
+        (false, false, false, false)
     };
 
     // Validate --block-size for VHD/VHDX output
@@ -19985,6 +20047,8 @@ fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         sector_size: args.sector_size,
         progress_percent: args.progress_percent,
         is_vmdk_flat_output,
+        is_vmdk_split_flat_output,
+        is_vmdk_split_sparse_output,
         no_create: args.no_create,
         decrypt_passphrase,
         luks_encrypt,
@@ -20346,6 +20410,27 @@ fn execute_convert(
         )
         .into());
     }
+    // And into either split VMDK, for the same reason over again and
+    // more of it: every one of their extent names is derived rather than
+    // read out of the descriptor the target already has, so a `-n`
+    // conversion would repoint the descriptor at a whole set of files it
+    // never named.
+    if exec.no_create && (exec.is_vmdk_split_flat_output || exec.is_vmdk_split_sparse_output) {
+        return Err(format!(
+            "convert: --no-create cannot write into the {} VMDK target \
+             {}: a split VMDK is a descriptor plus one extent file per two gigabytes, \
+             each named by instar rather than read out of the descriptor, so converting \
+             into it would rewrite the descriptor to name the extents instar chose. \
+             Convert without --no-create",
+            if exec.is_vmdk_split_flat_output {
+                "twoGbMaxExtentFlat"
+            } else {
+                "twoGbMaxExtentSparse"
+            },
+            exec.output
+        )
+        .into());
+    }
 
     // Auto-discover binaries
     let core_path = get_binary_path("core.bin");
@@ -20436,16 +20521,69 @@ fn execute_convert(
         check_vhdx_virtual_size(op, out_vsize)?;
     }
 
+    // A LUKS container is cut by its payload size here and written by
+    // its inner image's virtual size in the guest, so the two disagree
+    // about where every extent after the first begins. The guest
+    // declines the mismatch, which is the right answer and an unhelpful
+    // one -- it arrives after the extent files have been made -- so the
+    // combination is refused here, where the input's format has a name.
+    if exec.is_vmdk_split_sparse_output && exec.images.top_format() == ImageFormat::Luks {
+        return Err(format!(
+            "convert: cannot write the twoGbMaxExtentSparse VMDK target {} from the LUKS \
+             container {}: a split image is cut into extents by the size of the disk it \
+             declares, and a LUKS container's is the size of the image inside it, which \
+             only the decryption inside the sandbox can read. Convert it to a single-file \
+             image first, then convert that",
+            exec.output, exec.input
+        )
+        .into());
+    }
+
+    // The split output's extents, cut and laid out before anything is
+    // created, so a size past instar's own extent ceiling is refused
+    // with nothing on disk. The cut is derived from `out_vsize`, which
+    // is settled above, rather than measured from an output that does
+    // not exist yet.
+    let split_output = if exec.is_vmdk_split_flat_output {
+        Some(vmdk_convert::SplitOutput::derive_flat(
+            Path::new(&exec.output),
+            out_vsize,
+            u64::from(exec.sector_size),
+        )?)
+    } else if exec.is_vmdk_split_sparse_output {
+        Some(vmdk_convert::SplitOutput::derive_sparse(
+            Path::new(&exec.output),
+            out_vsize,
+            u64::from(exec.sector_size),
+            u64::from(exec.output_grain_size),
+        )?)
+    } else {
+        None
+    };
+    // Which of a split output's extent files this run created, as
+    // against found and truncated. Only the opener writes to it, and
+    // only it reads it back, but it has to outlive the open so that a
+    // failure part-way through removes exactly this run's files.
+    let mut split_opened = created_files::CreatedOutputFiles::default();
+
     // Open output file.
     // For QCOW2 output the file is always sparse (the guest
     // writes clusters on demand) and the capacity needs headroom
     // for metadata (L1/L2 tables, refcount structures).
-    // For monolithicFlat output, the guest writes raw sectors and
-    // the host writes the descriptor afterwards. Override target
-    // format to Raw and derive the flat extent filename.
+    // For either flat VMDK subformat the guest writes raw sectors and
+    // the host writes the descriptor afterwards, so the target format
+    // is overridden to Raw. monolithicFlat also derives its one extent
+    // filename here; a split output's extents are derived above,
+    // because their count is what the extent ceiling is applied to.
+    // The split *sparse* subformat keeps the VMDK target, because the
+    // guest writes a VMDK into every run of the device, and is told
+    // which of the two VMDK layouts by a config flag rather than by the
+    // format -- the format cannot tell them apart.
     let (effective_target_format, flat_extent_path) = if is_vmdk_flat_output {
         let (flat_path, flat_name) = vmdk_flat_extent_path(Path::new(&exec.output), "convert")?;
         (1u32, Some((flat_path, flat_name))) // ImageFormat::Raw
+    } else if exec.is_vmdk_split_flat_output {
+        (1u32, None) // ImageFormat::Raw
     } else {
         (target_format, None)
     };
@@ -20468,12 +20606,20 @@ fn execute_convert(
     };
     // Use the effective format so monolithicFlat (effective Raw) sizes
     // as a raw extent, matching the original inline capacity logic.
-    let output_capacity = compute_output_capacity(
-        effective_target_format,
-        capacity_vsize,
-        exec.output_block_size,
-        is_vhdx_fixed,
-    );
+    //
+    // A split output's capacity is its extent table's, and is not
+    // computed from the virtual size a second time: the table's runs
+    // tile the device, so a capacity derived any other way would leave
+    // the last extent's run hanging off the end of it.
+    let output_capacity = match &split_output {
+        Some(split) => split.table().device_capacity(),
+        None => compute_output_capacity(
+            effective_target_format,
+            capacity_vsize,
+            exec.output_block_size,
+            is_vhdx_fixed,
+        ),
+    };
 
     // For monolithicFlat, the output device is the flat extent file.
     let output_file_path = if let Some((ref flat_path, _)) = flat_extent_path {
@@ -20649,6 +20795,15 @@ fn execute_convert(
             }
         }
         store
+    } else if let Some(split) = &split_output {
+        // Every extent file opened as the one device the guest writes
+        // the whole image through, with the boundaries it refuses to
+        // write across coming from the table the device's capacity came
+        // from. `split_opened` records which of the files this run
+        // created, which is what tells a pre-existing extent -- kept,
+        // emptied and extended in place, as qemu-img leaves one -- from
+        // a file only this conversion put there.
+        split.open(&mut split_opened)?
     } else if is_vhdx_fixed {
         // A fixed VHDX's file is as long as qemu-img's from the start, so
         // the device is exactly that long and the file is extended to it
@@ -20713,6 +20868,9 @@ fn execute_convert(
         let mut paths = vec![Path::new(&exec.output).to_path_buf()];
         if let Some((ref flat_path, _)) = flat_extent_path {
             paths.push(flat_path.clone());
+        }
+        if let Some(split) = &split_output {
+            paths.extend(split.extent_paths().map(Path::to_path_buf));
         }
         paths
     });
@@ -20795,6 +20953,17 @@ fn execute_convert(
     }
     if exec.window.is_some() {
         convert_flags |= CONVERT_CONFIG_FLAG_DD_WINDOW;
+    }
+    // The bit that routes the guest's VMDK target at the split sparse
+    // writer. Without it the guest writes a whole single-file VMDK at
+    // the start of the device -- which is the first extent's file -- and
+    // reports success, because a split image and a monolithic one are
+    // the same target format.
+    if split_output
+        .as_ref()
+        .is_some_and(vmdk_convert::SplitOutput::is_sparse)
+    {
+        convert_flags |= CONVERT_CONFIG_FLAG_VMDK_SPLIT_SPARSE;
     }
     let output_cluster_bits = exec.output_cluster_bits;
 
@@ -20942,6 +21111,18 @@ fn execute_convert(
         GuestAddress(OPERATION_CONFIG_ADDR + 396),
     )?;
 
+    // --- Write the output extent table, for an output of several files ---
+    // Where each extent's file begins on the one device the guest
+    // writes them all through. Nothing in the data says it: a guest
+    // without this page lays every extent's header and grain tables at
+    // the start of the device, which is the first extent's file, and
+    // the split sparse writer declines to run at all rather than do
+    // that. The table is published for a flat output too, so there is
+    // one call site and not one per subformat.
+    if let Some(split) = &split_output {
+        write_output_config(&guest_mem, split.table())?;
+    }
+
     // Write the dd window at offsets 400/408. For convert (window None)
     // these are zeros and FLAG_DD_WINDOW is clear, so the guest ignores
     // them — byte-identical to the pre-refactor config. The guest honours
@@ -20989,7 +21170,17 @@ fn execute_convert(
     let compress = exec.flags & CONVERT_CONFIG_FLAG_COMPRESS != 0;
     // For qcow2, recover the cluster size from its bit shift.
     let output_cluster_size: u32 = 1u32 << output_cluster_bits;
-    let output_sector_size = if (is_qcow2_output || is_vmdk_output) && compress {
+    // A split output's sector size is the one its extent runs were
+    // rounded up to, read off the table rather than derived again: a device
+    // whose sectors were not the ones the runs were tiled with has a
+    // boundary inside a sector, which is a sector of the device no
+    // write can reach. For a sparse output that is also where the rule
+    // that a grain is never larger than a device sector is applied.
+    let output_sector_size = if let Some(split) = &split_output {
+        // Exact: the table's sector size is a power of two in
+        // 512..=65536, which is where this one came from.
+        split.table().sector_size() as u32
+    } else if (is_qcow2_output || is_vmdk_output) && compress {
         512
     } else if is_qcow2_output {
         core::cmp::min(exec.sector_size, output_cluster_size)
@@ -21225,6 +21416,9 @@ fn execute_convert(
                 if let Some((ref flat_path, _)) = flat_extent_path {
                     remove_output_file(flat_path);
                 }
+                // Only the extents this run created: one it found was
+                // already on disk and is kept, as on the open-failure path.
+                split_opened.remove_created();
             }
             let op = if exec.window.is_some() {
                 "dd"
@@ -21287,6 +21481,29 @@ fn execute_convert(
                 },
             )
             .into());
+    }
+
+    // For a split output, finish the extents and write the descriptor
+    // that names them -- in that order, and only in that order. Every
+    // extent is trimmed to the length the image needs and synced first;
+    // the descriptor is the only part of a split image that says what
+    // the other parts are, so a conversion that failed leaves files
+    // rather than an image that reads.
+    //
+    // The guest has stopped by here: the I/O thread is joined and the
+    // vCPU loop is over, so this is the only hand on the store the
+    // extents were written through -- which is the store that knows
+    // whether any of those writes failed, and, for a sparse output, how
+    // far into each extent its grains reached.
+    if let Some(split) = &split_output {
+        let length = {
+            let mut device = output_device.lock().expect("lock poisoned");
+            split.finish(device.backing_mut())?
+        };
+        debug!(
+            "Wrote split vmdk descriptor: {} ({} bytes)",
+            exec.output, length
+        );
     }
 
     // For monolithicFlat output, write the descriptor file on the
@@ -22283,6 +22500,8 @@ fn run_dd(args: DdArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>>
         sector_size,
         progress_percent,
         is_vmdk_flat_output: false,
+        is_vmdk_split_flat_output: false,
+        is_vmdk_split_sparse_output: false,
         no_create: false,
         decrypt_passphrase: None,
         luks_encrypt: None,
