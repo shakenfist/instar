@@ -628,26 +628,36 @@ class TestConvertVmdkSplitFlatRefusals(_SplitFlatConvertBase):
             self.assert_refusal_promises_nothing(stderr)
             self.assertEqual(['source.raw'], self.files_in(workdir))
 
-    def test_the_sparse_split_subformat_is_still_refused(self):
-        """twoGbMaxExtentSparse is refused by name, and the refusal says what convert does take.
+    def test_the_sparse_split_subformat_is_accepted_beside_this_one(self):
+        """twoGbMaxExtentSparse is written too, and an unknown subformat names both.
 
         The sibling subformat, which shares this one's naming, its extent
         cutting and its extent-count ceiling, and needs a writer inside each
-        extent that the flat one does not. The refusal names the supported
-        subformats including this file's, so accepting the sparse one later
-        means changing this test deliberately rather than finding it has
-        silently started passing.
+        extent that the flat one does not. It used to be refused here, so
+        what the file asserts about it is now that it is accepted: this one
+        assertion is what stops the flat half's plumbing being wired in a way
+        that takes only the flat subformat.
+
+        Both halves of the subformat list are asserted, because they are two
+        pieces of one answer: the list that decides what is written, and the
+        message that tells a user what they could have asked for. The sparse
+        subformat's own bytes are compared against qemu-img in its own file.
         """
         with tempfile.TemporaryDirectory() as workdir:
             source = self.zero_source(workdir, self.TINY)
             out = Path(workdir) / 'out.vmdk'
             _, stderr, rc = self.run_instar('convert', *SPLIT_SPARSE, source, out)
+            self.assertEqual(0, rc, f'converting into a split-sparse VMDK failed: {stderr}')
+            text, _ = read_descriptor(out)
+            self.assertIn('createType="twoGbMaxExtentSparse"', text)
+            self.assertEqual(['out-s001.vmdk', 'out.vmdk', 'source.raw'], self.files_in(workdir))
+
+            _, stderr, rc = self.run_instar('convert', '-O', 'vmdk', '--subformat', 'nope',
+                                            source, Path(workdir) / 'other.vmdk')
             self.assertEqual(1, rc, stderr)
-            self.assertIn('twoGbMaxExtentSparse', stderr)
             self.assertIn('twoGbMaxExtentFlat', stderr)
+            self.assertIn('twoGbMaxExtentSparse', stderr)
             self.assert_refusal_promises_nothing(stderr)
-            self.assertFalse(out.exists(), 'convert wrote an output it had refused')
-            self.assertEqual(['source.raw'], self.files_in(workdir))
 
     def test_converting_into_an_existing_split_image_is_refused(self):
         """`-n` is refused: every extent name a split output has is instar's to derive.

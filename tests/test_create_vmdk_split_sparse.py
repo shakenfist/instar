@@ -829,22 +829,21 @@ class TestCreateVmdkSplitSparseRefusals(_SplitSparseBase):
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return result.stdout, result.stderr, result.returncode
 
-    def test_convert_still_refuses_the_split_sparse_subformat(self):
-        """convert refuses this subformat while accepting its flat sibling.
+    def test_convert_writes_the_split_sparse_subformat(self):
+        """convert writes this subformat, where it used to refuse it.
 
         `create`, `convert` and `measure` each keep their own subformat list
         and their own `-o` parser, and nothing shares a list between them, so
         what each one takes is asserted against that one rather than inferred
-        from another. convert writes twoGbMaxExtentFlat -- a flat extent needs
-        no writer inside it, so the guest writes raw sectors through a
-        concatenation of the extent files -- and a sparse extent carries a
-        header, two grain directories and the grain tables that say where its
-        data went, which is a writer convert does not have.
+        from another. This is convert's half; the test below is measure's,
+        which still refuses, and the two stay separate assertions because the
+        lists are separate.
 
-        So the refusal is the honest answer rather than a gap left by
-        oversight, and it names the subformats convert does take: accepting
-        the sparse one means rewriting this test deliberately, not finding
-        that it quietly began to pass.
+        What convert writes is compared against qemu-img byte for byte in
+        the convert suite's own file. Here it is only that the subformat is
+        accepted and that what comes out is a descriptor of this createType
+        naming a sparse extent file that is there -- the least this test can
+        say and still notice the subformat being refused again.
         """
         with tempfile.TemporaryDirectory() as workdir:
             source = Path(workdir) / 'in.raw'
@@ -852,14 +851,13 @@ class TestCreateVmdkSplitSparseRefusals(_SplitSparseBase):
             out = Path(workdir) / 'out.vmdk'
             _, stderr, rc = self._run_instar('convert', '-O', 'vmdk', '--subformat',
                                              'twoGbMaxExtentSparse', source, out)
-            self.assertEqual(1, rc, stderr)
-            self.assertIn('twoGbMaxExtentSparse', stderr)
-            self.assertIn('monolithicSparse', stderr)
-            self.assertIn('twoGbMaxExtentFlat', stderr,
-                          'the refusal must name the split subformat convert does write')
-            self.assert_refusal_promises_nothing(stderr)
-            self.assertFalse(out.exists(), 'convert wrote an output it had refused')
-            self.assertEqual(['in.raw'], self.files_in(workdir))
+            self.assertEqual(0, rc, f'convert into a split-sparse VMDK failed: {stderr}')
+            structure = parse_vmdk(out)
+            self.assertEqual('twoGbMaxExtentSparse', structure.create_type)
+            self.assertEqual(1, structure.extent_count)
+            self.assertEqual(['out-s001.vmdk'], [extent.filename for extent in structure.extents])
+            self.assertEqual(KIND_SPARSE, structure.extents[0].kind)
+            self.assertEqual(['in.raw', 'out-s001.vmdk', 'out.vmdk'], self.files_in(workdir))
 
     def test_measure_still_refuses_the_split_sparse_subformat(self):
         """measure refuses it by both spellings, naming what it does take.
