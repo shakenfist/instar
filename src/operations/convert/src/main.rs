@@ -175,6 +175,13 @@ static mut LUKS_WRAP_INNER_SECTORS: u64 = 0;
 static mut LUKS_WRAP_DEVICE_SECTOR_SIZE: usize = 0;
 
 /// Wrapped read_input_sector: offsets and decrypts reads from device 0.
+///
+/// # Safety
+///
+/// Only installed in the wrapped `CallTable` by
+/// `convert_luks_wrapped_qcow2`, which sets the `LUKS_WRAP_*` statics
+/// first. `buf` must be writable for `sector_size` bytes and
+/// `sector_size` must be the device sector size those statics hold.
 unsafe extern "C" fn luks_wrapped_read(
     device_idx: u32,
     sector: u64,
@@ -203,6 +210,12 @@ unsafe extern "C" fn luks_wrapped_read(
 }
 
 /// Wrapped get_input_capacity: returns inner payload capacity for device 0.
+///
+/// # Safety
+///
+/// Only installed in the wrapped `CallTable` by
+/// `convert_luks_wrapped_qcow2`, which sets the `LUKS_WRAP_*` statics
+/// first.
 unsafe extern "C" fn luks_wrapped_capacity(device_idx: u32) -> u64 {
     if device_idx == 0 {
         LUKS_WRAP_INNER_SECTORS
@@ -212,6 +225,15 @@ unsafe extern "C" fn luks_wrapped_capacity(device_idx: u32) -> u64 {
 }
 
 /// Entry point called by core after devices are initialized.
+///
+/// # Safety
+///
+/// Called by `core.bin` after the VMM has written a populated
+/// [`CallTable`] at [`CALL_TABLE_ADDR`], a [`ConvertConfig`] at
+/// [`OPERATION_CONFIG_ADDR`] and a [`ChainConfig`] at
+/// [`CHAIN_CONFIG_ADDR`], and attached the input devices the chain
+/// describes and the output device. These invariants hold by construction
+/// of the host-side VMM; no other caller is architecturally possible.
 #[no_mangle]
 pub unsafe extern "C" fn _start() -> u64 {
     let call_table = get_call_table();
@@ -709,6 +731,18 @@ pub unsafe extern "C" fn _start() -> u64 {
 ///
 /// Supports LUKS v1 (PBKDF2) and LUKS v2 (Argon2id) with raw inner format.
 /// The output is always raw regardless of the target_format setting.
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the LUKS container attached as input
+/// device 0 and the output device attached. `sector_size` must be that
+/// device's sector size and at most `MAX_SECTOR_SIZE`: it is read into a
+/// `MAX_SECTOR_SIZE` stack buffer. `layout` must be the run's
+/// `ScratchLayout::new` layout; `layout.buf_data` is used through a raw
+/// pointer, and the key derivation overwrites the start of scratch memory
+/// (see `derive_luks_master_key`), so nothing else may be using it. A
+/// QCOW2 payload is handed to `convert_luks_wrapped_qcow2`, whose
+/// obligations then apply.
 unsafe fn convert_native_luks(
     call_table: &CallTable,
     config: &ConvertConfig,
@@ -1018,6 +1052,19 @@ unsafe fn convert_native_luks(
 /// Sets up transparent decryption via function pointer wrapping in
 /// the CallTable, then delegates to the normal QCOW2 chain reader
 /// and output conversion path.
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the LUKS container attached as input
+/// device 0 and the output device attached; `sector_size` must be that
+/// device's sector size and at most `MAX_SECTOR_SIZE`. `key_len` must be
+/// at most 64. A valid `ChainConfig` must be at `CHAIN_CONFIG_ADDR`: this
+/// rewrites device 0 and the segmentation there through a raw pointer
+/// (restored before returning), so the caller must use no other reference
+/// to it meanwhile. It also sets the `LUKS_WRAP_*` statics read by
+/// `luks_wrapped_read` and `luks_wrapped_capacity`, which is only sound
+/// with one wrapped conversion at a time on the single guest thread.
+/// `layout` is as for the `convert_to_*` writers it delegates to.
 #[allow(clippy::too_many_arguments)]
 unsafe fn convert_luks_wrapped_qcow2(
     call_table: &CallTable,
@@ -1323,6 +1370,14 @@ unsafe fn convert_luks_wrapped_qcow2(
 ///
 /// Returns (key_len, luks_sector_size) on success. The derived key is
 /// written to `out_key` (up to 64 bytes).
+///
+/// # Safety
+///
+/// `call_table` must be valid, with input device `device_idx` attached;
+/// `sector_size` must be its sector size and at most `MAX_SECTOR_SIZE`.
+/// The key material is read into a mutable slice at `SCRATCH_MEM_BASE`,
+/// bounded only by `SCRATCH_MEM_SIZE`, so nothing live may be at the start
+/// of scratch memory.
 unsafe fn derive_luks_master_key(
     call_table: &CallTable,
     device_idx: u32,
@@ -1471,6 +1526,17 @@ unsafe fn derive_luks_master_key(
 ///
 /// Returns (key_len, luks_sector_size, payload_byte_offset) on success.
 /// The derived key is written to `out_key` (up to 64 bytes).
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the LUKS v2 container attached as
+/// input device 0; `sector_size` must be its sector size and at most
+/// `MAX_SECTOR_SIZE`. The JSON area and then the key material are read
+/// into mutable slices at `SCRATCH_MEM_BASE`, so nothing live may be at
+/// the start of scratch memory. The Argon2id working memory is a mutable
+/// slice of `kdf_memory` KiB at `ARGON2_MEM_BASE`, checked only against
+/// `config.argon2_mem_size`, so the host must have made that much memory
+/// available there.
 unsafe fn derive_luks_v2_master_key(
     call_table: &CallTable,
     config: &ConvertConfig,
@@ -1678,6 +1744,17 @@ unsafe fn derive_luks_v2_master_key(
 // Raw output path
 // ================================================================
 
+/// Copy the input window to the output device as a raw image.
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the output device attached and the
+/// `input_device_count` input devices of `chain_config` attached.
+/// `chain_states` must have been initialised for them by
+/// `qcow2::init_chain_states`, and `layout` must be the run's
+/// `ScratchLayout::new` layout, so that its buffers and the staging
+/// buffer are valid scratch memory that nothing else is using. Resets
+/// the bump allocator (`HEAP_POS`), so no allocation from it may be live.
 unsafe fn convert_to_raw(
     call_table: &CallTable,
     chain_config: &ChainConfig,
@@ -1966,6 +2043,12 @@ unsafe fn convert_to_raw(
 
 /// Write a cluster-sized buffer to the output device at the given
 /// byte offset. Returns false on I/O error.
+///
+/// # Safety
+///
+/// Inherited from `write_bytes_to_output` with `byte_count` set to
+/// `cluster_size`: `buf` must be readable for `cluster_size` rounded up
+/// to a whole number of output sectors.
 unsafe fn write_cluster_to_output(
     call_table: &CallTable,
     buf: *const u8,
@@ -1988,6 +2071,15 @@ unsafe fn write_cluster_to_output(
 /// given byte offset. byte_count is rounded up to the output
 /// sector size for the final sector write. Returns false on I/O
 /// error.
+///
+/// # Safety
+///
+/// `call_table` must be valid with the output device attached.
+/// `output_sector_size` and `output_capacity` must be that device's, and
+/// `buf` must be readable for `byte_count` rounded up to a whole number
+/// of output sectors: the final sector is written in full from `buf`, not
+/// zero-padded. `byte_offset` must be a multiple of `output_sector_size`,
+/// or it is silently rounded down to a sector boundary.
 unsafe fn write_bytes_to_output(
     call_table: &CallTable,
     buf: *const u8,
@@ -2043,6 +2135,14 @@ fn calculate_refcount_layout(used_clusters: u64, cluster_size: u64) -> (u64, u64
 }
 
 /// Write the QCOW2 v3 header at cluster 0.
+///
+/// # Safety
+///
+/// `call_table` must be valid with the output device attached.
+/// `scratch_layout.buf_multipurpose` must be at least `cluster_size`
+/// bytes (the layout was built for this cluster size) and unused by
+/// anything else: the header cluster is built in it through a mutable
+/// slice.
 unsafe fn write_qcow2_header(
     call_table: &CallTable,
     cluster_bits: u32,
@@ -2176,6 +2276,16 @@ struct Qcow2OutputLayout {
 
 /// Compute QCOW2 output layout from config. Returns None and
 /// sends an error if the L1 table doesn't fit in scratch memory.
+///
+/// # Safety
+///
+/// `call_table` must be valid with the output device attached. `layout`
+/// must be the run's `ScratchLayout::new` layout and `input_device_count`
+/// the chain length it was sized for. This zeroes the L1 table in the
+/// scratch region just above the staging buffer (after checking it ends
+/// at or below `ALLOC_HEAP_BASE`), so that region must be unused. The
+/// returned `l1_buf` points into it and is valid only while it stays
+/// reserved.
 unsafe fn init_qcow2_output_layout(
     call_table: &CallTable,
     config: &ConvertConfig,
@@ -2243,6 +2353,16 @@ unsafe fn init_qcow2_output_layout(
 /// allocated exactly once).
 ///
 /// Returns true on success.
+///
+/// # Safety
+///
+/// `call_table` must be valid with the output device attached. `layout`
+/// must come from `init_qcow2_output_layout`, whose `l1_buf` is read for
+/// `l1_clusters` clusters. When `refcount_array` is `Some((ptr, max))`,
+/// `ptr` must be 2-byte aligned and valid for reads and writes of `max`
+/// `u16`s. `scratch_layout.buf_multipurpose` must be at least
+/// `layout.cluster_size` bytes and unused by anything else: the refcount
+/// blocks, the refcount table and the header are built in it.
 #[allow(clippy::too_many_arguments)]
 unsafe fn write_qcow2_metadata(
     call_table: &CallTable,
@@ -2372,6 +2492,23 @@ unsafe fn write_qcow2_metadata(
 // Uncompressed QCOW2 output
 // ================================================================
 
+/// Convert input to uncompressed QCOW2 output.
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the output device attached and the
+/// `input_device_count` input devices of `chain_config` attached.
+/// `chain_states` must have been initialised for them by
+/// `qcow2::init_chain_states`, and `layout` must be the run's
+/// `ScratchLayout::new` layout, so that its buffers and the staging
+/// buffer are valid scratch memory that nothing else is using. Resets
+/// the bump allocator (`HEAP_POS`), so no allocation from it may be live.
+/// The L1 table is placed by `init_qcow2_output_layout` above the staging
+/// buffer. When `config.encrypt_luks_output()`, `luks_random_data_addr`
+/// and `luks_random_data_size` must describe readable memory holding the
+/// host-supplied key, salt and anti-forensic data, and the
+/// `shared::LUKS_HEADER_BUILD_ADDR` region (256 KiB) must be free to
+/// overwrite.
 #[allow(clippy::too_many_arguments)]
 unsafe fn convert_to_qcow2(
     call_table: &CallTable,
@@ -2787,6 +2924,13 @@ unsafe fn convert_to_qcow2(
 
 /// Write the refcount table (array of u64 offsets to refcount
 /// blocks).
+///
+/// # Safety
+///
+/// `call_table` must be valid with the output device attached.
+/// `scratch_layout.buf_multipurpose` must be at least `cluster_size`
+/// bytes and unused by anything else: each table cluster is built in it
+/// through a mutable slice.
 unsafe fn write_refcount_table(
     call_table: &CallTable,
     cluster_size: u64,
@@ -2837,6 +2981,12 @@ unsafe fn write_refcount_table(
 
 /// Increment the refcount for a host cluster in the tracking
 /// array. Silently caps at u16::MAX if it would overflow.
+///
+/// # Safety
+///
+/// `refcount_array` must be 2-byte aligned and valid for reads and writes
+/// of `max_entries` `u16`s. An index at or past `max_entries` is ignored
+/// rather than written.
 #[inline]
 unsafe fn inc_refcount(refcount_array: *mut u16, host_cluster: u64, max_entries: usize) {
     let idx = host_cluster as usize;
@@ -2849,6 +2999,21 @@ unsafe fn inc_refcount(refcount_array: *mut u16, host_cluster: u64, max_entries:
     }
 }
 
+/// Convert input to QCOW2 output with each cluster zlib-compressed.
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the output device attached and the
+/// `input_device_count` input devices of `chain_config` attached.
+/// `chain_states` must have been initialised for them by
+/// `qcow2::init_chain_states`, and `layout` must be the run's
+/// `ScratchLayout::new` layout, so that its buffers and the staging
+/// buffer are valid scratch memory that nothing else is using. Resets
+/// the bump allocator (`HEAP_POS`), so no allocation from it may be live.
+/// Everything from the end of the L1 table (`init_qcow2_output_layout`)
+/// up to `ALLOC_HEAP_BASE` is claimed for the compressor state and the
+/// refcount array, and zeroed, so it must be unused. `layout.buf_compressed`
+/// doubles as the compressed output buffer.
 #[allow(clippy::too_many_arguments)]
 unsafe fn convert_to_qcow2_compressed(
     call_table: &CallTable,
@@ -3248,6 +3413,16 @@ struct VmdkOutputLayout {
 }
 
 /// Compute the VMDK output layout. Returns None on error.
+///
+/// # Safety
+///
+/// `call_table` must be valid with the output device attached. `layout`
+/// must be the run's `ScratchLayout::new` layout and `input_device_count`
+/// the chain length it was sized for. This zeroes the grain directory in
+/// the scratch region just above the staging buffer (after checking it
+/// ends at or below `ALLOC_HEAP_BASE`), so that region must be unused. The
+/// returned `gd_buf` points into it and is valid only while it stays
+/// reserved.
 unsafe fn init_vmdk_output_layout(
     call_table: &CallTable,
     input_device_count: usize,
@@ -3316,6 +3491,18 @@ unsafe fn init_vmdk_output_layout(
 /// GTs and GD are written at the end so their positions are known
 /// after all grain data is written. Each GT allocation is padded
 /// to the output sector size.
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the output device attached and the
+/// `input_device_count` input devices of `chain_config` attached.
+/// `chain_states` must have been initialised for them by
+/// `qcow2::init_chain_states`, and `layout` must be the run's
+/// `ScratchLayout::new` layout, so that its buffers and the staging
+/// buffer are valid scratch memory that nothing else is using. Resets
+/// the bump allocator (`HEAP_POS`), so no allocation from it may be live.
+/// The grain directory is placed by `init_vmdk_output_layout` above the
+/// staging buffer.
 #[allow(clippy::too_many_arguments)]
 unsafe fn convert_to_vmdk(
     call_table: &CallTable,
@@ -3612,6 +3799,20 @@ unsafe fn convert_to_vmdk(
 ///   Header (512B, gd_offset=GD_AT_END) | Descriptor |
 ///   Grain markers + compressed data | GTs | GD |
 ///   Footer (512B, real gd_offset) | EOS marker (512B zeros)
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the output device attached and the
+/// `input_device_count` input devices of `chain_config` attached.
+/// `chain_states` must have been initialised for them by
+/// `qcow2::init_chain_states`, and `layout` must be the run's
+/// `ScratchLayout::new` layout, so that its buffers and the staging
+/// buffer are valid scratch memory that nothing else is using. Resets
+/// the bump allocator (`HEAP_POS`), so no allocation from it may be live.
+/// The compressor state follows the grain directory in scratch memory up
+/// to `ALLOC_HEAP_BASE` and must be unused. `layout.buf_compressed` is
+/// also the output staging buffer: it is only touched after each read
+/// into it completes.
 #[allow(clippy::too_many_arguments)]
 unsafe fn convert_to_vmdk_compressed(
     call_table: &CallTable,
@@ -4029,6 +4230,19 @@ unsafe fn convert_to_vmdk_compressed(
 /// Blocks are written sequentially. The BAT is written as all-
 /// unallocated initially, then rewritten with actual offsets after
 /// all blocks are emitted.
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the output device attached and the
+/// `input_device_count` input devices of `chain_config` attached.
+/// `chain_states` must have been initialised for them by
+/// `qcow2::init_chain_states`, and `layout` must be the run's
+/// `ScratchLayout::new` layout, so that its buffers and the staging
+/// buffer are valid scratch memory that nothing else is using. Resets
+/// the bump allocator (`HEAP_POS`), so no allocation from it may be live.
+/// The BAT buffer is placed in scratch memory above the staging buffer
+/// (checked against `ALLOC_HEAP_BASE`) and must be unused.
+/// `layout.buf_compressed` doubles as the sector-carry buffer.
 #[allow(clippy::too_many_arguments)]
 unsafe fn convert_to_vhd(
     call_table: &CallTable,
@@ -4475,6 +4689,20 @@ unsafe fn convert_to_vhd(
 ///   0x200000    BAT region (1MB-aligned)
 ///   next 1MB    Metadata region (1MB)
 ///   next 1MB    Payload blocks (block_size each)
+///
+/// # Safety
+///
+/// `call_table` must be valid, with the output device attached and the
+/// `input_device_count` input devices of `chain_config` attached.
+/// `chain_states` must have been initialised for them by
+/// `qcow2::init_chain_states`, and `layout` must be the run's
+/// `ScratchLayout::new` layout, so that its buffers and the staging
+/// buffer are valid scratch memory that nothing else is using. Resets
+/// the bump allocator (`HEAP_POS`), so no allocation from it may be live.
+/// The BAT buffer is placed in scratch memory above the staging buffer
+/// (checked against `ALLOC_HEAP_BASE`) and must be unused. With
+/// `vhdx_fixed` set this delegates to `convert_to_vhdx_fixed`, whose
+/// obligations apply instead.
 #[allow(clippy::too_many_arguments)]
 unsafe fn convert_to_vhdx(
     call_table: &CallTable,
@@ -5512,6 +5740,13 @@ fn align_up(val: u64, align: usize) -> u64 {
 // ================================================================
 
 /// Get the call table from the fixed address.
+///
+/// # Safety
+///
+/// The VMM must have written a [`CallTable`] at [`CALL_TABLE_ADDR`]
+/// before the guest started. Callers must check `magic` (and `version`)
+/// before calling through any of its function pointers; the panic
+/// handler does.
 unsafe fn get_call_table() -> &'static CallTable {
     &*(CALL_TABLE_ADDR as *const CallTable)
 }
