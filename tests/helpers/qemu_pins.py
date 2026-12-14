@@ -93,6 +93,11 @@ EXISTING_EXTENT_SIZE = 1024 * 1024
 # appearing is legible rather than reading as a file qemu failed to create.
 REFUSED_EXTENT = 'refused'
 KEPT_LINK_SUFFIX = '.kept'
+# What a finished split VMDK is reduced to, in the order the fields are
+# recorded. Named because `split_image_reduction` produces them for an image
+# any writer wrote and a convert case's result carries them beside its own
+# return code and qemu's verdicts, so the two shapes stay one list.
+SPLIT_REDUCTION_FIELDS = ('descriptor', 'extent_names', 'extent_lengths', 'structure', 'grains')
 
 # The convert source: 64 MiB of raw, zero except for three whole 8 MiB
 # blocks of a non-zero byte. 8 MiB is qemu's default VHDX block size below
@@ -949,12 +954,12 @@ def _grain_placement(directory: Path, filename: str, header: dict) -> dict:
             tables = -(-capacity // (grain * per_table))
             placement = {'entries_per_table': per_table, 'tables': tables}
             for which in ('gd', 'rgd'):
-                directory = _read_entries(f, header[f'{which}_offset_sectors'], tables, f'{which} directory')
+                dir_entries = _read_entries(f, header[f'{which}_offset_sectors'], tables, f'{which} directory')
                 entries = []
-                for table, start in enumerate(directory):
+                for table, start in enumerate(dir_entries):
                     entries.extend(_read_entries(f, start, per_table, f'{which} table {table}') if start
                                    else [0] * per_table)
-                placement[f'{which}_directory_runs'] = _entry_runs(directory)
+                placement[f'{which}_directory_runs'] = _entry_runs(dir_entries)
                 placement[f'{which}_table_runs'] = _entry_runs(entries)
                 placement[f'{which}_allocated_grains'] = sum(1 for entry in entries if entry)
             return placement
@@ -976,6 +981,33 @@ def _grain_placements(image: Path, declared: list, structure: dict) -> Optional[
     return placements
 
 
+def split_image_reduction(image: Path) -> dict:
+    """What a finished split VMDK is, in the shape a pinned result records it in.
+
+    `SPLIT_REDUCTION_FIELDS`, read off the files: the descriptor as
+    normalised text, the extent names as a naming scheme, each extent's
+    length, every sparse extent's header, and where its grains were put.
+    Public because a test comparing its own writer's image with a pinned one
+    has to reduce it the way the pinned one was reduced -- a second reduction
+    written beside this one is how the two come to disagree about what they
+    are comparing, which is the reason `write_case_source` is public too.
+
+    The verdict fields a convert case also records, `check_rc` and
+    `compare_rc`, are not here: they are a qemu-img run rather than a
+    reading of the files, so a caller that wants them runs qemu-img itself.
+
+    An extent named after `IMAGE_STEM` is recorded as `$STEM`, so an image
+    written under another stem reduces to names that no pinned result
+    spells.
+    """
+    image = Path(image)
+    result = {field: None for field in SPLIT_REDUCTION_FIELDS}
+    declared = _describe_split_image(image, result)
+    if declared is not None and isinstance(result['structure'], dict):
+        result['grains'] = _grain_placements(image, declared, result['structure'])
+    return result
+
+
 def _run_vmdk_convert(qemu_img, case: dict, workdir: Path) -> dict:
     """Convert a sparse raw source to a split VMDK and record what was written.
 
@@ -988,14 +1020,11 @@ def _run_vmdk_convert(qemu_img, case: dict, workdir: Path) -> dict:
     image = workdir / f'{IMAGE_STEM}.vmdk'
     proc = run_command([qemu_img, 'convert', '-f', 'raw', '-O', 'vmdk', '-o', case['options'], source, image],
                        workdir)
-    result = {'rc': proc.returncode, 'stderr': normalise_stderr(proc.stderr, workdir), 'descriptor': None,
-              'extent_names': None, 'extent_lengths': None, 'structure': None, 'grains': None,
-              'check_rc': None, 'compare_rc': None}
+    result = {'rc': proc.returncode, 'stderr': normalise_stderr(proc.stderr, workdir),
+              **{field: None for field in SPLIT_REDUCTION_FIELDS}, 'check_rc': None, 'compare_rc': None}
     if proc.returncode != 0:
         return result
-    declared = _describe_split_image(image, result)
-    if declared is not None and isinstance(result['structure'], dict):
-        result['grains'] = _grain_placements(image, declared, result['structure'])
+    result.update(split_image_reduction(image))
     result['check_rc'] = _check_rc(qemu_img, 'vmdk', image, workdir)
     result['compare_rc'] = run_command([qemu_img, 'compare', '-f', 'raw', '-F', 'vmdk', source, image],
                                       workdir).returncode
