@@ -28,7 +28,7 @@ an mkdocs-only anchor: attr_list is enabled there, while GitHub prints
 the braces literally.
 
 So a heading holding a flag name or an em dash has two anchors and no
-wording satisfies both renderers; docs/development.md says to write
+wording satisfies both renderers; docs/development/conventions.md says to write
 GitHub's, which is what the tree does. Issue 1077 tracks giving the
 mkdocs build GitHub's rule, after which the two functions agree and this
 can demand the one rule rather than accepting either.

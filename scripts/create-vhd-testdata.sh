@@ -8,7 +8,7 @@
 # Default audit output: ../instar-testdata/custom/audit/
 #
 # The adversarial parent-locator fixtures below go to the audit directory,
-# which is where tests/manifest.json and docs/testing.md say they live; every
+# which is where tests/manifest.json and docs/testing/test-images.md say they live; every
 # other file goes to the output directory.
 #
 # Given one argument the audit directory becomes <output-dir>/audit, so a
@@ -223,7 +223,7 @@ def build_footer(disk_size, disk_type):
     # Deliberately NOT the marker instar itself writes. instar stamps
     # "qem2" so that qemu-img < 10.0 trusts current_size instead of
     # recomputing the size from CHS geometry, which can under-address it
-    # and silently truncate the tail (docs/quirks.md, "unknown creator
+    # and silently truncate the tail (docs/quirks/output.md, "unknown creator
     # apps under emulated qemu < 10.0"). This generator mimics a
     # third-party writer, so it keeps the unknown-creator marker on
     # purpose: these fixtures are how that read path stays exercised.

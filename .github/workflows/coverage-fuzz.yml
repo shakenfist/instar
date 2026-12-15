@@ -53,7 +53,7 @@ jobs:
     # instar-testdata dependencies disk, which is what lets the step below
     # require the cache instead of cloning 7.46 GiB. The label is verified
     # alongside `debian-13` only -- see "Test Data Location" in
-    # docs/testing.md.
+    # docs/testing/test-images.md.
     runs-on: [self-hosted, debian-13, xl, instar]
     timeout-minutes: 480
 
@@ -140,7 +140,7 @@ jobs:
             # (450 min), so this uniform `duration` is unused for nightly and
             # is emitted only as a defensive fallback. When the deep-tier
             # share drops near the fast-tier floor, shard across jobs rather
-            # than cut further (see docs/testing.md, "CI integration").
+            # than cut further (see docs/testing/coverage-fuzzing.md, "CI integration").
             echo "duration=1000" >> $GITHUB_OUTPUT
             echo "targets=" >> $GITHUB_OUTPUT
           fi

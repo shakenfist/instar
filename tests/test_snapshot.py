@@ -71,7 +71,7 @@ _DATE_PLACEHOLDER = 'DATE_PLACEHOLDER'
 
 # Known deliberate instar-vs-baseline divergences for snapshot list.
 # Add entries here (image_id -> (output_type_pattern, reason)) when a
-# divergence is documented in docs/quirks.md rather than a real bug.
+# divergence is documented in docs/snapshot.md rather than a real bug.
 KNOWN_SNAPSHOT_DIVERGENCES = {}
 
 
@@ -987,7 +987,7 @@ class TestSnapshotErrorPaths(TestSnapshotSmoke):
         """``-l`` on a qed image: non-zero exit.
 
         QED is read-refused as deliberate policy (see the "QED
-        Read-Refusal Is Deliberate Policy" section of docs/quirks.md).
+        read-refusal as policy" section of docs/quirks/detection.md).
         snapshot is qcow2-only; a QED source (recognised by its offset-0 header
         magic) is refused just like raw/vmdk/vhdx above.
         """

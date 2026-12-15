@@ -8,7 +8,7 @@
 # every nightly and post-merge fuzz run reads whenever no explicit
 # target list is given. A target missing from that array is never
 # fuzzed in CI at all, silently, while everything else -- including its
-# row in docs/testing.md -- keeps claiming it is. Nothing before this
+# row in docs/testing/coverage-fuzzing.md -- keeps claiming it is. Nothing before this
 # script compared those lists to the tree.
 #
 # This asserts the three lists name exactly the same set of targets:
@@ -52,9 +52,9 @@ FUZZ_TIER="tools/ci/fuzz-tier.sh"
 # file|extended regex whose first run of digits is the count. A page
 # whose sentence is reworded must have its pattern updated here.
 DOC_COUNTS=(
-    'docs/testing.md|^[0-9]+ targets across the parser, planner and protocol crates'
+    'docs/testing/coverage-fuzzing.md|^[0-9]+ targets across the parser, planner and protocol crates'
     'docs/security-audits.md|has grown to \*\*[0-9]+ targets\*\*'
-    'docs/development.md|^[0-9]+ fuzz targets cover all parser crates'
+    'docs/development/ci.md|^[0-9]+ fuzz targets cover all parser crates'
 )
 
 FAILURES=0

@@ -11,7 +11,7 @@ exposes format-specific parsing code to potentially malicious inputs. However,
 instar's KVM sandbox architecture mitigates these risks by containing any
 parsing vulnerabilities within an isolated guest environment.
 
-See [docs/format-detection-safety.md](../../docs/format-detection-safety.md)
+See [docs/security.md](../../docs/security.md#format-auto-detection)
 for our detailed security analysis.
 
 ## Features
@@ -205,5 +205,5 @@ message InfoResultMessage {
 ## Related
 
 - [pluggable2](../pluggable2/) - Base architecture (separate binary loading)
-- [docs/format-detection-safety.md](../../docs/format-detection-safety.md) - Security analysis
+- [docs/security.md](../../docs/security.md#format-auto-detection) - Security analysis
 - [guest-protocol](../../crates/guest-protocol/) - Protobuf messaging crate

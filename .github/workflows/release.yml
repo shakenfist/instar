@@ -37,7 +37,7 @@ jobs:
   # tagged commit, so that nothing is signed or published from code CI
   # did not pass. It carries the same push and tag guard as the
   # publishing jobs, so a workflow_dispatch dry run skips it and still
-  # exercises the build. See "Releases" in docs/development.md for what
+  # exercises the build. See "Releases" in docs/development/releases.md for what
   # counts as CI, and
   # https://github.com/shakenfist/actions/blob/main/docs/actions.md
   # (the require-ci-success section) for how the gate works.

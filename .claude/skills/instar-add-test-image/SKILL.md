@@ -194,7 +194,8 @@ If the image reveals qemu-img behaviour that required compatibility work:
 
 1. Create `docs/image_notes/<image-id>.md` — the values that revealed it, how
    qemu-img behaves, how instar now behaves.
-2. Update `docs/quirks.md` if the quirk is new, including `--ignore-quirks`
+2. Update the right page under `docs/quirks/` (or the command page's
+   "Known divergences") if the quirk is new, including `--ignore-quirks`
    behaviour.
 3. Add the image to `docs/image_notes/README.md`.
 
@@ -260,7 +261,7 @@ version-gated field changes. See `docs/output-formats.md`.
 | `tests/helpers/types.py` | `TestImage` dataclass — the authoritative field list |
 | `tests/helpers/comparators.py` | Normalisation applied before comparison |
 | `tests/base.py` | Manifest loading, hash verification, baseline lookup |
-| `docs/testing.md` | Fuller testing documentation |
+| `docs/testing/test-images.md` | Fuller test-image documentation; `docs/testing.md` indexes the rest |
 | `docs/image_notes/` | Per-image documentation of quirks discovered |
 | `instar-testdata/scripts/generate-baselines.py` | Captures raw baselines |
 | `instar-testdata/scripts/detect-profiles.py` | Folds raw into profiles |

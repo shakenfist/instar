@@ -333,6 +333,6 @@ Never use `--unsafe-quirks` when:
 ## Related Documentation
 
 - [quirks.md](quirks.md) - Detailed quirk documentation and classification
-- [format-detection-safety.md](format-detection-safety.md) - Security model
+- [security.md](security.md) - Security model
 - [chain-discovery.md](chain-discovery.md) - Backing chain discovery
 - [output-formats.md](output-formats.md) - Output format details

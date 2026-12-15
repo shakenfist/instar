@@ -1,0 +1,6 @@
+title: Test image notes
+pages:
+  - README.md: About these notes
+  - cirros-qcow2.md: cirros-qcow2
+  - qcow2-v2.md: qcow2-v2
+  - virtualpc-vhd.md: virtualpc-vhd

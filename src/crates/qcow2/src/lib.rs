@@ -2048,7 +2048,7 @@ impl TargetUnitTracker {
 /// `allocated_bytes <= virtual_size` that the measure path and
 /// `fuzz_measure_scan` both depend on.
 ///
-/// Per `docs/qcow2/parsing.md`: allocated_bytes never exceeds
+/// Per `docs/qcow2/qcow2-l1l2-tables.md`: allocated_bytes never exceeds
 /// virtual_size; entries beyond virtual_size are parsed but not
 /// counted. Last-cluster contributions are capped at
 /// `virtual_size - cluster_start` so a cluster that straddles
@@ -2478,7 +2478,7 @@ pub fn count_allocated_in_l2_extended(
 /// neither present nor data. With an external data file the offset is
 /// into the data file, as qemu's is. A compressed cluster stays `Data`
 /// at its masked L2 offset, which is instar's existing (divergent)
-/// report for it (see `docs/quirks.md`).
+/// report for it (see `docs/map.md`).
 fn map_state_for(ty: SubclusterType, host_offset: u64) -> Option<MapExtentState> {
     Some(match ty {
         SubclusterType::Normal | SubclusterType::Compressed => MapExtentState::Data {

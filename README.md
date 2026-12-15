@@ -85,7 +85,7 @@ anything is opened — the defence against several backing-file disclosure
 CVEs), and the codebase undergoes
 periodic security audits covering unsafe code review, adversarial
 images, CVE reproduction, and the VMM boundary. See
-[docs/format-detection-safety.md](docs/format-detection-safety.md),
+[docs/security.md](docs/security.md),
 [docs/quirks.md](docs/quirks.md),
 [docs/security-audits.md](docs/security-audits.md),
 and
@@ -97,7 +97,7 @@ for vulnerability reporting.
 In the [docs/](docs/index.md)
 directory:
 
-- [Documentation Index](docs/index.md) - The full index: per-command guides, format internals, prototypes, and research
+- [Documentation Index](docs/index.md) - The full index, arranged for users, operators and developers
 - [Installation](docs/installation.md) - Packages, system requirements, and building from source
 - [Technology Primer](docs/technology-primer.md) - How the KVM sandbox works
 - [Configuration Guide](docs/configuration.md) - Command-line flags, config files, quirk control

@@ -179,7 +179,7 @@ jobs:
     # instar-testdata dependencies disk, which is what lets the step below
     # require the cache instead of cloning 7.46 GiB. The label is verified
     # alongside `debian-13` only -- see "Test Data Location" in
-    # docs/testing.md.
+    # docs/testing/test-images.md.
     runs-on: [self-hosted, debian-13, xl, instar]
     # The six tests are about 2945 seconds of execute time between them,
     # so at concurrency 4 a leg is bounded below by its heaviest pair of
@@ -389,7 +389,7 @@ jobs:
     # instar-testdata dependencies disk, which is what lets the step below
     # require the cache instead of cloning 7.46 GiB. The label is verified
     # alongside `debian-13` only -- see "Test Data Location" in
-    # docs/testing.md.
+    # docs/testing/test-images.md.
     runs-on: [self-hosted, debian-13, xl, instar]
     # A full suite, and deliberately an unseeded one -- the measurement
     # cannot inherit the numbers it is measuring, so this leg pays the

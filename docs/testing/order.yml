@@ -1,0 +1,9 @@
+title: Testing, in detail
+pages:
+  - harness.md: The test harness and test categories
+  - running.md: Running the tests, and CI
+  - test-images.md: Test images and test data
+  - qemu-versions.md: qemu-img versions and baselines
+  - differential-fuzzing.md: Differential fuzzing
+  - coverage-fuzzing.md: Coverage-guided fuzzing
+  - differencing.md: Differencing oracles and mutation harness

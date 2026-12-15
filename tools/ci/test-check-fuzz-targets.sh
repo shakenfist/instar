@@ -39,7 +39,7 @@ build_tree() {
     mkdir -p "${dir}/src/fuzz/fuzz_targets" \
              "${dir}/.github/workflows" \
              "${dir}/tools/ci" \
-             "${dir}/docs"
+             "${dir}/docs/testing" "${dir}/docs/development"
     cp "${CHECK}" "${dir}/tools/ci/check-fuzz-targets.sh"
 
     for t in "${targets[@]}"; do
@@ -95,7 +95,7 @@ write_docs() {
         echo
         echo "${count} targets across the parser, planner and protocol crates, organized"
         echo 'in src/fuzz/. Those 300 seconds go to the fast tier.'
-    } > "${dir}/docs/testing.md"
+    } > "${dir}/docs/testing/coverage-fuzzing.md"
     {
         echo 'The campaign began with 3 parser targets, and later 9 more.'
         echo "Over 12 months it has grown to **${count} targets** (\`src/fuzz/fuzz_targets/\`)."
@@ -104,7 +104,7 @@ write_docs() {
         echo 'Run 2 jobs at once.'
         echo
         echo "${count} fuzz targets cover all parser crates (QCOW2, VMDK, VHD, VHDX,"
-    } > "${dir}/docs/development.md"
+    } > "${dir}/docs/development/ci.md"
 }
 
 # add_doc_counts_entry DIR ENTRY -- add a `doc|pattern` entry to the
@@ -273,8 +273,8 @@ expect_fail 'a deadline the parser cannot find fails rather than passing' "${TRE
     'expected one job timeout-minutes and one FUZZ_DEADLINE'
 
 start 'a docs page stating the wrong count fails, naming the page and both counts'
-for DOC in testing security-audits development; do
-    TREE="${WORK}/wrong-count-${DOC}"
+for DOC in testing/coverage-fuzzing security-audits development/ci; do
+    TREE="${WORK}/wrong-count-${DOC//\//-}"
     build_tree "${TREE}" "${FOUR[@]}"
     sed -i 's/\b4\( fuzz\)\? targets/7\1 targets/' "${TREE}/docs/${DOC}.md"
     expect_fail "docs/${DOC}.md says 7" "${TREE}" \
@@ -286,8 +286,8 @@ TREE="${WORK}/added-target"
 build_tree "${TREE}" "${FOUR[@]}" fuzz_epsilon
 write_docs "${TREE}" 4
 expect_fail 'all three pages still say 4' "${TREE}" \
-    'docs/testing.md says 4' 'docs/security-audits.md says 4' \
-    'docs/development.md says 4'
+    'docs/testing/coverage-fuzzing.md says 4' 'docs/security-audits.md says 4' \
+    'docs/development/ci.md says 4'
 if grep -q '3 problem(s) found' "${WORK}/err"; then
     ok 'one problem per stale page'
 else
@@ -297,16 +297,16 @@ fi
 start 'a count sentence that stops matching fails rather than passing unchecked'
 TREE="${WORK}/reworded"
 build_tree "${TREE}" "${FOUR[@]}"
-sed -i 's/targets across the parser/fuzzers across the parser/' "${TREE}/docs/testing.md"
+sed -i 's/targets across the parser/fuzzers across the parser/' "${TREE}/docs/testing/coverage-fuzzing.md"
 expect_fail 'a reworded sentence is not silently dropped' "${TREE}" \
-    'expected one fuzz target count' 'docs/testing.md, found 0' 'update DOC_COUNTS'
+    'expected one fuzz target count' 'docs/testing/coverage-fuzzing.md, found 0' 'update DOC_COUNTS'
 
 start 'a count sentence stated twice is ambiguous rather than ignored'
 TREE="${WORK}/repeated"
 build_tree "${TREE}" "${FOUR[@]}"
-echo '4 fuzz targets cover all parser crates, again.' >> "${TREE}/docs/development.md"
+echo '4 fuzz targets cover all parser crates, again.' >> "${TREE}/docs/development/ci.md"
 expect_fail 'a sentence stated twice is ambiguous' "${TREE}" \
-    'docs/development.md, found 2'
+    'docs/development/ci.md, found 2'
 
 start 'a page that should state the count going missing fails'
 TREE="${WORK}/no-page"
@@ -322,9 +322,9 @@ build_tree "${TREE}" "${FOUR[@]}"
 # sentence no longer matches, which must fail rather than pass with the
 # page unchecked. The pattern and the prose have to be kept together.
 sed -i 's/^4 targets across the parser/There are 4 targets across the parser/' \
-    "${TREE}/docs/testing.md"
+    "${TREE}/docs/testing/coverage-fuzzing.md"
 expect_fail 'a count no longer at the start of its line is not skipped' "${TREE}" \
-    'docs/testing.md, found 0' 'update DOC_COUNTS'
+    'docs/testing/coverage-fuzzing.md, found 0' 'update DOC_COUNTS'
 
 start 'a DOC_COUNTS pattern is used whole, alternation and all'
 # The doc and the pattern are split on the first `|` only, so a pattern

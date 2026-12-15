@@ -1,8 +1,6 @@
-# Instar Documentation
+# instar documentation
 
 A safe, sandboxed disk image format converter.
-
-## Overview
 
 Instar is a replacement for `qemu-img` that moves image parsing into a
 minimal KVM guest. Image format conversions are performed within a KVM
@@ -30,134 +28,83 @@ equivalence with the `--ignore-quirks` flag to `instar`.
 Confused about how `instar` does these things? Perhaps read the
 [technology primer](technology-primer.md).
 
----
+This documentation describes the `develop` branch. A tagged release's own
+`docs/` directory, reached from the README in that tag, describes that
+release.
 
-# Main Implementation Documentation
+The pages below are arranged by who reads them: people running instar,
+people deploying or securing it, and people working on its code.
 
-## Getting Started
+## Using instar
 
 | Document | Description |
 |----------|-------------|
 | [Installation](installation.md) | Pre-built packages, system requirements, building from source |
-| [Development](development.md) | Building, Makefile targets, tests, fuzzing, releases, GitHub automation |
+| [Configuration](configuration.md) | Command-line flags, the configuration file, quirk control, and `instar config` |
+| [Remote input](remote-input.md) | Which operations accept an `http://` or `https://` input, what is refused and why, and the two environment variables |
 
-## Per-Command Guides and Instar-Specific Features
+Each subcommand has a guide:
 
-The user guide for each qemu-img-compatible subcommand, plus instar's
-configuration (which documents `instar config` too) and its backing
-chain discovery. `instar copy`, which copies an image's bytes through
-the sandbox without parsing a format, has no guide of its own;
-`instar copy --help` is its reference.
+| Subcommand | Description |
+|------------|-------------|
+| [`info`](info.md) | Image format information and version-profile output |
+| [`info --chain`](chain-discovery.md) | Backing chain discovery, with each path checked against an allowlist |
+| [`check`](check.md) | Structural validation and qcow2 repair |
+| [`compare`](compare.md) | Content comparison across formats |
+| [`convert`](convert.md) | Format conversion, compression, encryption |
+| [`dd`](dd.md) | Windowed block copy (qemu-img dd compatible) |
+| [`measure`](measure.md) | Predict file size for a target format |
+| [`create`](create.md) | Create a new empty disk image |
+| [`resize`](resize.md) | Change a disk image's virtual size |
+| [`rebase`](rebase.md) | Change an overlay's backing-file reference |
+| [`commit`](commit.md) | Merge an overlay's data into its backing |
+| [`map`](map.md) | Emit the allocation map of a disk image |
+| [`snapshot`](snapshot.md) | Manage internal qcow2 snapshots |
+| [`amend`](amend.md) | Change qcow2 image options (compat version, lazy_refcounts) |
+| [`bitmap`](bitmap.md) | Manage qcow2 persistent dirty bitmaps |
+| [`bench`](bench.md) | Benchmark the sandboxed I/O path |
+| `copy` | Copies an image's bytes through the sandbox without parsing a format; `instar copy --help` is its reference |
+| [`config`](configuration.md) | Shows where each setting came from, and validates the configuration file |
 
-| Document | Description |
-|----------|-------------|
-| [Configuration Guide](configuration.md) | Command-line flags, config files, quirk control |
-| [Chain Discovery](chain-discovery.md) | `instar info --chain` - backing chain discovery, with each path checked against an allowlist |
-| [Chain Config Protocol](chain-config.md) | Chain config structure layout and VMM-to-guest data flow |
-| [Info](info.md) | `instar info` - image format information and version-profile output |
-| [Remote Input](remote-input.md) | Which operations accept an `http://` or `https://` input, what is refused and why, and the two environment variables |
-| [Check](check.md) | `instar check` - structural validation and qcow2 repair |
-| [Compare](compare.md) | `instar compare` - content comparison across formats |
-| [Convert](convert.md) | `instar convert` - format conversion, compression, encryption |
-| [Measure](measure.md) | `instar measure` - predict file size for a target format |
-| [Create](create.md) | `instar create` - create a new empty disk image |
-| [Resize](resize.md) | `instar resize` - change a disk image's virtual size |
-| [Rebase](rebase.md) | `instar rebase` - change an overlay's backing-file reference |
-| [Commit](commit.md) | `instar commit` - merge an overlay's data into its backing |
-| [Map](map.md) | `instar map` - emit the allocation map of a disk image |
-| [Snapshot](snapshot.md) | `instar snapshot` - manage internal qcow2 snapshots |
-| [Amend](amend.md) | `instar amend` - change qcow2 image options (compat version, lazy_refcounts) |
-| [Dd](dd.md) | `instar dd` — windowed block copy (qemu-img dd compatible) |
-| [Bitmap](bitmap.md) | `instar bitmap` - manage qcow2 persistent dirty bitmaps |
-| [Bench](bench.md) | `instar bench` - benchmark the sandboxed I/O path |
-
-## Compatibility
+How instar's output relates to qemu-img's:
 
 | Document | Description |
 |----------|-------------|
-| [Output Formats](output-formats.md) | qemu-img output formats (human, JSON) and version profiles |
-| [qemu-img Quirks](quirks.md) | Known differences between `instar` and qemu-img output |
-| [Image Notes](image_notes/README.md) | Test images and the quirks they exposed |
+| [Output formats and qemu-img versions](output-formats.md) | qemu-img output formats (human, JSON) and version profiles |
+| [Differences from qemu-img](quirks.md) | Safe and unsafe quirks, the flags that control them, and an index of every documented divergence |
+| [Format coverage](format-coverage.md) | Comparison with oslo.utils format_inspector, and the operation by format matrix against qemu-img's format drivers |
 
-## Testing and Coverage
-
-| Document | Description |
-|----------|-------------|
-| [Integration Testing](testing.md) | Test suite comparing instar output against qemu-img |
-| [Differential Fuzzing](testing.md#differential-fuzzing) | Randomised instar vs qemu-img comparison |
-| [Per-format Implementation Notes](format-internals.md) | What each format parser supports, and the deliberate limits |
-| [Format Coverage](format-coverage.md) | Comparison with oslo.utils format_inspector, plus the qemu-img parity axis: a consolidated op × format matrix tracking coverage against qemu-img's real format-driver roster |
-
-## Understanding the Codebase
+## Running instar safely
 
 | Document | Description |
 |----------|-------------|
-| [Guest and VMM Architecture](guest-architecture.md) | The host-side VMM, the bare-metal guest, the call table and the guest memory map |
-| [Commentary Index](commentary/index.md) | Lions-style annotated walkthrough of the codebase |
-| [Reading Order](commentary/reading-order.md) | Which files to read, in what sequence, and what to look for |
-| [Architectural Decisions](commentary/architectural-decisions.md) | The *why* behind every major design choice |
+| [Security model](security.md) | The threat model, format auto-detection, and the catalogue of image-handling CVEs |
+| [Backing chains and the allowlist](chain-discovery.md) | How backing files, external data files and VMDK extents are found and checked before anything is opened |
+| [Security audits](security-audits.md) | Audit results, unsafe code review, and standing security properties |
+| [How platforms use qemu-img](platform-usage.md) | How oVirt, Proxmox and OpenStack call qemu-img |
+| [Technology primer](technology-primer.md) | Background, from processes and containers to how instar's sandbox works |
 
-## Design Decisions
-
-| Document | Description |
-|----------|-------------|
-| [Why Rust](rust-rationale.md) | Memory safety, bare-metal support, rust-vmm ecosystem |
-| [Format Detection Safety](format-detection-safety.md) | Why auto-detection is safe in instar's KVM sandbox |
-
-## Platform Analysis
-
-Analysis of how major virtualization platforms use qemu-img and handle disk images.
+## Working on instar
 
 | Document | Description |
 |----------|-------------|
-| [Usage Analysis](usage.md) | How oVirt, Proxmox, and OpenStack use qemu-img |
-| [Security Vulnerabilities](security.md) | CVE analysis for image handling across platforms |
-| [Security Audits](security-audits.md) | Audit results, unsafe code review, and standing security properties |
+| [Development](development.md) | Building, code conventions and checks, CI, and releases |
+| [Testing](testing.md) | The integration suite, test images, qemu-img baselines, and fuzzing |
+| [Guest and VMM architecture](guest-architecture.md) | The host-side VMM, the bare-metal guest, the call table and the guest memory map |
+| [Chain config protocol](chain-config.md) | Chain config structure layout and VMM-to-guest data flow |
+| [Per-format implementation notes](format-internals.md) | What each format parser supports, and the deliberate limits |
 
----
-
-# Disk Image Format Specifications
-
-## QCOW2 Format
-
-Comprehensive documentation for the qemu Copy-On-Write version 2 format,
-derived from qemu source code analysis.
+The commentary is a Lions-style annotated walkthrough of the codebase:
 
 | Document | Description |
 |----------|-------------|
-| [Format Specification](qcow2/qcow2-format.md) | Header structure, feature flags, constants |
-| [L1/L2 Tables](qcow2/qcow2-l1l2-tables.md) | Address translation, cluster types, extended L2 |
-| [Reference Counting](qcow2/qcow2-refcount.md) | Refcount tables, variable widths, COW semantics |
-| [Snapshots](qcow2/qcow2-snapshots.md) | Snapshot table format, operations, VM state |
-| [Write Planner and Executor](qcow2/qcow2-write-planner.md) | Shared in-place write infrastructure: step-program ABI, envelope, allocate-on-write, copy-on-write, refcount growth, crash ordering |
-| [Compression](qcow2/qcow2-compression.md) | ZLIB/ZSTD implementation, compressed entries |
-| [Encryption](qcow2/qcow2-encryption.md) | LUKS header, key slots, IV generation |
-| [Implementation Notes](qcow2/qcow2-implementation-notes.md) | Common pitfalls, validation, external refs |
+| [Commentary index](commentary/index.md) | What the commentary is and how to use it |
+| [Reading order](commentary/reading-order.md) | Which files to read, in what sequence, and what to look for |
+| [Architectural decisions](commentary/architectural-decisions.md) | The *why* behind every major design choice, including the choice of Rust |
 
-## Raw Format
+### Crates
 
-Documentation for raw disk images - the simplest format with no metadata.
-
-| Document | Description |
-|----------|-------------|
-| [Format Specification](raw/raw-format.md) | Structure, sparse files, tools, performance |
-
-## VMDK Format
-
-Documentation for VMware Virtual Machine Disk format.
-
-| Document | Description |
-|----------|-------------|
-| [Format Specification](vmdk/vmdk-format.md) | Header structures, magic numbers, disk types |
-| [Extent Types](vmdk/vmdk-extents.md) | Descriptor format, flat vs sparse, multi-extent |
-| [Grain Tables](vmdk/vmdk-grain-tables.md) | Address translation, GD/GT structure, COW |
-| [Compression](vmdk/vmdk-compression.md) | DEFLATE compression, streamOptimized format |
-
----
-
-# Rust Crates
-
-## Rust Crate Ecosystem
+#### rust-vmm crates
 
 The [rust-vmm](https://github.com/rust-vmm/community) project provides
 virtualization components used by Firecracker, crosvm, and Cloud Hypervisor.
@@ -173,7 +120,7 @@ none of them.
 | [virtio-bindings](https://crates.io/crates/virtio-bindings) | VMM | Virtio structure definitions |
 | [vmm-sys-util](https://crates.io/crates/vmm-sys-util) | VMM | System utilities (eventfd and the like) |
 
-## Shared Crates
+#### Shared crates
 
 Reusable Rust crates for the `instar` project.
 
@@ -182,7 +129,7 @@ Reusable Rust crates for the `instar` project.
 | [guest-protocol](crates/guest-protocol.md) | Protocol Buffers messaging for guest-VMM communication |
 | [fetch-protocol](crates/fetch-protocol.md) | SOCK_SEQPACKET protocol between the host and an untrusted fetcher: fixed headers, a closed status vocabulary, and descriptor passing for a source reached over HTTP |
 
-### Format Parsing Crates (`src/crates/`)
+#### Format parsing crates (`src/crates/`)
 
 These `no_std` crates provide canonical format parsing implementations
 shared across all guest operations, eliminating code duplication. The
@@ -205,3 +152,32 @@ guest binary. `src/crates/` also holds the planner crates (`amend`, `bench`,
 | `vdi` | VDI (VirtualBox) parsing | bench, compare, convert, rebase |
 | `parallels` | Parallels parsing | bench, compare, convert, rebase |
 | `dmg` | DMG (Apple UDIF) parsing | bench, compare, convert, rebase |
+
+## Format references
+
+Notes on each disk image format, derived from qemu's source and
+documentation.
+
+| Document | Description |
+|----------|-------------|
+| [qcow2: format specification](qcow2/qcow2-format.md) | Header structure, feature flags, constants, and implementation notes |
+| [qcow2: L1 and L2 tables](qcow2/qcow2-l1l2-tables.md) | Address translation, cluster types, extended L2 |
+| [qcow2: reference counting](qcow2/qcow2-refcount.md) | Refcount tables, variable widths, COW semantics |
+| [qcow2: snapshots](qcow2/qcow2-snapshots.md) | Snapshot table format, operations, VM state |
+| [qcow2: compression](qcow2/qcow2-compression.md) | ZLIB/ZSTD implementation, compressed entries |
+| [qcow2: encryption](qcow2/qcow2-encryption.md) | LUKS header, key slots, IV generation |
+| [qcow2: write planner and executor](qcow2/qcow2-write-planner.md) | Shared in-place write infrastructure: step-program ABI, envelope, allocate-on-write, copy-on-write, refcount growth, crash ordering |
+| [raw](raw/raw-format.md) | Structure, sparse files, tools, performance |
+| [VMDK: format specification](vmdk/vmdk-format.md) | Header structures, magic numbers, disk types |
+| [VMDK: extents](vmdk/vmdk-extents.md) | Descriptor format, flat vs sparse, multi-extent |
+| [VMDK: grain tables](vmdk/vmdk-grain-tables.md) | Address translation, GD/GT structure, COW |
+| [VMDK: compression](vmdk/vmdk-compression.md) | DEFLATE compression, streamOptimized format |
+
+## Test image notes
+
+[Image notes](image_notes/README.md) records test images and the quirks
+they exposed.
+
+The prototypes that led to this design are in the repository's
+[prototypes/](https://github.com/shakenfist/instar/tree/develop/prototypes)
+directory.

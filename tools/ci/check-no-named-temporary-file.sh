@@ -10,7 +10,7 @@
 # passes there; the merge queue's Debian 12 and Ubuntu 22.04 legs fail,
 # and 25 such tests ejected every PR queued after #945 (#959). Tests use
 # tests/helpers/scratch.py's ScratchFile, a drop-in that tolerates the
-# removal on every Python; docs/testing.md states the convention.
+# removal on every Python; docs/testing/harness.md states the convention.
 #
 # The match is the name, not a call shape: an import of it, a call to
 # it, or a mention of it in a comment or a docstring. Distinguishing a
@@ -59,7 +59,7 @@ if [ "${GREP_STATUS}" -eq 0 ]; then
         echo "ERROR: NamedTemporaryFile in a test: ${hit}" >&2
     done <<< "${HITS}"
     echo "check-no-named-temporary-file: $(grep -c . <<< "${HITS}") problem(s) found." >&2
-    echo "Use helpers.scratch.ScratchFile; see docs/testing.md." >&2
+    echo "Use helpers.scratch.ScratchFile; see docs/testing/harness.md." >&2
     exit 1
 fi
 

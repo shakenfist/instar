@@ -3,7 +3,7 @@
 #
 # The merge-queue distro matrix builds one .deb and one .rpm in a single
 # job and hands the pair to every matrix entry (see
-# the merge-queue section of docs/development.md). Each entry
+# "Pull requests versus the merge queue" in docs/development/ci.md). Each entry
 # then needs the one file its distro family installs. That is a glob,
 # and a glob that matches two files -- or none -- must fail loudly here
 # rather than expand into a confusing argument list inside the runner.

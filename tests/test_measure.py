@@ -11,7 +11,7 @@ source-image formats measure refuses.
 The baseline comparisons call ``assertEqual(instar_output, baseline)``,
 so a failure labels instar's output "reference" and the qemu-img
 baseline "actual" -- the reverse of what the words suggest. See
-docs/testing.md, "Adding or refreshing one baseline".
+docs/testing/qemu-versions.md, "Adding or refreshing one baseline".
 """
 
 import json
@@ -724,7 +724,7 @@ KNOWN_SOURCE_SCANNER_DIVERGENCES = {
     # instar's number is the accurate one: with block_state_zero=on every
     # payload block really is zero, so these three entries are not gaps to
     # close. They exist because the baseline records qemu-img's answer.
-    # docs/measure.md and docs/quirks.md carry the numbers for a user
+    # docs/measure.md carries the numbers for a user
     # comparing the two tools. Scoped to the qcow2 target because the raw
     # target agrees for all three: its six source scenarios pass unskipped,
     # the same way the `qemu-vhdx` entry above is scoped.
@@ -1321,7 +1321,7 @@ class TestMeasureNewFormatRefusal(TestMeasureSmoke):
         """measure refuses a qed-simple source (header-detected).
 
         instar keeps QED read-refused as deliberate policy (see
-        docs/quirks.md "QED read-refusal as policy").  QED's
+        docs/quirks/detection.md "QED read-refusal as policy").  QED's
         offset-0 header magic is recognised by the guest probe but has
         no reader arm, so it lands in the same default arm as
         bochs/cloop/parallels and is reported as "source image is
@@ -1643,7 +1643,7 @@ class TestMeasureSizeCeiling(InstarTestBase):
     The top 511 sizes below the ceiling are accepted here and then
     answered as an overflow, because `-O raw` rounds them to 2^63 and
     `MeasureOutput` will not carry two values whose sum leaves a u64;
-    that divergence is recorded in docs/quirks.md rather than papered
+    that divergence is recorded in docs/measure.md rather than papered
     over here. `--size 2^63 - 512`, the largest summable one, is the
     live upper bound this pins.
     """

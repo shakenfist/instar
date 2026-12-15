@@ -2,7 +2,7 @@
 # Verify the glibc floor of a built instar release empirically: install
 # the .deb / .rpm on every distribution in the matrix CI and exercise
 # the binary against /dev/kvm. This is the real acceptance gate for the
-# build base (docs/development.md) -- a nominal "build glibc <= target
+# build base (docs/development/building.md) -- a nominal "build glibc <= target
 # glibc" is necessary but not sufficient, so we prove the binary
 # actually runs on each distro rather than trusting the version
 # arithmetic.

@@ -1202,7 +1202,7 @@ mod tests {
         // An error for an absurd input is the deliberate choice here:
         // before the #903 rounding these sizes answered the unrounded
         // size, which was simply the wrong number. The divergence is
-        // recorded in docs/quirks.md.
+        // recorded in docs/measure.md.
         let largest_summable = (1u64 << 63) - 512;
         assert_eq!(
             measure_raw(largest_summable),

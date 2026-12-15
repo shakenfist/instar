@@ -115,7 +115,7 @@ RUNTIME_CREATE_IMAGES = {
 # checks every FULLY_PRESENT block against the end of the file on open, and
 # sizes a partial last block by its BAT index rather than its payload index,
 # so past the first chunk it demands a whole block the file does not hold.
-# See "VHDX partial last block past the first chunk" in docs/quirks.md.
+# See "VHDX partial last block past the first chunk" in docs/quirks/image-structure.md.
 QEMU_CANNOT_OPEN = {
     PARTIAL_PAST_FIRST_CHUNK: 4608 * MiB + 512 * KiB,
 }
@@ -543,7 +543,7 @@ class TestVhdxFixedReads(InstarTestBase):
     def test_qemu_cannot_open_its_partial_block_past_the_first_chunk(self):
         """The host qemu-img check calls its own fixed image truncated, where instar check passes it.
 
-        This pins the qemu defect recorded in docs/quirks.md, "VHDX partial
+        This pins the qemu defect recorded in docs/quirks/image-structure.md, "VHDX partial
         last block past the first chunk": qemu sizes a partial last block by
         its BAT index, so past the first chunk it requires a whole block.
         `test_vhdx_fixed_4608_5M_block_1M_bsz_off_check` requires instar to
@@ -561,10 +561,11 @@ class TestVhdxFixedReads(InstarTestBase):
                                timeout=QEMU_TOOL_TIMEOUT)
         if r.returncode == 0:
             self.skipTest('the host qemu-img now opens its own fixed image with a partial last block past the '
-                          'first chunk, so the docs/quirks.md entry "VHDX partial last block past the first '
-                          'chunk" may be obsolete')
-        self.assertEqual(2, r.returncode, f'qemu-img check exited {r.returncode}, not 2 (see docs/quirks.md, '
-                                          f'"VHDX partial last block past the first chunk"): {r.stderr!r}')
+                          'first chunk, so the docs/quirks/image-structure.md entry "VHDX partial last block past '
+                          'the first chunk" may be obsolete')
+        self.assertEqual(2, r.returncode, f'qemu-img check exited {r.returncode}, not 2 (see '
+                                          f'docs/quirks/image-structure.md, "VHDX partial last block past the first '
+                                          f'chunk"): {r.stderr!r}')
 
     def _truncated_partial_fixture(self, workdir: Path, length):
         """A copy of the 17M fixture, whose last block is partial and present, cut to `length` bytes."""

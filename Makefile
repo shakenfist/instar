@@ -118,7 +118,7 @@ LINT_IMAGE := instar-rust-lint
 # name (full Debian with qemu-utils, libyal parsers, fuzz/audit tools)
 # and runs everything else, so the many CI `docker run instar-build`
 # test/fuzz invocations stay correct without change. See
-# the container sections of docs/development.md.
+# the container sections of docs/development/building.md.
 INSTAR_BUILD_IMAGE := instar-release
 INSTAR_DEV_IMAGE := instar-build
 
@@ -1186,7 +1186,7 @@ endif
 # queue and the tagged commit has the CI run the release workflow requires:
 # propose-release opens a pull request with the bump, and, once that has
 # merged through the queue, tag-release tags the merged commit and pushes
-# the tag. See "Releases" in docs/development.md.
+# the tag. See "Releases" in docs/development/releases.md.
 #
 # Usage: make propose-release VERSION=x.y.z
 #        make tag-release VERSION=x.y.z [COMMIT=<sha>]

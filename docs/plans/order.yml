@@ -10,3 +10,6 @@
 - PLAN-bat-population.md: Populated BAT output
 - PLAN-multi-extent-vmdk.md: Multi-extent VMDK output
 - PLAN-http-input.md: Streaming image input over HTTP and HTTPS
+- PLAN-543-merge-queue-path.md: Cutting the merge queue's critical path
+- PLAN-611-backing-path-oracle.md: Backing-path resolution oracle
+- PLAN-654-subcluster-classification.md: One subcluster classification for qcow2

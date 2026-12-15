@@ -263,7 +263,7 @@ class TestVersionMatchSelection(testtools.TestCase):
 class TestProfileSelectionMatrix(InstarTestBase):
     """Guard get_profile_for_installed_qemu against the real testdata
     version map for every distro qemu version in the CI matrix
-    (docs/testing.md, "qemu-img version profiles and the distro
+    (docs/testing/qemu-versions.md, "qemu-img version profiles and the distro
     matrix")."""
 
     # (version string, expected info profile) per matrix distro.

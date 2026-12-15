@@ -2222,7 +2222,7 @@ class TestBenchQed(BenchTestBase):
 
     Unlike VDI/Parallels/QCOW1/DMG -- which graduated to real read
     formats -- QED stays read-refused by deliberate policy (see
-    docs/quirks.md "QED read-refusal as policy").  bench routes
+    docs/quirks/detection.md "QED read-refusal as policy").  bench routes
     every source through the issue-#444 host chain-discovery gate, so a
     QED input is refused there ("input format 'qed' is detected but not
     supported for reading (detection and info only)") before any guest

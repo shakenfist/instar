@@ -1229,7 +1229,7 @@ class TestBitmapRefusals(TestBitmapSmoke):
         """A qed image is refused host-side, byte-unchanged.
 
         QED is read-refused as deliberate policy (see the "QED
-        Read-Refusal Is Deliberate Policy" section of docs/quirks.md).
+        read-refusal as policy" section of docs/quirks/detection.md).
         QED's offset-0 header magic is recognised by
         `probe_bitmap_target`, which runs before any guest launch (no
         kvm) and refuses every non-qcow2 format -- so a QED image is

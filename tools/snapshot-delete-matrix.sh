@@ -11,7 +11,7 @@
 # freed clusters read back as zeros, while instar deliberately never
 # writes to freed clusters (stale bytes remain). Disabling the
 # protocol-level discard on the qemu side removes that documented
-# divergence (docs/quirks.md) and the qcow2 metadata comparison is
+# divergence (docs/snapshot.md) and the qcow2 metadata comparison is
 # then exact: cmp over the common prefix, with any instar tail
 # beyond qemu's length all zeroes (the sector-granular tail quirk).
 #

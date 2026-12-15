@@ -567,7 +567,7 @@ class TestAmendRefusals(TestAmendSmoke):
         """amend refuses a qed image, leaving it byte-unchanged.
 
         instar keeps QED read-refused as policy (see "QED read-refusal
-        as policy" in docs/quirks.md).  amend is
+        as policy" in docs/quirks/detection.md).  amend is
         qcow2-only; a QED image (recognised by its offset-0 header
         magic) is refused with "only qcow2 images can be amended"
         before any header byte changes.  qemu-img has no QED amend

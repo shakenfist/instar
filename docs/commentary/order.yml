@@ -1,0 +1,5 @@
+title: Commentary
+pages:
+  - index.md: Introduction to the commentary
+  - reading-order.md: Reading order
+  - architectural-decisions.md: Architectural decisions

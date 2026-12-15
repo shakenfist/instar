@@ -9,7 +9,7 @@
 # encrypt.iter-time does not stop the timing. A test built like that
 # ejected three unrelated pull requests from the merge queue (#905).
 # Tests use the prebuilt qcow2-luks fixture instead, via
-# get_image('qcow2-luks'); docs/testing.md states the convention.
+# get_image('qcow2-luks'); docs/testing/harness.md states the convention.
 #
 # The match is deliberately the option, not the command shape: any
 # `encrypt.format=luks` and any `luksFormat` (cryptsetup derives a key
@@ -64,7 +64,7 @@ if [ "${GREP_STATUS}" -eq 0 ]; then
         echo "ERROR: runtime LUKS create in a test: ${hit}" >&2
     done <<< "${HITS}"
     echo "check-no-runtime-luks-create: $(grep -c . <<< "${HITS}") problem(s) found." >&2
-    echo "Use the prebuilt qcow2-luks fixture; see docs/testing.md." >&2
+    echo "Use the prebuilt qcow2-luks fixture; see docs/testing/harness.md." >&2
     exit 1
 fi
 

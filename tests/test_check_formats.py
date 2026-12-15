@@ -192,7 +192,7 @@ class TestCheckCorruptImages(InstarTestBase):
     - vhd-corrupt-disktype.vhd: VHD with invalid disk type (255)
 
     Tests will skip gracefully until images are created.
-    See docs/quirks.md "Test Images (Planned)" section for details.
+    See docs/quirks/detection.md "Test Images (Planned)" section for details.
     """
 
     def test_vmdk_corrupt_version(self):
@@ -2624,7 +2624,7 @@ class TestCheckQedRefusal(InstarTestBase):
 
     QED is read-refused by deliberate policy -- there is no demand for
     it and oslo.utils bans it outright (see "QED read-refusal as policy"
-    in docs/quirks.md): QED keeps its info/detection path but has no
+    in docs/quirks/detection.md): QED keeps its info/detection path but has no
     reader.  check does not
     link the chain reader and its own format dispatch has no QED arm.
     Unlike DMG (a koly-trailer probe that check never sees, so check

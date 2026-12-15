@@ -76,7 +76,8 @@ permissions:
 # only by the aggregates.
 #
 # If you are here to "fix" the gating so everything runs everywhere,
-# read the merge-queue section of docs/development.md first.
+# read "Pull requests versus the merge queue" in
+# docs/testing/running.md first.
 jobs:
   # Detect docs-only changes so the heavy jobs can skip them. This
   # replaces the trigger-level `paths:` filter this workflow used to
@@ -154,6 +155,18 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: python3 -I tools/ci/check-install-versions.py
 
+      # Here for the same reason: the lists it checks are in docs/. Its
+      # tests run in ci-tooling.
+      - name: Check docs order.yml files list their pages
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: python3 -I tools/ci/check-doc-order.py
+
+      # Here for the same reason: the list it checks is in docs/, so a
+      # docs-only pull request can break it. Its tests run in ci-tooling.
+      - name: Check the documented test module list matches tests/
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: python3 -I tools/ci/check-test-modules.py
+
       # Here because it also checks the fuzz target count three docs
       # pages state, and a docs-only pull request skips ci-tooling. A
       # target missing from coverage-fuzz.yml's TARGETS array is never
@@ -212,7 +225,7 @@ jobs:
   # The coverage-fuzz helpers only run when a target actually crashes,
   # so nothing else here exercises them -- which is how they managed to
   # break every nightly fuzz run for a month. See "Crash reporting" in
-  # docs/testing.md.
+  # docs/testing/coverage-fuzzing.md.
   ci-tooling:
     name: "CI tooling guards"
     needs: check_paths
@@ -308,9 +321,9 @@ jobs:
       # BROKEN with nothing to notice until someone spends the full
       # docker-and-testdata run. This counts the occurrences without
       # mutating, building or running anything, and also asserts the
-      # case, reader and survivor counts docs/testing.md quotes. The
-      # numbers deliberately do not appear here: a count in a comment
-      # is one more place to go stale, which is what it did.
+      # case, reader and survivor counts docs/testing/differencing.md
+      # quotes. The numbers deliberately do not appear here: a count in
+      # a comment is one more place to go stale, which is what it did.
       - name: Check the mutation patterns still land
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/mutate-differencing.sh --check-patterns
@@ -458,12 +471,12 @@ jobs:
       # Five operations compose a differencing image, so anything in
       # the tree saying instar cannot read or compose one is false.
       # This lint was written for that sweep, documented in
-      # docs/testing.md as the guard for the convention, and then run
-      # nowhere: its only evidence was a one-off exit 0 recorded in a
-      # plan (#663). Pure text parsing: no docker, no cargo, no
-      # testdata. The self-test runs too, because a lint that has only
-      # ever been run against a clean tree has not been shown to catch
-      # anything.
+      # docs/testing/differencing.md as the guard for the convention,
+      # and then run nowhere: its only evidence was a one-off exit 0
+      # recorded in a plan (#663). Pure text parsing: no docker, no
+      # cargo, no testdata. The self-test runs too, because a lint that
+      # has only ever been run against a clean tree has not been shown
+      # to catch anything.
       - name: Check for false capability claims
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 tools/check-no-capability-claims.py
@@ -678,7 +691,7 @@ jobs:
     # merge_group run is by definition superseded and its queue branch
     # already abandoned. A re-run is not a queue build, though. It keeps
     # its original event, so with the base-branch key a "Re-run jobs" on
-    # an old queue run, the release recovery in docs/development.md,
+    # an old queue run, the release recovery in docs/development/releases.md,
     # would cancel the live queue entry or be cancelled by it. Re-runs
     # therefore keep their own queue branch's group. The merge_group-
     # prefix keeps a queue run from sharing a group with a
@@ -923,7 +936,7 @@ jobs:
   # coverage -- it is floor coverage, the one packaging signal a pull
   # request cannot otherwise have. Per-distro behaviour across all
   # seven entries stays in the merge queue matrix, which remains the
-  # acceptance gate; see docs/development.md for the
+  # acceptance gate; see docs/testing/running.md for the
   # full design.
   package-smoke:
     needs: [check_paths, build-and-test]
@@ -990,7 +1003,7 @@ jobs:
   # debian:bullseye (glibc 2.31, symbol floor GLIBC_2.30), so a single
   # artifact set installs on every distro in the matrix -- down to Rocky
   # 9's glibc 2.34. That was the entire point of the build/dev container
-  # split; see the container sections of docs/development.md.
+  # split; see the container sections of docs/development/building.md.
   #
   # Consequence worth knowing when reading a red matrix: if an entry
   # fails while *installing* the package, that is a glibc-floor
@@ -1094,7 +1107,7 @@ jobs:
     # instar-testdata dependencies disk, which is what lets the step below
     # require the cache instead of cloning 7.46 GiB. The label is verified
     # alongside `debian-13` only -- see "Test Data Location" in
-    # docs/testing.md.
+    # docs/testing/test-images.md.
     runs-on: [self-hosted, debian-13, xl, instar]
     # Generous on purpose: the suite is ~3250 tests at concurrency 4 in
     # a container, and a timeout firing mid-suite is indistinguishable
@@ -1225,7 +1238,7 @@ jobs:
     # instar-testdata dependencies disk, which is what lets the step below
     # require the cache instead of cloning 7.46 GiB. The label is verified
     # alongside `debian-13` only -- see "Test Data Location" in
-    # docs/testing.md.
+    # docs/testing/test-images.md.
     runs-on: [self-hosted, debian-13, xl, instar]
     timeout-minutes: 45
 
@@ -1489,7 +1502,7 @@ jobs:
     # instar-testdata dependencies disk, which is what lets the step below
     # require the cache instead of cloning 7.46 GiB. The label is verified
     # alongside `debian-13` only -- see "Test Data Location" in
-    # docs/testing.md.
+    # docs/testing/test-images.md.
     runs-on: [self-hosted, debian-13, xl, instar]
     timeout-minutes: 60
 
@@ -1576,7 +1589,7 @@ jobs:
     # instar-testdata dependencies disk, which is what lets the step below
     # require the cache instead of cloning 7.46 GiB. The label is verified
     # alongside `debian-13` only -- see "Test Data Location" in
-    # docs/testing.md.
+    # docs/testing/test-images.md.
     runs-on: [self-hosted, debian-13, xl, instar]
     timeout-minutes: 90
 
@@ -1712,7 +1725,7 @@ jobs:
     # instar-testdata dependencies disk, which is what lets the step below
     # require the cache instead of cloning 7.46 GiB. The label is verified
     # alongside `debian-13` only -- see "Test Data Location" in
-    # docs/testing.md.
+    # docs/testing/test-images.md.
     runs-on: [self-hosted, debian-13, xl, instar]
     timeout-minutes: 30
     continue-on-error: true

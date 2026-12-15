@@ -55,7 +55,7 @@ STEP_INDENT = 6
 #: indented deeper, and this check is a text scan, so without the test
 #: any line of the step's text that read like a key would be taken for
 #: it. A step that echoes the condition into a file, or quotes it the way
-#: docs/development.md does, is the plausible way that happens.
+#: docs/development/conventions.md does, is the plausible way that happens.
 STEP_KEY_INDENT = STEP_INDENT + 2
 
 
@@ -269,7 +269,7 @@ def main(argv):
         print(f'    {GUARD}', file=sys.stderr)
         print('Without it the job stops at the first failing guard and reports every', file=sys.stderr)
         print('later one as skipped, so one failure hides the rest. See the comment', file=sys.stderr)
-        print('above the first guard step and "CI tooling guards" in docs/development.md.', file=sys.stderr)
+        print('above the first guard step and "CI tooling guards" in docs/development/conventions.md.', file=sys.stderr)
         return 1
 
     print(f'check-ci-guard-steps: all {checked} guard steps in {JOB} carry the condition.')

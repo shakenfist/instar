@@ -3848,12 +3848,12 @@ class TestConvertVhdxFixedLarge(InstarTestBase):
     def test_partial_last_block_past_the_first_chunk_matches_qemu_img(self):
         """The size qemu-img creates but cannot reopen converts to qemu-img's structure, and instar checks it clean.
 
-        Its last payload block is partial, FULLY_PRESENT and past the first chunk, so qemu's open-time BAT check
-        demands a whole block the file does not hold ("VHDX partial last block past the first chunk" in
-        docs/quirks.md). `qemu-img convert` cannot finalise its own output here -- it reopens it and fails the same
-        way -- so the oracle is `qemu-img create` of the same virtual size, which writes the identical fixed
-        structure (block_state_zero=off, every payload entry FULLY_PRESENT, a function of size and block size alone).
-        Neither `qemu-img check` nor `info` can read instar's output, so the structure is compared instead.
+        Its last payload block is partial, FULLY_PRESENT and past the first chunk, so qemu's open-time BAT check demands
+        a whole block the file does not hold ("VHDX partial last block past the first chunk" in
+        docs/quirks/image-structure.md). `qemu-img convert` cannot finalise its own output here -- it reopens it and
+        fails the same way -- so the oracle is `qemu-img create` of the same virtual size, which writes the identical
+        fixed structure (block_state_zero=off, every payload entry FULLY_PRESENT, a function of size and block size
+        alone). Neither `qemu-img check` nor `info` can read instar's output, so the structure is compared instead.
         """
         self._require_qemu_img()
         self.skip_unless_qemu_supports('vhdx')

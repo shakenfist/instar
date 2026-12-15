@@ -8,7 +8,7 @@
 # that still passes against a deliberately broken emitter is not
 # guarding what its name says it guards.
 #
-# See docs/testing.md and docs/plans/PLAN-differencing.md.
+# See docs/testing/differencing.md and docs/plans/PLAN-differencing.md.
 #
 # Vocabulary, which is the whole point of the script:
 #
@@ -469,7 +469,7 @@ rust_survivor_case() {
     # surviving mutation is a real result about the tests, and the next
     # person to find it should read the reason instead of concluding
     # the test is weak. check_case_count asserts how many there are
-    # against docs/testing.md, so the prose cannot drift from the
+    # against docs/testing/differencing.md, so the prose cannot drift from the
     # script.
     #
     # The verdict is therefore inverted: surviving is SURVIVOR and
@@ -648,7 +648,7 @@ self_test() {
     return 0
 }
 
-# The number of cases. docs/testing.md quotes this figure and the
+# The number of cases. docs/testing/differencing.md quotes this figure and the
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
@@ -663,29 +663,29 @@ check_case_count() {
     # should be derivable cannot leave its own claim hand-maintained.
     local documented bad='no'
     documented="$(grep -oE 'There are \*\*[0-9]+ cases\*\*' \
-        "${REPO_ROOT}/docs/testing.md" 2>/dev/null | grep -oE '[0-9]+' | head -1)"
+        "${REPO_ROOT}/docs/testing/differencing.md" 2>/dev/null | grep -oE '[0-9]+' | head -1)"
 
     # The reader and survivor counts are quoted in prose too, and three
     # review items in one round were that prose going stale against the
     # script. Derive both from the source of truth -- the case list in
-    # this file -- and make docs/testing.md state them in a form that
+    # this file -- and make docs/testing/differencing.md state them in a form that
     # can be checked, rather than trusting anyone to update two places.
     local reader_actual survivor_actual reader_doc survivor_doc
     reader_actual="$(grep -cE "^rust_(survivor_)?case '(vhd|vhdx)-read-" "${BASH_SOURCE[0]}")"
     survivor_actual="$(grep -cE '^rust_survivor_case ' "${BASH_SOURCE[0]}")"
     reader_doc="$(grep -oE '\*\*[0-9]+ reader cases\*\*' \
-        "${REPO_ROOT}/docs/testing.md" 2>/dev/null | grep -oE '[0-9]+' | head -1)"
+        "${REPO_ROOT}/docs/testing/differencing.md" 2>/dev/null | grep -oE '[0-9]+' | head -1)"
     survivor_doc="$(grep -oE '\*\*[0-9]+ survivor cases?\*\*' \
-        "${REPO_ROOT}/docs/testing.md" 2>/dev/null | grep -oE '[0-9]+' | head -1)"
+        "${REPO_ROOT}/docs/testing/differencing.md" 2>/dev/null | grep -oE '[0-9]+' | head -1)"
     if [ "${reader_doc:-x}" != "${reader_actual}" ]; then
         echo >&2
-        echo "docs/testing.md says '${reader_doc:-no}' reader cases;" >&2
+        echo "docs/testing/differencing.md says '${reader_doc:-no}' reader cases;" >&2
         echo "this script defines ${reader_actual}." >&2
         bad='yes'
     fi
     if [ "${survivor_doc:-x}" != "${survivor_actual}" ]; then
         echo >&2
-        echo "docs/testing.md says '${survivor_doc:-no}' survivor cases;" >&2
+        echo "docs/testing/differencing.md says '${survivor_doc:-no}' survivor cases;" >&2
         echo "this script defines ${survivor_actual}." >&2
         bad='yes'
     fi
@@ -721,10 +721,10 @@ check_case_count() {
         doc_pattern="${spec##*##}"
         group_actual="$(grep -cE "${pattern}" "${BASH_SOURCE[0]}")"
         group_doc="$(grep -oE "${doc_pattern}" \
-            "${REPO_ROOT}/docs/testing.md" 2>/dev/null | grep -oE '[0-9]+' | head -1)"
+            "${REPO_ROOT}/docs/testing/differencing.md" 2>/dev/null | grep -oE '[0-9]+' | head -1)"
         if [ "${group_doc:-x}" != "${group_actual}" ]; then
             echo >&2
-            echo "docs/testing.md says '${group_doc:-no}' ${label};" >&2
+            echo "docs/testing/differencing.md says '${group_doc:-no}' ${label};" >&2
             echo "this script defines ${group_actual}." >&2
             bad='yes'
         fi
@@ -737,16 +737,16 @@ check_case_count() {
     fi
     if [ -z "${documented}" ]; then
         echo >&2
-        echo 'docs/testing.md no longer states the case count in the form' >&2
+        echo 'docs/testing/differencing.md no longer states the case count in the form' >&2
         echo '"There are **N cases**", so it cannot be checked against.' >&2
         bad='yes'
     elif [ "${documented}" -ne "${EXPECTED_CASES}" ]; then
         echo >&2
-        echo "docs/testing.md says ${documented} cases, EXPECTED_CASES says ${EXPECTED_CASES}." >&2
+        echo "docs/testing/differencing.md says ${documented} cases, EXPECTED_CASES says ${EXPECTED_CASES}." >&2
         bad='yes'
     fi
     [ "${bad}" = 'no' ] && return 0
-    echo 'Update EXPECTED_CASES and docs/testing.md together.' >&2
+    echo 'Update EXPECTED_CASES and docs/testing/differencing.md together.' >&2
     return 1
 }
 

@@ -255,7 +255,7 @@ else
     # Where an install has a fallback arm, the arm gets a short deadline
     # of its own, so that a mirror that stays broken costs one wait per
     # install rather than one per arm. See "Distro mirrors and dnf" in
-    # docs/development.md.
+    # docs/development/ci.md.
     /workspace/tools/ci/dnf.sh install -y --setopt=install_weak_deps=False "/pkg/$PKG_FILE"
     # The test deps (testtools >= 2.9.1) require Python >= 3.10, but some
     # EL streams (Rocky/RHEL 9) default python3 to 3.9. Install a newer

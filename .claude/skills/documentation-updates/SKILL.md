@@ -77,9 +77,10 @@ When adding detection for a new format:
 These are frequently forgotten - always check:
 
 1. **`--extra-detail` changes** - Update the supported formats list
-2. **Quirk behavior changes** - Update `docs/quirks.md`
+2. **Quirk behavior changes** - Update the subject page under `docs/quirks/`, or the command page's "Known divergences" section; `docs/quirks.md` indexes the pages, not the individual quirks
 3. **Error message changes** - Document new error conditions
 4. **Output format changes** - Update `docs/output-formats.md`
+5. **New pages** - List a new page under `docs/` in its directory's `order.yml` (a new directory needs one), or the `doc-order` hook refuses the commit
 
 ## Verification
 
@@ -109,7 +110,8 @@ include:
 
 When adding a new quirk behavior:
 
-1. Classify as safe or unsafe in `docs/quirks.md`
-2. Document the flag that controls it in `docs/configuration.md`
-3. Explain security implications if unsafe
-4. Provide examples of behavior difference
+1. Write the quirk on the subject page under `docs/quirks/`, or in the command page's "Known divergences" section
+2. Classify as safe or unsafe, on the page you wrote it on; add a row to `docs/quirks.md` only if you created a new subject page
+3. Document the flag that controls it in `docs/configuration.md`
+4. Explain security implications if unsafe
+5. Provide examples of behavior difference

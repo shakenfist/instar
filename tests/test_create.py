@@ -2153,7 +2153,7 @@ class TestCreatePreallocation(InstarTestBase):
 def descriptor_without_ddb(descriptor):
     """A VMDK descriptor with qemu's DDB entries removed, for comparing with instar's.
 
-    instar writes no `ddb.` lines (docs/quirks.md says why). Dropping them
+    instar writes no `ddb.` lines (docs/create.md says why). Dropping them
     leaves qemu's blank separator line after `#DDB` at the end of the text,
     so trailing blank lines are reduced to a single final newline on both
     sides.
@@ -2561,8 +2561,8 @@ class TestCreateVhdxFixedLarge(InstarTestBase):
 
         Its last payload block is partial, FULLY_PRESENT and past the first chunk, so qemu's open-time BAT check
         demands a whole block the file does not hold ("VHDX partial last block past the first chunk" in
-        docs/quirks.md). instar writes the same file, so qemu-img cannot open instar's either, and neither
-        `qemu-img check` nor `info` can be an oracle for it; the structure is compared instead.
+        docs/quirks/image-structure.md). instar writes the same file, so qemu-img cannot open instar's either, and
+        neither `qemu-img check` nor `info` can be an oracle for it; the structure is compared instead.
         """
         self._require_qemu_img()
         self.skip_unless_qemu_supports('vhdx')
