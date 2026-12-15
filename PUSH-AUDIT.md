@@ -589,7 +589,7 @@ you (`scope.patch`), **not** a `git diff develop...HEAD`
 you run yourself, which on a push-audit branch covers
 only what the audit branch adds -- and verify:
 
-<!-- shared-block: readme-discipline v1 -->
+<!-- shared-block: readme-discipline v2 -->
 README discipline (shared block; do not edit -- the canonical
 copy lives in shakenfist/development at
 `templates/shared-blocks/readme-discipline.md`):
@@ -605,6 +605,10 @@ copy lives in shakenfist/development at
 - README growth is itself a finding: if the diff adds README
   content that belongs in `docs/`, flag it as blocking and
   move it.
+- A short section near the end that says where to arrange
+  paid support, commercial development or sponsorship is part
+  of the pitch, not growth. Keep it to a few lines and link to
+  the page that holds the details, rather than copying them.
 <!-- shared-block-end -->
 
 <!-- shared-block: llm-doc-discipline v1 -->

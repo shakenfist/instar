@@ -116,6 +116,13 @@ for common development tasks — scaffolding operations, format
 references, debugging, test images, and the project's own conventions
 for error handling, testing and documentation.
 
+## Commercial support and sponsorship
+
+Paid support for Instar, commercial development and sponsorship are
+arranged with its maintainer, Michael Still: see
+[Work with us](https://mach33labs.com/work-with-us/). Bug reports and
+questions are welcome in the issue tracker either way.
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See LICENSE file for details.
