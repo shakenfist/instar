@@ -246,6 +246,8 @@ not be composed
 
 ## Known divergences from `qemu-img rebase`
 
+This section records the measured parity findings and migration notes alongside the divergences.
+
 ### Unsafe (`-u`) is byte-equivalent across qemu-img versions
 
 The post-rebase `qemu-img info --output=json` for `instar

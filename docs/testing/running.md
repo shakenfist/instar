@@ -642,7 +642,8 @@ class-level convert split has a subtler gap: a `test_convert` class
 containing `Vhd` but not matching `TestConvert.*Vhd` would be excluded
 by the qcow2 job and missed by the vhd job.
 
-The run-integrity guard that those jobs share,
+The run-integrity guard that those jobs share (the rules it enforces
+are in [qemu-versions.md](qemu-versions.md)),
 `tools/ci/check-stestr-run.sh`, expects one run per file and refuses a
 file holding two totals blocks: every number it reads is the last one
 in the file, so a second run would hide whatever the first did. It

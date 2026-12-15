@@ -353,7 +353,7 @@ Parallels map/measure gaps.
 **Unchanged by the graduation**: `check` exits 63 (the wording difference
 is cosmetic and not worth chasing — only qemu-img's own error strings
 are pinned as version-stable, per the established policy for
-malformed-fixture messages elsewhere in this document). `map` and
+malformed-fixture messages on the sibling quirks pages). `map` and
 `measure` stay clean refusals on qcow1 input, fuzzer-gated like the
 VDI/Parallels refusals, tracked as future work rather than part of this
 format's current support.

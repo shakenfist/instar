@@ -240,6 +240,8 @@ base for the zeroed range, not for the bytes it holds.
 
 ## Known divergences from `qemu-img commit`
 
+This section records the measured parity findings and migration notes alongside the divergences.
+
 ### A zero-flag overlay cluster commits as an allocated cluster of zeros
 
 qemu records a zero-flag entry with nothing allocated for the

@@ -359,6 +359,8 @@ compat=0.10` is the way to get a v2 image out of instar today.
 
 ## Known divergences from `qemu-img resize`
 
+This section records the measured parity findings and migration notes alongside the divergences.
+
 - **A qcow2 encrypted other than with LUKS is refused**, grow and
  shrink alike, with `refusing to resize a qcow2 encrypted other than
  with LUKS` (`ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED`). Legacy

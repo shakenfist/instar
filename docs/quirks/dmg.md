@@ -60,7 +60,7 @@ treated as an error: qemu's binary search deterministically resolves
 to whichever chunk the search lands on first, and instar's sorted-
 table walk matches that behaviour exactly (no shipped fixture
 exercises an overlap; it is a recorded corner, matching the
-established policy elsewhere in this document for un-fixtured
+established policy on the sibling quirks pages for un-fixtured
 adversarial shapes). Pinned by the `dmg-gap` fixture: `info`
 succeeds on both instar and qemu at virtual size 8192 bytes (a koly
 `SectorCount` of 16 against 8 sectors of real mish coverage), while
@@ -364,8 +364,9 @@ image (with or without `--output json`) exits 63 with `This image
 format (raw) does not support checks` — genuine rc parity with
 qemu-img's own dmg-check refusal, with only the named format
 differing, a documented consequence of `check` not being a
-chain-discovery consumer (see "DMG Pass-Through as Raw in the
-In-Place Ops" earlier on this page, which covers `check` alongside `map`/`measure`/
+chain-discovery consumer (see the
+[retained pass-through](detection.md#dmg-pass-through-as-raw-in-the-in-place-ops-accepted-behaviour)
+entry, which covers `check` alongside `map`/`measure`/
 `resize`). Real DMG check support is future work.
 
 ### `dmg-sectorcount-negative`: A Pre-Existing Unknown-Format Pass-Through, Now Pinned

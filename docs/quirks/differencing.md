@@ -264,7 +264,7 @@ mis-read (rc 0, wrong data), differencing VHDX is refused (rc 1,
 #### Why This Matters
 
 A silent, wrong composition that exits 0 is worse than a refusal — it is
-exactly the "raw as fallback" shape of unsafe quirk this document otherwise
+exactly the "raw as fallback" shape of unsafe quirk that [detection.md](detection.md)
 warns about, except here the wrongness comes from *dropping* data (the
 parent's blocks) rather than accepting an unintended input. Anyone piping
 `qemu-img convert`'s exit code as a success signal gets corrupted output

@@ -422,6 +422,8 @@ rounding drift against the value instar itself reports.
 
 ## Known divergences from `qemu-img bench`
 
+This section records the measured parity findings and changes against pre-migration instar alongside the divergences.
+
 Each entry in the list below is recorded in the `KNOWN_BENCH_DIVERGENCES`
 registry in [`tests/test_bench.py`](https://github.com/shakenfist/instar/blob/develop/tests/test_bench.py), named
 by its registry key, so a cross-validation mismatch that is *not*

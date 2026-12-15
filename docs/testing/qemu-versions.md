@@ -151,6 +151,9 @@ and adversarial suites) keep running there. Detect capability this way
 rather than from `qemu-img --help`, whose "Supported formats:" line qemu
 10.x no longer prints.
 
+The run-integrity rules below are enforced by the guard described in
+[running.md](running.md).
+
 **A truncated run must never look green.** subunit v2 refuses to write a
 packet larger than ~4MB, so a failing assertion that renders a
 multi-megabyte image buffer raises `ValueError: Length too long` and

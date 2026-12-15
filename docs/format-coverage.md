@@ -38,7 +38,7 @@ this approach is secure.
 | Format | oslo.utils | instar | Test Images |
 |--------|------------|-------|-------------|
 | QCOW2 (v2/v3) | Yes | Yes | cirros-qcow2, qcow2-v2, many edge-cases |
-| QCOW1 ("qcow") | No | Yes‡ | qcow1-data, qcow1-compressed, qcow1-backing, qcow1-backing-base, and 8 more (see below) |
+| QCOW1 ("qcow") | No | Yes‡ | qcow1-data, qcow1-compressed, qcow1-backing, qcow1-backing-base, and 8 more (see [test-images.md](testing/test-images.md)) |
 | VMDK (monolithic sparse) | Yes | Yes | plaso-vmdk, vmdk-multi-partition |
 | VMDK (stream optimized) | Yes | Yes | vmdk-streamoptimized |
 | VMDK (v3/COWD) | Yes | Yes | vmdk-v3 |
@@ -47,14 +47,14 @@ this approach is secure.
 | RAW | Yes | Yes | raw-mbr-partitioned, raw-gpt-partitioned, etc. |
 | MBR partition table | Yes | Yes | raw-mbr-partitioned |
 | GPT partition table | Yes | Yes | raw-gpt-partitioned |
-| VDI | Yes | Yes | vdi-simple, vdi-data-dynamic, vdi-static-data, vdi-odd-size, and 6 more (see below) |
+| VDI | Yes | Yes | vdi-simple, vdi-data-dynamic, vdi-static-data, vdi-odd-size, and 6 more (see [test-images.md](testing/test-images.md)) |
 | QED | Yes (banned) | Yes | qed-simple |
 | ISO | Yes | Yes* | iso-simple |
 | LUKS | Yes | Yes | luks-v1, luks-v2, luks-v1-raw-gpt, luks-v1-qcow2, luks-v1-aes-xts |
-| Parallels | No | **Yes** | parallels-v1, parallels-v2, parallels-data-v1, parallels-data-v2, and 7 more (see below) |
+| Parallels | No | **Yes** | parallels-v1, parallels-v2, parallels-data-v1, parallels-data-v2, and 7 more (see [test-images.md](testing/test-images.md)) |
 | Bochs | No | **Yes** | bochs-growing |
 | cloop | No | **Yes** | cloop-simple |
-| DMG | No | **Yes**† | dmg-simple, dmg-mixed, dmg-multipart, dmg-rsrc-fork, and 12 more (see below) |
+| DMG | No | **Yes**† | dmg-simple, dmg-mixed, dmg-multipart, dmg-rsrc-fork, and 12 more (see [test-images.md](testing/test-images.md)) |
 
 *\* ISO detection is controlled by `--unsafe-quirks` flag: by default instar reports "iso", but with `--unsafe-quirks` it reports "raw" to match qemu-img behavior. See [quirks.md](quirks.md) for details.*
 

@@ -292,7 +292,7 @@ must check the exit status before parsing.
 
 ## Known divergences from qemu-img
 
-The divergences from `qemu-img map` are below, each with its rationale
+The divergences from `qemu-img map` are below (with the parity findings measured alongside them), each with its rationale
 and future-work pointer. The canonical list of integration-test cases
 skipped due to them is `KNOWN_MAP_DIVERGENCES` in `tests/test_map.py`.
 

@@ -5111,7 +5111,7 @@ class TestVhdFooterCopyChecksum(DifferencingTestBase):
     cannot read a differencing VHD at all, and libvhdi 20240509 reports
     a child whose copy at 0 fails its checksum as a sound differencing
     disk. instar refuses it for the same reason it refuses a dynamic
-    image, recorded in docs/quirks/differencing.md.
+    image, recorded in docs/create.md.
     """
 
     WORDING = 'Incorrect header checksum'
