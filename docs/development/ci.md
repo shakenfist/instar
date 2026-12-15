@@ -510,8 +510,8 @@ assignee. [The Renovate audit](https://github.com/shakenfist/development/blob/ma
 describes the runner, its cadence and the preset's contents.
 
 `renovate.json` keeps only what is instar's own: the bullseye freeze on
-the release image's base (see "Do not bump the release image's base"
-above), the crate groups, and the `customManagers` entry for the cargo
+the release image's base (see [Do not bump the release image's
+base](building.md#do-not-bump-the-release-images-base)), the crate groups, and the `customManagers` entry for the cargo
 tool pins, which `tools/ci/check-devcontainer-pins.sh` cross-checks
 against both Dockerfiles. Local `packageRules` are applied after the
 preset's, so they win where the two overlap.

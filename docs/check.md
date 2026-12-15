@@ -40,6 +40,10 @@ For QCOW2 images, check validates:
   including correct handling of compressed cluster host ranges
 - Cluster sizes from 512B to 2MB (cluster_bits 9-21)
 - Dirty/corrupt incompatible feature flags
+- External data files: data clusters are bounds-checked against the
+  data file's length (when one was provided), and overlap and refcount
+  validation is skipped for them, because those track the metadata
+  file only
 
 ## QCOW2 repair
 

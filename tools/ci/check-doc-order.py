@@ -4,7 +4,7 @@
 shakenfist.com publishes only the pages an order.yml names, and a directory
 without one drops out of the navigation, so a new page missing from the list
 vanishes from the site with every other check green. This reports each
-tracked markdown page its directory's order.yml omits, each entry naming a
+markdown page its directory's order.yml omits, each entry naming a
 file that does not exist, each entry listed twice, and each directory that
 holds markdown but has no order.yml, and exits 1 if there are any.
 

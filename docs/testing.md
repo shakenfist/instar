@@ -126,7 +126,7 @@ commit anything.
 A green suite does not mean the assertions are right either. A test
 suite written alongside a fix can pin the defect as intended: an
 earlier version of the staging helper's suite -- written for the
-automation described under *Fixing fuzzer findings* -- asserted that
+automation described under [Fixing fuzzer findings](testing/coverage-fuzzing.md#fixing-fuzzer-findings) -- asserted that
 files were dropped, which is exactly the behaviour that turned out to
 be the bug, so the gap was locked in and the suite stayed green
 through it (`ea036dd`). A green run means "matches the current

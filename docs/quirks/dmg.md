@@ -288,7 +288,7 @@ divergence into a real convert-time behavioural difference)
 
 #### Observed Behavior
 
-It is already recorded above that qemu-img's DMG probe is almost
+It is recorded in detection.md that qemu-img's DMG probe is almost
 entirely `.dmg`-filename-extension based, while instar detects DMG
 by content (the koly-trailer scan) regardless of filename (see
 [DMG Detection: Content-Based Trailer Probing vs qemu's Filename

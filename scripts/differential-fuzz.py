@@ -90,7 +90,7 @@ OPERATIONS = ['info', 'check', 'convert', 'convert_compressed', 'measure',
               'snapshot', 'repair', 'dd', 'bitmap', 'bench']
 
 # Known divergence categories to skip (unsafe quirks)
-# See docs/quirks.md for rationale
+# See docs/quirks/output.md for rationale
 KNOWN_DIVERGENCE_FIELDS = {
     # disk size varies by filesystem allocation
     'actual-size',

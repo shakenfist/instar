@@ -321,7 +321,8 @@ jobs:
       # BROKEN with nothing to notice until someone spends the full
       # docker-and-testdata run. This counts the occurrences without
       # mutating, building or running anything, and also asserts the
-      # case, reader and survivor counts docs/testing/differencing.md quotes. The
+      # case, reader and survivor counts docs/testing/differencing.md
+      # quotes. The
       # numbers deliberately do not appear here: a count in a comment
       # is one more place to go stale, which is what it did.
       - name: Check the mutation patterns still land
@@ -471,7 +472,8 @@ jobs:
       # Five operations compose a differencing image, so anything in
       # the tree saying instar cannot read or compose one is false.
       # This lint was written for that sweep, documented in
-      # docs/testing/differencing.md as the guard for the convention, and then run
+      # docs/testing/differencing.md as the guard for the convention,
+      # and then run
       # nowhere: its only evidence was a one-off exit 0 recorded in a
       # plan (#663). Pure text parsing: no docker, no cargo, no
       # testdata. The self-test runs too, because a lint that has only
