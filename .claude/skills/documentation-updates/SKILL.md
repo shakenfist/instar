@@ -80,6 +80,7 @@ These are frequently forgotten - always check:
 2. **Quirk behavior changes** - Update the subject page under `docs/quirks/`, or the command page's "Known divergences" section; `docs/quirks.md` indexes the pages, not the individual quirks
 3. **Error message changes** - Document new error conditions
 4. **Output format changes** - Update `docs/output-formats.md`
+5. **New pages** - List a new page under `docs/` in its directory's `order.yml` (a new directory needs one), or the `doc-order` hook refuses the commit
 
 ## Verification
 

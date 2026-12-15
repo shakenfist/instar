@@ -53,6 +53,12 @@ class CheckerTestCase(unittest.TestCase):
         self.write('docs/order.yml', '- "index.md": A\n- \'other.md\': B\n')
         self.assertEqual(self.run_checker(), (0, ''))
 
+    def test_malformed_entry_names_the_line(self):
+        self.write('docs/order.yml', '- index.md: Intro\n- other.md - Other\n')
+        code, err = self.run_checker()
+        self.assertEqual(code, 1)
+        self.assertIn('order.yml:2: not a recognised order.yml line', err)
+
     def test_unlisted_page_fails(self):
         self.write('docs/new.md', '')
         code, err = self.run_checker()

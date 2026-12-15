@@ -76,8 +76,8 @@ permissions:
 # only by the aggregates.
 #
 # If you are here to "fix" the gating so everything runs everywhere,
-# read "Pull requests versus the merge queue" in docs/testing/running.md
-# first.
+# read "Pull requests versus the merge queue" in
+# docs/testing/running.md first.
 jobs:
   # Detect docs-only changes so the heavy jobs can skip them. This
   # replaces the trigger-level `paths:` filter this workflow used to
@@ -322,9 +322,8 @@ jobs:
       # docker-and-testdata run. This counts the occurrences without
       # mutating, building or running anything, and also asserts the
       # case, reader and survivor counts docs/testing/differencing.md
-      # quotes. The
-      # numbers deliberately do not appear here: a count in a comment
-      # is one more place to go stale, which is what it did.
+      # quotes. The numbers deliberately do not appear here: a count in
+      # a comment is one more place to go stale, which is what it did.
       - name: Check the mutation patterns still land
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/mutate-differencing.sh --check-patterns
@@ -473,12 +472,11 @@ jobs:
       # the tree saying instar cannot read or compose one is false.
       # This lint was written for that sweep, documented in
       # docs/testing/differencing.md as the guard for the convention,
-      # and then run
-      # nowhere: its only evidence was a one-off exit 0 recorded in a
-      # plan (#663). Pure text parsing: no docker, no cargo, no
-      # testdata. The self-test runs too, because a lint that has only
-      # ever been run against a clean tree has not been shown to catch
-      # anything.
+      # and then run nowhere: its only evidence was a one-off exit 0
+      # recorded in a plan (#663). Pure text parsing: no docker, no
+      # cargo, no testdata. The self-test runs too, because a lint that
+      # has only ever been run against a clean tree has not been shown
+      # to catch anything.
       - name: Check for false capability claims
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 tools/check-no-capability-claims.py

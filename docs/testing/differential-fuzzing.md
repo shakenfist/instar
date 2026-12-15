@@ -77,7 +77,7 @@ nothing about instar; the iteration still appears in the summary, so
 the information is not lost, but it neither inflates the divergence
 count nor files an issue.
 
-Known quirks (see [quirks.md](../quirks.md)) are excluded from comparison:
+Known quirks (see [quirks/output.md](../quirks/output.md)) are excluded from comparison:
 disk size fields and format-specific metadata.
 
 ### What the create and convert arms draw
@@ -93,7 +93,7 @@ integration suite and the fuzzer cannot drift apart.
 
 `convert` can also target VHDX. qemu-img cannot be the oracle for the
 file layout, because instar's fixed convert deliberately writes qemu's
-*create* layout, not its *convert* layout (see [quirks.md](../quirks.md)),
+*create* layout, not its *convert* layout (see [create.md](../create.md)),
 so a live convert-against-convert comparison would report that
 documented difference on every iteration. Instead the output's content
 is compared with qemu-img as for every other target, and its structure

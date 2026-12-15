@@ -28,18 +28,28 @@ import sys
 DOCS = 'docs'
 ORDER = 'order.yml'
 PHASE_RE = re.compile(r'^PLAN-.+-phase-\d+-.+\.md$')
+# Lines an order.yml may hold besides entries.
+OTHER_RE = re.compile(r'^\s*(#.*|---|title:.*|pages:\s*)?$')
 ENTRY_RE = re.compile(r'^\s*-\s+["\']?([^\s:#"\'][^:"\']*\.md)["\']?\s*:')
 
 
 def entries(path):
-    """Return [(line number, file name)] for the page entries in an order.yml."""
+    """Return ([(line number, file name)], [line number]) for an order.yml.
+
+    The second list holds lines that are neither an entry nor one of the
+    permitted structural lines, so a mistyped entry is reported where it is
+    rather than as a page that is not listed.
+    """
     found = []
+    malformed = []
     with open(path, encoding='utf-8') as f:
         for number, line in enumerate(f, start=1):
             match = ENTRY_RE.match(line)
             if match:
                 found.append((number, match.group(1).strip()))
-    return found
+            elif not OTHER_RE.match(line.rstrip('\n')):
+                malformed.append((number, line.strip()))
+    return found, malformed
 
 
 def check(root):
@@ -58,8 +68,11 @@ def check(root):
                                  f'so it drops out of the navigation'))
             continue
         seen = {}
-        for number, name in entries(order):
-            where = os.path.join(rel, ORDER)
+        where = os.path.join(rel, ORDER)
+        listed, malformed = entries(order)
+        for number, text in malformed:
+            problems.append((where, number, f'not a recognised order.yml line: {text!r}'))
+        for number, name in listed:
             if name in seen:
                 problems.append((where, number, f'{name} is listed twice '
                                  f'(first at line {seen[name]})'))

@@ -163,6 +163,12 @@ Per-format feature detail is in
   bullet in the "Test modules" section of `docs/testing/harness.md`:
   the `test-module-list` hook refuses the commit without one.
 
+- **A new docs page must be listed in its directory's `order.yml`.**
+  shakenfist.com publishes only what an `order.yml` names, so the
+  `doc-order` hook refuses a commit that adds `docs/foo.md` without an
+  entry (`- foo.md: Title`) in `docs/order.yml`. A new `docs/`
+  subdirectory needs an `order.yml` of its own.
+
 - **A new vCPU must be given a guest CPUID.** A fresh KVM vCPU
   advertises no long mode, so since Linux 6.12.112 `KVM_SET_SREGS`
   refuses the long-mode EFER `setup_sregs` writes, and every operation
