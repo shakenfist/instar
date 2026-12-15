@@ -990,7 +990,7 @@ def op_info(instar_bin, instar_copy, qemu_copy, fmt, timeout,
     # Raw images created by the fuzzer have no partition table,
     # so instar intentionally rejects them as "unknown format"
     # while qemu-img reports "raw".  This is a documented
-    # unsafe quirk (see docs/quirks.md), not a bug.
+    # unsafe quirk (see docs/quirks/detection.md), not a bug.
     if fmt == 'raw':
         return None
 

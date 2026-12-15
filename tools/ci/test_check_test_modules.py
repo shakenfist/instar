@@ -114,6 +114,34 @@ class CheckerTestCase(unittest.TestCase):
             '```bash\n# a comment, not a heading\n```\n\n- `tests/test_beta.py`'))
         self.assertEqual(self.run_checker(), (0, ''))
 
+    def test_nested_fence_does_not_leak_its_content_into_the_list(self):
+        self.write('docs/testing/harness.md', DOC.replace(
+            '- `tests/test_beta.py`',
+            '````markdown\n```\n- `tests/test_gamma.py` - quoted, not listed\n'
+            '```\n````\n\n- `tests/test_beta.py`'))
+        self.assertEqual(self.run_checker(), (0, ''))
+
+    def test_tilde_fence_is_not_closed_by_backticks(self):
+        self.write('docs/testing/harness.md', DOC.replace(
+            '- `tests/test_beta.py`',
+            '~~~\n```\n- `tests/test_gamma.py` - quoted, not listed\n~~~\n\n'
+            '- `tests/test_beta.py`'))
+        self.assertEqual(self.run_checker(), (0, ''))
+
+    def test_backtick_fence_is_not_closed_by_tildes(self):
+        self.write('docs/testing/harness.md', DOC.replace(
+            '- `tests/test_beta.py`',
+            '```\n~~~~\n- `tests/test_gamma.py` - quoted, not listed\n```\n\n'
+            '- `tests/test_beta.py`'))
+        self.assertEqual(self.run_checker(), (0, ''))
+
+    def test_fence_with_an_info_string_does_not_close_a_fence(self):
+        self.write('docs/testing/harness.md', DOC.replace(
+            '- `tests/test_beta.py`',
+            '```\n```bash\n- `tests/test_gamma.py` - quoted, not listed\n```\n\n'
+            '- `tests/test_beta.py`'))
+        self.assertEqual(self.run_checker(), (0, ''))
+
     def test_this_repository_passes(self):
         self.root = REPO_ROOT
         code, err = self.run_checker()

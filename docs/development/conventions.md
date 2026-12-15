@@ -58,6 +58,13 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   in a code fence or inline code, are left alone. `Check paths` runs it
   on every pull request, docs-only ones included; its tests are
   `tools/ci/test_check_doc_links.py`.
+- `doc-order`, which runs `tools/ci/check-doc-order.py` and fails when a
+  `docs/` directory's `order.yml` omits a page beside it, names a file
+  that does not exist, lists one twice, or is missing from a directory
+  that holds markdown (phase plans are exempt). shakenfist.com publishes
+  only what an `order.yml` names, so an omission removes the page from
+  the site with every other check green. It is `always_run`, `Check
+  paths` runs it in CI, and its tests are `tools/ci/test_check_doc_order.py`.
 - `test-module-list`, which runs `tools/ci/check-test-modules.py` and
   fails when the "Test modules" section of
   [the test harness](../testing/harness.md) and the `tests/test_*.py`
@@ -430,6 +437,7 @@ suite). See [running the tests](../testing/running.md).
 
 ## Scripts
 
+- `tools/ci/check-doc-order.py` - Holds each `docs/` directory's `order.yml` to the pages beside it (the `doc-order` hook); its tests, `tools/ci/test_check_doc_order.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
 - `tools/ci/check-test-modules.py` - Holds the "Test modules" list in `docs/testing/harness.md` to the `tests/test_*.py` files on disk (the `test-module-list` hook); its tests, `tools/ci/test_check_test_modules.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
 - `scripts/differential-fuzz.py` - Differential fuzzing script (instar vs qemu-img + libyal)
 - `scripts/extract-fuzz-corpus.py` - Seeds + restores the coverage-fuzz corpus from instar-testdata

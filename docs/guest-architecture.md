@@ -590,7 +590,7 @@ provides a modular architecture with:
  fuzz corpus that reaches such sizes is capped by virtual size
  rather than by changing the design. Human and JSON output match
  `qemu-img map` byte-for-byte modulo the divergences
- documented in `docs/quirks.md` (raw `SEEK_HOLE` not
+ documented in `docs/map.md` (raw `SEEK_HOLE` not
  implemented, qcow2 compressed clusters reported as
  `compressed: false`, VHDX partially-present treated as data,
  no backing-chain depth in v1). BrokenPipe on stdout (user
@@ -626,7 +626,7 @@ provides a modular architecture with:
  point each (create/delete: the 12-byte header write at offset
  60; apply: the raw L1 overwrite). Delete matches by name only;
  apply and `convert --snapshot` match ID-then-name in two full
- passes (qemu's asymmetry — docs/quirks.md). Uniform feature
+ passes (qemu's asymmetry — docs/snapshot.md). Uniform feature
  gates refuse `refcount_bits != 16`, compressed clusters,
  encryption, external data files, bitmaps, and dirty images;
  v1 caps the table at 16 snapshots and never grows the

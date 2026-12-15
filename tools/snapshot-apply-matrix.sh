@@ -14,7 +14,7 @@
 # never writes to freed clusters (stale bytes remain — qemu's walk
 # likewise discards, rather than flushes, cached metadata for
 # clusters it frees). Disabling the protocol-level discard on
-# the qemu side removes that documented divergence (docs/quirks.md)
+# the qemu side removes that documented divergence (docs/snapshot.md)
 # and the comparison is then exact: cmp over the common prefix,
 # with any instar tail beyond qemu's length all zeroes.
 #

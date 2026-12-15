@@ -56,7 +56,7 @@ use crate::{IMAGE_FORMAT_QCOW2, IMAGE_FORMAT_VHD, IMAGE_FORMAT_VHDX, IMAGE_FORMA
 /// none, and `instar create -f raw` already issues one where `qemu-img
 /// create -f raw` issues none. Neither has been traced to the descriptor
 /// it covers, and a flush added or removed on a guess is worse than a
-/// recorded divergence; both are in docs/quirks.md.
+/// recorded divergence; both are in docs/quirks/output.md.
 ///
 /// monolithicFlat returns two paths because it is two files: the
 /// descriptor the host wrote and the extent the guest filled. qemu-img

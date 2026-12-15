@@ -39,14 +39,20 @@ def documented(root):
     found = []
     inside = False
     seen_section = False
-    fence = False
+    fence = None
     with open(path, encoding='utf-8') as f:
         for number, line in enumerate(f, start=1):
             line = line.rstrip('\n')
-            if FENCE_RE.match(line):
-                fence = not fence
+            match = FENCE_RE.match(line)
+            if fence is None and match:
+                fence = match.group(1)
                 continue
-            if fence:
+            if fence is not None:
+                # Only a bare run of the opener's character, at least as long
+                # as the opener, closes it; anything else is content.
+                if (match and len(match.group(1)) >= len(fence)
+                        and not line.strip().strip(fence[0])):
+                    fence = None
                 continue
             if line.startswith('#'):
                 inside = line.strip() == SECTION

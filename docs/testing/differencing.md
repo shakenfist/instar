@@ -400,7 +400,7 @@ nothing wrote; the other removes the classifier's alloc-bit check,
 which is the vacuity guard -- without it a green test would prove only
 that the read never reached the refusal. Both are `rust_case` against
 the crate's in-memory subcluster fixture, whose test reads through
-both the narrow and the wide arm. `docs/quirks.md` records the
+both the narrow and the wide arm. `docs/quirks/differencing.md` records the
 refusal. The third removes the split that cuts a chunk at a qcow2
 device's own cluster boundaries: without it, a run of unallocated
 subclusters handed to a qcow2 backing file with smaller clusters reads

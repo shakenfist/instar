@@ -753,7 +753,7 @@ const WINDOWS_RELATIVE_PREFIX: &[u8] = br".\";
 /// would be worse than the divergence — so absolute paths keep their
 /// bytes and the emitters do not call this. See
 /// [PLAN-differencing.md](docs/plans/PLAN-differencing.md) and
-/// `docs/quirks.md`.
+/// `docs/quirks/differencing.md`.
 ///
 /// # Buffer sizing, and the `None` arm
 ///
@@ -1649,7 +1649,7 @@ pub fn plan_vhdx<'a>(
         // `parent_linkage2`. Hyper-V writes more entries than that, but
         // a closer match to it is worth less than a guest that needs
         // only the one path it is handed, and adding an entry later
-        // changes this emitter and nothing else. `docs/quirks.md`
+        // changes this emitter and nothing else. `docs/quirks/differencing.md`
         // describes how `info` renders each key back.
         let mut locator_path_buf = [0u8; vhdx::MAX_PARENT_LOCATOR_VALUE_UTF8];
         let (path_key, path_value): (&[u8], &str) = if path.as_bytes().first() == Some(&b'/') {

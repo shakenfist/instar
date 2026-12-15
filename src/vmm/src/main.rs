@@ -1449,7 +1449,7 @@ impl SerialDecoder {
     /// forget the other.
     /// That text names the operation, where the string it replaces said
     /// "convert" for `dd` as well; nothing asserts the old wording for
-    /// `dd`, and `docs/quirks.md`'s record of it describes a release
+    /// `dd`, and `docs/quirks/detection.md`'s record of it describes a release
     /// that predates the named refusals.
     fn io_failure_error(&self, op: &str, context: &IoFailureContext) -> String {
         let Some((device, sector)) = &self.last_io_failure else {
@@ -9093,7 +9093,7 @@ struct MapArgs {
 
     /// Refused for parity-rejection: qemu-img's
     /// --image-opts descriptor-based source specification
-    /// is deferred. Documented in docs/quirks.md.
+    /// is deferred. Documented in docs/map.md.
     #[arg(long = "image-opts")]
     image_opts: bool,
 }
@@ -9151,7 +9151,7 @@ struct SnapshotArgs {
 
     /// Refused for parity-rejection: qemu-img's --image-opts
     /// descriptor-based source specification is deferred.
-    /// Documented in docs/quirks.md.
+    /// Documented in docs/snapshot.md.
     #[arg(long = "image-opts")]
     image_opts: bool,
 
@@ -14187,7 +14187,7 @@ fn run_resize_nonraw(
     // Post-pass the newly-appended file region only.
     // This is a deliberate divergence from qemu, which
     // preallocates the entire data-region span for the new
-    // virtual size; see docs/quirks.md.  Bytes in
+    // virtual size; see docs/resize.md.  Bytes in
     // [file_size_before, file_size_after) are the physical
     // appended region the planner wrote past the pre-resize EOF.
     if matches!(mode, "falloc" | "full") && result.file_size_after > result.file_size_before {
@@ -22741,7 +22741,7 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         // `i64::MAX` round to `2^63`, which `MeasureOutput::try_new`
         // refuses because `required + fully_allocated` would be `2^64`.
         // Those still surface as an overflow; the divergence is
-        // recorded in docs/quirks.md and pinned by
+        // recorded in docs/measure.md and pinned by
         // `raw_measure_near_the_i64_ceiling_chooses_its_failure_mode`.
         if size > i64::MAX as u64 {
             return Err(format!(
@@ -23299,7 +23299,7 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     if args.image_opts {
         return Err(
             "map: --image-opts is not supported (instar accepts FILENAME directly; \
-             see docs/quirks.md)"
+             see docs/map.md)"
                 .into(),
         );
     }
@@ -23571,7 +23571,7 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // fragmented the source is. The renderer's `begin()` writes the
     // header / opening "[" before the first extent arrives, so a
     // partial table on guest failure is the trade-off for keeping
-    // the streaming path clean (documented in docs/quirks.md).
+    // the streaming path clean (documented in docs/map.md).
     let stdout = std::io::stdout();
     let mut writer = std::io::BufWriter::new(stdout.lock());
     let mut renderer = MapRenderer::new(&mut writer, &args.output, result_name, &profile);
@@ -23841,7 +23841,7 @@ enum MapOutputFormat {
 /// sends it, rather than buffering the map in a `Vec`. Host memory
 /// stays O(1) regardless of how fragmented the source is.
 /// Byte-for-byte output matches `qemu-img map` modulo the
-/// documented divergences (see `docs/quirks.md`).
+/// documented divergences (see `docs/map.md`).
 ///
 /// Lifecycle:
 /// - [`MapRenderer::begin`] is called once before the first
@@ -24100,7 +24100,7 @@ fn run_snapshot(args: SnapshotArgs, verbose: bool) -> Result<(), Box<dyn std::er
     if args.image_opts {
         return Err(
             "snapshot: --image-opts is not supported (instar accepts FILENAME directly; \
-             see docs/quirks.md)"
+             see docs/snapshot.md)"
                 .into(),
         );
     }
@@ -24539,7 +24539,7 @@ fn run_snapshot_create(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // --- Validate the snapshot name -------------------------------------
     // qemu-img silently truncates names to 255 bytes; instar refuses
-    // loudly instead (divergence noted in docs/quirks.md). An empty
+    // loudly instead (divergence noted in docs/snapshot.md). An empty
     // name is also refused, even though qemu-img accepts one (also a
     // documented divergence).
     let name_bytes = name.as_bytes();
@@ -24549,7 +24549,7 @@ fn run_snapshot_create(
     if name_bytes.len() > 255 {
         return Err(format!(
             "snapshot: snapshot name is {} bytes; the qcow2 on-disk limit is 255 \
-             (qemu-img truncates silently; instar refuses; see docs/quirks.md)",
+             (qemu-img truncates silently; instar refuses; see docs/snapshot.md)",
             name_bytes.len()
         )
         .into());
@@ -24587,7 +24587,7 @@ fn run_snapshot_create(
 /// ID path), and qemu happily matches an empty name if a
 /// qemu-created image carries one, so instar must too (instar
 /// refuses *creating* empty names but still deletes them — see
-/// docs/quirks.md). The date fields are zero: delete writes no
+/// docs/snapshot.md). The date fields are zero: delete writes no
 /// timestamps, which is what makes post-delete images
 /// byte-comparable against qemu's. An argument longer than the
 /// 256-byte wire buffer cannot name any matchable snapshot
@@ -24630,7 +24630,7 @@ fn run_snapshot_delete(
 /// it via `find_snapshot_by_id_or_name`: a full pass comparing
 /// IDs, then — only if no ID matched — a full pass comparing
 /// names (the opposite asymmetry from delete's name-only matcher;
-/// see docs/quirks.md). The date fields are zero: apply writes no
+/// see docs/snapshot.md). The date fields are zero: apply writes no
 /// timestamps, no snapshot-table bytes, and no header bytes,
 /// which is what makes post-apply images byte-comparable against
 /// qemu's. An argument longer than the 256-byte wire buffer
@@ -24979,19 +24979,19 @@ fn snapshot_error_message(mode: u32, error: u32) -> Option<&'static str> {
              (compressed clusters, encryption, an external data file, dirty \
              bitmaps, a dirty/corrupt header, or a refcount width other than \
              16 bits). List mode works regardless; the mutating modes refuse. \
-             See docs/quirks.md.",
+             See docs/snapshot.md.",
         ),
         SNAPSHOT_RESULT_ERROR_NOT_FOUND => {
             if mode == SNAPSHOT_CONFIG_MODE_APPLY {
                 Some(
                     "snapshot: no snapshot with that ID or name (qemu-img 10 \
                      matches -a arguments by ID first, then by name; see \
-                     docs/quirks.md)",
+                     docs/snapshot.md)",
                 )
             } else {
                 Some(
                     "snapshot: no snapshot with that name (qemu-img 10 matches -d \
-                     arguments by name only, not ID; see docs/quirks.md)",
+                     arguments by name only, not ID; see docs/snapshot.md)",
                 )
             }
         }
@@ -25008,7 +25008,7 @@ fn snapshot_error_message(mode: u32, error: u32) -> Option<&'static str> {
         ),
         SNAPSHOT_RESULT_ERROR_SNAPSHOT_TABLE_FULL => Some(
             "snapshot: the image already has 16 snapshots, the instar v1 cap \
-             (qemu allows up to 65536); delete one first. See docs/quirks.md.",
+             (qemu allows up to 65536); delete one first. See docs/snapshot.md.",
         ),
         SNAPSHOT_RESULT_ERROR_IO => Some("snapshot: I/O failure reading the source"),
         SNAPSHOT_RESULT_ERROR_L1_SIZE_MISMATCH => {
@@ -25018,7 +25018,7 @@ fn snapshot_error_message(mode: u32, error: u32) -> Option<&'static str> {
                      from the image's current state — the image was resized \
                      after the snapshot was taken. qemu-img truncates the image \
                      on apply; instar refuses. Resize the image back to the \
-                     snapshot's size first. See docs/quirks.md.",
+                     snapshot's size first. See docs/snapshot.md.",
                 )
             } else {
                 Some("snapshot: target L1 size exceeds the active L1 allocation cap")
@@ -25278,7 +25278,7 @@ fn format_qemu_snapshot_clock_legacy(vm_clock_nsec: u64) -> String {
 /// value and renders the Unix epoch in local time, exactly as
 /// qemu does. (An earlier early-return rendered a blank DATE
 /// column for this hand-crafted-only input; it was removed for
-/// byte-parity — see docs/quirks.md.)
+/// byte-parity — see docs/snapshot.md.)
 fn format_qemu_snapshot_date_local(date_sec: u64) -> String {
     // SAFETY: `localtime_r` writes a fully-initialised `tm` into
     // the stack-allocated buffer when given a valid time_t; we
@@ -29690,7 +29690,7 @@ mod map_renderer_tests {
     // `qemu-img map --output={human,json}` against synthetic
     // fixtures when the renderer was written. The renderer's job is
     // to match qemu-img byte-for-byte (modulo the documented
-    // divergences in docs/quirks.md); these tests pin that
+    // divergences in docs/map.md); these tests pin that
     // contract.
     // ================================================================
 

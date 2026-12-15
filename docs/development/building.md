@@ -325,7 +325,7 @@ instar/
 │   └── test_*.py       # Test files
 ├── docs/           # Design documents and research
 │   ├── index.md    # Documentation index
-│   ├── usage.md    # Platform usage analysis (oVirt, Proxmox, OpenStack)
+│   ├── platform-usage.md  # Platform usage analysis (oVirt, Proxmox, OpenStack)
 │   ├── security.md # CVE analysis for image handling
 │   ├── qcow2/      # QCOW2 format documentation
 │   ├── vmdk/       # VMDK format documentation

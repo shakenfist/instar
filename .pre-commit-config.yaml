@@ -280,6 +280,17 @@ repos:
         pass_filenames: false
         always_run: true
 
+      # shakenfist.com publishes only the pages an order.yml names, and a
+      # directory without one drops out of the navigation, so a page
+      # missing from its list vanishes from the site with CI green.
+      # always_run because deleting or renaming a page breaks it too.
+      - id: doc-order
+        name: Every docs/ order.yml lists exactly the pages beside it
+        entry: python3 -I tools/ci/check-doc-order.py
+        language: system
+        pass_filenames: false
+        always_run: true
+
       # The "Test modules" list in docs/testing/harness.md names every
       # tests/test_*.py module. A list that looks complete is read as
       # complete, so one that silently drifts reports modules missing

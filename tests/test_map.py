@@ -229,7 +229,7 @@ KNOWN_MAP_DIVERGENCES = {
     # walks SEEK_HOLE / SEEK_DATA on the underlying file.
     'raw-sparse-empty':
         ('*', 'raw SEEK_HOLE detection not implemented; '
-              'see docs/quirks.md'),
+              'see docs/map.md'),
 
     # ---------- VHD divergences ----------
     # instar's vhd walker emits `present: false` for an
@@ -254,10 +254,10 @@ KNOWN_MAP_DIVERGENCES = {
     # instar's vmdk monolithicSparse walker reports the file as
     # one big data extent; qemu-img walks the descriptor and
     # emits the actual partition layout (multi-extent
-    # propagation deferred per docs/quirks.md).
+    # propagation deferred per docs/map.md).
     'vmdk-multi-partition':
         ('*', 'vmdk multi-extent propagation deferred; '
-              'see docs/quirks.md'),
+              'see docs/map.md'),
     'vhdx-disk2vhd':
         ('json', 'instar vhdx walker emits BAT-level detail; '
                  'qemu-img emits one whole-image extent'),
@@ -270,7 +270,7 @@ KNOWN_MAP_DIVERGENCES = {
     # instar's vhdx walker exposes the BAT entries individually
     # (per-block data vs zero); qemu-img reports the file as one
     # data extent. This is the inverse of the
-    # PAYLOAD_BLOCK_PARTIALLY_PRESENT divergence docs/quirks.md
+    # PAYLOAD_BLOCK_PARTIALLY_PRESENT divergence docs/map.md
     # describes — for these fixtures qemu-img doesn't drill into
     # the BAT at all.
     'qemu-vhdx':
@@ -324,7 +324,7 @@ class TestMapBaselineSource(TestMapSmoke):
          (qemu-img couldn't produce a clean baseline — chain
          image without -F hint, compressed-cluster source, etc.).
       3. The image is listed in KNOWN_MAP_DIVERGENCES (deliberate
-         divergence; see docs/quirks.md).
+         divergence; see docs/map.md).
       4. instar itself returns non-zero (instar may not support
          the format yet — feature gap, not regression).
       5. No baseline file exists for the resolved profile.
@@ -341,7 +341,7 @@ def _make_map_source_test(image_dict, output_type):
         image_id = image_dict['id']
 
         # Skip 3: known divergence — documented in
-        # KNOWN_MAP_DIVERGENCES (and docs/quirks.md).
+        # KNOWN_MAP_DIVERGENCES (and docs/map.md).
         divergence = KNOWN_MAP_DIVERGENCES.get(image_id)
         if divergence is not None:
             output_type_pattern, reason = divergence
@@ -667,7 +667,7 @@ class TestMapErrorPaths(TestMapSmoke):
 
     def test_image_opts_rejected(self):
         """--image-opts is rejected with a clear stderr message
-        pointing at docs/quirks.md."""
+        pointing at docs/map.md."""
         # Pass any file as the positional; --image-opts is
         # refused before any file access happens.
         stdout, stderr, rc = self.run_instar_map(

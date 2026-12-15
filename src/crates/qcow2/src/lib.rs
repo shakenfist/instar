@@ -2478,7 +2478,7 @@ pub fn count_allocated_in_l2_extended(
 /// neither present nor data. With an external data file the offset is
 /// into the data file, as qemu's is. A compressed cluster stays `Data`
 /// at its masked L2 offset, which is instar's existing (divergent)
-/// report for it (see `docs/quirks.md`).
+/// report for it (see `docs/map.md`).
 fn map_state_for(ty: SubclusterType, host_offset: u64) -> Option<MapExtentState> {
     Some(match ty {
         SubclusterType::Normal | SubclusterType::Compressed => MapExtentState::Data {

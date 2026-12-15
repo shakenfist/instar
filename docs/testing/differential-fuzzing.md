@@ -33,7 +33,7 @@ fresh qcow2, then applies an identical random chain of
 instar and qemu-img copies, asserting **byte-identity of the
 whole image after every chain element** (the qemu side runs with
 `file.discard=ignore`; dates and dead padding bytes are
-normalized per docs/quirks.md). Its first runs surfaced a real
+normalized per docs/snapshot.md). Its first runs surfaced a real
 multibyte list-padding bug and delete's missing surviving-L2
 COPIED refresh, both since fixed.
 

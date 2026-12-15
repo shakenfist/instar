@@ -724,7 +724,7 @@ KNOWN_SOURCE_SCANNER_DIVERGENCES = {
     # instar's number is the accurate one: with block_state_zero=on every
     # payload block really is zero, so these three entries are not gaps to
     # close. They exist because the baseline records qemu-img's answer.
-    # docs/measure.md and docs/quirks.md carry the numbers for a user
+    # docs/measure.md carries the numbers for a user
     # comparing the two tools. Scoped to the qcow2 target because the raw
     # target agrees for all three: its six source scenarios pass unskipped,
     # the same way the `qemu-vhdx` entry above is scoped.
@@ -1643,7 +1643,7 @@ class TestMeasureSizeCeiling(InstarTestBase):
     The top 511 sizes below the ceiling are accepted here and then
     answered as an overflow, because `-O raw` rounds them to 2^63 and
     `MeasureOutput` will not carry two values whose sum leaves a u64;
-    that divergence is recorded in docs/quirks.md rather than papered
+    that divergence is recorded in docs/measure.md rather than papered
     over here. `--size 2^63 - 512`, the largest summable one, is the
     live upper bound this pins.
     """

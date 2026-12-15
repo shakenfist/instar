@@ -341,7 +341,7 @@ pub fn alloc_cluster_in_refblocks(
 /// `count` consecutive free clusters exists in the staged
 /// refblocks. This allocator never adds a refblock or grows the
 /// refcount table, where qemu-img grows the refcount structures
-/// and succeeds; the divergence is documented in docs/quirks.md.
+/// and succeeds; the divergence is documented in docs/snapshot.md.
 pub fn alloc_contiguous_clusters_in_refblocks(
     blocks: &mut [u8],
     cluster_size: u64,

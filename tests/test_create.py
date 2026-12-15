@@ -2153,7 +2153,7 @@ class TestCreatePreallocation(InstarTestBase):
 def descriptor_without_ddb(descriptor):
     """A VMDK descriptor with qemu's DDB entries removed, for comparing with instar's.
 
-    instar writes no `ddb.` lines (docs/quirks.md says why). Dropping them
+    instar writes no `ddb.` lines (docs/create.md says why). Dropping them
     leaves qemu's blank separator line after `#DDB` at the end of the text,
     so trailing blank lines are reduced to a single final newline on both
     sides.
