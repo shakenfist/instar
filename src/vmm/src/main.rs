@@ -30699,7 +30699,7 @@ Offset          Length          Mapped to       File
         .expect("apply mismatch has a message");
         assert!(apply.contains("resized"), "msg: {}", apply);
         assert!(apply.contains("truncates"), "msg: {}", apply);
-        assert!(apply.contains("quirks"), "msg: {}", apply);
+        assert!(apply.contains("docs/snapshot.md"), "msg: {}", apply);
         let delete = snapshot_error_message(
             SNAPSHOT_CONFIG_MODE_DELETE,
             SNAPSHOT_RESULT_ERROR_L1_SIZE_MISMATCH,
