@@ -428,8 +428,8 @@ was tracked as [#444](https://github.com/shakenfist/instar/issues/444),
 confirmed by running every affected op against a QED and a VDI fixture
 and byte-comparing the output against the container, and then fixed.
 `vdi` and `parallels` have since gained full read paths, so neither is
-part of this refused set any longer — see the VDI and Parallels
-convert-from sections below.
+part of this refused set any longer — see [VDI](vdi.md#vdi-convert-from-read-path) and
+[Parallels](parallels.md#parallels-convert-from-read-path) convert-from.
 
 #### instar Behavior (after the fix)
 
@@ -449,7 +449,8 @@ contradicting its documented "detected, refused" stance) as well as
 the four newly detected formats. `vdi` and `parallels` were in the
 same set at the time; both were later graduated to full read paths
 instead, so neither appears among the refused formats any longer (see
-the VDI and Parallels convert-from sections below). There is no flag to
+[VDI](vdi.md#vdi-convert-from-read-path) and
+[Parallels](parallels.md#parallels-convert-from-read-path) convert-from). There is no flag to
 disable this refusal — unlike `instar info`, convert/compare/dd have
 no `--unsafe-quirks` path at all, so the refusal is unconditional.
 
@@ -464,8 +465,8 @@ content, so reading it as raw is semantically correct. qemu-img
 refusing them would be a parity regression on a common workflow, not
 a safety fix. `vdi` and `parallels` were in the same "raw would
 misrepresent it" group as the others until they were graduated, which
-gave them full readers instead of a refusal — see the VDI and Parallels
-convert-from sections below.
+gave them full readers instead of a refusal — see [VDI](vdi.md#vdi-convert-from-read-path) and
+[Parallels](parallels.md#parallels-convert-from-read-path) convert-from.
 
 This produces an asymmetry worth noting explicitly: standalone `instar
 info` on an ISO reports `iso` by default (secure mode) and `raw` only
@@ -500,7 +501,7 @@ at offset 0, which *is* wired into `detect_format_from_header`, so
 `resize`/`map`/`measure` refuse all three correctly. Bochs and cloop
 still refuse in every op; `parallels`'s convert/compare/dd/bench
 refusal was lifted, which gave it a full reader instead —
-see the format-coverage sections below for the current per-op picture.
+see [format coverage](../format-coverage.md) for the current per-op picture.
 
 #### Why This Matters
 

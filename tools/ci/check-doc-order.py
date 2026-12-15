@@ -28,7 +28,7 @@ import sys
 DOCS = 'docs'
 ORDER = 'order.yml'
 PHASE_RE = re.compile(r'^PLAN-.+-phase-\d+-.+\.md$')
-ENTRY_RE = re.compile(r'^\s*-\s+([^\s:#][^:]*\.md)\s*:')
+ENTRY_RE = re.compile(r'^\s*-\s+["\']?([^\s:#"\'][^:"\']*\.md)["\']?\s*:')
 
 
 def entries(path):

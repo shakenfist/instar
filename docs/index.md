@@ -93,8 +93,6 @@ How instar's output relates to qemu-img's:
 | [Guest and VMM architecture](guest-architecture.md) | The host-side VMM, the bare-metal guest, the call table and the guest memory map |
 | [Chain config protocol](chain-config.md) | Chain config structure layout and VMM-to-guest data flow |
 | [Per-format implementation notes](format-internals.md) | What each format parser supports, and the deliberate limits |
-| [guest-protocol](crates/guest-protocol.md) | Protocol Buffers messaging for guest-VMM communication |
-| [fetch-protocol](crates/fetch-protocol.md) | SOCK_SEQPACKET protocol between the host and an untrusted fetcher |
 
 The commentary is a Lions-style annotated walkthrough of the codebase:
 

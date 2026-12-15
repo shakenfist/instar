@@ -211,8 +211,8 @@ instar's parser scanners are simpler than qemu-img's:
   `block_state_zero` that decides what its BAT says. Written with
   `block_state_zero=on`, qemu-img's default, every payload entry is `ZERO`
   however dense the file is, so instar counts none of them and reports the
-  bare target-metadata floor — 327680 (327,680) against qemu-img's 17104896
-  (17,104,896, which is also its `fully allocated`) for a 16 MiB fixed VHDX
+  bare target-metadata floor — 327680 against qemu-img's 17104896
+  (which is also its `fully allocated`) for a 16 MiB fixed VHDX
   (`vhdx-fixed-16M`) measured to a qcow2 target against qemu-img 10.0.
   Written with `block_state_zero=off` and content in the blocks, the
   entries are `FULLY_PRESENT` and the two agree. (This is about measuring

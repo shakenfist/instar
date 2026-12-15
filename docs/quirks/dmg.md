@@ -291,8 +291,8 @@ divergence into a real convert-time behavioural difference)
 It is already recorded above that qemu-img's DMG probe is almost
 entirely `.dmg`-filename-extension based, while instar detects DMG
 by content (the koly-trailer scan) regardless of filename (see
-"DMG Detection: Content-Based Trailer Probing vs qemu's Filename
-Extension" above). Previously, this divergence was purely a
+[DMG Detection: Content-Based Trailer Probing vs qemu's Filename
+Extension](detection.md#dmg-detection-content-based-trailer-probing-vs-qemus-filename-extension)). Previously, this divergence was purely a
 detection-report difference, since convert/compare/dd refused all
 detected-but-unsupported formats via the #444 gate either way. Now
 that DMG has a real read path, the divergence has a real behavioural
@@ -365,7 +365,7 @@ format (raw) does not support checks` — genuine rc parity with
 qemu-img's own dmg-check refusal, with only the named format
 differing, a documented consequence of `check` not being a
 chain-discovery consumer (see "DMG Pass-Through as Raw in the
-In-Place Ops" above, which covers `check` alongside `map`/`measure`/
+In-Place Ops" earlier on this page, which covers `check` alongside `map`/`measure`/
 `resize`). Real DMG check support is future work.
 
 ### `dmg-sectorcount-negative`: A Pre-Existing Unknown-Format Pass-Through, Now Pinned
@@ -381,8 +381,8 @@ collapse to `unknown` rather than `dmg` — `dmg_sector_count` treats a
 negative total as "not a DMG after all," so `discover_backing_chain`
 never routes this image through the DMG reader at all. Because
 `unknown`/raw-shaped detections are the deliberate exemption the
-issue-#444 gate already carves out (see "Detect-Only Format Refusal
-in convert / compare / dd (#444)" above), `dmg-sectorcount-negative`
+issue-#444 gate already carves out (see [Detect-Only Format Refusal
+in convert / compare / dd (#444)](detection.md#detect-only-format-refusal-in-convert--compare--dd-444)), `dmg-sectorcount-negative`
 passes straight through as a raw read of its small container — no
 gate refusal, no DMG reader involvement at all.
 

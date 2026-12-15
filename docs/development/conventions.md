@@ -58,20 +58,6 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   in a code fence or inline code, are left alone. `Check paths` runs it
   on every pull request, docs-only ones included; its tests are
   `tools/ci/test_check_doc_links.py`.
-- `doc-order`, which runs `tools/ci/check-doc-order.py` and fails when a
-  `docs/` directory's `order.yml` omits a page beside it, names a file
-  that does not exist, lists one twice, or is missing from a directory
-  that holds markdown (phase plans are exempt). shakenfist.com publishes
-  only what an `order.yml` names, so an omission removes the page from
-  the site with every other check green. It is `always_run`, `Check
-  paths` runs it in CI, and its tests are `tools/ci/test_check_doc_order.py`.
-- `test-module-list`, which runs `tools/ci/check-test-modules.py` and
-  fails when the "Test modules" section of
-  [the test harness](../testing/harness.md) and the `tests/test_*.py`
-  files on disk disagree: a module with no bullet, a bullet for a module
-  that does not exist, or a module listed twice. It is `always_run`
-  because deleting a module breaks it too. `Check paths` runs it in CI,
-  and its tests run in `ci-tooling`.
 
   These pages have two renderers and the two name a heading's anchor
   differently, so the checker accepts an anchor either of them
@@ -88,6 +74,20 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   reword it so they do. An explicit `{#id}` resolves on shakenfist.com
   only, because GitHub has no `attr_list` and prints the braces, so do
   not link to one from a page read through a GitHub blob link.
+- `doc-order`, which runs `tools/ci/check-doc-order.py` and fails when a
+  `docs/` directory's `order.yml` omits a page beside it, names a file
+  that does not exist, lists one twice, or is missing from a directory
+  that holds markdown (phase plans are exempt). shakenfist.com publishes
+  only what an `order.yml` names, so an omission removes the page from
+  the site with every other check green. It is `always_run`, `Check
+  paths` runs it in CI, and its tests are `tools/ci/test_check_doc_order.py`.
+- `test-module-list`, which runs `tools/ci/check-test-modules.py` and
+  fails when the "Test modules" section of
+  [the test harness](../testing/harness.md) and the `tests/test_*.py`
+  files on disk disagree: a module with no bullet, a bullet for a module
+  that does not exist, or a module listed twice. It is `always_run`
+  because deleting a module breaks it too. `Check paths` runs it in CI,
+  and its tests run in `ci-tooling`.
 - `binary-sizes`, which checks the built binaries against the guest
   memory layout, and `devcontainer-pins`, which fails if the two
   devcontainer Dockerfiles disagree about the Rust nightly or about the
@@ -102,8 +102,7 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   `ci-tooling` job runs the same script.
 - `no-changelog`, which fails if the tree carries a `CHANGELOG.md`,
   `CHANGELOG` or a case variant of either, at the root or anywhere
-  below it. Release notes go on the GitHub release; see "Releases"
-  below. The script is `tools/ci/check-no-changelog.sh`, and
+  below it. Release notes go on the GitHub release; see [Releases](releases.md#releases). The script is `tools/ci/check-no-changelog.sh`, and
   `functional-tests.yml`'s `Check paths` job runs it on every pull
   request, docs-only ones included.
 - `no-named-temporary-file`, which fails when a Python file under
@@ -445,7 +444,7 @@ suite). See [running the tests](../testing/running.md).
 - `tools/ci/test-apt-get.sh` - Tests for that wrapper against a fake `apt-get`; the `ci-tooling` CI job runs it
 - `tools/ci/dnf.sh` - Runs `dnf`, retrying a repository-metadata failure rather than failing the job on it; every dnf that resolves against a distro repository goes through it (see [Distro mirrors and dnf](ci.md#distro-mirrors-and-dnf))
 - `tools/ci/test-dnf.sh` - Tests for that wrapper against a fake `dnf`, and that nothing in `tools/` or the workflows calls dnf around it; the `ci-tooling` CI job runs it
-- `tools/ci/install-docker.sh` - Installs the Docker client and daemon on a self-hosted runner, plus any extra packages passed as arguments (see "Self-hosted runners and Docker" above)
+- `tools/ci/install-docker.sh` - Installs the Docker client and daemon on a self-hosted runner, plus any extra packages passed as arguments (see [Self-hosted runners and Docker](ci.md#self-hosted-runners-and-docker))
 - `tools/ci/install-gh-cli.sh` - Installs the GitHub CLI on a self-hosted runner if absent (see [Self-hosted runners and the GitHub CLI](ci.md#self-hosted-runners-and-the-github-cli))
 - `tools/propose-release.sh`, `tools/tag-release.sh` - The two release steps: open the version-bump pull request, then tag the commit that merged it (see [Releases](releases.md))
 - `tools/release-version.sh` - Reads and checks the release version in `src/vmm/Cargo.toml`; `check-version` in `release.yml` and `make check-version` run it

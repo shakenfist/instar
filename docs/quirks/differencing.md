@@ -531,7 +531,7 @@ reason, and the reason is different for every operation on the
   not settled either way.
 - **`map` refuses any backing pointer at all, for every format, not
   only VHD and VHDX differencing.** That posture predates this work
-  entirely — see "Backing-chain `depth` is always 0 in v1" above —
+  entirely — see [Backing-chain `depth` is always 0 in v1](../map.md#backing-chain-depth-is-always-0-in-v1) —
   and composing one is qcow2-chain parity work the differencing plan
   does not own, tracked as
   [#641](https://github.com/shakenfist/instar/issues/641). `measure`'s

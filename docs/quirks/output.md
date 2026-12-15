@@ -674,7 +674,7 @@ guarantees part way through a conversion -- a crash mid-run leaves a
 prefix qemu can reason about. instar does not claim that property and
 this does not add it; `commit` and `rebase` already rely on write
 ordering alone, because the guest has no flush primitive to reach an
-output device through (see "Flush and durability posture" below for
+output device through (see [Flush and durability posture](../bench.md#flush-and-durability-posture-fsync-census-preserved) for
 bench's own census).
 
 ### Two measurements recorded rather than matched

@@ -2048,7 +2048,7 @@ impl TargetUnitTracker {
 /// `allocated_bytes <= virtual_size` that the measure path and
 /// `fuzz_measure_scan` both depend on.
 ///
-/// Per `docs/qcow2/parsing.md`: allocated_bytes never exceeds
+/// Per `docs/qcow2/qcow2-l1l2-tables.md`: allocated_bytes never exceeds
 /// virtual_size; entries beyond virtual_size are parsed but not
 /// counted. Last-cluster contributions are capped at
 /// `virtual_size - cluster_start` so a cluster that straddles

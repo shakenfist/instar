@@ -40,7 +40,7 @@ detection was fixed.
 A second, latent hazard sat behind the misdetection:
 `chain::ImageFormat::from_str` already mapped `"qcow1"` to a real
 `Qcow1` variant with `supports_backing() == true`, so the #444
-detect-only-format gate (see above) would **not** have refused it —
+detect-only-format gate (see [Detect-Only Format Refusal](detection.md#detect-only-format-refusal-in-convert--compare--dd-444)) would **not** have refused it —
 the guest chain reader's `_ => read_raw_sectors` default arm would
 have read the container's bytes as raw the moment detection became
 version-aware without a reader arm in place. This is why the reader

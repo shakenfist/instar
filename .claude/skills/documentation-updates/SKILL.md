@@ -109,7 +109,8 @@ include:
 
 When adding a new quirk behavior:
 
-1. Classify as safe or unsafe in `docs/quirks.md`
-2. Document the flag that controls it in `docs/configuration.md`
-3. Explain security implications if unsafe
-4. Provide examples of behavior difference
+1. Write the quirk on the subject page under `docs/quirks/`, or in the command page's "Known divergences" section
+2. Classify as safe or unsafe, and add it to the index in `docs/quirks.md`
+3. Document the flag that controls it in `docs/configuration.md`
+4. Explain security implications if unsafe
+5. Provide examples of behavior difference

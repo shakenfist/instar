@@ -903,6 +903,6 @@ vary between runs rather than between qemu versions:
   nonce written at creation, not a stable output.
 
 This matters for the version matrix: two adjacent baseline profiles
-often differ *only* in these normalised fields (see below), so a profile
+often differ *only* in these normalised fields (see [the version matrix](qemu-versions.md#qemu-img-version-profiles-and-the-distro-matrix)), so a profile
 mismatch is invisible to the assertions until a genuinely version-gated
 field changes.

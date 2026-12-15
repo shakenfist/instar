@@ -147,7 +147,7 @@ scope for the reader graduation — it still reports whatever
 detection-level fields (format name, a plausible virtual size) the
 raw header bytes yield, and exits 0, even for images the reader itself
 refuses. This mirrors the same info-stays-lenient stance
-established for malformed DMGs (see above).
+established for malformed DMGs (see [the DMG page](dmg.md)).
 
 #### instar Behavior
 

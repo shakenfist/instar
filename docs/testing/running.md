@@ -198,8 +198,8 @@ Because this exercises instar against **older** qemu-img versions than
 the dev host's, it is the first thing to surface output-format parity
 gaps that single-version CI cannot: any command whose qemu-img output
 changed across versions, where instar hard-codes the newest form, will
-diverge here. See "qemu-img version profiles and the distro matrix"
-below.
+diverge here. See [qemu-img version profiles and the distro
+matrix](qemu-versions.md#qemu-img-version-profiles-and-the-distro-matrix).
 
 ### Pull requests versus the merge queue
 

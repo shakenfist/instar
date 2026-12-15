@@ -64,7 +64,7 @@ flowchart LR
 If a malicious image exploits a parser bug in the guest:
 
 1. **Memory corruption stays in guest**: The guest has its own address space
-   (32MB), completely isolated from the host via EPT (Extended Page Tables)
+   (32 MiB by default, raised by `--max-guest-memory` for Argon2id; see [convert](convert.md)), completely isolated from the host via EPT (Extended Page Tables)
 
 2. **No escape paths**: The guest can only:
    - Read/write to virtio-block devices (which are files the VMM already opened)
@@ -145,7 +145,7 @@ alone doesn't prevent exploitation.
 | External data file attacks | **ALLOWLIST** - As for backing files |
 | VMDK descriptor exploitation | **ALLOWLIST** - As for backing files: each extent is checked before the host opens it |
 | Parser memory corruption | **CONTAINED** - Exploit confined to sandbox |
-| Resource exhaustion DoS | **CONTROLLED** - Fixed 32MB guest memory |
+| Resource exhaustion DoS | **CONTROLLED** - Guest memory bounded by the operation's limit (32 MiB default, `--max-guest-memory` to raise) |
 | Format confusion | **CONTAINED** - Whichever parser is selected runs in the sandbox |
 
 ### How Backing File References Are Handled
