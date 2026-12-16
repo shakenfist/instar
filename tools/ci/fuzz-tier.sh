@@ -51,6 +51,12 @@ set -euo pipefail
 # single metadata item, so both saturate like the planner targets rather
 # than like a format parser. Do not copy their placement for a target
 # that opens an image.
+#
+# fuzz_fetch_url and fuzz_fetch_address are fast for the same reason:
+# one walks a URL authority of at most 255 bytes over a grammar of a
+# dozen branches, the other classifies sixteen bytes against a fixed
+# table of prefixes. Neither has an input space a longer run explores
+# further.
 FAST_TIER=(
   fuzz_dd_window
   fuzz_chs_rounded_size
@@ -71,6 +77,8 @@ FAST_TIER=(
   fuzz_qcow2_write
   fuzz_qcow2_write_growth
   fuzz_fetch_protocol
+  fuzz_fetch_url
+  fuzz_fetch_address
 )
 
 is_fast() {

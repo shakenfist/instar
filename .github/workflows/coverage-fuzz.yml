@@ -239,6 +239,8 @@ jobs:
               fuzz_dmg_chunk
               fuzz_chain_compose
               fuzz_fetch_protocol
+              fuzz_fetch_url
+              fuzz_fetch_address
             )
           fi
 
