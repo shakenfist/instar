@@ -317,6 +317,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(chunk[:len(chunk) // 2])
             self.close_connection = True
             return
+        if behaviour == BEHAVIOUR_CONTENT_RANGE_DISAGREES:
+            # The surplus byte must not become the start of the next reply, or
+            # the framing is wrong as well as the headers.
+            self.close_connection = True
         self.wfile.write(chunk)
 
         # The validator changes once the one-byte probe has been answered --

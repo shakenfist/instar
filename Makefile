@@ -573,6 +573,10 @@ test: test-rust test-integration
 # policy: on a kernel that cannot kill a process for a violation, the tests
 # assert that a fetcher asked for the policy refuses to run, and setting
 # the variable makes that a failure too.
+#
+# INSTAR_REQUIRE_UNPRIVILEGED is the same for the process-limit denial in
+# the confine-probe tests, which the kernel does not enforce against root or
+# CAP_SYS_RESOURCE and which otherwise skips there.
 test-rust: instar-devcontainer
 	@echo "Running Rust unit tests..."
 	docker run --rm \
@@ -581,6 +585,7 @@ test-rust: instar-devcontainer
 		-e CARGO_HOME=/build/.cargo \
 		-e INSTAR_REQUIRE_LANDLOCK \
 		-e INSTAR_REQUIRE_SECCOMP \
+		-e INSTAR_REQUIRE_UNPRIVILEGED \
 		-v "$(CURDIR):/workspace" \
 		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/registry:/build/.cargo/registry" \
 		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/git:/build/.cargo/git" \

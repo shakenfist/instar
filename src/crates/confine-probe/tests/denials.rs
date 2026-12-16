@@ -39,6 +39,10 @@ const REQUIRE_LANDLOCK: &str = "INSTAR_REQUIRE_LANDLOCK";
 /// The same for a kernel that cannot kill a process for a syscall violation.
 const REQUIRE_SECCOMP: &str = "INSTAR_REQUIRE_SECCOMP";
 
+/// Turns a privileged harness, which the kernel exempts from `RLIMIT_NPROC`,
+/// from a skipped fork denial into a failure.
+const REQUIRE_UNPRIVILEGED: &str = "INSTAR_REQUIRE_UNPRIVILEGED";
+
 /// The helper completed the operation it was told to attempt.
 const EXIT_ALLOWED: i32 = 0;
 
@@ -324,6 +328,11 @@ fn exempt_from_process_limit() -> io::Result<Option<String>> {
 #[test]
 fn the_process_limit_refuses_a_fork() -> io::Result<()> {
     if let Some(why) = exempt_from_process_limit()? {
+        assert!(
+            std::env::var_os(REQUIRE_UNPRIVILEGED).is_none(),
+            "{REQUIRE_UNPRIVILEGED} is set and this harness is {why}, so the kernel would not \
+             enforce the process limit and the fork denial cannot be shown"
+        );
         eprintln!("not asserting the process limit: {why}");
         return Ok(());
     }

@@ -71,6 +71,12 @@ strikes for the libvhdi oracle, `INSTAR_REQUIRE_LIBYAL` for the
 fuzzer's, and `INSTAR_REQUIRE_STRACE` for the latency injection in
 `TestSlowHostRead` (below).
 
+`INSTAR_REQUIRE_UNPRIVILEGED` strikes it for the process-limit denial in
+`src/crates/confine-probe/tests/denials.rs`: the kernel does not enforce
+`RLIMIT_NPROC` against root or a process holding `CAP_SYS_RESOURCE` or
+`CAP_SYS_ADMIN`, so a privileged harness skips that test unless the variable
+is set.
+
 `INSTAR_REQUIRE_LANDLOCK` and `INSTAR_REQUIRE_SECCOMP` strike it for the
 fetcher's sandbox. A fetcher is only told to apply a layer the running kernel
 provides, so on a kernel with no Landlock, or none that can kill a process for
