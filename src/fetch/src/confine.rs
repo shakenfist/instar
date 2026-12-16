@@ -939,5 +939,10 @@ fn kill_process_available() -> bool {
     ret == 0
 }
 
+// The path is spelled out because this file is also included by `#[path]`,
+// from the test crate that proves the policy refuses what it claims to. A
+// bare `mod tests;` is resolved against the directory of whichever file
+// included this one, which there is not this directory.
 #[cfg(test)]
+#[path = "confine/tests.rs"]
 mod tests;

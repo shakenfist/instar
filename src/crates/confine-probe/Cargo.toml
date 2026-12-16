@@ -1,0 +1,46 @@
+[package]
+name = "confine-probe"
+version = "0.3.0"
+edition = "2021"
+description = "Applies the fetcher's confinement to itself and then breaks it, so a test can see what stopped it"
+license = "Apache-2.0"
+repository = "https://github.com/shakenfist/instar"
+authors = ["Michael Still <mikal@stillhq.com>"]
+keywords = ["seccomp", "landlock", "sandbox", "disk-image"]
+categories = ["os::unix-apis"]
+# Not published to crates.io, and not shipped in a package either: nothing
+# installs it and no manifest in src/vmm/Cargo.toml names it. It exists so
+# that the policy can be exercised by a process that reached it the way the
+# fetcher does, by `exec` into a single thread.
+publish = false
+
+# A crate of its own rather than a second binary in instar-fetch. The
+# fetcher is the untrusted half of the partition, and its argument is that it
+# holds no code that reaches past what it was handed; a binary whose whole
+# purpose is to reach past it would be exactly such code sitting in the same
+# package.
+#
+# libc only, and the policy itself arrives by `#[path]` include rather than
+# as a dependency, because instar-fetch is a binary crate with no library to
+# depend on. The include is what keeps this honest: there is one copy of the
+# policy in the tree and this binary compiles that copy.
+[dependencies]
+libc = "0.2"
+
+# Test-only: a temporary directory for the file the Landlock probe is asked
+# to open, as the rest of the suite already uses.
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "confine-probe"
+path = "src/main.rs"
+# No unit-test harness. Building this target with `cfg(test)` would compile
+# the `mod tests` the included policy ends with, which resolves next to the
+# policy, belongs to instar-fetch and needs that package's dev-dependencies.
+# The policy's unit tests run there; what runs here is the integration test
+# that drives this binary.
+test = false
+
+[lints]
+workspace = true
