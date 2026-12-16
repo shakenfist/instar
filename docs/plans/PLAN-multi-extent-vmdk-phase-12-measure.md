@@ -402,15 +402,88 @@ Management session, against `instar-testdata/qemu-img-binaries/x86_64/<v>/qemu-i
 
 ### Pinned split-flat descriptor lengths, 2026-12-16
 
-Rendered from `tests/golden/qemu-create-pins.json` with realistic names, which is what decision 3 is built on:
+Rendered from `tests/golden/qemu-create-pins.json` with an eight-digit
+CID and a three-character output stem, which is what makes these
+figures reproducible. Decision 3 is built on them.
 
-| Case | Extents | Descriptor bytes | Sum of extents |
+**Corrected during step 12a.** The figures first recorded here were
+rendered from the `6.0.0..6.1.1` pin variant alone, because the
+management session read only the first of each case's two version
+groups. Every qemu from 6.2.0 to 10.2.0 writes a `ddb.toolsVersion`
+line the older ones do not, adding 32 bytes. Both variants are given
+below; decision 3's bound clears both, and eleven extents exceeds the
+shipped 512-byte bound either way, so the model is unaffected and only
+the figures a test may assert against change.
+
+| Case | Extents | 6.0.0..6.1.1 | 6.2.0..10.2.0 | Bound | Sum of extents |
+|---|---|---|---|---|---|
+| `vmdk-multi-flat-1M` | 1 | 311 | 343 | 640 | 1,048,576 |
+| `vmdk-multi-flat-5G` | 3 | 386 | 418 | 896 | 5,368,709,120 |
+| `vmdk-multi-flat-21G` | 11 | 658 | 690 | 1,920 | 22,548,578,304 |
+
+The shipped bound is 512 bytes (`src/crates/measure/src/lib.rs:766-773`
+before this phase), so 11 extents already exceed it.
+
+The longest extent line in any pinned descriptor is 34 bytes including
+its newline, naming a file of 13 characters, and the `FLAT` and
+`SPARSE` forms are the same length: `SPARSE` is two characters longer
+than `FLAT`, and only the flat form carries the trailing ` 0`. The
+largest part of a pinned descriptor that does not grow with the extent
+count is 318 bytes.
+
+### Per-extent sparse overhead, pinned, 2026-12-16
+
+The whole of the split-sparse model, and `file_length == overhead_sectors * 512` in every case:
+
+| Extent capacity | Sectors | `overhead_sectors` | File length when empty |
 |---|---|---|---|
-| `vmdk-multi-flat-1M` | 1 | 311 | 1,048,576 |
-| `vmdk-multi-flat-5G` | 3 | 386 | 5,368,709,120 |
-| `vmdk-multi-flat-21G` | 11 | 658 | 22,548,578,304 |
+| 2 GiB | 4,194,304 | 640 | 327,680 |
+| 1 GiB | 2,097,152 | 384 | 196,608 |
+| 1 MiB | 2,048 | 128 | 65,536 |
 
-The shipped bound is 512 bytes (`src/crates/measure/src/lib.rs:766-773`), so 11 extents already exceed it.
+Per case: `vmdk-multi-sparse-5G` is [640, 640, 384] summing to 851,968;
+`vmdk-multi-sparse-2049M` is [640, 128] summing to 393,216;
+`vmdk-multi-sparse-21G` is ten at 640 then 384, summing to 3,473,408.
+Grain is 128 sectors in every pinned extent at every pinned version.
+`vmdk::sparse_geometry` returns exactly these, re-derived in step 12a
+rather than taken on trust.
+
+### The search for an oracle outside qemu, 2026-12-16
+
+Michael asked at the back brief whether anything else open source could
+baseline this. The survey's answer, with every capability either cited
+or measured:
+
+| Tool | Licence | In trixie | Writes split? | Reads split? | Reports geometry? |
+|---|---|---|---|---|---|
+| libvmdk / pyvmdk | LGPL-3+ | yes | no | yes | no |
+| dissect.hypervisor | AGPL-3+ | no | no | yes | **yes** |
+| VirtualBox | GPL-3 | no | **yes** | yes | n/a |
+| xmount | GPL-3+ | yes | monolithicFlat only | n/a | no |
+| python3-vmdkstream | GPL-2 | yes | streamOptimized only | n/a | no |
+
+**No size predictor exists outside qemu**, for any VMDK subformat, so
+decision 1 stands unchanged: nothing can baseline the prediction, and
+only instar's own writers can check it.
+
+Two findings are worth more than that summary. pyvmdk, reading back
+through the grain tables with `open_extent_data_files()`, raised a
+precise error on a corrupted grain-table entry that `qemu-img convert
+-O raw` accepted silently while writing 65,536 wrong bytes -- a
+validation capability qemu does not have. And `vmdkinfo` alone is not
+that validator: it parses the descriptor without opening the extents,
+and passed an image with a destroyed extent magic that `qemu-img info`
+refused.
+
+VirtualBox is the only genuine second generator and still cannot
+baseline anything here, because its `VMDK_2G_SPLIT_SIZE` is 2047 MiB
+against qemu's 2048, so its extent count, extent lengths and descriptor
+text can never match. It is a spec-divergence probe, not a reference.
+
+dissect.hypervisor is the only tool that reports the per-extent
+`overhead` this phase computes, and its figures agree with the table
+above -- which is why the 640/384 split is recorded here as confirmed
+by two independent implementations rather than by the pins alone.
 
 ### The measure guest binary, before the split model
 
@@ -420,7 +493,34 @@ The shipped bound is 512 bytes (`src/crates/measure/src/lib.rs:766-773`), so 11 
 
 ## Execution notes
 
-Filled in as the phase runs.
+### The back brief, 2026-12-16
+
+Answered before any step ran:
+
+1. **Decision 3's descriptor bound accepted** as `512 + 128 * extent_count`, an upper bound rather than an exact length.
+2. **Decision 1's oracle accepted**, with the addition that other open-source VMDK validators and generators be sought as a possible baseline. That search ran as a read-only survey in parallel with step 12a and is recorded in Measurements; it changed nothing in decision 1, because no size predictor exists outside qemu.
+3. **The source-refusal issue of decision 6 approved and filed** as #1110, "measure refuses VMDK descriptor sources that info, check, compare and convert read". Step 12f links it from `docs/measure.md`.
+4. **This session may push and open the pull request** when the definition of done has been run.
+
+### Gate 1, after step 12a, 2026-12-16
+
+The gate held the rest of the phase until the size model was read and
+decision 3's bound checked against the measured descriptor lengths. It
+passed, and the bound is unchanged -- but the figures it was checked
+against were not the ones this plan first recorded. Step 12a found the
+plan's descriptor table rendered from the oldest pin variant only; the
+table is corrected at source in Measurements, and the finding cost
+nothing because the bound clears both variants.
+
+Step 12a also departed from its brief in one way worth recording: the
+shared monolithic helper's parameter became a private two-variant
+layout selector, which deleted a pre-existing `unreachable!()` instead
+of leaving it beside a new arm. The management session kept that, and
+the crate's non-test code now holds no panicking idiom at all. Three
+factual claims in its comments were corrected in review -- the extent
+line length, the equality of the `FLAT` and `SPARSE` line forms, and
+the eleven-extent descriptor length -- and the grain-count invariant it
+relies on is now stated where it is relied on.
 
 ## Back brief
 
