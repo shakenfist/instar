@@ -289,7 +289,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(206)
         # One byte short of what the body then carries, so that the two
         # headers disagree about how long the reply is.
-        advertised = len(chunk) - 1 if behaviour == BEHAVIOUR_CONTENT_RANGE_DISAGREES and chunk else len(chunk)
+        advertised = len(chunk)
+        if behaviour == BEHAVIOUR_CONTENT_RANGE_DISAGREES and chunk:
+            advertised -= 1
         self.send_header('Content-Length', str(advertised))
         self.send_header('Accept-Ranges', 'bytes')
         self.send_header(

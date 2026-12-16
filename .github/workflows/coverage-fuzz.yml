@@ -13,6 +13,7 @@ on:
       - 'src/fuzz/**'
       - 'src/crates/**'
       - 'src/shared/**'
+      - 'src/vmm/src/fetch/**'
       - '.github/workflows/coverage-fuzz.yml'
       - 'scripts/extract-fuzz-corpus.py'
       - 'tools/ci/fuzz-tier.sh'

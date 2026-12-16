@@ -232,8 +232,11 @@ it serves one local file by byte range on a loopback port the kernel chooses,
 counts every request it answers, records the `If-Range` of each ranged GET,
 and can be told to misbehave -- to ignore the range, to change its validator
 once the probe has been answered, to offer no validator at all, to stop a
-body part-way through, to redirect, to answer `404` or `403`, and to say
-nothing until a deadline has passed. `RangeServer.over_tls` mints a throwaway
+body part-way through or stall in the middle of one, to answer `416`, to send
+a `Content-Range` that disagrees with its `Content-Length`, to redirect, to
+answer `404` or `403`, and to say nothing until a deadline has passed.
+Behaviour can vary per request: a `sequence=` of behaviours is consumed one
+per GET, the last entry repeats, and `HEAD` consumes none. `RangeServer.over_tls` mints a throwaway
 CA and a leaf for `127.0.0.1` with `cryptography`, which
 `tests/requirements.txt` already declares, so the TLS path needs no `openssl`
 binary and no public trust store.
