@@ -15,7 +15,7 @@
 3119 src/crates/create/src/lib.rs
 3308 src/crates/create/tests/round_trip.rs
 1503 src/crates/dmg/src/tests.rs
-3619 src/crates/measure/src/lib.rs
+4114 src/crates/measure/src/lib.rs
 1938 src/crates/qcow2-write-exec/src/lib.rs
 4426 src/crates/qcow2-write/src/lib.rs
 1711 src/crates/qcow2-write/tests/ordering.rs

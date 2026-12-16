@@ -107,6 +107,13 @@ pub enum VmdkSubformat {
     StreamOptimized,
     /// Monolithic flat (raw) extent with a text descriptor.
     MonolithicFlat,
+    /// Split sparse: a text descriptor plus one sparse extent file per
+    /// 2 GiB of virtual size, each with its own grain directory and
+    /// grain tables.
+    TwoGbMaxExtentSparse,
+    /// Split flat: a text descriptor plus one raw extent file per 2 GiB
+    /// of virtual size.
+    TwoGbMaxExtentFlat,
 }
 
 /// VHD sub-format selector.
@@ -475,8 +482,9 @@ impl Default for VmdkOpts {
 
 /// Measure a VMDK output image.
 ///
-/// Supports `MonolithicSparse`, `StreamOptimized`, and `MonolithicFlat`
-/// sub-formats. Constants are sourced from the `vmdk` crate.
+/// Supports `MonolithicSparse`, `StreamOptimized`, `MonolithicFlat`,
+/// `TwoGbMaxExtentSparse` and `TwoGbMaxExtentFlat` sub-formats.
+/// Constants are sourced from the `vmdk` crate.
 ///
 /// # Formula sources
 ///
@@ -526,6 +534,29 @@ impl Default for VmdkOpts {
 /// together so that both `required` and `fully_allocated` represent the total
 /// disk consumption. The descriptor is bounded to 1 sector (512 bytes); in
 /// practice it is smaller, making this a safe upper bound.
+///
+/// # TwoGbMaxExtent layouts
+///
+/// Both split sub-formats are a text descriptor file plus one extent
+/// file per 2 GiB of virtual size, and both are measured as the sum of
+/// every file for the same reason `MonolithicFlat` is: the answer a
+/// caller sizes a volume with is the total disk consumption, not the
+/// largest single file.
+///
+/// The descriptor's length is bounded rather than computed, because
+/// `measure` is given no output path and each extent line carries a
+/// filename derived from one. The bound scales with the extent count,
+/// since the single-sector bound used for one extent is crossed around
+/// the eighth line.
+///
+/// A split flat extent is dense, so its length is its span and
+/// `required` equals `fully_allocated`. A split sparse extent is a
+/// VMDK4 file in its own right: its metadata region is written in full
+/// when the extent file is created, whether or not a grain follows, so
+/// every extent costs its own `vmdk::sparse_geometry` overhead even in
+/// `required`. Grain data costs a whole grain wherever it lands, so the
+/// data term is the grain count times the grain size and does not
+/// depend on how the grains fall between extents.
 pub fn measure_vmdk(s: &AllocationSummary, opts: &VmdkOpts) -> MeasureResult {
     // ---- Validate options. -------------------------------------------------
     let grain_size = opts.grain_size as u64;
@@ -539,18 +570,40 @@ pub fn measure_vmdk(s: &AllocationSummary, opts: &VmdkOpts) -> MeasureResult {
     }
 
     match opts.subformat {
-        VmdkSubformat::MonolithicSparse | VmdkSubformat::StreamOptimized => {
-            measure_vmdk_sparse_or_stream(s, opts, grain_size)
+        VmdkSubformat::MonolithicSparse => {
+            measure_vmdk_sparse_or_stream(s, grain_size, MonolithicGrainLayout::Sparse)
+        }
+        VmdkSubformat::StreamOptimized => {
+            measure_vmdk_sparse_or_stream(s, grain_size, MonolithicGrainLayout::StreamOptimized)
         }
         VmdkSubformat::MonolithicFlat => measure_vmdk_flat(s),
+        VmdkSubformat::TwoGbMaxExtentFlat => measure_vmdk_split_flat(s),
+        VmdkSubformat::TwoGbMaxExtentSparse => measure_vmdk_split_sparse(s, grain_size),
     }
+}
+
+/// Which of the two single-file grain layouts
+/// `measure_vmdk_sparse_or_stream` is working out.
+///
+/// Narrower than `VmdkSubformat` on purpose: the shared helper computes
+/// one grain geometry for a single extent spanning the whole virtual
+/// size, which is the wrong shape for every other sub-format. Taking
+/// the pair it serves rather than the whole selector means a sub-format
+/// it has no answer for cannot be passed to it, instead of being
+/// refused by an arm that would panic in the guest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MonolithicGrainLayout {
+    /// Grains and grain tables interleaved in one file.
+    Sparse,
+    /// Compressed grains with markers, and a footer tail.
+    StreamOptimized,
 }
 
 /// Internal helper for `MonolithicSparse` and `StreamOptimized`.
 fn measure_vmdk_sparse_or_stream(
     s: &AllocationSummary,
-    opts: &VmdkOpts,
     grain_size: u64,
+    layout: MonolithicGrainLayout,
 ) -> MeasureResult {
     // Constants from the vmdk crate.
     // vmdk::DEFAULT_NUM_GTES_PER_GT = 512  (grain table entries per GT)
@@ -579,8 +632,8 @@ fn measure_vmdk_sparse_or_stream(
     let allocated_grains_full = total_grains;
 
     // ---- Per-sub-format calculation. ----------------------------------------
-    match opts.subformat {
-        VmdkSubformat::MonolithicSparse => measure_vmdk_monolithic_sparse(
+    match layout {
+        MonolithicGrainLayout::Sparse => measure_vmdk_monolithic_sparse(
             grain_size,
             allocated_grains_required,
             allocated_grains_full,
@@ -588,7 +641,7 @@ fn measure_vmdk_sparse_or_stream(
             gt_bytes,
             gd_bytes,
         ),
-        VmdkSubformat::StreamOptimized => measure_vmdk_stream_optimized(
+        MonolithicGrainLayout::StreamOptimized => measure_vmdk_stream_optimized(
             grain_size,
             allocated_grains_required,
             allocated_grains_full,
@@ -596,7 +649,6 @@ fn measure_vmdk_sparse_or_stream(
             gt_bytes,
             gd_bytes,
         ),
-        VmdkSubformat::MonolithicFlat => unreachable!(),
     }
 }
 
@@ -770,6 +822,162 @@ fn measure_vmdk_flat(s: &AllocationSummary) -> MeasureResult {
         .checked_add(s.virtual_size)
         .ok_or(MeasureError::Overflow)?;
     MeasureOutput::try_new(total, total)
+}
+
+/// Bytes allowed per extent line in a split descriptor's length bound.
+///
+/// An extent line is `RW <sectors> FLAT "<name>" 0`, or the `SPARSE`
+/// form, which is the same length: `SPARSE` is two characters longer
+/// than `FLAT`, and only the flat form carries the trailing ` 0`. The
+/// longest line in any pinned qemu descriptor is 34 bytes with its
+/// newline, naming a file of 13 characters, so this leaves room for a
+/// stem some 90 characters longer before the bound stops being one.
+const SPLIT_DESCRIPTOR_BYTES_PER_EXTENT: u64 = 128;
+
+/// Bytes allowed for everything in a split descriptor that is not an
+/// extent line: the header fields, the `createType`, the ddb block.
+///
+/// The pinned qemu descriptors fill 318 bytes of it at most, and none
+/// of what it covers grows with the extent count.
+const SPLIT_DESCRIPTOR_FIXED_BYTES: u64 = 512;
+
+/// Upper bound on the length of a split VMDK's descriptor file.
+///
+/// A bound rather than a length because `measure` is given no output
+/// path, and every extent line names a file derived from one, so the
+/// exact bytes are not knowable here. The bound has to scale with the
+/// extent count: a single sector covers a one-extent descriptor but is
+/// crossed around the eighth line, and under-reporting `required` is
+/// the one direction this answer must never go.
+fn vmdk_split_descriptor_bound(extent_count: u64) -> Result<u64, MeasureError> {
+    extent_count
+        .checked_mul(SPLIT_DESCRIPTOR_BYTES_PER_EXTENT)
+        .and_then(|lines| lines.checked_add(SPLIT_DESCRIPTOR_FIXED_BYTES))
+        .ok_or(MeasureError::Overflow)
+}
+
+/// Translate a `vmdk::sparse_geometry` refusal into a measure refusal.
+///
+/// The capacity handed to the geometry is one the split layout chose,
+/// not one a caller gave, so the only refusals reachable from a measure
+/// call are the grain option and the arithmetic backstop. The rest are
+/// mapped rather than assumed away, so that a refusal never has to
+/// become a panic in guest code.
+fn vmdk_geometry_error(e: vmdk::GeometryError) -> MeasureError {
+    match e {
+        vmdk::GeometryError::ZeroCapacity => MeasureError::InvalidSize,
+        vmdk::GeometryError::InvalidGrainSize | vmdk::GeometryError::InvalidEntriesPerTable => {
+            MeasureError::InvalidOption
+        }
+        vmdk::GeometryError::TooManyGrainTables | vmdk::GeometryError::TableUnaddressable => {
+            MeasureError::TooLarge
+        }
+        vmdk::GeometryError::Overflow => MeasureError::Overflow,
+    }
+}
+
+/// The bytes a sparse extent of `capacity_sectors` occupies before any
+/// grain is written: its header, descriptor region, both grain
+/// directories and both copies of its grain tables, rounded up to a
+/// grain boundary because a grain's file offset is addressed in grains.
+fn vmdk_sparse_extent_overhead(
+    capacity_sectors: u64,
+    grain_size_sectors: u64,
+) -> Result<u64, MeasureError> {
+    vmdk::sparse_geometry(
+        capacity_sectors,
+        grain_size_sectors,
+        vmdk::DEFAULT_NUM_GTES_PER_GT,
+    )
+    .map(|geometry| geometry.metadata_len_bytes)
+    .map_err(vmdk_geometry_error)
+}
+
+/// TwoGbMaxExtentFlat size calculation.
+///
+/// A descriptor file plus one dense extent file per 2 GiB of virtual
+/// size, reported as the sum of all of them, which is what the
+/// single-extent flat subformat already reports for its two files.
+///
+/// `required == fully_allocated` because a flat extent is dense: the
+/// extents tile the whole disk whether or not anything is written to
+/// them.
+fn measure_vmdk_split_flat(s: &AllocationSummary) -> MeasureResult {
+    let layout = vmdk::split_layout(s.virtual_size, vmdk::SplitKind::Flat);
+    let descriptor = vmdk_split_descriptor_bound(layout.extent_count)?;
+
+    // The extents tile the disk end to end, so their lengths sum to the
+    // span the layout cut up -- the virtual size rounded up to a whole
+    // sector, which is the length the writer gives the last extent.
+    let extent_bytes = layout
+        .total_sectors
+        .checked_mul(512)
+        .ok_or(MeasureError::Overflow)?;
+
+    let total = descriptor
+        .checked_add(extent_bytes)
+        .ok_or(MeasureError::Overflow)?;
+    MeasureOutput::try_new(total, total)
+}
+
+/// TwoGbMaxExtentSparse size calculation.
+///
+/// A descriptor file plus one sparse VMDK4 extent file per 2 GiB of
+/// virtual size, reported as the sum of all of them.
+///
+/// Every extent file is created with its metadata region written in
+/// full, so each one costs its overhead in `required` as well as in
+/// `fully_allocated`, however little of the disk is allocated. All but
+/// the last extent share a capacity and so an overhead; the last is
+/// shorter and needs fewer grain tables, so it is computed separately.
+///
+/// Grain data is counted as a whole grain per allocated grain, which
+/// makes the data term independent of how the grains fall between
+/// extents. Only the last extent's capacity can be a part grain, so the
+/// grain count over all extents is the count the whole span would have
+/// in one file.
+fn measure_vmdk_split_sparse(s: &AllocationSummary, grain_size: u64) -> MeasureResult {
+    let layout = vmdk::split_layout(s.virtual_size, vmdk::SplitKind::Sparse);
+    let descriptor = vmdk_split_descriptor_bound(layout.extent_count)?;
+    let grain_size_sectors = grain_size / 512; // grain_size is ≥ 4096, always > 0
+
+    let mut overhead = 0u64;
+    if layout.extent_count > 0 {
+        let full_extents = layout.extent_count - 1;
+        if full_extents > 0 {
+            let per_full =
+                vmdk_sparse_extent_overhead(vmdk::SPLIT_EXTENT_SECTORS, grain_size_sectors)?;
+            overhead = per_full
+                .checked_mul(full_extents)
+                .ok_or(MeasureError::Overflow)?;
+        }
+        let last = vmdk_sparse_extent_overhead(layout.last_extent_sectors, grain_size_sectors)?;
+        overhead = overhead.checked_add(last).ok_or(MeasureError::Overflow)?;
+    }
+
+    // Taken over the whole span rather than per extent, which is the
+    // same count: a full extent is 4,194,304 sectors and every legal
+    // grain is a power of two between 8 and 128 sectors, so only the
+    // last extent can end mid-grain.
+    let total_grains = ceil_div(layout.total_sectors, grain_size_sectors);
+    // See bug #286 — prefer scanner-supplied target-unit count so a
+    // fragmented source is not collapsed into a contiguous run.
+    let allocated_grains = if s.target_units_with_data != 0 {
+        s.target_units_with_data
+    } else {
+        ceil_div(s.allocated_bytes, grain_size)
+    };
+
+    let data_required = allocated_grains
+        .checked_mul(grain_size)
+        .ok_or(MeasureError::Overflow)?;
+    let data_full = total_grains
+        .checked_mul(grain_size)
+        .ok_or(MeasureError::Overflow)?;
+
+    let required = checked_sum(&[descriptor, overhead, data_required])?;
+    let fully_allocated = checked_sum(&[descriptor, overhead, data_full])?;
+    MeasureOutput::try_new(required, fully_allocated)
 }
 
 /// Round `a` up to the nearest multiple of `b`. Caller guarantees `b > 0`.
@@ -2587,6 +2795,291 @@ mod tests {
         assert_eq!(m.fully_allocated, 67109376);
     }
 
+    // --- TwoGbMaxExtent (split) cases ---
+    //
+    // The extent lengths asserted below are the ones qemu-img writes,
+    // read out of tests/golden/qemu-create-pins.json, which phases of
+    // this work before the measure model proved instar writes byte for
+    // byte. The predicted extent bytes have to equal them exactly; only
+    // the descriptor term is a bound.
+
+    fn split_opts(subformat: VmdkSubformat) -> VmdkOpts {
+        VmdkOpts {
+            subformat,
+            grain_size: 65536,
+        }
+    }
+
+    #[test]
+    fn vmdk_split_flat_1m_is_one_extent() {
+        // 1 MiB cuts to one extent of 1048576 bytes.
+        // descriptor bound = 512 + 128×1 = 640
+        // total = 640 + 1048576 = 1049216
+        let s = AllocationSummary {
+            virtual_size: MIB,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentFlat)).unwrap();
+        assert_eq!(m.required - 640, 1048576, "extent bytes");
+        assert_eq!(m.required, 1049216);
+        assert_eq!(m.fully_allocated, m.required, "a flat extent is dense");
+    }
+
+    #[test]
+    fn vmdk_split_flat_5g_is_three_extents() {
+        // 5 GiB cuts to [2147483648, 2147483648, 1073741824], summing to
+        // 5368709120.
+        // descriptor bound = 512 + 128×3 = 896
+        // total = 896 + 5368709120 = 5368710016
+        let s = AllocationSummary {
+            virtual_size: 5 * GIB,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentFlat)).unwrap();
+        assert_eq!(
+            m.required - 896,
+            2147483648 + 2147483648 + 1073741824,
+            "extent bytes"
+        );
+        assert_eq!(m.required, 5368710016);
+        assert_eq!(m.fully_allocated, m.required);
+    }
+
+    #[test]
+    fn vmdk_split_flat_21g_is_eleven_extents() {
+        // 21 GiB cuts to ten extents of 2147483648 and a last of
+        // 1073741824, summing to 22548578304 — the case whose real
+        // descriptor crosses the single-sector bound the one-extent
+        // subformat uses.
+        // descriptor bound = 512 + 128×11 = 1920
+        // total = 1920 + 22548578304 = 22548580224
+        let s = AllocationSummary {
+            virtual_size: 21 * GIB,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentFlat)).unwrap();
+        assert_eq!(
+            m.required - 1920,
+            10 * 2147483648u64 + 1073741824,
+            "extent bytes"
+        );
+        assert_eq!(m.required - 1920, 22548578304, "extent bytes");
+        assert_eq!(m.required, 22548580224);
+        assert_eq!(m.fully_allocated, m.required);
+    }
+
+    #[test]
+    fn vmdk_split_flat_4g_has_no_partial_last_extent() {
+        // An exact multiple of the 2 GiB extent size must not grow a
+        // zero-length trailing extent: two extents, both full.
+        // descriptor bound = 512 + 128×2 = 768
+        // total = 768 + 4294967296 = 4294968064
+        let s = AllocationSummary {
+            virtual_size: 4 * GIB,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentFlat)).unwrap();
+        assert_eq!(m.required - 768, 2 * 2147483648u64, "extent bytes");
+        assert_eq!(m.required, 4294968064);
+        assert_eq!(m.fully_allocated, m.required);
+    }
+
+    #[test]
+    fn vmdk_split_sparse_1m_is_overhead_only_when_empty() {
+        // 1 MiB cuts to one sparse extent of 2048 sectors, whose
+        // metadata occupies 128 sectors = 65536 bytes — the length
+        // qemu-img's freshly created extent has.
+        // descriptor bound = 512 + 128 = 640
+        // required = 640 + 65536 + 0 = 66176
+        // fully: total_grains = 2048/128 = 16; 16×65536 = 1048576
+        //        = 640 + 65536 + 1048576 = 1114752
+        let s = AllocationSummary {
+            virtual_size: MIB,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentSparse)).unwrap();
+        assert_eq!(m.required, 66176);
+        assert_eq!(m.fully_allocated, 1114752);
+        assert_eq!(m.required - 640, 65536, "extent bytes when empty");
+    }
+
+    #[test]
+    fn vmdk_split_sparse_5g_charges_every_extent_its_overhead() {
+        // 5 GiB cuts to two full extents of 327680 bytes of metadata and
+        // a 1 GiB last extent of 196608 — the per-extent file lengths
+        // qemu-img writes for an empty image.
+        // overhead = 2×327680 + 196608 = 851968
+        // descriptor bound = 896
+        // required = 896 + 851968 = 852864
+        // fully: total_grains = 10485760/128 = 81920
+        //        81920×65536 = 5368709120
+        //        = 896 + 851968 + 5368709120 = 5369561984
+        let s = AllocationSummary {
+            virtual_size: 5 * GIB,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentSparse)).unwrap();
+        assert_eq!(m.required - 896, 327680 + 327680 + 196608, "extent bytes");
+        assert_eq!(m.required, 852864);
+        assert_eq!(m.fully_allocated, 5369561984);
+    }
+
+    #[test]
+    fn vmdk_split_sparse_5g_adds_whole_grains_for_allocated_data() {
+        // The same layout with 512 KiB allocated: eight 64 KiB grains on
+        // top of every extent's overhead, wherever they land.
+        // required = 896 + 851968 + 8×65536 = 1377152
+        let s = AllocationSummary {
+            virtual_size: 5 * GIB,
+            allocated_bytes: 512 * KIB,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentSparse)).unwrap();
+        assert_eq!(m.required, 1377152);
+        assert_eq!(m.fully_allocated, 5369561984);
+    }
+
+    #[test]
+    fn vmdk_split_sparse_grain_count_does_not_depend_on_distribution() {
+        // The scanner's target-unit count is the grain count for the
+        // whole disk, not a per-extent split, so eight grains cost the
+        // same whether they sit in one extent or in all three.
+        let spread = AllocationSummary {
+            virtual_size: 5 * GIB,
+            allocated_bytes: 512 * KIB,
+            target_units_with_data: 8,
+        };
+        let m = measure_vmdk(&spread, &split_opts(VmdkSubformat::TwoGbMaxExtentSparse)).unwrap();
+        assert_eq!(m.required, 1377152);
+    }
+
+    #[test]
+    fn vmdk_split_sparse_21g_is_eleven_extents() {
+        // Ten full extents of 327680 bytes of metadata and a 1 GiB last
+        // of 196608, matching the eleven file lengths qemu-img writes.
+        // overhead = 10×327680 + 196608 = 3473408
+        // descriptor bound = 1920
+        // required = 1920 + 3473408 = 3475328
+        // fully: total_grains = 44040192/128 = 344064
+        //        344064×65536 = 22548578304
+        //        = 1920 + 3473408 + 22548578304 = 22552053632
+        let s = AllocationSummary {
+            virtual_size: 21 * GIB,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentSparse)).unwrap();
+        assert_eq!(
+            m.required - 1920,
+            10 * 327680 + 196608,
+            "extent bytes when empty"
+        );
+        assert_eq!(m.required, 3475328);
+        assert_eq!(m.fully_allocated, 22552053632);
+    }
+
+    #[test]
+    fn vmdk_split_sparse_2049m_gives_the_short_tail_its_own_overhead() {
+        // The sharpest case for the tail extent: 2049 MiB cuts to one
+        // full extent and a 1 MiB tail, whose metadata is 128 sectors
+        // against a full extent's 640. Charging the tail a full extent's
+        // overhead would read 655360 here instead of 393216.
+        // overhead = 327680 + 65536 = 393216; descriptor bound = 768
+        // required = 768 + 393216 = 393984
+        // fully: total_grains = 4196352/128 = 32784
+        //        32784×65536 = 2148532224
+        //        = 768 + 393216 + 2148532224 = 2148926208
+        let s = AllocationSummary {
+            virtual_size: 2049 * MIB,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentSparse)).unwrap();
+        assert_eq!(m.required - 768, 327680 + 65536, "extent bytes when empty");
+        assert_eq!(m.required, 393984);
+        assert_eq!(m.fully_allocated, 2148926208);
+    }
+
+    #[test]
+    fn vmdk_sparse_extent_overhead_matches_the_pinned_extents() {
+        // Every pinned split-sparse extent's file length, when the image
+        // holds no data, is exactly its metadata: a 2 GiB extent 327680
+        // bytes, a 1 GiB tail 196608 and a 1 MiB tail 65536, at a grain
+        // of 128 sectors and at every pinned qemu version. A tail's
+        // overhead is its own, not a full extent's.
+        assert_eq!(vmdk_sparse_extent_overhead(4194304, 128).unwrap(), 327680);
+        assert_eq!(vmdk_sparse_extent_overhead(2097152, 128).unwrap(), 196608);
+        assert_eq!(vmdk_sparse_extent_overhead(2048, 128).unwrap(), 65536);
+    }
+
+    #[test]
+    fn vmdk_split_sparse_4g_has_two_full_extents() {
+        // An exact multiple of the extent size: both extents have a full
+        // extent's overhead, and there is no short last one.
+        // overhead = 2×327680 = 655360; descriptor bound = 768
+        // required = 768 + 655360 = 656128
+        // fully: total_grains = 8388608/128 = 65536
+        //        = 768 + 655360 + 65536×65536 = 4295623424
+        let s = AllocationSummary {
+            virtual_size: 4 * GIB,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        let m = measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentSparse)).unwrap();
+        assert_eq!(m.required - 768, 2 * 327680, "extent bytes when empty");
+        assert_eq!(m.required, 656128);
+        assert_eq!(m.fully_allocated, 4295623424);
+    }
+
+    #[test]
+    fn vmdk_split_descriptor_bound_covers_the_pinned_descriptors() {
+        // The real descriptors qemu-img writes at these extent counts
+        // are 343, 418 and 690 bytes, rendered from the pins with an
+        // eight-digit CID and a three-character output stem, which is
+        // what makes those figures reproducible. The bound must be
+        // above all three, and the one-extent case must not regress
+        // against the single-sector bound the monolithic flat
+        // subformat uses.
+        assert!(vmdk_split_descriptor_bound(1).unwrap() > 343);
+        assert!(vmdk_split_descriptor_bound(3).unwrap() > 418);
+        assert!(vmdk_split_descriptor_bound(11).unwrap() > 690);
+        assert_eq!(vmdk_split_descriptor_bound(64).unwrap(), 8704);
+    }
+
+    #[test]
+    fn vmdk_split_flat_overflow_at_u64_max_virtual_size() {
+        // The extents of a u64::MAX disk span 2^64 bytes, which no file
+        // length fits: Overflow, not a wrapped answer.
+        let s = AllocationSummary {
+            virtual_size: u64::MAX,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        assert_eq!(
+            measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentFlat)),
+            Err(MeasureError::Overflow)
+        );
+    }
+
+    #[test]
+    fn vmdk_split_sparse_overflow_at_u64_max_virtual_size() {
+        let s = AllocationSummary {
+            virtual_size: u64::MAX,
+            allocated_bytes: 0,
+            target_units_with_data: 0,
+        };
+        assert_eq!(
+            measure_vmdk(&s, &split_opts(VmdkSubformat::TwoGbMaxExtentSparse)),
+            Err(MeasureError::Overflow)
+        );
+    }
+
     // --- VMDK option validation tests ---
 
     #[test]
@@ -3589,6 +4082,8 @@ mod tests {
             VmdkSubformat::MonolithicSparse,
             VmdkSubformat::StreamOptimized,
             VmdkSubformat::MonolithicFlat,
+            VmdkSubformat::TwoGbMaxExtentSparse,
+            VmdkSubformat::TwoGbMaxExtentFlat,
         ];
         for &vs in &sizes {
             for &gs in &grains {
