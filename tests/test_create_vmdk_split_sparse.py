@@ -836,8 +836,7 @@ class TestCreateVmdkSplitSparseRefusals(_SplitSparseBase):
         and their own `-o` parser, and nothing shares a list between them, so
         what each one takes is asserted against that one rather than inferred
         from another. This is convert's half; the test below is measure's,
-        which still refuses, and the two stay separate assertions because the
-        lists are separate.
+        and the two stay separate assertions because the lists are separate.
 
         What convert writes is compared against qemu-img byte for byte in
         the convert suite's own file. Here it is only that the subformat is
@@ -859,30 +858,43 @@ class TestCreateVmdkSplitSparseRefusals(_SplitSparseBase):
             self.assertEqual(KIND_SPARSE, structure.extents[0].kind)
             self.assertEqual(['in.raw', 'out-s001.vmdk', 'out.vmdk'], self.files_in(workdir))
 
-    def test_measure_still_refuses_the_split_sparse_subformat(self):
-        """measure refuses it by both spellings, naming what it does take.
+    def test_measure_accepts_the_split_sparse_subformat_both_ways(self):
+        """measure takes it by both spellings, agrees with itself, and still refuses an unknown name.
 
-        measure answers what an image would cost before anything writes it,
-        and it has no answer for a subformat whose cost is spread over a set
-        of files rather than being one. Both spellings are asserted because
-        the `-o` parser and the `--subformat` value list are separate, so a
-        widening of one would leave the other refusing. The flat sibling's
-        half of this is in `test_create_vmdk_split_flat.py`, with its own
-        subformat, rather than being asserted twice here.
+        The `-o` parser and the clap `--subformat` value list are separate
+        gates, and `-o` is applied after the `--subformat` match, so a name
+        accepted by one and not the other is a spelling that works only one
+        way round. Each spelling must therefore give the same answer, and
+        each must still refuse a name that is not a subformat. What the
+        answer is, is proved in `test_measure_vmdk_split.py`. The flat
+        sibling's half of this is in `test_create_vmdk_split_flat.py`, with
+        its own subformat, rather than being asserted twice here.
         """
         cases = (
-            ('-o subformat', ('-o', 'subformat=twoGbMaxExtentSparse'), 1),
-            # Refused by the argument parser rather than by instar's own
-            # validation, which is why the exit code differs.
-            ('--subformat', ('--subformat', 'twoGbMaxExtentSparse'), 2),
+            ('-o subformat', ('-o', 'subformat=twoGbMaxExtentSparse')),
+            ('--subformat', ('--subformat', 'twoGbMaxExtentSparse')),
+        )
+        refusals = (
+            # Refused by instar's own validation of the -o value.
+            ('-o subformat', ('-o', 'subformat=bogus'), 1),
+            # Refused by the argument parser before instar's validation runs,
+            # which is why the exit code differs.
+            ('--subformat', ('--subformat', 'bogus'), 2),
         )
         with tempfile.TemporaryDirectory() as workdir:
             source = Path(workdir) / 'in.raw'
             self.run_instar_create('-q', '-f', 'raw', source, '1M')
-            for name, args, expected_rc in cases:
+            answers = {}
+            for name, args in cases:
                 with self.subTest(case=name):
+                    stdout, stderr, rc = self._run_instar('measure', '-O', 'vmdk', *args, source)
+                    self.assertEqual(0, rc, stderr)
+                    self.assertIn('required size:', stdout)
+                    answers[name] = stdout
+            self.assertEqual(answers['-o subformat'], answers['--subformat'])
+            for name, args, expected_rc in refusals:
+                with self.subTest(case=f'{name} bogus'):
                     _, stderr, rc = self._run_instar('measure', '-O', 'vmdk', *args, source)
                     self.assertEqual(expected_rc, rc, stderr)
-                    self.assertIn('twoGbMaxExtentSparse', stderr)
-                    self.assertIn('monolithicSparse', stderr)
+                    self.assertIn('bogus', stderr)
             self.assertEqual(['in.raw'], self.files_in(workdir))

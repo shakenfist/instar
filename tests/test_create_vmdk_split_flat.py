@@ -454,21 +454,41 @@ class TestSplitFlatBeyondCreate(_SplitFlatBase):
             self.assertEqual(['FLAT'] * 2, [one['kind'] for one in self.declared_extents(descriptor)])
             self.assertEqual([EXTENT_BYTES, 1024 * 1024], self.extent_lengths(descriptor))
 
-    def test_measure_still_refuses_the_split_flat_subformat(self):
-        """measure refuses it by name, both ways of spelling it, and says what it does take."""
+    def test_measure_accepts_the_split_flat_subformat_both_ways(self):
+        """measure takes it by both spellings, agrees with itself, and still refuses an unknown name.
+
+        The `-o` parser and the clap `--subformat` value list are separate
+        gates, and `-o` is applied after the `--subformat` match, so a name
+        accepted by one and not the other is a spelling that works only one
+        way round. Each spelling must therefore give the same answer, and
+        each must still refuse a name that is not a subformat. What the
+        answer is, is proved in `test_measure_vmdk_split.py`.
+        """
         cases = (
-            ('measure -o subformat', ('measure', '-O', 'vmdk', '-o', 'subformat=twoGbMaxExtentFlat'), 1),
-            # Refused by the argument parser rather than by instar's own
-            # validation, which is why the exit code differs.
-            ('measure --subformat', ('measure', '-O', 'vmdk', '--subformat', 'twoGbMaxExtentFlat'), 2),
+            ('-o subformat', ('-o', 'subformat=twoGbMaxExtentFlat')),
+            ('--subformat', ('--subformat', 'twoGbMaxExtentFlat')),
+        )
+        refusals = (
+            # Refused by instar's own validation of the -o value.
+            ('-o subformat', ('-o', 'subformat=bogus'), 1),
+            # Refused by the argument parser before instar's validation runs,
+            # which is why the exit code differs.
+            ('--subformat', ('--subformat', 'bogus'), 2),
         )
         with tempfile.TemporaryDirectory() as workdir:
             source = Path(workdir) / 'in.raw'
             self.run_instar('create', '-q', '-f', 'raw', source, '1M')
-            for name, args, expected_rc in cases:
+            answers = {}
+            for name, args in cases:
                 with self.subTest(case=name):
-                    _, stderr, rc = self.run_instar(*args, source)
+                    stdout, stderr, rc = self.run_instar('measure', '-O', 'vmdk', *args, source)
+                    self.assertEqual(0, rc, stderr)
+                    self.assertIn('required size:', stdout)
+                    answers[name] = stdout
+            self.assertEqual(answers['-o subformat'], answers['--subformat'])
+            for name, args, expected_rc in refusals:
+                with self.subTest(case=f'{name} bogus'):
+                    _, stderr, rc = self.run_instar('measure', '-O', 'vmdk', *args, source)
                     self.assertEqual(expected_rc, rc, stderr)
-                    self.assertIn('twoGbMaxExtentFlat', stderr)
-                    self.assertIn('monolithicFlat', stderr)
+                    self.assertIn('bogus', stderr)
             self.assertEqual(['in.raw'], self.files_in(workdir))
