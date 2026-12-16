@@ -761,6 +761,12 @@ new module is added here in the same change.
   above
 - `tests/test_helpers.py` - Unit tests for the pure-Python helpers in
   `tests/helpers/`, which touch neither the binary nor the test data
+- `tests/test_http_faults.py` - A remote read that fails partway through
+  rather than at its start, driven by the behaviour sequence
+  `tests/helpers/range_server.py` consumes one entry per request: a
+  416, a `Content-Range` that contradicts itself, a stall mid-body, and
+  `compare` naming the side and the virtual offset of the read that
+  failed
 - `tests/test_info_chain_sizes.py` - `info --chain` reports a VMDK
   descriptor's allocation as the whole image's, as qemu-img does
 - `tests/test_info_http.py` - `info` over `http://` and `https://`, with the
