@@ -103,16 +103,45 @@ Rejected (future work):
 ### vmdk
 
 Honoured:
-- `subformat` (monolithicSparse|streamOptimized|monolithicFlat), `grain_size`
+- `subformat` (monolithicSparse|streamOptimized|monolithicFlat|
+  twoGbMaxExtentFlat|twoGbMaxExtentSparse), `grain_size`; also accepted
+  as `--subformat`
 - `preallocation` (off|falloc|full) — accepted for vmdk, vpc and vhdx
   alike, and the answer is the one `off` gives. `preallocation=metadata`
   is refused (`measure: preallocation=metadata is not supported for
   FORMAT`), through `-o` and through `--preallocation`. qemu-img refuses
   metadata preallocation for these formats when it creates them
   (`handle_aiocb_truncate()` in qemu 7.0.0's `block/file-posix.c`), and
-  measure predicts what instar's own writer produces. qemu-img cannot
-  measure these formats at all, so there is no qemu-img answer to compare
-  with.
+  measure predicts what instar's own writer produces.
+
+The answer is the sum of every file the subformat writes, descriptor
+included. That is not new with the split subformats: `monolithicFlat` is
+a descriptor plus one extent and has always been measured as the sum of
+both. For a layout of up to 65 files (a descriptor and at most 64
+extents) it needs saying. For a 1 GiB image, `twoGbMaxExtentFlat` gives a
+required size of 1,073,742,464 bytes, which is also its fully allocated
+size, and an empty `twoGbMaxExtentSparse` gives 197,248; at 5 GiB they
+are 5,368,710,016 and 852,864.
+
+The descriptor's contribution is an upper bound, not a length, and the
+bound grows with the extent count: `512 + 128 * extent_count` bytes. This
+looks like a bug and is not. `measure` is never given an output path, and
+every extent line in a split descriptor names a file derived from that
+path, so the exact length cannot be known when the prediction is made. A
+bound that is too large makes `required` safe; one that is too small
+makes it a lie. The real descriptors are 349 bytes for a one-extent flat
+image and 418 for a three-extent one (351 and 420 for the sparse
+siblings, `twoGbMaxExtentSparse` being two characters longer than
+`twoGbMaxExtentFlat`), against bounds of 640 and 896.
+
+qemu-img cannot measure these formats at all, so there is no qemu-img
+answer to compare with: `qemu-img measure -O vmdk` answers `Block driver
+'vmdk' does not support size measurement` and exits 1 at every version
+(measured at 6.0.0, 10.0.7, 10.2.0 and 10.0.13). For the split
+subformats the figures are instead checked against what instar's own
+`create` and `convert` write, which are byte-identical to qemu-img's
+output across the eighty pinned builds; `tests/test_measure_vmdk_split.py`
+does the checking.
 
 Accepted but no size effect:
 - `adapter_type`, `hwversion`, `toolsversion`, `zeroed_grain`
@@ -224,7 +253,10 @@ instar's parser scanners are simpler than qemu-img's:
   `measure: VMDK descriptor source images are not yet supported (use
   convert -f / qemu-img instead)`. `qemu-img measure` reads these images,
   so it is the workaround. The refusal is policy rather than inability:
-  `info`, `check`, `compare` and `convert` read the same images. See
+  `info`, `check`, `compare` and `convert` read the same images. The
+  asymmetry is deliberate for now: instar can write a split VMDK, and
+  measure one as a target, that it still refuses to measure as a source
+  (issue #1110). See
   [map.md](map.md#vmdk-multi-extent-sources-are-refused).
 - **VMDK multi-extent source layouts**: instar's extent map propagation
   differs from qemu-img for some non-trivial layouts.
