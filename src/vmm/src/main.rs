@@ -12420,7 +12420,8 @@ struct MeasureArgs {
     /// vmdk subformat. Default (when -O vmdk): monolithicSparse.
     #[arg(long, default_value = "",
           value_parser = ["", "monolithicSparse", "streamOptimized",
-                          "monolithicFlat"])]
+                          "monolithicFlat", "twoGbMaxExtentSparse",
+                          "twoGbMaxExtentFlat"])]
     subformat: String,
 
     /// vmdk grain size in bytes. Power of two in [4 KiB, 64 KiB].
@@ -21855,14 +21856,21 @@ fn parse_o_options(
                 }
 
                 // -------- vmdk --------
+                // The numbers are the `vmdk_subformat` config byte the
+                // guest decodes, and they are the ones create's own `-o`
+                // parser assigns: a name must mean the same subformat
+                // whichever command parsed it.
                 ("vmdk", "subformat") => match value {
                     "monolithicSparse" => out.vmdk_subformat = Some(0),
                     "streamOptimized" => out.vmdk_subformat = Some(1),
                     "monolithicFlat" => out.vmdk_subformat = Some(2),
+                    "twoGbMaxExtentSparse" => out.vmdk_subformat = Some(3),
+                    "twoGbMaxExtentFlat" => out.vmdk_subformat = Some(4),
                     _ => {
                         return Err(format!(
                             "measure: bad value '{}' for -o key 'subformat' \
-                            (expected monolithicSparse / streamOptimized / monolithicFlat)",
+                            (expected monolithicSparse / streamOptimized / monolithicFlat / \
+                            twoGbMaxExtentSparse / twoGbMaxExtentFlat)",
                             value
                         )
                         .into())
@@ -22697,6 +22705,8 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         "" | "monolithicSparse" => 0,
         "streamOptimized" => 1,
         "monolithicFlat" => 2,
+        "twoGbMaxExtentSparse" => 3,
+        "twoGbMaxExtentFlat" => 4,
         other => {
             return Err(format!("measure: unsupported vmdk subformat '{}'", other).into());
         }
@@ -27755,6 +27765,67 @@ mod create_option_tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("bad value 'bogus'"), "{}", err);
+    }
+
+    /// measure's `-o subformat` and create's are separate parsers over
+    /// one config byte the guest decodes, so a name that means a
+    /// different number on each side would have measure predicting one
+    /// layout and create writing another.
+    #[test]
+    fn measure_o_vmdk_subformat_agrees_with_create() {
+        for name in [
+            "monolithicSparse",
+            "streamOptimized",
+            "monolithicFlat",
+            "twoGbMaxExtentSparse",
+            "twoGbMaxExtentFlat",
+        ] {
+            let o = parse_o_options("vmdk", &s(&format!("subformat={}", name))).unwrap();
+            let c = parse_create_o_options("vmdk", &s(&format!("subformat={}", name))).unwrap();
+            assert!(o.vmdk_subformat.is_some(), "{}", name);
+            assert_eq!(o.vmdk_subformat, c.vmdk_subformat, "{}", name);
+        }
+        let err = parse_o_options("vmdk", &s("subformat=bogus"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bad value 'bogus'"), "{}", err);
+        assert!(err.contains("twoGbMaxExtentSparse"), "{}", err);
+    }
+
+    /// clap's accepted list and the `-o` parser's are separate gates on
+    /// the same option, and `-o` is applied after `--subformat`, so a
+    /// name one accepts and the other does not is a spelling that works
+    /// only one way round.
+    #[test]
+    fn measure_subformat_flag_accepts_the_split_subformats() {
+        for name in [
+            "monolithicSparse",
+            "streamOptimized",
+            "monolithicFlat",
+            "twoGbMaxExtentSparse",
+            "twoGbMaxExtentFlat",
+        ] {
+            let args = parse_measure_cli(&["-O", "vmdk", "--size", "1G", "--subformat", name]);
+            assert_eq!(args.subformat, name);
+            assert!(
+                parse_o_options("vmdk", &s(&format!("subformat={}", name))).is_ok(),
+                "{}",
+                name
+            );
+        }
+        let full = ["instar", "measure", "-O", "vmdk", "--subformat", "bogus"];
+        assert!(Cli::try_parse_from(full).is_err());
+    }
+
+    /// `instar measure ARGV...` as clap parses it, before `-o` is applied.
+    fn parse_measure_cli(argv: &[&str]) -> MeasureArgs {
+        use clap::Parser;
+        let full = ["instar", "measure"].iter().chain(argv.iter());
+        let cli = Cli::try_parse_from(full).expect("clap parse");
+        match cli.command {
+            Commands::Measure(args) => args,
+            _ => panic!("not a measure command"),
+        }
     }
 
     fn create_args(fmt: &str, mode: &str) -> CreateArgs {
