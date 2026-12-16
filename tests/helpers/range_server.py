@@ -7,8 +7,13 @@ needs a server on this machine, and proving the failure paths needs a server
 that can be told to answer wrongly -- to ignore the range, to change its
 validator part-way through, to offer no validator at all, to stop a body
 early (every body, or only the ones past an image's metadata), to redirect,
-to refuse, to ask to be asked again later, and to say nothing until a
-deadline has passed.
+to refuse, to ask to be asked again later, to answer 416, to send a
+Content-Range that contradicts its own length, to stall part-way through a
+body, and to say nothing until a deadline has passed.
+
+A server can also be given a `sequence` of behaviours, one per GET in the
+order they arrive, the last repeating: that is how a test makes the probe
+succeed and a later read fail.
 
 Nothing here reaches the network. The server binds a loopback address on a
 port the kernel chooses, and the TLS chain is minted in the test's own
@@ -78,6 +83,18 @@ BEHAVIOUR_UNAVAILABLE = 'unavailable'
 # conditional on the validator the probe pinned, so an answer that is not a
 # 206 looks at first like the object having been replaced.
 BEHAVIOUR_RATE_LIMITED_PAST_PROBE = 'rate-limited-past-probe'
+# Answer a ranged request with 416, as a server does for a range it cannot
+# satisfy. Names the status only; with a sequence the probe can be answered
+# first, so the source opens and a later read is what is refused.
+BEHAVIOUR_RANGE_NOT_SATISFIABLE = 'range-not-satisfiable'
+# Answer a ranged request with a 206 whose `Content-Range` names the range
+# that was asked for but whose `Content-Length` is one byte shorter, so the
+# two headers of one reply contradict each other.
+BEHAVIOUR_CONTENT_RANGE_DISAGREES = 'content-range-disagrees'
+# Send the header and half the body, then go quiet without closing the
+# connection. The same truncation as `BEHAVIOUR_SHORT_BODY`, but the failure is
+# a read that does not finish rather than one that ends early.
+BEHAVIOUR_STALL_MID_BODY = 'stall-mid-body'
 
 # What the throttling behaviours put in `Retry-After`. Far longer than the
 # forty-five seconds a read is given and the sixty the privileged side waits
@@ -125,6 +142,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     # Set per server subclass; see RangeServer._handler_class.
     server_state = None
+    # What this request is answered with; chosen once per GET.
+    _behaviour = BEHAVIOUR_CORRECT
 
     def log_message(self, fmt, *args):
         """Keep the server's own chatter out of the test's output."""
@@ -158,7 +177,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _send_validator(self):
         """The headers a conditional read can pin this source to."""
-        if self.server_state.behaviour == BEHAVIOUR_NO_VALIDATOR:
+        if self._behaviour == BEHAVIOUR_NO_VALIDATOR:
             return
         self.send_header('ETag', self.server_state.etag())
         self.send_header(
@@ -187,6 +206,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         state = self.server_state
         state.requests += 1
+        # A HEAD takes the fixed behaviour and no sequence entry: it asks
+        # about the object rather than reading it, so there is no read for a
+        # sequence to describe. Set explicitly because one keep-alive
+        # connection reuses a handler, which would otherwise leave whatever
+        # the last GET on it was answered with.
+        self._behaviour = state.behaviour
         total = self._total()
         self.send_response(200)
         self.send_header('Content-Length', str(total))
@@ -197,7 +222,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         state = self.server_state
         state.requests += 1
-        behaviour = state.behaviour
+        behaviour = self._behaviour = state.next_behaviour()
 
         if behaviour == BEHAVIOUR_STALL:
             # Nothing is sent, not even a status line: the request is left
@@ -240,6 +265,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         conditional = self.headers.get('If-Range')
         state.conditions.append((start, end, conditional))
 
+        if behaviour == BEHAVIOUR_RANGE_NOT_SATISFIABLE:
+            self.send_response(416)
+            self.send_header('Content-Range', 'bytes */{}'.format(total))
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+
         # Throttled after the probe. Recorded as a conditional request first,
         # because that is what it was: the throttle is an answer about the
         # request rate and says nothing about the object the condition names.
@@ -260,7 +292,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             chunk = handle.read(end - start + 1)
 
         self.send_response(206)
-        self.send_header('Content-Length', str(len(chunk)))
+        # One byte short of what the body then carries, so that the two
+        # headers disagree about how long the reply is.
+        advertised = len(chunk)
+        if behaviour == BEHAVIOUR_CONTENT_RANGE_DISAGREES and chunk:
+            advertised -= 1
+        self.send_header('Content-Length', str(advertised))
         self.send_header('Accept-Ranges', 'bytes')
         self.send_header(
             'Content-Range', 'bytes {}-{}/{}'.format(start, start + len(chunk) - 1, total))
@@ -273,6 +310,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
 
+        if behaviour == BEHAVIOUR_STALL_MID_BODY and len(chunk) > 1:
+            self.wfile.write(chunk[:len(chunk) // 2])
+            self.wfile.flush()
+            threading.Event().wait(STALL_SECONDS)
+            self.close_connection = True
+            return
+
         if behaviour == BEHAVIOUR_SHORT_BODY and len(chunk) > 1:
             # A header promising more than the body delivers, and then the
             # connection goes away. The one-byte probe is served whole, so the
@@ -280,6 +324,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(chunk[:len(chunk) // 2])
             self.close_connection = True
             return
+        if behaviour == BEHAVIOUR_CONTENT_RANGE_DISAGREES:
+            # The surplus byte must not become the start of the next reply, or
+            # the framing is wrong as well as the headers.
+            self.close_connection = True
         self.wfile.write(chunk)
 
         # The validator changes once the one-byte probe has been answered --
@@ -308,11 +356,13 @@ class _Server(http.server.ThreadingHTTPServer):
 
 
 class _State:
-    """What one server knows: its file, its behaviour and what it was asked."""
+    """What one server knows: its file, its behaviour (fixed or a per-GET sequence) and what it was asked."""
 
-    def __init__(self, path, behaviour):
+    def __init__(self, path, behaviour, sequence=None):
         self.path = str(path)
         self.behaviour = behaviour
+        self._sequence = list(sequence) if sequence else None
+        self._lock = threading.Lock()
         self.requests = 0
         self.generation = 0
         self.log = []
@@ -321,6 +371,20 @@ class _State:
         self.conditions = []
         with open(self.path, 'rb') as handle:
             self._digest = hashlib.sha256(handle.read()).hexdigest()[:16]
+
+    def next_behaviour(self):
+        """What the GET now arriving is answered with.
+
+        Without a sequence this is the fixed behaviour. With one it is the
+        next entry, consumed in arrival order, and the last entry repeats once
+        the list runs out.
+        """
+        if self._sequence is None:
+            return self.behaviour
+        with self._lock:
+            if len(self._sequence) > 1:
+                return self._sequence.pop(0)
+            return self._sequence[0]
 
     def etag(self):
         """A strong entity tag, which is the only kind `If-Range` can use."""
@@ -346,9 +410,16 @@ class RangeServer:
         return cls(path, behaviour=behaviour, certificate=chain, key=key, anchor=anchor)
 
     def __init__(self, path, behaviour=BEHAVIOUR_CORRECT, certificate=None, key=None,
-                 anchor=None):
+                 anchor=None, sequence=None):
+        """Serve `path`, answering every GET with `behaviour`.
+
+        `sequence`, a list of behaviours, replaces that for a test that needs
+        the answer to change: GET number N is answered with entry N, the probe
+        being the first, and the last entry applies to every GET after the
+        list is used up. `HEAD` does not consume an entry.
+        """
         self.anchor = anchor
-        self._state = _State(path, behaviour)
+        self._state = _State(path, behaviour, sequence)
         self._scheme = 'http' if certificate is None else 'https'
         handler = type('_BoundHandler', (_Handler,), {'server_state': self._state})
         self._server = _Server(('127.0.0.1', 0), handler)

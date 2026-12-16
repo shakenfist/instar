@@ -24,6 +24,9 @@
 //! is also why this parser is strict about characters rather than forgiving:
 //! anything that could end a header or a request line is refused here, where
 //! it is a sentence the user can act on, rather than escaped somewhere later.
+//!
+//! Compiled standalone by `src/fuzz/fuzz_targets/fuzz_fetch_url.rs` via
+//! `#[path]`, so this module must stay free of `crate::` paths.
 
 use std::net::Ipv6Addr;
 

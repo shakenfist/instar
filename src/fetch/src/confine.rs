@@ -939,5 +939,12 @@ fn kill_process_available() -> bool {
     ret == 0
 }
 
+// This file is also compiled standalone by `src/crates/confine-probe/` via
+// `#[path]`, so it must stay free of crate-relative paths and new
+// dependencies. The test module's path is spelled out for rustfmt, not rustc:
+// following that include, rustfmt resolves a bare `mod tests;` against the
+// directory this file lives in rather than `confine/`, which breaks
+// `cargo fmt` for the includer.
 #[cfg(test)]
+#[path = "confine/tests.rs"]
 mod tests;

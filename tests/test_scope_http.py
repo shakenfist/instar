@@ -113,7 +113,7 @@ class TestUrlScope(InstarTestBase):
         cwd = self._scratch()
         self._assert_refused(['convert', '-O', 'raw', str(path), 'https://h/x.img'], OUTPUT_REASON, cwd)
 
-    def test_an_output_url_creates_nothing_on_disk(self):
+    def _check_output_url_creates_nothing(self, operation, scheme):
         """A refused output URL leaves no `https:` directory or file behind.
 
         `https://h/x.img` read as a path is the relative path `https:/h/x.img`,
@@ -123,11 +123,21 @@ class TestUrlScope(InstarTestBase):
         something, for each scheme and for each operation that writes an output.
         """
         path = self._fixture('cirros-qcow2')
-        for url in ('https://h/x.img', 'http://h/x.img'):
-            for args in (['convert', '-O', 'raw', str(path), url],
-                         ['copy', str(path), url]):
-                with self.subTest(args=args):
-                    cwd = self._scratch()
-                    stdout, stderr, rc = self._instar(args, cwd=cwd)
-                    self.assertNotEqual(0, rc, f'{args} exited 0; stderr={stderr!r}')
-                    self.assertEqual([], os.listdir(cwd), f'{args} created {os.listdir(cwd)}')
+        url = f'{scheme}://h/x.img'
+        if operation == 'convert':
+            args = ['convert', '-O', 'raw', str(path), url]
+        else:
+            args = ['copy', str(path), url]
+        cwd = self._scratch()
+        stdout, stderr, rc = self._instar(args, cwd=cwd)
+        self.assertNotEqual(0, rc, f'{args} exited 0; stderr={stderr!r}')
+        self.assertEqual([], os.listdir(cwd), f'{args} created {os.listdir(cwd)}')
+
+
+for _scheme in ('https', 'http'):
+    for _operation in ('convert', 'copy'):
+        def _test(self, operation=_operation, scheme=_scheme):
+            self._check_output_url_creates_nothing(operation, scheme)
+        _test.__name__ = f'test_an_output_url_creates_nothing_on_disk_{_operation}_{_scheme}'
+        _test.__doc__ = f'A refused {_scheme} output of `{_operation}` creates nothing on disk.'
+        setattr(TestUrlScope, _test.__name__, _test)

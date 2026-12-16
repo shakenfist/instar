@@ -13,6 +13,7 @@ on:
       - 'src/fuzz/**'
       - 'src/crates/**'
       - 'src/shared/**'
+      - 'src/vmm/src/fetch/**'
       - '.github/workflows/coverage-fuzz.yml'
       - 'scripts/extract-fuzz-corpus.py'
       - 'tools/ci/fuzz-tier.sh'
@@ -239,6 +240,8 @@ jobs:
               fuzz_dmg_chunk
               fuzz_chain_compose
               fuzz_fetch_protocol
+              fuzz_fetch_url
+              fuzz_fetch_address
             )
           fi
 

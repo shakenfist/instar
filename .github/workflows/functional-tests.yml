@@ -751,6 +751,13 @@ jobs:
           # policy, whose tests would otherwise settle for asserting that
           # a fetcher asked for the policy refuses to run where the kernel
           # cannot kill a process for breaking one.
+          #
+          # INSTAR_REQUIRE_UNPRIVILEGED makes the probe's fork-denial test
+          # fail, rather than skip, when the harness is root or holds
+          # CAP_SYS_RESOURCE, which the kernel exempts from the process
+          # limit. The container runs as the runner's user today; this
+          # keeps a changed image or profile from turning the test into a
+          # skip in a green run.
           docker run --rm \
             -u "$(id -u):$(id -g)" \
             -e HOME=/build \
@@ -758,6 +765,7 @@ jobs:
             -e CARGO_BUILD_JOBS=2 \
             -e INSTAR_REQUIRE_LANDLOCK=1 \
             -e INSTAR_REQUIRE_SECCOMP=1 \
+            -e INSTAR_REQUIRE_UNPRIVILEGED=1 \
             -v "$(pwd):/workspace" \
             -v "$(pwd)/.cargo-cache/registry:/build/.cargo/registry" \
             -v "$(pwd)/.cargo-cache/git:/build/.cargo/git" \

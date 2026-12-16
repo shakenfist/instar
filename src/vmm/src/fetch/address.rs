@@ -24,6 +24,12 @@
 //! is refused whole when any one of them is denied belongs with the
 //! resolution, because this function never sees more than one address and
 //! could not apply it.
+//!
+//! Compiled standalone by `src/fuzz/fuzz_targets/fuzz_fetch_address.rs` via
+//! `#[path]`, so this module must stay free of `crate::` paths. That target
+//! also restates the deny list as `DENIED_V4`/`DENIED_V6` and crashes on any
+//! disagreement, so a range added to `screen_v4`/`screen_v6` must be added
+//! there too.
 
 use std::ffi::OsStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

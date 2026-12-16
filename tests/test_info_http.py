@@ -83,6 +83,31 @@ HTTP_TIMEOUT = 100
 BOUNDED_SECONDS = 95
 
 
+# The three server answers that each render their own sentence, and a
+# fragment of it, in the order the distinctness test reads them.
+SERVER_ANSWERS = (
+    (range_server.BEHAVIOUR_NOT_FOUND, 'does not exist at the address'),
+    (range_server.BEHAVIOUR_FORBIDDEN, 'refused access'),
+    (range_server.BEHAVIOUR_REDIRECT, 'answered with a redirect'),
+)
+
+# Each useless trust anchor, named by what it is, and what the refusal says.
+USELESS_ANCHORS = (
+    ('empty', 'is empty'),
+    ('oversized', f'longer than {MAX_TRUST_ANCHOR_LEN} bytes'),
+    ('dev_zero', f'longer than {MAX_TRUST_ANCHOR_LEN} bytes'),
+    ('absent', 'cannot read the trust anchor'),
+)
+
+# Refusals made before any connection: label, how the URL is spelled from the
+# server, whether the loopback opt-in is set, and what the refusal says.
+REFUSED_ADDRESSES = (
+    ('loopback_with_no_opt_in', lambda server: server.url, False, 'IPv4 loopback address'),
+    ('userinfo', lambda server: server.url_with(userinfo='user:secret'), True,
+     'user name or password in the URL'),
+)
+
+
 class TestInfoOverHttp(InstarTestBase):
     """`instar info` over `http://` and `https://`.
 
@@ -101,8 +126,8 @@ class TestInfoOverHttp(InstarTestBase):
     list -- loopback, the host's own private address, the container bridges,
     the link-locals -- so `INSTAR_FETCH_ALLOW_LOOPBACK` is what makes a
     permitted address exist to test. It forgives a loopback denial and
-    nothing else, which `test_a_refused_address_is_never_contacted` asserts by
-    refusing a link-local address with the variable set.
+    nothing else, which
+    `test_the_metadata_address_is_refused_even_with_the_loopback_opt_in` asserts.
     `INSTAR_FETCH_TRUST_ANCHOR` names one DER certificate, read by the
     privileged side and passed over the protocol because the fetcher can open
     no path, and it is what makes HTTPS testable without a public trust store.
@@ -258,18 +283,15 @@ class TestInfoOverHttp(InstarTestBase):
                 f'what qemu-img prints for a remote source'
             )
 
-    def test_http_prints_what_a_local_file_prints(self):
-        """One image per format over `http://`, in both output forms."""
-        for image_id in HTTP_FIXTURES:
-            path = self._fixture(image_id)
-            for output_format in (None, 'json'):
-                with self.subTest(image=image_id, output=output_format or 'human'):
-                    self._assert_matches_local(image_id, path, output_format)
+    def _check_http_matches_local(self, image_id, output_format):
+        """One image over `http://`, in one output form."""
+        path = self._fixture(image_id)
+        self._assert_matches_local(image_id, path, output_format)
 
-    def test_json_stays_well_formed_when_format_is_the_last_member(self):
+    def _check_json_ends_on_format(self, image_id):
         """The four formats whose remote JSON ends on the `format` key.
 
-        `test_http_prints_what_a_local_file_prints` already parses a remote
+        The HTTP comparison tests already parse a remote
         source's JSON, but not for a format in this set, and this is the one
         shape where the omitted allocation changes punctuation rather than
         only content: `format` becomes the object's last member, so an
@@ -283,46 +305,44 @@ class TestInfoOverHttp(InstarTestBase):
         failure would then be about a key nobody expected rather than about
         well-formedness.
         """
-        for image_id in LAST_MEMBER_IS_FORMAT_FIXTURES:
-            with self.subTest(image=image_id):
-                path = self._fixture(image_id)
-                _server, target, stdout, stderr, rc, _ = self._serve_and_run(
-                    path, output_format='json')
-                self.assertEqual(
-                    0, rc, f'{image_id}: info {target} exited {rc}; stderr={stderr!r}')
-                try:
-                    report = json.loads(stdout)
-                except json.JSONDecodeError as err:
-                    self.fail(
-                        f'{image_id}: a remote source printed JSON that does not parse '
-                        f'({err}): {stdout!r}'
-                    )
-                self.assertNotIn(
-                    ALLOCATION_KEY, report,
-                    f'{image_id}: a remote source reported an allocation it cannot know: '
-                    f'{stdout!r}'
-                )
-                self.assertNotIn(
-                    'dirty-flag', report,
-                    f'{image_id}: this format is in the set because qemu-img omits '
-                    f'dirty-flag for it, and instar printed one: {stdout!r}'
-                )
-                self.assertEqual(
-                    'format', list(report)[-1],
-                    f'{image_id}: the object no longer ends on the format key, so the '
-                    f'branch this test covers is not the one it exercised: {stdout!r}'
-                )
-                expected, local_err, local_rc, _ = self._run(str(path), 'json')
-                self.assertEqual(
-                    0, local_rc, f'{image_id}: the local run failed: {local_err!r}')
-                self.assertEqual(
-                    self._without_allocation(json.loads(expected)),
-                    self._without_allocation(json.loads(stdout.replace(target, str(path)))),
-                    f'{image_id}: the JSON differs from the local file\'s by more than '
-                    f'the allocation a source cannot report'
-                )
+        path = self._fixture(image_id)
+        _server, target, stdout, stderr, rc, _ = self._serve_and_run(
+            path, output_format='json')
+        self.assertEqual(
+            0, rc, f'{image_id}: info {target} exited {rc}; stderr={stderr!r}')
+        try:
+            report = json.loads(stdout)
+        except json.JSONDecodeError as err:
+            self.fail(
+                f'{image_id}: a remote source printed JSON that does not parse '
+                f'({err}): {stdout!r}'
+            )
+        self.assertNotIn(
+            ALLOCATION_KEY, report,
+            f'{image_id}: a remote source reported an allocation it cannot know: '
+            f'{stdout!r}'
+        )
+        self.assertNotIn(
+            'dirty-flag', report,
+            f'{image_id}: this format is in the set because qemu-img omits '
+            f'dirty-flag for it, and instar printed one: {stdout!r}'
+        )
+        self.assertEqual(
+            'format', list(report)[-1],
+            f'{image_id}: the object no longer ends on the format key, so the '
+            f'branch this test covers is not the one it exercised: {stdout!r}'
+        )
+        expected, local_err, local_rc, _ = self._run(str(path), 'json')
+        self.assertEqual(
+            0, local_rc, f'{image_id}: the local run failed: {local_err!r}')
+        self.assertEqual(
+            self._without_allocation(json.loads(expected)),
+            self._without_allocation(json.loads(stdout.replace(target, str(path)))),
+            f'{image_id}: the JSON differs from the local file\'s by more than '
+            f'the allocation a source cannot report'
+        )
 
-    def test_https_prints_what_a_local_file_prints(self):
+    def _check_https_matches_local(self, image_id, output_format):
         """The same over TLS, trusting a certificate minted by this test.
 
         The chain is a throwaway CA and a leaf for `127.0.0.1`, trusted only
@@ -331,11 +351,8 @@ class TestInfoOverHttp(InstarTestBase):
         protocol: the fetcher's Landlock ruleset denies it every path, so a
         trust store it could open does not exist.
         """
-        for image_id in HTTP_FIXTURES:
-            path = self._fixture(image_id)
-            for output_format in (None, 'json'):
-                with self.subTest(image=image_id, output=output_format or 'human'):
-                    self._assert_matches_local(image_id, path, output_format, tls=True)
+        path = self._fixture(image_id)
+        self._assert_matches_local(image_id, path, output_format, tls=True)
 
     def test_https_without_the_trust_anchor_is_refused(self):
         """The anchor is what makes the TLS run work, and nothing else is.
@@ -377,8 +394,8 @@ class TestInfoOverHttp(InstarTestBase):
             f'the notice does not say the anchor replaces rather than adds: {stderr!r}'
         )
 
-    def test_an_anchor_that_cannot_be_a_certificate_is_refused_by_name(self):
-        """Each shape of useless anchor file, refused where it was read.
+    def _check_useless_anchor_is_refused(self, label, why):
+        """One shape of useless anchor file, refused where it was read.
 
         The anchor is read before anything is resolved, dialled or spawned,
         which is why no server appears here: the run ends on the variable,
@@ -390,31 +407,26 @@ class TestInfoOverHttp(InstarTestBase):
         """
         scratch = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, scratch, True)
-        empty = os.path.join(scratch, 'empty.der')
-        with open(empty, 'wb'):
-            pass
-        oversized = os.path.join(scratch, 'oversized.der')
-        with open(oversized, 'wb') as handle:
-            handle.write(b'\x30' * (MAX_TRUST_ANCHOR_LEN + 1))
+        anchor = os.path.join(scratch, f'{label}.der')
+        if label == 'empty':
+            with open(anchor, 'wb'):
+                pass
+        elif label == 'oversized':
+            with open(anchor, 'wb') as handle:
+                handle.write(b'\x30' * (MAX_TRUST_ANCHOR_LEN + 1))
+        elif label == 'dev_zero':
+            anchor = '/dev/zero'
 
-        cases = (
-            (empty, 'is empty'),
-            (oversized, f'longer than {MAX_TRUST_ANCHOR_LEN} bytes'),
-            ('/dev/zero', f'longer than {MAX_TRUST_ANCHOR_LEN} bytes'),
-            (os.path.join(scratch, 'absent.der'), 'cannot read the trust anchor'),
+        stdout, stderr, rc, _ = self._run(
+            'https://127.0.0.1:1/image.qcow2', anchor=anchor)
+        self.assertNotEqual(
+            0, rc, f'{anchor} was accepted as a trust anchor; stdout={stdout!r}')
+        self.assertEqual('', stdout, f'{anchor}: an image report was printed: {stdout!r}')
+        self.assertIn(
+            ANCHOR_VAR, stderr,
+            f'{anchor}: the refusal does not name the variable: {stderr!r}'
         )
-        for anchor, why in cases:
-            with self.subTest(anchor=anchor):
-                stdout, stderr, rc, _ = self._run(
-                    'https://127.0.0.1:1/image.qcow2', anchor=anchor)
-                self.assertNotEqual(
-                    0, rc, f'{anchor} was accepted as a trust anchor; stdout={stdout!r}')
-                self.assertEqual('', stdout, f'{anchor}: an image report was printed: {stdout!r}')
-                self.assertIn(
-                    ANCHOR_VAR, stderr,
-                    f'{anchor}: the refusal does not name the variable: {stderr!r}'
-                )
-                self.assertIn(why, stderr, f'{anchor}: the refusal reads {stderr!r}')
+        self.assertIn(why, stderr, f'{anchor}: the refusal reads {stderr!r}')
 
     def test_every_read_after_the_probe_is_conditional_on_the_pinned_validator(self):
         """The wire carries `If-Range` on every read after the probe.
@@ -598,7 +610,27 @@ class TestInfoOverHttp(InstarTestBase):
             f'a stalling server failed for some other reason: {stderr!r}'
         )
 
-    def test_a_refusal_a_missing_object_and_a_redirect_each_get_their_own_sentence(self):
+    def _refused_on_the_probe(self, behaviour):
+        """Run against `behaviour` and return `(stderr, error_lines)`, checking it was refused."""
+        path = self._fixture('cirros-qcow2')
+        server, target, stdout, stderr, rc, _ = self._serve_and_run(
+            path, behaviour=behaviour, verbose=True)
+        self.assertNotEqual(0, rc, f'{behaviour} must not succeed; stdout={stdout!r}')
+        self.assertEqual('', stdout, f'{behaviour} printed an image report')
+        self.assertEqual(
+            1, server.requests,
+            f'{behaviour} took {server.requests} requests rather than being refused '
+            f'on the probe'
+        )
+        return stderr, [line for line in stderr.splitlines() if line.startswith('Error:')]
+
+    def _check_server_answer_has_its_own_sentence(self, behaviour, expected):
+        """One server answer renders the sentence written for it."""
+        stderr, _ = self._refused_on_the_probe(behaviour)
+        self.assertIn(
+            expected, stderr, f'{behaviour} did not get its own sentence: {stderr!r}')
+
+    def test_the_three_answers_render_three_different_sentences(self):
         """Three server answers, three different sentences, none of them the server's.
 
         The statuses are a closed vocabulary owned by the privileged side and
@@ -612,28 +644,7 @@ class TestInfoOverHttp(InstarTestBase):
         the URL the redirect leads to, which is the only thing a user can do
         about one.
         """
-        path = self._fixture('cirros-qcow2')
-        cases = (
-            (range_server.BEHAVIOUR_NOT_FOUND, 'does not exist at the address'),
-            (range_server.BEHAVIOUR_FORBIDDEN, 'refused access'),
-            (range_server.BEHAVIOUR_REDIRECT, 'answered with a redirect'),
-        )
-        sentences = []
-        for behaviour, expected in cases:
-            with self.subTest(behaviour=behaviour):
-                server, target, stdout, stderr, rc, _ = self._serve_and_run(
-                    path, behaviour=behaviour, verbose=True)
-                self.assertNotEqual(0, rc, f'{behaviour} must not succeed; stdout={stdout!r}')
-                self.assertEqual('', stdout, f'{behaviour} printed an image report')
-                self.assertIn(
-                    expected, stderr, f'{behaviour} did not get its own sentence: {stderr!r}')
-                self.assertEqual(
-                    1, server.requests,
-                    f'{behaviour} took {server.requests} requests rather than being refused '
-                    f'on the probe'
-                )
-                sentences.append(
-                    [line for line in stderr.splitlines() if line.startswith('Error:')])
+        sentences = [self._refused_on_the_probe(behaviour)[1] for behaviour, _ in SERVER_ANSWERS]
         self.assertEqual(
             3, len({tuple(group) for group in sentences}),
             f'two of the three answers render the same sentence: {sentences!r}'
@@ -648,7 +659,7 @@ class TestInfoOverHttp(InstarTestBase):
             f'the redirect\'s sentence does not say what to do about one: {redirect!r}'
         )
 
-    def test_a_server_asking_to_slow_down_says_so_at_open(self):
+    def _check_slow_down_at_open(self, behaviour):
         """A 429 and a 503 on the probe each say the server asked instar to wait.
 
         Both used to fall through to the sentence for a source instar could
@@ -658,34 +669,31 @@ class TestInfoOverHttp(InstarTestBase):
         object -- and it says which of the two answers arrived.
         """
         path = self._fixture('cirros-qcow2')
-        for behaviour in (range_server.BEHAVIOUR_RATE_LIMITED,
-                          range_server.BEHAVIOUR_UNAVAILABLE):
-            with self.subTest(behaviour=behaviour):
-                server, target, stdout, stderr, rc, seconds = self._serve_and_run(
-                    path, behaviour=behaviour)
-                self.assertNotEqual(0, rc, f'{target} must not succeed; stdout={stdout!r}')
-                self.assertEqual('', stdout, f'{behaviour} printed an image report')
-                self.assertIn(
-                    'asked instar to slow down', stderr,
-                    f'{behaviour} did not say the server asked instar to wait: {stderr!r}'
-                )
-                self.assertNotIn(
-                    'failed to read its source', stderr,
-                    f'{behaviour} is still the unexplained-status sentence: {stderr!r}'
-                )
-                self.assertEqual(
-                    1, server.requests,
-                    f'{behaviour} took {server.requests} requests rather than being refused '
-                    f'on the probe'
-                )
-                # `Retry-After` named ten minutes and the run did not wait:
-                # the delay a rate limiter asks for is longer than any
-                # deadline instar has, so the header is read by nobody and
-                # the answer comes back at once for the user to act on.
-                self.assertLess(
-                    seconds, BOUNDED_SECONDS,
-                    f'{behaviour} took {seconds:.1f}s, so something waited'
-                )
+        server, target, stdout, stderr, rc, seconds = self._serve_and_run(
+            path, behaviour=behaviour)
+        self.assertNotEqual(0, rc, f'{target} must not succeed; stdout={stdout!r}')
+        self.assertEqual('', stdout, f'{behaviour} printed an image report')
+        self.assertIn(
+            'asked instar to slow down', stderr,
+            f'{behaviour} did not say the server asked instar to wait: {stderr!r}'
+        )
+        self.assertNotIn(
+            'failed to read its source', stderr,
+            f'{behaviour} is still the unexplained-status sentence: {stderr!r}'
+        )
+        self.assertEqual(
+            1, server.requests,
+            f'{behaviour} took {server.requests} requests rather than being refused '
+            f'on the probe'
+        )
+        # `Retry-After` named ten minutes and the run did not wait:
+        # the delay a rate limiter asks for is longer than any
+        # deadline instar has, so the header is read by nobody and
+        # the answer comes back at once for the user to act on.
+        self.assertLess(
+            seconds, BOUNDED_SECONDS,
+            f'{behaviour} took {seconds:.1f}s, so something waited'
+        )
 
     def test_a_server_asking_to_slow_down_mid_read_does_not_blame_the_image(self):
         """A throttled block read is not the source changing underneath it.
@@ -780,40 +788,36 @@ class TestInfoOverHttp(InstarTestBase):
         self.assertEqual(
             1, server.requests, 'the redirect was followed, which it must never be')
 
-    def test_a_refused_address_is_never_contacted(self):
-        """Three refusals the privileged side makes before any connection.
+    def _check_refused_address_is_never_contacted(self, label, spelling, allow_loopback, expected):
+        """A refusal the privileged side makes before any connection.
 
-        Proved by the server: it is listening on the port each URL names, and
-        it was asked for nothing. A loopback address with no opt-in, the
-        link-local metadata address with the opt-in set -- which is what makes
-        the opt-in a loopback allowance and not a hole -- and a URL carrying a
-        user name and password.
+        Proved by the server: it is listening on the port the URL names, and
+        it was asked for nothing. The cases are a loopback address with no
+        opt-in and a URL carrying a user name and password.
         """
         path = self._fixture('cirros-qcow2')
-        cases = (
-            ('loopback with no opt-in', lambda server: server.url, False,
-             'IPv4 loopback address'),
-            ('userinfo', lambda server: server.url_with(userinfo='user:secret'), True,
-             'user name or password in the URL'),
+        server, target, stdout, stderr, rc, _ = self._serve_and_run(
+            path, spelling=spelling, allow_loopback=allow_loopback)
+        self.assertNotEqual(0, rc, f'{label}: {target} must not succeed')
+        self.assertEqual('', stdout, f'{label}: {target} printed an image report')
+        self.assertIn(
+            expected, stderr, f'{label}: refused for some other reason: {stderr!r}')
+        self.assertEqual(
+            0, server.requests,
+            f'{label}: the server was contacted {server.requests} times, so the '
+            f'refusal came after a connection rather than before one'
         )
-        for label, spelling, allow_loopback, expected in cases:
-            with self.subTest(case=label):
-                server, target, stdout, stderr, rc, _ = self._serve_and_run(
-                    path, spelling=spelling, allow_loopback=allow_loopback)
-                self.assertNotEqual(0, rc, f'{label}: {target} must not succeed')
-                self.assertEqual('', stdout, f'{label}: {target} printed an image report')
-                self.assertIn(
-                    expected, stderr, f'{label}: refused for some other reason: {stderr!r}')
-                self.assertEqual(
-                    0, server.requests,
-                    f'{label}: the server was contacted {server.requests} times, so the '
-                    f'refusal came after a connection rather than before one'
-                )
-                self.assertNotIn(
-                    'secret', stderr,
-                    f'{label}: the refusal repeated the credentials back: {stderr!r}'
-                )
+        self.assertNotIn(
+            'secret', stderr,
+            f'{label}: the refusal repeated the credentials back: {stderr!r}'
+        )
 
+    def test_the_metadata_address_is_refused_even_with_the_loopback_opt_in(self):
+        """The link-local metadata address is refused with the opt-in set.
+
+        That is what makes the opt-in a loopback allowance and not a hole.
+        """
+        path = self._fixture('cirros-qcow2')
         # The link-local metadata address, with the loopback opt-in set. There
         # is nothing of this test's on that address, so the assertion is the
         # sentence: the opt-in forgives loopback and this is refused anyway.
@@ -852,3 +856,48 @@ class TestInfoOverHttp(InstarTestBase):
         _server, target, stdout, stderr, rc, _ = self._serve_and_run(plain)
         self.assertEqual(0, rc, f'{target} must still be served; stderr={stderr!r}')
         self.assertNotEqual('', stdout, f'{target} printed nothing')
+
+
+def _generate(prefix, check, cases):
+    """Add one test per case to `TestInfoOverHttp`, named from the case's own label.
+
+    A name built from the fixture does not move when the list is reordered
+    or another entry is added, and a failing fixture is then named in the
+    result stream rather than reported only inside a subtest.
+    """
+    for label, args in cases:
+        def test(self, check=check, args=args):
+            getattr(self, check)(*args)
+        test.__name__ = f'{prefix}_{label}'
+        test.__doc__ = f'{check} for {label}.'
+        setattr(TestInfoOverHttp, test.__name__, test)
+
+
+def _slug(*parts):
+    return '_'.join(part.replace('-', '_') for part in parts)
+
+
+_generate(
+    'test_http_prints_what_a_local_file_prints', '_check_http_matches_local',
+    [(_slug(image, fmt or 'human'), (image, fmt))
+     for image in HTTP_FIXTURES for fmt in (None, 'json')])
+_generate(
+    'test_https_prints_what_a_local_file_prints', '_check_https_matches_local',
+    [(_slug(image, fmt or 'human'), (image, fmt))
+     for image in HTTP_FIXTURES for fmt in (None, 'json')])
+_generate(
+    'test_json_stays_well_formed_when_format_is_the_last_member', '_check_json_ends_on_format',
+    [(_slug(image), (image,)) for image in LAST_MEMBER_IS_FORMAT_FIXTURES])
+_generate(
+    'test_an_anchor_that_cannot_be_a_certificate_is_refused', '_check_useless_anchor_is_refused',
+    [(label, (label, why)) for label, why in USELESS_ANCHORS])
+_generate(
+    'test_a_server_answer_gets_its_own_sentence', '_check_server_answer_has_its_own_sentence',
+    [(_slug(behaviour), (behaviour, expected)) for behaviour, expected in SERVER_ANSWERS])
+_generate(
+    'test_a_server_asking_to_slow_down_says_so_at_open', '_check_slow_down_at_open',
+    [(_slug(behaviour), (behaviour,))
+     for behaviour in (range_server.BEHAVIOUR_RATE_LIMITED, range_server.BEHAVIOUR_UNAVAILABLE)])
+_generate(
+    'test_a_refused_address_is_never_contacted', '_check_refused_address_is_never_contacted',
+    [(label, (label, spelling, allow, expected)) for label, spelling, allow, expected in REFUSED_ADDRESSES])
