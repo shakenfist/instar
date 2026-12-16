@@ -297,7 +297,10 @@ fn exempt_from_process_limit() -> io::Result<Option<String>> {
         if let Some(hex) = line.strip_prefix("CapEff:") {
             let caps = u64::from_str_radix(hex.trim(), 16)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            for (bit, name) in [(CAP_SYS_ADMIN, "CAP_SYS_ADMIN"), (CAP_SYS_RESOURCE, "CAP_SYS_RESOURCE")] {
+            for (bit, name) in [
+                (CAP_SYS_ADMIN, "CAP_SYS_ADMIN"),
+                (CAP_SYS_RESOURCE, "CAP_SYS_RESOURCE"),
+            ] {
                 if caps & (1 << bit) != 0 {
                     return Ok(Some(format!("holding {name}")));
                 }
