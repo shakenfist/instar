@@ -7,8 +7,13 @@ needs a server on this machine, and proving the failure paths needs a server
 that can be told to answer wrongly -- to ignore the range, to change its
 validator part-way through, to offer no validator at all, to stop a body
 early (every body, or only the ones past an image's metadata), to redirect,
-to refuse, to ask to be asked again later, and to say nothing until a
-deadline has passed.
+to refuse, to ask to be asked again later, to answer 416, to send a
+Content-Range that contradicts its own length, to stall part-way through a
+body, and to say nothing until a deadline has passed.
+
+A server can also be given a `sequence` of behaviours, one per GET in the
+order they arrive, the last repeating: that is how a test makes the probe
+succeed and a later read fail.
 
 Nothing here reaches the network. The server binds a loopback address on a
 port the kernel chooses, and the TLS chain is minted in the test's own
@@ -351,7 +356,7 @@ class _Server(http.server.ThreadingHTTPServer):
 
 
 class _State:
-    """What one server knows: its file, its behaviour and what it was asked."""
+    """What one server knows: its file, its behaviour (fixed or a per-GET sequence) and what it was asked."""
 
     def __init__(self, path, behaviour, sequence=None):
         self.path = str(path)

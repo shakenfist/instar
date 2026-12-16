@@ -236,7 +236,8 @@ body part-way through or stall in the middle of one, to answer `416`, to send
 a `Content-Range` that disagrees with its `Content-Length`, to redirect, to
 answer `404` or `403`, and to say nothing until a deadline has passed.
 Behaviour can vary per request: a `sequence=` of behaviours is consumed one
-per GET, the last entry repeats, and `HEAD` consumes none. `RangeServer.over_tls` mints a throwaway
+per GET, the last entry repeats, and `HEAD` consumes none.
+`RangeServer.over_tls` mints a throwaway
 CA and a leaf for `127.0.0.1` with `cryptography`, which
 `tests/requirements.txt` already declares, so the TLS path needs no `openssl`
 binary and no public trust store.
