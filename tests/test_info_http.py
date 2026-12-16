@@ -126,8 +126,8 @@ class TestInfoOverHttp(InstarTestBase):
     list -- loopback, the host's own private address, the container bridges,
     the link-locals -- so `INSTAR_FETCH_ALLOW_LOOPBACK` is what makes a
     permitted address exist to test. It forgives a loopback denial and
-    nothing else, which `test_a_refused_address_is_never_contacted` asserts by
-    refusing a link-local address with the variable set.
+    nothing else, which
+    `test_the_metadata_address_is_refused_even_with_the_loopback_opt_in` asserts.
     `INSTAR_FETCH_TRUST_ANCHOR` names one DER certificate, read by the
     privileged side and passed over the protocol because the fetcher can open
     no path, and it is what makes HTTPS testable without a public trust store.

@@ -58,7 +58,7 @@ struct Outcome {
 impl Outcome {
     /// Whether the helper reported this errno for its refusal.
     fn refused_with(&self, errno: i32) -> bool {
-        self.status.code() == Some(EXIT_REFUSED) && self.stdout.contains(&format!("errno={errno}"))
+        self.status.code() == Some(EXIT_REFUSED) && self.stdout.contains(&format!("errno={errno} "))
     }
 
     /// Everything the helper said, for a failure message that has to explain
@@ -284,6 +284,29 @@ fn the_syscall_layer_kills_a_call_on_neither_of_its_lists() -> io::Result<()> {
     Ok(())
 }
 
+/// Why the kernel would not enforce `RLIMIT_NPROC` against this process, if it
+/// would not.
+fn exempt_from_process_limit() -> io::Result<Option<String>> {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return Ok(Some("running as root".to_string()));
+    }
+    const CAP_SYS_ADMIN: u32 = 21;
+    const CAP_SYS_RESOURCE: u32 = 24;
+    for line in std::fs::read_to_string("/proc/self/status")?.lines() {
+        if let Some(hex) = line.strip_prefix("CapEff:") {
+            let caps = u64::from_str_radix(hex.trim(), 16)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            for (bit, name) in [(CAP_SYS_ADMIN, "CAP_SYS_ADMIN"), (CAP_SYS_RESOURCE, "CAP_SYS_RESOURCE")] {
+                if caps & (1 << bit) != 0 {
+                    return Ok(Some(format!("holding {name}")));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The process limit refuses a second process.
 ///
 /// This layer is the parent's, set between its fork and its exec because the
@@ -291,8 +314,16 @@ fn the_syscall_layer_kills_a_call_on_neither_of_its_lists() -> io::Result<()> {
 /// privileged side sets it rather than by the confined process itself. The
 /// control is the same helper spawned without it, which forks and reaps a
 /// child without complaint.
+///
+/// The kernel skips this limit for a process that is root or holds
+/// CAP_SYS_RESOURCE or CAP_SYS_ADMIN, so the layer holds only for an
+/// unprivileged fetcher and the test says so rather than failing there.
 #[test]
 fn the_process_limit_refuses_a_fork() -> io::Result<()> {
+    if let Some(why) = exempt_from_process_limit()? {
+        eprintln!("not asserting the process limit: {why}");
+        return Ok(());
+    }
     let control = probe(NONE, "remote", &["fork"], false)?;
     assert_eq!(
         control.status.code(),

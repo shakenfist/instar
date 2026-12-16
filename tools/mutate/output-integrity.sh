@@ -497,7 +497,7 @@ case_ 'the-format-key-always-takes-a-comma' "${VMM_MAIN}" \
         || has_backing_file
         || emit_dirty_flag;' \
     '    let after_format = true; // MUTATED' \
-    'test_info_http.TestInfoOverHttp.test_json_stays_well_formed_when_format_is_the_last_member'
+    'test_info_http.TestInfoOverHttp.test_json_stays_well_formed_when_format_is_the_last_member_parallels_data_v2'
 
 if [ "${CHECK_PATTERNS}" = 'yes' ]; then
     if [ "${#SURVIVORS[@]}" -ne 0 ]; then

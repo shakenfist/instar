@@ -1401,7 +1401,7 @@ Evidenced by a test that attempts the thing and asserts it was stopped:
 * The fetcher cannot make a descriptor nobody handed it: `socket`, `socketpair`,
   `connect` and `bind` each end in `SIGSYS` for both backends, so its network
   access is exactly the connected descriptor its parent passes.
-* The fetcher cannot fork: `RLIMIT_NPROC 0` refuses it with `errno=11`.
+* The fetcher cannot fork: `RLIMIT_NPROC 0` refuses it with `errno=11`, provided it is unprivileged (the kernel exempts root, CAP_SYS_RESOURCE and CAP_SYS_ADMIN).
 * Each backend's allowlist holds exactly the calls it lists, and no backend
   carries the other's (`the_filter_allows_exactly_the_calls_its_policy_lists`,
   `neither_policy_carries_the_other_backends_calls`), and a call made through
