@@ -491,6 +491,41 @@ by two independent implementations rather than by the pins alone.
 |---|---|---|
 | `src/measure.bin`, develop @ 90796e3b | 44,112 | 5.6% |
 
+### The measure guest binary, after the split model
+
+| | Bytes | Of 786,432 |
+|---|---|---|
+| `src/measure.bin`, develop @ 90796e3b | 44,112 | 5.6% |
+| `src/measure.bin`, this phase | 45,296 | 5.8% |
+
+The split model costs 1,184 bytes of guest binary.
+
+### The eleven-extent case end to end, 2026-12-16
+
+Measured by the management session against the built binary, `create`
+writing a real 21 GiB split-flat image beside the prediction. This is
+the case decision 3 exists for.
+
+| | Bytes |
+|---|---|
+| extents written | 11 |
+| extent bytes, real | 22,548,578,304 |
+| extent bytes, predicted | 22,548,578,304 |
+| descriptor, real | 690 |
+| total, real | 22,548,578,994 |
+| total, predicted | 22,548,580,224 |
+| overshoot | 1,230 |
+
+The extent bytes are exact. The overshoot is the bound of 1,920 less
+the real descriptor of 690, which is decision 3's rule holding to the
+byte. The 690 confirms the corrected pinned figure above rather than
+the 692 step 12a first reported.
+
+**The old bound would have been wrong, not merely loose.** Carrying the
+512-byte descriptor bound into the split model would have predicted
+22,548,578,816 against a real total of 22,548,578,994: short by 178
+bytes, and short is the direction that matters.
+
 ## Execution notes
 
 ### The back brief, 2026-12-16
@@ -521,6 +556,53 @@ factual claims in its comments were corrected in review -- the extent
 line length, the equality of the `FLAT` and `SPARSE` line forms, and
 the eleven-extent descriptor length -- and the grain-count invariant it
 relies on is now stated where it is relied on.
+
+### Steps 12b to 12f, and the close, 2026-12-16
+
+Steps ran in table order, each reviewed and committed by the management
+session before the next began, because every one of them writes to the
+shared worktree.
+
+What the review changed or settled:
+
+- **12c corrected two figures the management session had given it.** A
+  one-extent descriptor at 1 GiB is 349 bytes, not the 343 in its brief:
+  343 is the pinned 1 MiB case, and a descriptor's length tracks the
+  digit count of its sector counts and cylinder figure as well as its
+  extent count. A sparse descriptor is two bytes longer than its flat
+  sibling at every size. Both were reproduced against real `create`
+  output before being accepted.
+- **#904's rounding does not apply to the split writers.** The plan
+  warned it might. A 2049 MiB and a sector image records `RW 2049` and
+  writes a tail extent of exactly 1,049,088 bytes. The issue still
+  reproduces for `monolithicSparse` at that size, so the warning named
+  the right issue and the wrong writer.
+- **12c's qcow2 source was kept** in place of the brief's raw file.
+  instar's raw scanner has no `SEEK_HOLE` and reports a sparse raw file
+  as fully allocated, so a raw source would have put the scanner under
+  test rather than the prediction.
+- **12d found a second stale claim** beyond the one it was sent for: a
+  neighbouring convert test's docstring still called measure's half the
+  one "which still refuses". The management session's own sweep had
+  looked for stale claims about the subformats and missed one phrased
+  as a cross-reference.
+- **12e declined to add a mutant for the refusing arm itself**, and was
+  right to. The host validates the subformat name before the guest sees
+  a number and never sends one above 4, so a mutation there would
+  survive by construction rather than by any weakness in the tests.
+- **12f's figures were re-measured** against the binary by the
+  management session before the commit; all eight matched.
+
+The management session re-ran every one of 12e's six mutation cases
+itself, from a script that was not being edited while it ran. Phase 11
+learned that the hard way: bash reads a script incrementally as it
+executes, so an edit mid-run resumes the shell in different text.
+
+One count in the management session's own running commentary was wrong
+and is corrected here: this phase adds **17** Rust tests, 15 in the
+measure crate and 2 in the vmm host tests, which reconciles phase 11's
+3,833 with this phase's 3,850. It was reported as 18 in conversation.
+Nothing in the repository ever carried the wrong figure.
 
 ## Back brief
 
