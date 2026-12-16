@@ -33,7 +33,9 @@ HTTP_TIMEOUT = 100
 
 # How many reads are served honestly before a compare's source fails. Enough
 # that both images have been described and the comparison itself is reading
-# data when the failure arrives.
+# data when the failure arrives. The value was found by sweeping 1..30; if a
+# change to prefetch or chunking moves the boundary, the assertion on
+# 'reading the first image' is what pins the phase and what to re-derive from.
 READS_BEFORE_FAILURE = 8
 
 

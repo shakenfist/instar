@@ -66,7 +66,7 @@ fn mask(bits: u32, width: u32) -> u128 {
     if bits == 0 {
         0
     } else {
-        u128::MAX << (width - bits)
+        (u128::MAX << (width - bits)) & (u128::MAX >> (128 - width))
     }
 }
 

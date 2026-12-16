@@ -325,6 +325,10 @@ fn exempt_from_process_limit() -> io::Result<Option<String>> {
 /// The kernel skips this limit for a process that is root or holds
 /// CAP_SYS_RESOURCE or CAP_SYS_ADMIN, so the layer holds only for an
 /// unprivileged fetcher and the test says so rather than failing there.
+///
+/// This shows the kernel refuses a fork under a zero limit. That the parent
+/// really sets that limit is `the_child_serves_under_the_limits_the_parent_set`
+/// in `src/vmm/src/fetch/mod.rs`, which the probe cannot depend on.
 #[test]
 fn the_process_limit_refuses_a_fork() -> io::Result<()> {
     if let Some(why) = exempt_from_process_limit()? {
