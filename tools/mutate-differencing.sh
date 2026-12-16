@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=254
+EXPECTED_CASES=260
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -713,7 +713,8 @@ check_case_count() {
         "refusal cases##^integration_case '(map|measure|check)-(vhd|vhdx)-refusal-removed'##\\*\\*[0-9]+ refusal cases\\*\\*" \
         "device-count cases##^integration_case '(bench|check)-chain-device-count-guard-removed'##\\*\\*[0-9]+ device-count cases\\*\\*" \
         "multi-extent output, host side cases##^rust_case '(concat-|output-table-|output-write-|split-open-|descriptor-token-)##\\*\\*[0-9]+ multi-extent output, host side cases\\*\\*" \
-        "split convert cases##^(rust|integration)_case 'convert-split-##\\*\\*[0-9]+ split convert cases\\*\\*"
+        "split convert cases##^(rust|integration)_case 'convert-split-##\\*\\*[0-9]+ split convert cases\\*\\*" \
+        "split measure cases##^(rust|integration)_case 'measure-split-##\\*\\*[0-9]+ split measure cases\\*\\*"
     do
         label="${spec%%##*}"
         pattern="${spec#*##}"
@@ -3678,6 +3679,72 @@ integration_case 'convert-split-zero-grain-written' "${VMM_VMDK_CONVERT_GUEST}" 
     '            let placed = if skip_zeros && is_all_zeros(data, grain_len) {' \
     '            let placed = if false && skip_zeros && is_all_zeros(data, grain_len) { // MUTATED' \
     "${SPLIT_SPARSE_TEST}.TestConvertVmdkSplitSparsePins.test_the_whole_reduced_result_matches_the_pin"
+
+# ---------------------------------------------------------------------
+# split measure
+#
+# `measure -O vmdk` for twoGbMaxExtentFlat and twoGbMaxExtentSparse is
+# arithmetic in the measure crate, reached through the guest. The crate
+# is an ordinary workspace member, so its terms are broken with rust_case
+# and judged by the crate's own unit tests. The guest's subformat match
+# is in measure-op, which `cargo test --workspace` excludes, so it can
+# only be judged through the real binary and tests/test_measure_vmdk_split.py.
+# ---------------------------------------------------------------------
+
+SPLIT_MEASURE_TEST='test_measure_vmdk_split'
+SPLIT_MEASURE_AGAINST_CREATE="${SPLIT_MEASURE_TEST}.TestMeasureVmdkSplitFlatAgainstCreate"
+
+# The short tail extent has an overhead of its own. Charging it a full
+# extent's is the bug the 2049 MiB case exists for.
+rust_case 'measure-split-tail-full-overhead' "${MEASURE_CRATE}" \
+    '        let last = vmdk_sparse_extent_overhead(layout.last_extent_sectors, grain_size_sectors)?;' \
+    '        let last = vmdk_sparse_extent_overhead(vmdk::SPLIT_EXTENT_SECTORS, grain_size_sectors)?; // MUTATED' \
+    measure 'vmdk_split_sparse_2049m_gives_the_short_tail_its_own_overhead'
+
+# The number of full-size extents: counting the tail among them.
+rust_case 'measure-split-full-extent-count' "${MEASURE_CRATE}" \
+    '        let full_extents = layout.extent_count - 1;' \
+    '        let full_extents = layout.extent_count; // MUTATED' \
+    measure 'vmdk_split_sparse_4g_has_two_full_extents'
+
+# The descriptor bound's per-extent coefficient, set well below what
+# the pinned 11-extent descriptor needs (512 + 11 * 16 = 688 < 690).
+rust_case 'measure-split-descriptor-coefficient-too-small' "${MEASURE_CRATE}" \
+    'const SPLIT_DESCRIPTOR_BYTES_PER_EXTENT: u64 = 128;' \
+    'const SPLIT_DESCRIPTOR_BYTES_PER_EXTENT: u64 = 16; // MUTATED' \
+    measure 'vmdk_split_descriptor_bound_covers_the_pinned_descriptors'
+
+# The extent count the flat descriptor is sized for, one short.
+rust_case 'measure-split-flat-extent-count' "${MEASURE_CRATE}" \
+    '    let layout = vmdk::split_layout(s.virtual_size, vmdk::SplitKind::Flat);
+    let descriptor = vmdk_split_descriptor_bound(layout.extent_count)?;' \
+    '    let layout = vmdk::split_layout(s.virtual_size, vmdk::SplitKind::Flat);
+    let descriptor = vmdk_split_descriptor_bound(layout.extent_count - 1)?; // MUTATED' \
+    measure 'vmdk_split_flat_5g_is_three_extents'
+
+# The span the flat extents tile: the last extent's length instead of
+# the whole disk's.
+rust_case 'measure-split-flat-span' "${MEASURE_CRATE}" \
+    '    let extent_bytes = layout
+        .total_sectors
+        .checked_mul(512)' \
+    '    let extent_bytes = layout
+        .last_extent_sectors // MUTATED
+        .checked_mul(512)' \
+    measure 'vmdk_split_flat_5g_is_three_extents'
+
+# The guest used to fall back to monolithicSparse for any subformat
+# number it did not name, so a split target was measured as a different
+# layout and reported as a success. Restoring the fallback in place of
+# the two split arms must be killed through the real binary: the guest
+# is excluded from the workspace tests, and a wrong answer with exit 0
+# is the failure this phase exists to prevent.
+integration_case 'measure-split-guest-fallback-restored' "${MEASURE_OP}" \
+    '        3 => VmdkSubformat::TwoGbMaxExtentSparse,
+        4 => VmdkSubformat::TwoGbMaxExtentFlat,
+        _ => return Err(MeasureError::InvalidOption),' \
+    '        _ => VmdkSubformat::MonolithicSparse, // MUTATED' \
+    "${SPLIT_MEASURE_AGAINST_CREATE}.test_the_prediction_covers_exactly_what_create_writes"
 
 # ---------------------------------------------------------------------
 # Totals

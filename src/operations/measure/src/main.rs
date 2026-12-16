@@ -156,7 +156,7 @@ pub unsafe extern "C" fn _start() -> u64 {
     let out: Result<MeasureOutput, MeasureError> = match target {
         ImageFormat::Raw => measure_raw(summary.virtual_size),
         ImageFormat::Qcow2 => measure_qcow2(&summary, &qcow2_opts_from(config)),
-        ImageFormat::Vmdk4 => measure_vmdk(&summary, &vmdk_opts_from(config)),
+        ImageFormat::Vmdk4 => vmdk_opts_from(config).and_then(|opts| measure_vmdk(&summary, &opts)),
         ImageFormat::Vhd => measure_vhd(&summary, &vhd_opts_from(config)),
         ImageFormat::Vhdx => measure_vhdx(
             &summary,
@@ -277,19 +277,42 @@ fn qcow2_opts_from(c: &MeasureConfig) -> Qcow2Opts {
     opts
 }
 
-fn vmdk_opts_from(c: &MeasureConfig) -> VmdkOpts {
-    let mut opts = VmdkOpts {
-        subformat: match c.vmdk_subformat {
-            1 => VmdkSubformat::StreamOptimized,
-            2 => VmdkSubformat::MonolithicFlat,
-            _ => VmdkSubformat::MonolithicSparse,
-        },
-        grain_size: VmdkOpts::default().grain_size,
-    };
+/// The VMDK grain size a target measures with: the one the config asks
+/// for, or the crate's default. Independent of the sub-format, which is
+/// why it is resolved on its own — `target_unit_size_for` needs the
+/// grain size for a sub-format number it is not in a position to
+/// refuse, and must not be made fallible to reach it.
+fn vmdk_grain_size_for(c: &MeasureConfig) -> u32 {
     if c.vmdk_grain_size != 0 {
-        opts.grain_size = c.vmdk_grain_size;
+        c.vmdk_grain_size
+    } else {
+        VmdkOpts::default().grain_size
     }
-    opts
+}
+
+/// The VMDK options a target measures with, or `InvalidOption` for a
+/// sub-format number this operation has no model for.
+///
+/// Every number the host assigns is named here. A number that is not
+/// must be refused rather than measured as some other sub-format: an
+/// answer for the wrong layout, reported as a success, is worse than no
+/// answer at all. This matches on the config byte rather than on the
+/// sub-format type, so a sub-format added without a number here is
+/// refused at run time rather than caught by the compiler; the arms
+/// over the type, which do stop compiling, are in the measure crate.
+fn vmdk_opts_from(c: &MeasureConfig) -> Result<VmdkOpts, MeasureError> {
+    let subformat = match c.vmdk_subformat {
+        0 => VmdkSubformat::MonolithicSparse,
+        1 => VmdkSubformat::StreamOptimized,
+        2 => VmdkSubformat::MonolithicFlat,
+        3 => VmdkSubformat::TwoGbMaxExtentSparse,
+        4 => VmdkSubformat::TwoGbMaxExtentFlat,
+        _ => return Err(MeasureError::InvalidOption),
+    };
+    Ok(VmdkOpts {
+        subformat,
+        grain_size: vmdk_grain_size_for(c),
+    })
 }
 
 fn vhd_opts_from(c: &MeasureConfig) -> VhdOpts {
@@ -331,7 +354,7 @@ fn vhdx_block_size_for(c: &MeasureConfig, virtual_size: u64) -> u32 {
 fn target_unit_size_for(c: &MeasureConfig, virtual_size: u64) -> u32 {
     match ImageFormat::from_u32(c.target_format) {
         ImageFormat::Qcow2 => qcow2_opts_from(c).cluster_size,
-        ImageFormat::Vmdk4 => vmdk_opts_from(c).grain_size,
+        ImageFormat::Vmdk4 => vmdk_grain_size_for(c),
         ImageFormat::Vhd => {
             let opts = vhd_opts_from(c);
             match opts.subformat {

@@ -15,7 +15,7 @@
 3119 src/crates/create/src/lib.rs
 3308 src/crates/create/tests/round_trip.rs
 1503 src/crates/dmg/src/tests.rs
-3619 src/crates/measure/src/lib.rs
+4114 src/crates/measure/src/lib.rs
 1938 src/crates/qcow2-write-exec/src/lib.rs
 4426 src/crates/qcow2-write/src/lib.rs
 1711 src/crates/qcow2-write/tests/ordering.rs
@@ -38,7 +38,7 @@
 11404 src/shared/src/lib.rs
 2638 src/vmm/src/backing.rs
 3085 src/vmm/src/chain.rs
-31282 src/vmm/src/main.rs
+31351 src/vmm/src/main.rs
 1915 src/vmm/src/vmdk_create.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
@@ -54,4 +54,4 @@
 1715 tests/test_measure.py
 1688 tests/test_rebase.py
 2881 tests/test_resize.py
-3709 tools/mutate-differencing.sh
+3776 tools/mutate-differencing.sh
