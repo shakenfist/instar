@@ -2797,11 +2797,11 @@ mod tests {
 
     // --- TwoGbMaxExtent (split) cases ---
     //
-    // The extent lengths asserted below are the ones qemu-img writes,
-    // read out of tests/golden/qemu-create-pins.json, which phases of
-    // this work before the measure model proved instar writes byte for
-    // byte. The predicted extent bytes have to equal them exactly; only
-    // the descriptor term is a bound.
+    // The extent lengths asserted below come from
+    // tests/golden/qemu-create-pins.json, and instar's create and convert
+    // writers are held to them byte for byte by the split create and
+    // convert suites. The predicted extent bytes have to equal them
+    // exactly; only the descriptor term is a bound.
 
     fn split_opts(subformat: VmdkSubformat) -> VmdkOpts {
         VmdkOpts {

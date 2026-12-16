@@ -129,7 +129,11 @@ looks like a bug and is not. `measure` is never given an output path, and
 every extent line in a split descriptor names a file derived from that
 path, so the exact length cannot be known when the prediction is made. A
 bound that is too large makes `required` safe; one that is too small
-makes it a lie. The real descriptors are 349 bytes for a one-extent flat
+makes it a lie. The bound holds for output names up to roughly 95
+characters of stem (an extent line is about 31 bytes plus the stem
+against the 128 allowed); `create` does not limit the length, so a longer
+name makes the descriptor term short by the excess, a few bytes per
+extent. The real descriptors are 349 bytes for a one-extent flat
 image and 418 for a three-extent one (351 and 420 for the sparse
 siblings, `twoGbMaxExtentSparse` being two characters longer than
 `twoGbMaxExtentFlat`), against bounds of 640 and 896.
@@ -139,12 +143,18 @@ answer to compare with: `qemu-img measure -O vmdk` answers `Block driver
 'vmdk' does not support size measurement` and exits 1 at every version
 (measured at 6.0.0, 10.0.7, 10.2.0 and 10.0.13). For the split
 subformats the figures are instead checked against what instar's own
-`create` and `convert` write, which are byte-identical to qemu-img's
-output across the eighty pinned builds; `tests/test_measure_vmdk_split.py`
-does the checking.
+`create` and `convert` write, which match qemu-img's structure and extent
+lengths across the eighty pinned builds and its bytes against the host
+build; `tests/test_measure_vmdk_split.py` does the checking.
 
 Accepted but no size effect:
 - `adapter_type`, `hwversion`, `toolsversion`, `zeroed_grain`
+- `grain_size` for the two flat subformats, which have no grains (`create`
+  refuses it there)
+
+The split subformats are predicted for any size, including above the 64
+extents (128 GiB) that instar's `create` and `convert` refuse; qemu-img
+has no such limit and the arithmetic is the same.
 
 ### vpc (VHD)
 

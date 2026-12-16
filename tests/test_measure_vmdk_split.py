@@ -10,10 +10,12 @@ for both split subformats and for plain `monolithicSparse` alike, so nothing
 outside instar can say whether the number is right.
 
 What stands in for it is instar's own writers. `create` and `convert` for
-both split subformats are held byte for byte against `qemu-img`'s output by
+both split subformats are held to `qemu-img`'s output by
 `tests/test_create_vmdk_split_{flat,sparse}.py` and
-`tests/test_convert_vmdk_split_{flat,sparse}.py`, across the eighty pinned
-builds in `tests/golden/qemu-create-pins.json`. So the prediction is checked
+`tests/test_convert_vmdk_split_{flat,sparse}.py`: descriptor text, extent
+lengths and structure across the eighty pinned builds in
+`tests/golden/qemu-create-pins.json`, and whole-file bytes against the host
+build. So the prediction is checked
 against the artefact rather than against another tool's prediction, which is
 the stronger of the two comparisons: a measure-to-measure comparison agrees
 whenever two models are wrong in the same way, and this one cannot.
