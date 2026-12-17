@@ -263,8 +263,12 @@ give it -- and both say so in their own text.
    *The asymmetry that decides it.* The payload is bytes already
    assumed hostile, so copying them costs only cycles. Control
    structures are not hostile-tolerant. Pay the copy, give the
-   fetcher one socket and no shared memory, and `docs/security.md`
-   can state that the partition is total.
+   fetcher one socket and no shared memory. Phase 10's survey
+   measured the limit of that claim: the fetcher still holds four
+   descriptors across the `exec` and receives the connected network
+   socket afterwards, so `docs/security.md` states what it holds --
+   one socket to one pinned address, and no other capability that
+   matters -- rather than calling the partition total.
 
    *What is worth borrowing.* The model: capacity discovered at
    init, offset-addressed reads, a typed status rather than a bare
@@ -594,7 +598,7 @@ there is a confined process to put it in.
 | 7. Operation scope and the refusal policy | [PLAN-http-input-phase-07-scope.md](PLAN-http-input-phase-07-scope.md) | Complete | 6f47a250 |
 | 8. Failure semantics and UX | [PLAN-http-input-phase-08-failures.md](PLAN-http-input-phase-08-failures.md) | Complete | 1159aa5a |
 | 9. Tests and fuzzing | [PLAN-http-input-phase-09-tests.md](PLAN-http-input-phase-09-tests.md) | Complete | 98c5a483 |
-| 10. Documentation and threat model | PLAN-http-input-phase-10-docs.md | Not started | |
+| 10. Documentation and threat model | [PLAN-http-input-phase-10-docs.md](PLAN-http-input-phase-10-docs.md) | In progress | |
 | 11. Chain fetcher reuse | PLAN-http-input-phase-11-reuse.md | Not started | |
 | 12. Whole-body sources and `--spool` | PLAN-http-input-phase-12-spool.md | Not started | |
 | 13. Push audit | - | Not started | |
@@ -1444,10 +1448,21 @@ Still only asserted, with no test:
 **10. Documentation and threat model.** `docs/remote-input.md`, which
 phase 7 created once nine more operations accepted a URL and there was
 a cross-cutting fact with nowhere to live, so phase 10 extends it
-rather than writing it; the partition section of `docs/security.md`
-including what it does not cover, `ARCHITECTURE.md`'s component inventory -- a second process
-is a change in the shape of the system -- and the README's
-documentation links.
+rather than writing it; a new partition section in `docs/security.md`,
+which has none -- the file's three process-model headings are the
+threat model, the KVM sandbox and parser containment, every occurrence
+of "partition" in it is an MBR or GPT partition table, and the string
+`instar-fetch` does not appear at all -- including what the partition
+does not cover, and repairing the sentence that today tells a reader
+`remote-input.md` describes the second confined process, which it does
+not; a row for remote input in `ARCHITECTURE.md`'s *Where the detail
+lives* table, that file having no component inventory to extend and
+already describing the fetcher since phase 7, so the change in the
+shape of the system this expected has landed; the README's `## Security`
+section, which names only the KVM sandbox where there are now two
+containment boundaries; and a standing security property for the
+partition in `docs/security-audits.md`, whose list has one for the KVM
+sandbox and none for the process split.
 
 **11. Chain fetcher reuse.** Split out of phase 7 on 2026-12-10, and
 placed here rather than inserted at 8 for two reasons. Phases 8, 9 and
