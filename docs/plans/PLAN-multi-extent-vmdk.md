@@ -1075,7 +1075,8 @@ half and found this sentence had been too broad: qemu-img measures a
 VMDK *source* without complaint, `measure -f vmdk` on a split
 descriptor answering `required size: 5368709120` at 6.0.0, 10.2.0 and
 on the host. That is the oracle #1110 needs. Phase 12 was target-side
-work, so its own conclusion stands unchanged. The pins hold no measure data at all, and the `measure`
+work, so its own conclusion stands unchanged. The pins hold no measure
+data at all, and the `measure`
 key in the pin helper selects which file to `stat` for the
 preallocation cases rather than running `qemu-img measure`. So this
 phase is not parity work: its oracle is instar's own `create` and
