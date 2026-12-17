@@ -1133,7 +1133,7 @@ new capability probe. What is left is validation rather than
 generation. Seventy-six of the eighty pinned version groups are
 re-read by nothing, because `tools/sweep-qemu-create.py --check` is
 invoked by no workflow, no `tools/ci` script and no `Makefile` target;
-the full check passes and costs 63 seconds, so the phase wires it into
+the full check passes and costs about 104 seconds, so the phase wires it into
 continuous integration. The one case genuinely absent is #1081's
 `monolithicSparse` structure case, which this phase adds, giving
 #1082's fix the oracle it has been waiting for.

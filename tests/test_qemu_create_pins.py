@@ -4,8 +4,8 @@
 instar-testdata writes for the commands in `helpers.qemu_pins.CASES`. These
 tests keep the pin honest: it must cover every build that is present, a
 spread of those builds and the host qemu-img must still produce what it
-says, every VHDX create case must have one answer across versions unless a
-test says otherwise, and every split-subformat VMDK case must have exactly
+says, every VHDX create case and every monolithicSparse case must have one
+answer across versions unless a test says otherwise, and every split-subformat VMDK case must have exactly
 the one known boundary, where qemu 6.2.0 starts adding a toolsVersion line
 to the descriptor.
 """

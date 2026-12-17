@@ -500,10 +500,11 @@ seconds. It is small against an `integration-core` leg that runs for
 many minutes.
 
 When instar-testdata gains a qemu build, re-pin every version and
-case. It took 114 seconds at `--jobs 2` on 2026-12-18 (the two timings
-were taken under different host load, so the speedup from more workers
-is not visible in them), and a
-re-pin of the unchanged builds is byte-identical to the committed file:
+case. It took 114 seconds at `--jobs 2` on 2026-12-18. The earlier
+"about six minutes" figure is withdrawn: it was measured under different
+host load, and the CI step's `--jobs 4` was measured only in the 80-105
+second runs above, so the two timings do not show a speedup from more
+workers. A re-pin of the unchanged builds is byte-identical to the committed file:
 
 ```bash
 tools/sweep-qemu-create.py --write tests/golden/qemu-create-pins.json --jobs 2

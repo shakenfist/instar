@@ -1413,6 +1413,13 @@ jobs:
           --scratch "${GITHUB_WORKSPACE}/sweep-scratch"
           --jobs 4
 
+      # The scratch images are sparse (the largest is 128 GiB, up to four at
+      # once), so the workspace volume must support sparse files. A case
+      # killed by a timeout leaves them behind, outside the checkout.
+      - name: Remove the qemu create sweep scratch
+        if: always()
+        run: rm -rf "${GITHUB_WORKSPACE}/sweep-scratch"
+
       - name: Test --chain flag (backing chain discovery)
         run: |
           cd ${GITHUB_WORKSPACE}/instar
