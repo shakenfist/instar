@@ -593,7 +593,7 @@ there is a confined process to put it in.
 | 6. Cache and prefetch | [PLAN-http-input-phase-06-prefetch.md](PLAN-http-input-phase-06-prefetch.md) | Complete | 4e579ebd, df33a60a |
 | 7. Operation scope and the refusal policy | [PLAN-http-input-phase-07-scope.md](PLAN-http-input-phase-07-scope.md) | Complete | 6f47a250 |
 | 8. Failure semantics and UX | [PLAN-http-input-phase-08-failures.md](PLAN-http-input-phase-08-failures.md) | Complete | 1159aa5a |
-| 9. Tests and fuzzing | [PLAN-http-input-phase-09-tests.md](PLAN-http-input-phase-09-tests.md) | In progress | |
+| 9. Tests and fuzzing | [PLAN-http-input-phase-09-tests.md](PLAN-http-input-phase-09-tests.md) | Complete | 98c5a483 |
 | 10. Documentation and threat model | PLAN-http-input-phase-10-docs.md | Not started | |
 | 11. Chain fetcher reuse | PLAN-http-input-phase-11-reuse.md | Not started | |
 | 12. Whole-body sources and `--spool` | PLAN-http-input-phase-12-spool.md | Not started | |
