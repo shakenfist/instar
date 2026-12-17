@@ -793,13 +793,15 @@ in the device, not passing it to the walk, and reading the first extent's
 header for every extent. The last two are judged by the sound-image test
 rather than a damage test on purpose: they make every later extent report
 errors, and a damage test that only asks for exit 2 is satisfied for the
-wrong reason (the damage tests still pass against both). The two bound
-mutants (the whole device instead of the extent's file, and the file
-length not rounded up to a sector) are each killed by a different test
-from the one that seems obvious: an entry damaged in the next-extent
+wrong reason (the damage tests still pass against both).
+
+The two bound mutants (the whole device instead of the extent's file, and
+the file length not rounded up to a sector) are each killed by a different
+test from the one that seems obvious: an entry damaged in the next-extent
 test is also a mismatch with the redundant grain table, so that test
 exits 2 without the bound.
-The last guards the skip of a flat extent: only a descriptor led by a
+
+The eighth guest mutant guards the skip of a flat extent: only a descriptor led by a
 sparse extent reaches the walk, so the test rewrites a split-sparse image
 to name a flat extent second, and a walk that read that extent's payload
 as a header would report errors on a sound image.

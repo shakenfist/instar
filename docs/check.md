@@ -144,8 +144,8 @@ each at that extent's own place in the device, exactly as it does for
 monolithicSparse. An offset inside an extent is bounded by that
 extent's file rounded up to a whole device sector, as a single-file
 image's is, so a grain-table entry more than one device sector past
-the end of an extent's file is an error rather than a read of the next. A flat extent in
-such a descriptor has nothing to walk and is skipped. Only a
+the end of an extent's file is an error rather than a read of the next. A flat
+extent in such a descriptor has nothing to walk and is skipped. Only a
 descriptor that starts with a flat extent and names a sparse one later
 answers "does not support checks" and exits 63, under the name `vmdk`;
 its sparse extents still get the header and length tests below, but
@@ -161,7 +161,10 @@ Two kinds of damage to an extent, and two exit codes:
   a whole sector with the declared metadata, which is qemu's own
   boundary: an extent declaring 640 sectors of metadata is refused at
   327,168 bytes and accepted at 327,169. A file longer than its
-  metadata needs is never an error.
+  metadata needs is never an error. The test is made when the
+  descriptor is attached, so `convert`, `compare`, `dd` and `bench`
+  refuse the same files with the same message; `info` is the
+  documented exception.
 - Damage found by the grain walk -- a grain directory offset or entry
   past the end of the extent, a grain-table entry past it, a
   redundant-directory mismatch -- answers exit 2, in any extent.

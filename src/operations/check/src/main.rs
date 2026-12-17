@@ -820,8 +820,11 @@ unsafe fn check_sparse_extents(
 /// a single-file image, an extent's `device_offset` and bound for one
 /// extent of a descriptor. Offsets inside the image count from its own
 /// file and are checked against `actual_size`; `base` is added only
-/// where the device is read, so an entry pointing past the file's end
-/// is an error and not a read of the next extent.
+/// where the device is read. `actual_size` is the file rounded up to a
+/// whole device sector (see `extent_bound`), so an entry more than one
+/// device sector past the file's end is an error, while one inside that
+/// padding reads padding or the next extent's first bytes, as in a
+/// single-file image.
 unsafe fn check_vmdk(
     header: &[u8],
     result: &mut CheckResult,

@@ -56,7 +56,9 @@ from pathlib import Path
 
 from base import InstarTestBase
 from helpers import qemu_pins
-from helpers.vmdk_structure import (HEADER_DESCRIPTOR_OFFSET, HEADER_GD_OFFSET, HEADER_OVERHEAD, HEADER_RGD_OFFSET, descriptor_extents, read_descriptor)
+from helpers.vmdk_structure import (HEADER_DESCRIPTOR_OFFSET, HEADER_GD_OFFSET,
+                                    HEADER_OVERHEAD, HEADER_RGD_OFFSET,
+                                    descriptor_extents, read_descriptor)
 from test_create_vmdk_split_flat import GIB, SECTOR
 
 SPLIT_FLAT = 'twoGbMaxExtentFlat'
