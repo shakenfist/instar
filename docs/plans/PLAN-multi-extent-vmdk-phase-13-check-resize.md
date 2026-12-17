@@ -362,7 +362,7 @@ exit 2 for VMDK to diverge from. Decision 2 carries that correction.
 | Step | Effort | Model | Isolation | Brief for sub-agent |
 |------|--------|-------|-----------|---------------------|
 | 13a | high | opus | none | **Establish the oracle boundary.** Build a damage matrix against `qemu-img` and record it in the plan's *Measurements*, changing no source. For both split subformats, for extent positions 1, 2 and last, apply each damage class: unreadable VMDK4 magic; `gdOffset` past EOF; `gdOffset` valid but grain-directory entry past EOF; file truncated below its metadata length; file truncated inside the grain data; file absent; declared span longer than the file; declared span shorter than the file. For every cell record `qemu-img check`'s stdout, stderr and exit code, and whether the refusal came at open or at check -- distinguish them by also running `qemu-img info`, which opens but does not check. Use the host's 10.0.13 and at least three static builds from `instar-testdata/qemu-img-binaries/x86_64/<v>/qemu-img` including 6.0.0 and 10.2.0. Build fixtures with `instar create -f vmdk -o subformat=...` and with `qemu-img create`, and confirm the two agree before damaging them. Capture each binary's own exit code, never a pipeline's, and never pipe evidence through `head`/`tail`. Work in a scratch directory under the session scratchpad, never in the repository. Report the matrix as a table plus the raw transcripts. **Commit subject: `Measure what qemu-img validates and when.`** |
-| 13b | high | opus | none | **Host-side per-extent validation at chain discovery.** In `src/vmm/src/main.rs`, where the descriptor's extents are laid out (`layout_descriptor_extents`, ~`:5470-5500`) and where `run_check` discovers the chain (~`:18097-18120`), add the open-time validations that 13a's matrix assigns to exit 1, and fix the "Backing file not found" wording so a missing *extent* is named an extent rather than a backing file -- that message is shared with `map` and `measure`, so change it where it is produced and check every caller's tests. Every field you need is already on `ChainExtent` (`src/shared/src/lib.rs:5540-5567`): `file_length` is the measured length of the real file and `virtual_span` is what the descriptor declares. Do not add an ABI field. An extent file *longer* than required is not an error (decision 5). Match qemu's message shape as 13a recorded it, without copying its text verbatim where instar's own phrasing is clearer. Host unit tests for each new refusal. **Commit subject: `Validate every extent when discovering a descriptor.`** |
+| 13b | high | opus | none | **Host-side per-extent validation at chain discovery.** In `src/vmm/src/main.rs`, where the descriptor's extents are laid out (`layout_descriptor_extents`, ~`:5470-5500`) and where `run_check` discovers the chain (~`:18097-18120`), add the open-time validations that 13a's matrix assigns to exit 1, and fix the "Backing file not found" wording so a missing *extent* is named an extent rather than a backing file -- that message is shared with `map` and `measure`, so change it where it is produced and check every caller's tests. Every field you need is already on `ChainExtent` (`src/shared/src/lib.rs:5540-5567`): `file_length` is the measured length of the real file and `virtual_span` is what the descriptor declares. Do not add an ABI field. An extent file *longer* than required is not an error (decision 5). Match qemu's message shape as 13a recorded it, without copying its text verbatim where instar's own phrasing is clearer. Host unit tests for each new refusal. **Commit subject: `Validate a descriptor's extents at discovery.`** |
 | 13c | xhigh | opus | worktree | **Walk every sparse extent in the guest.** In `src/operations/check/src/main.rs`, replace the first-extent-only behaviour with a loop over `cc.device_extents(0)`. For each `KIND_SPARSE` extent, run the existing `check_vmdk` grain walk rebased to that extent's `device_offset`; `KIND_FLAT` extents have nothing to walk, as today. Do not write a second walker (decision 4) -- parameterise the existing one by base offset. The stale justification comment at `check/main.rs:345-358` must be rewritten, not appended to: it argues that later extents are on later devices, which phase 3 made untrue. Aggregate errors across extents and report them as `check_vmdk` already reports them for one; stop at the first error within an extent, as it already does. Constraints: this is a `no_std` guest binary; `src/check.bin` is 65,504 of 786,432 bytes today, so there is room, but run `make check-binary-sizes` and record the new figure. Verify with `make test-rust` and the touched Python classes; do **not** run `make test-ci` or `make test-integration` -- they take this host down (instar#996). **Commit subject: `Check every sparse extent, not just the first.`** |
 | 13d | high | sonnet | none | **Integration tests for the damage matrix.** Add a Python integration test module covering 13a's matrix for both split subformats, asserting instar's exit code and message against the oracle 13a recorded, including the cases that must stay exit 0 so a future change cannot quietly tighten them. Follow `tests/test_measure_vmdk_split.py` (phase 12, 14 tests in 4 classes) for structure, and the `instar-add-test-image` conventions for fixtures. Fixtures are created at test time, not committed: a split-sparse extent is mostly holes and git-LFS stores holes as bytes. Register the module wherever the suite requires it and run it with `stestr run <module>`, classifying the run with `tools/ci/check-stestr-run.sh <log> <expected>` rather than reading the totals block, which prints `Failed: 0` for a run that lost a worker. **Commit subject: `Test check against a damaged split VMDK.`** |
 | 13e | medium | sonnet | none | **The resize refusal message.** At `src/vmm/src/main.rs:13557-13562`, make the message name the subformat it refused and state that `qemu-img` refuses every VMDK subformat too, so the user learns it is not an instar gap. Keep exit 1. Do not touch the guest's `UnsupportedSubformat` path (`src/crates/resize/src/vmdk.rs`), which is reachable only for a VMDK4 file such as `streamOptimized` and is not what a descriptor hits. Add or update host unit tests, and update any existing test that asserts the old message text. **Commit subject: `Say which VMDK subformat resize refused.`** |
@@ -466,9 +466,27 @@ not ticked.
     Found by 13a, beyond what the plan anticipated.
 
 23. `instar check` on an extent truncated *inside* its grain data, with
-    its metadata intact, still exits 0. qemu-img accepts this and so
-    must instar; it is the sparse analogue of decision 5, and 13d tests
-    it as a case that must not tighten.
+    its metadata intact, still exits 0 **at the default 64 KiB sector
+    size**, which is the size qemu-img uses and the one 13a measured.
+    qemu-img accepts this and so must instar; it is the sparse analogue
+    of decision 5, and 13d tests it as a case that must not tighten.
+    At `--sector-size 512` or `4096` instar exits 2 instead, where
+    qemu-img still exits 0. 13c measured that this is **pre-existing**:
+    `monolithicSparse` already answered 2 at those sizes before this
+    phase, so the split subformats now match instar's own shipped
+    convention rather than gaining strictness here. Holding exit 0 at
+    every sector size would need a partial-grain tolerance that does
+    not exist for monolithicSparse either, so it is not invented here.
+
+24. A grain-table entry in the **first** extent that points past that
+    extent's own end now exits 2, where it exited 0 before because the
+    first extent was bounded by the whole concatenated device rather
+    than by its own file. An entry addressing another extent's bytes is
+    corrupt, so this is a further false clean closed rather than a
+    regression; it changes `Image end offset` on an error path for a
+    damaged image, which definition-of-done item 5 does not cover
+    because that item is about sound images. `monolithicSparse` is
+    unaffected, its device being its one file.
 
 ## Measurements
 
@@ -753,6 +771,42 @@ Two observations outside the phase's scope, neither acted on:
   "byte-identical to qemu-img" claims in phases 10 and 11 are
   comparisons with the CID normalised, which is worth knowing when
   reading them.
+
+### Gate 2, after step 13c, 2026-12-17
+
+**The gate did not trip.** A sound split image's report is byte-for-byte
+what the pre-change binary produced -- verified independently in the
+management session against a report measured before 13c ran, not only
+against the step's own before-and-after -- and `src/check.bin` grew
+from 65,504 to 66,688 bytes, 8% of the 786,432-byte cap, so
+`make check-binary-sizes` passes.
+
+The report is unchanged because only later extents' *errors* are folded
+into the result; their cluster counts are not. So `check` still reports
+allocation for the first extent alone on a multi-extent image. That is
+deliberate for this phase: accumulating the counts would change the
+`64/32832` line, which is the line `#1051` is already about and which
+13d's tests assert. It is a limitation to state in the documentation,
+not a silent one, and it is the same shape as `#927` on the `info`
+side.
+
+Three things needed a decision and all three are recorded as criteria
+rather than left in a report. Truncation inside the grain data stays
+exit 0 at the default sector size and exits 2 at 512 and 4096, which
+13c measured to be what `monolithicSparse` already did, so no tolerance
+was invented (item 23). A grain-table entry in the first extent that
+points past that extent's own end now exits 2, a further false clean
+closed (item 24). The source-size ratchet for the check operation was
+raised from 4,656 to 4,789 lines, the whole of the growth being the
+per-extent walk and its helper.
+
+One brief premise of this session's was wrong again and the step
+declined it. The comment at the top of the guest's chain handling says
+"extents on a later device are never read"; the brief called that stale
+after phase 3, but it refers to a descriptor further down a *backing
+chain*, which check still does not walk, and it is true. What misled
+was the neighbouring sparse-led paragraph, and that is what was
+rewritten.
 
 ### The binary used for measurement, 2026-12-17
 
