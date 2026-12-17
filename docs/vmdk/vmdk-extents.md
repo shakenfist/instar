@@ -338,6 +338,23 @@ instar recognises these VMDK input variants:
   block layer opens the extents to describe them and instar resolves
   a descriptor without attaching one. That difference is deliberate
   here and is the only place these tests do not follow qemu-img.
+
+  The same header read gives `info` each sparse extent's capacity,
+  and `info` reports that as the extent's virtual size and sums
+  those capacities for the image's, as `qemu-img info` does, rather
+  than the span the descriptor line declares (issue #1116). The two
+  are the same number in every image a well-formed writer produces
+  and differ only through damage or hand-editing. Measured on
+  qemu-img 10.0.13, halving extent 1's line in a 3 GiB split-sparse
+  descriptor and leaving its header alone gives 3 GiB, with extents
+  of 2 GiB and 1 GiB, from `qemu-img info`; the line would have
+  given 2 GiB, 1 GiB each. A sparse extent whose header cannot be
+  read keeps its line's span in `info`, as there is nothing else to
+  report. The extent table the guest reads through still carries the
+  line's span, so every operation that reads the image goes on
+  refusing such an extent as `docs/convert.md` describes; `info` is
+  the describing view, and does not say that the descriptor and the
+  header disagree.
   That is the one place chain discovery parses a binary format
   structure rather than descriptor text, so it is bounded on
   purpose (the in-place operations' header probes are the other

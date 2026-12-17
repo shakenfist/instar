@@ -1159,10 +1159,22 @@ pub struct ResolvedVmdkExtent {
     /// Absolute, allowlist-validated path to the extent file.
     pub path: PathBuf,
     /// Span of the virtual disk this extent covers, in bytes (extent
-    /// `size_sectors` × 512). Not the length of the file: a sparse
-    /// extent's file is shorter than its span until every grain is
-    /// allocated, and longer once its metadata is counted.
+    /// `size_sectors` × 512), as its descriptor line declares it. This
+    /// is what the extent table tells the guest, which refuses a sparse
+    /// extent whose header capacity is not this span. Not the length of
+    /// the file: a sparse extent's file is shorter than its span until
+    /// every grain is allocated, and longer once its metadata is
+    /// counted.
     pub extent_size: u64,
+    /// The size `info` reports for this extent: the capacity a sparse
+    /// extent's own header declares, which is the size qemu-img reads
+    /// it as, and the descriptor line's span for a flat extent and for
+    /// a sparse one whose header could not be read. For an image whose
+    /// descriptor and headers agree it equals `extent_size`; the two
+    /// differ only through damage or hand-editing, and then believing
+    /// the line would size the image, and place every later extent,
+    /// differently from qemu-img.
+    pub virtual_size: u64,
     /// Which kind the descriptor's extent line called this file.
     pub kind: VmdkExtentKind,
     /// The grain size this extent's own binary header declares, in
@@ -1185,7 +1197,8 @@ pub struct ResolvedVmdkDescriptor {
     /// Ordered extent files. For monolithicFlat, length 1; for the
     /// `twoGbMaxExtent*` subformats, length N.
     pub extents: Vec<ResolvedVmdkExtent>,
-    /// Total virtual size across all extents in bytes.
+    /// Total virtual size across all extents in bytes, summing each
+    /// extent's `virtual_size`.
     pub virtual_size: u64,
     /// Parent filename hint from descriptor, if present.
     /// Analogous to QCOW2 backing-filename.
@@ -1243,6 +1256,10 @@ pub struct SparseExtentHeader {
     /// metadata (`overheadSectors` in bytes). A file shorter than this
     /// cannot hold the tables the header describes.
     pub overhead_bytes: u64,
+    /// The virtual size the extent covers, in bytes (`capacity` in
+    /// bytes). The span qemu-img reads the extent as, whatever the
+    /// descriptor line naming the file says.
+    pub capacity_bytes: u64,
 }
 
 /// Read a sparse extent's own binary header.
@@ -1303,9 +1320,14 @@ fn read_sparse_extent_header(path: &Path) -> Result<SparseExtentHeader, String> 
         .overhead_sectors
         .checked_mul(shared::VMDK_SECTOR_SIZE)
         .ok_or_else(|| "declares a metadata length that overflows".to_string())?;
+    let capacity_bytes = parsed
+        .capacity_sectors
+        .checked_mul(shared::VMDK_SECTOR_SIZE)
+        .ok_or_else(|| "declares a capacity that overflows".to_string())?;
     Ok(SparseExtentHeader {
         grain_size_bytes: parsed.grain_size_bytes,
         overhead_bytes,
+        capacity_bytes,
     })
 }
 
@@ -1453,15 +1475,20 @@ pub fn resolve_vmdk_flat_descriptor(
             ))
         })?;
 
-        virtual_size = virtual_size.checked_add(extent_size).ok_or_else(|| {
+        let sparse_header =
+            (kind == VmdkExtentKind::Sparse).then(|| read_sparse_extent_header(&path));
+        let extent_virtual_size = match &sparse_header {
+            Some(Ok(header)) => header.capacity_bytes,
+            _ => extent_size,
+        };
+
+        virtual_size = virtual_size.checked_add(extent_virtual_size).ok_or_else(|| {
             ChainError::PathResolutionError(format!(
                 "VMDK descriptor '{}' total virtual size overflows u64",
                 descriptor_path.display()
             ))
         })?;
 
-        let sparse_header =
-            (kind == VmdkExtentKind::Sparse).then(|| read_sparse_extent_header(&path));
         let cluster_size = sparse_header
             .as_ref()
             .and_then(|header| header.as_ref().ok())
@@ -1470,6 +1497,7 @@ pub fn resolve_vmdk_flat_descriptor(
         resolved_extents.push(ResolvedVmdkExtent {
             path,
             extent_size,
+            virtual_size: extent_virtual_size,
             kind,
             cluster_size,
             sparse_header,
@@ -2668,10 +2696,13 @@ mod tests {
     }
 
     /// Write a sparse extent file whose header declares
-    /// `grain_size_sectors`. The grain size is all the host reads from
-    /// a sparse extent, so nothing else in the header is filled in.
+    /// `grain_size_sectors` and a capacity of 1024 sectors, which is
+    /// the span `resolve_two_extent_descriptor`'s lines declare. The
+    /// host reads nothing else from a sparse extent.
     fn write_sparse_extent(path: &Path, grain_size_sectors: u64) {
         let mut header = vec![0u8; 512];
+        header[vmdk::CAPACITY_OFFSET..vmdk::CAPACITY_OFFSET + 8]
+            .copy_from_slice(&1024u64.to_le_bytes());
         header[vmdk::MAGIC_OFFSET..vmdk::MAGIC_OFFSET + 4]
             .copy_from_slice(&vmdk::VMDK4_MAGIC.to_le_bytes());
         header[vmdk::GRAIN_SIZE_OFFSET..vmdk::GRAIN_SIZE_OFFSET + 8]
@@ -2848,7 +2879,8 @@ mod tests {
     }
 
     /// A sparse extent file of `length` bytes whose header declares
-    /// `grain_size_sectors` and `overhead_sectors`.
+    /// `grain_size_sectors`, `overhead_sectors` and a capacity of 1024
+    /// sectors.
     fn write_sparse_extent_of(
         path: &Path,
         grain_size_sectors: u64,
@@ -2856,6 +2888,8 @@ mod tests {
         length: usize,
     ) {
         let mut bytes = vec![0u8; length];
+        bytes[vmdk::CAPACITY_OFFSET..vmdk::CAPACITY_OFFSET + 8]
+            .copy_from_slice(&1024u64.to_le_bytes());
         bytes[vmdk::MAGIC_OFFSET..vmdk::MAGIC_OFFSET + 4]
             .copy_from_slice(&vmdk::VMDK4_MAGIC.to_le_bytes());
         bytes[vmdk::GRAIN_SIZE_OFFSET..vmdk::GRAIN_SIZE_OFFSET + 8]
@@ -2875,6 +2909,7 @@ mod tests {
             Ok(SparseExtentHeader {
                 grain_size_bytes: 65536,
                 overhead_bytes: 640 * 512,
+                capacity_bytes: 1024 * 512,
             })
         );
     }
@@ -2937,6 +2972,7 @@ mod tests {
             Some(Ok(SparseExtentHeader {
                 grain_size_bytes: 65536,
                 overhead_bytes: 640 * 512,
+                capacity_bytes: 1024 * 512,
             }))
         );
         assert!(matches!(&resolved.extents[1].sparse_header, Some(Err(_))));

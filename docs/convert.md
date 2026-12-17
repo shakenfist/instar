@@ -520,7 +520,9 @@ about the extent:
 - **A sparse extent whose header capacity is not the span the
   descriptor line declares.** qemu takes the span from the
   extent's own header and ignores the descriptor line; the host
-  has only the line, and writes it into the extent table. Where
+  writes the line into the extent table (`info` reports the header's
+  capacity, as qemu-img does, see
+  [vmdk-extents.md](vmdk/vmdk-extents.md#instar-support)). Where
   the two differ every later extent sits at a different virtual
   offset for qemu than in instar's table, so the image is refused
   rather than read in a layout qemu does not see. qemu writes the

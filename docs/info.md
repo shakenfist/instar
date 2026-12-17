@@ -465,6 +465,20 @@ a power of two between 1 MiB and 256 MiB), `info` reports the file's
 size as the virtual size and no cluster size, rather than a value it
 could not trust.
 
+## Split VMDK sizes
+
+A `twoGbMaxExtentSparse` descriptor names one sparse extent file per
+extent, and each of those files carries its own capacity in its VMDK4
+header. `info` reports each extent's virtual size, and sums them for the
+image's, from those header capacities, as `qemu-img info` does, and not
+from the span the descriptor's extent line declares (issue #1116). A
+well-formed image has the same number in both places. Where they differ,
+which is damage or hand-editing, `info` reports qemu-img's figure and
+does not say that the two disagree; the operations that read the image
+refuse the extent. A sparse extent whose header cannot be read is
+reported at its line's span. See
+[vmdk/vmdk-extents.md](vmdk/vmdk-extents.md#instar-support).
+
 ## Differencing images
 
 A differencing VHD (`disk_type == 4`) or differencing VHDX (`HasParent`

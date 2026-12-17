@@ -3615,7 +3615,7 @@ fn print_info_result(
             if let Some(resolved) = vmdk_flat {
                 for (idx, extent) in resolved.extents.iter().enumerate() {
                     println!("        [{idx}]:");
-                    println!("            virtual size: {}", extent.extent_size);
+                    println!("            virtual size: {}", extent.virtual_size);
                     println!("            filename: {}", terminal_safe_path(&extent.path));
                     if let Some(extent_cluster_size) = extent.cluster_size {
                         println!("            cluster size: {extent_cluster_size}");
@@ -4059,8 +4059,8 @@ fn print_info_result_json(
         );
         println!("            \"extents\": [");
         if let Some(resolved) = vmdk_flat {
-            // One entry per resolved extent, with the span its extent
-            // line declared, the kind that line named, and the grain
+            // One entry per resolved extent, with the size qemu-img
+            // reads it as, the kind that line named, and the grain
             // size the extent's own header declares -- which a flat
             // extent does not have, and qemu-img emits no cluster-size
             // for one. Matches qemu-img info --output=json.
@@ -4071,7 +4071,7 @@ fn print_info_result_json(
                 println!("                {{");
                 println!(
                     "                    \"virtual-size\": {},",
-                    extent.extent_size
+                    extent.virtual_size
                 );
                 println!(
                     "                    \"filename\": \"{}\",",
@@ -7691,6 +7691,7 @@ mod info_extent_figures_tests {
         crate::chain::ResolvedVmdkExtent {
             path,
             extent_size,
+            virtual_size: extent_size,
             kind,
             cluster_size,
             sparse_header: None,
@@ -7907,6 +7908,7 @@ mod chain_config_writer_tests {
                 crate::chain::SparseExtentHeader {
                     grain_size_bytes: 65536,
                     overhead_bytes: 0,
+                    capacity_bytes: *span,
                 },
             ));
             files.push(ExternalDataFile {
@@ -8402,6 +8404,7 @@ mod chain_config_writer_tests {
             file.sparse_header = Some(Ok(crate::chain::SparseExtentHeader {
                 grain_size_bytes: 65536,
                 overhead_bytes,
+                capacity_bytes: 1 << 31,
             }));
         }
         image
