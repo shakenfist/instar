@@ -13065,7 +13065,9 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // ancestors). discover_backing_chain returns a chain
     // that starts with the top image (the overlay); strip
     // that front entry so the chain is "parents only".
-    let security_config = config::SecurityConfig::default();
+    // The backing allowlist and chain depth are operator configuration,
+    // loaded the same way every other chain operation loads them.
+    let security_config = config::load_config().config.security;
     let sector_size = 512u32;
 
     // `-u` never reads those parents: it rewrites the overlay's own

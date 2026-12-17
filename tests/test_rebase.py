@@ -13,6 +13,8 @@ Structurally a sibling of `test_resize.py`'s layout:
   ``qemu-img create`` because instar's vmdk-with-backing
   create doesn't yet emit matching CIDs (out-of-scope for the
   rebase plan; tracked in docs/create.md's future-work list).
+- ``TestRebaseConfiguredAllowlist`` pins that the configured backing
+  allowlist governs the overlay's current parent.
 - ``TestRebaseRoundTrip`` runs ``instar rebase``
   and ``qemu-img rebase`` against identically-seeded
   fixtures and asserts the resulting ``qemu-img info
@@ -38,6 +40,7 @@ paths don't.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -441,6 +444,68 @@ class TestRebaseSuccessPaths(TestRebaseSmoke):
             self.assertEqual(
                 info.get('backing-filename'), 'next.vmdk',
                 f'unexpected backing-filename in {info!r}')
+
+
+class TestRebaseConfiguredAllowlist(TestRebaseSmoke):
+    """`rebase` resolves the overlay's current backing through the configuration.
+
+    The old chain is discovered with ``security.backing-path-allowlist``
+    from the configuration file, as every other chain operation does. The
+    overlay here records a parent outside its own directory, so the
+    built-in ``$IMAGE_DIR`` allowlist refuses it and only a configured
+    allowlist admits it. The configuration is a throwaway ``$HOME``, and
+    only the discovery verdict is asserted, so no guest is needed.
+    """
+
+    REFUSAL = 'outside allowed paths'
+
+    def _create_qcow2(self, path, *args):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(
+            ['qemu-img', 'create', '-f', 'qcow2', *args, str(path), '1M'],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(
+            r.returncode, 0, f'qemu-img create failed: {r.stderr!r}')
+        return path
+
+    def _rebase(self, root, config_text):
+        """Rebase an overlay whose parent is outside its directory."""
+        outside = self._create_qcow2(root / 'outside' / 'old.qcow2')
+        overlay = self._create_qcow2(
+            root / 'images' / 'overlay.qcow2',
+            '-F', 'qcow2', '-b', str(outside))
+        new_base = self._create_qcow2(root / 'images' / 'new.qcow2')
+        home = root / 'home'
+        (home / '.config' / 'instar').mkdir(parents=True)
+        if config_text is not None:
+            (home / '.config' / 'instar' / 'config').write_text(config_text)
+        env = dict(os.environ, HOME=str(home))
+        r = subprocess.run(
+            [str(self.get_instar_binary()), 'rebase', '-F', 'qcow2',
+             '-b', str(new_base), str(overlay)],
+            capture_output=True, text=True, timeout=120, env=env)
+        return r.stderr, r.returncode
+
+    def test_default_allowlist_refuses_parent_outside_image_dir(self):
+        """Control: with no configuration the outside parent is refused."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            stderr, rc = self._rebase(Path(td).resolve(), None)
+        self.assertNotEqual(rc, 0, f'stderr={stderr!r}')
+        self.assertIn(self.REFUSAL, stderr, f'stderr={stderr!r}')
+
+    def test_configured_allowlist_admits_parent_outside_image_dir(self):
+        """A configured allowlist is honoured by rebase, not only commit."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            config_text = (
+                '[security]\n'
+                f'backing-path-allowlist = ["$IMAGE_DIR", "{root / "outside"}"]\n')
+            stderr, _ = self._rebase(root, config_text)
+        self.assertNotIn(
+            self.REFUSAL, stderr,
+            f'rebase ignored the configured allowlist; stderr={stderr!r}')
 
 
 # ----------------------------------------------------------------------
