@@ -744,6 +744,8 @@ new module is added here in the same change.
   byte through the guest, which `info` on a descriptor cannot show: split
   sparse, a stored split-flat fixture, and a generated multi-gigabyte
   split-flat image as sources
+- `tests/test_convert_vmdk_luks_refusal.py` - A LUKS input is refused for
+  monolithicFlat and both split subformats, leaving no file behind
 - `tests/test_convert_vmdk_split_flat.py` - `convert -O vmdk --subformat
   twoGbMaxExtentFlat` against qemu-img's own output
 - `tests/test_convert_vmdk_split_sparse.py` - `convert -O vmdk --subformat

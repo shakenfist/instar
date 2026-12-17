@@ -150,7 +150,10 @@ refuses both.
   source is refused before any file is created.
 - **Refused:** `-c` (neither subformat compresses), `--no-create` (the
   extents are paths instar derives from the descriptor's name, as for
-  monolithicFlat above), and, for the sparse subformat only, a LUKS input.
+  monolithicFlat above), and a LUKS input, for both subformats and for
+  monolithicFlat: the host declares the output's size before the guest
+  decrypts anything, and for a LUKS-wrapped QCOW2 that is the payload's size
+  rather than the inner image's.
 - **A pre-existing extent file is emptied in place**, not refused and not
   unlinked: this is what qemu-img does, and it differs from `create`, which
   refuses (see [create.md](create.md#twogbmaxextentflat)). A symlink at a

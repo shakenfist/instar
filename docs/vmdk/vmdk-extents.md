@@ -405,8 +405,8 @@ thing the guest does not write is VMDK metadata, and
 per-extent writer that places grains the way qemu-img does, so the
 output is byte-identical to qemu-img 10.0.13's apart from the
 descriptor's length. Both write the descriptor last, refuse `-c` and
-`--no-create`, and stop at 64 extents; the sparse one also refuses a
-LUKS input. See [convert.md](../convert.md#split-vmdk-output). `measure`
+`--no-create`, and stop at 64 extents; both also refuse a
+LUKS input, as does monolithicFlat. See [convert.md](../convert.md#split-vmdk-output). `measure`
 refuses both subformats. The remaining operations are tracked by
 [PLAN-multi-extent-vmdk.md](../plans/PLAN-multi-extent-vmdk.md).
 

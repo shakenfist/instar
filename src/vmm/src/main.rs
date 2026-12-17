@@ -20831,19 +20831,21 @@ fn execute_convert(
         check_vhdx_virtual_size(op, out_vsize)?;
     }
 
-    // A LUKS container is cut by its payload size here and written by
-    // its inner image's virtual size in the guest, so the two disagree
-    // about where every extent after the first begins. The guest
-    // declines the mismatch, which is the right answer and an unhelpful
-    // one -- it arrives after the extent files have been made -- so the
-    // combination is refused here, where the input's format has a name.
-    if exec.is_vmdk_split_sparse_output && exec.images.top_format() == ImageFormat::Luks {
+    // The host declares the LUKS payload's size; the guest writes the image
+    // inside it, whose size only decryption reveals, so a wrapped QCOW2 disagrees.
+    let vmdk_subformat = match (is_vmdk_flat_output, exec.is_vmdk_split_flat_output) {
+        (true, _) => Some("monolithicFlat"),
+        (_, true) => Some("twoGbMaxExtentFlat"),
+        _ if exec.is_vmdk_split_sparse_output => Some("twoGbMaxExtentSparse"),
+        _ => None,
+    };
+    if let (Some(subformat), ImageFormat::Luks) = (vmdk_subformat, exec.images.top_format()) {
         return Err(format!(
-            "convert: cannot write the twoGbMaxExtentSparse VMDK target {} from the LUKS \
-             container {}: a split image is cut into extents by the size of the disk it \
-             declares, and a LUKS container's is the size of the image inside it, which \
-             only the decryption inside the sandbox can read. Convert it to a single-file \
-             image first, then convert that",
+            "convert: cannot write the {subformat} VMDK target {} from the LUKS container \
+             {}: a split image is cut into extents by the size of the disk its descriptor \
+             declares, the host takes that size before decryption, and a LUKS container's \
+             is the size of the image inside it, which only the decryption inside the \
+             sandbox can read. Convert it to a single-file image first, then convert that",
             exec.output, exec.input
         )
         .into());
