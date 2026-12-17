@@ -488,12 +488,18 @@ not ticked.
     qemu-img accepts this and so must instar; it is the sparse analogue
     of decision 5, and 13d tests it as a case that must not tighten.
     At `--sector-size 512` or `4096` instar exits 2 instead, where
-    qemu-img still exits 0. 13c measured that this is **pre-existing**:
-    `monolithicSparse` already answered 2 at those sizes before this
-    phase, so the split subformats now match instar's own shipped
-    convention rather than gaining strictness here. Holding exit 0 at
-    every sector size would need a partial-grain tolerance that does
-    not exist for monolithicSparse either, so it is not invented here.
+    qemu-img still exits 0. This is **pre-existing, with a
+    qualification 13d measured that 13c's report did not**: a
+    `monolithicSparse` image *written by qemu-img* already answered 2 at
+    those sizes before this phase, but one written by instar answers 0,
+    because instar's own writer places the grain directory after the
+    grains, so cutting the tail removes metadata rather than a grain.
+    The precedent therefore holds for qemu-layout images only, and the
+    plan's earlier flat claim that "monolithicSparse already answered 2"
+    was too general. The split subformats still gain no strictness that
+    a qemu-layout monolithicSparse did not already have. Holding exit 0
+    at every sector size would need a partial-grain tolerance that does
+    not exist for either layout, so it is not invented here.
 
 24. A grain-table entry in the **first** extent that points past that
     extent's own end now exits 2, where it exited 0 before because the
@@ -726,6 +732,16 @@ rc 1 with the same message, and extent 1 `gdOffset` is rc 2.
   mechanism goes on the issue when this phase lands.
 - **`#1051`**, the report lines qemu-img does not print, is untouched
   and its fix would change this phase's own baselines.
+- **An error report does not say which extent was damaged.** `check`
+  answers "1 errors were found on the image" for a fault in any extent,
+  and neither the human report nor the JSON names the extent, so a
+  reader of a sixty-four-extent image is left to find it. 13d measured
+  this and its tests damage each position separately rather than
+  asserting a name. Fixing it means carrying extent identity through
+  the guest's error reporting, which is more than a wording change, so
+  it is recorded here rather than taken on at the end of this phase.
+  It is also the complement of the allocation limitation above: the
+  report describes the first extent and names no other.
 
 ## Bugs fixed during this work
 
@@ -824,6 +840,14 @@ after phase 3, but it refers to a descriptor further down a *backing
 chain*, which check still does not walk, and it is true. What misled
 was the neighbouring sparse-led paragraph, and that is what was
 rewritten.
+
+### Steps run out of order, 2026-12-17
+
+13e ran before 13d, against the plan's table order. The resize message
+is what criterion 8 asserts and what the documentation step has to
+quote, so writing the integration tests before the message existed
+would have meant writing them against a string that was about to
+change. Nothing else in either step depends on the other.
 
 ### The binary used for measurement, 2026-12-17
 
