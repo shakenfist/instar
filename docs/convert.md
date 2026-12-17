@@ -446,6 +446,28 @@ where `qemu-img convert -l` finds it. This is the same v1
 [v1 limits](snapshot.md#v1-limits) in the snapshot page); raising
 it is future work.
 
+### A native LUKS container is refused as a structured target
+
+`qemu-img convert -O vmdk` (or `qcow2`, `vpc`, `vhdx`) from a LUKS
+container opened with its secret writes the requested format. instar
+refuses the combination when the container's payload is not itself a
+qcow2 image: the exit status is non-zero, the error names the LUKS input
+and the requested format, and no output file is left behind. Only raw
+output is written from such a container.
+
+Before this was refused, instar decrypted the payload and wrote it as raw
+sectors whatever `-O` said, and exited 0, so a caller that checked the
+exit status and not the file believed it held a VMDK (issue #1102). The
+refusal is the current answer, not a statement that the combination is
+wrong: refusing fits instar's fail-closed posture and is far less work
+than a structured writer behind a native LUKS source. Whether instar
+should write the requested format instead is an open question.
+
+A container wrapping a qcow2 image is unaffected: the inner image is the
+conversion source and the target format is honoured. The refusal is
+raised by the guest, because only decrypting the first payload sector
+tells it what the container holds.
+
 ### VMDK split convert writes its descriptor last
 
 `convert -O vmdk --subformat twoGbMaxExtentFlat` and `twoGbMaxExtentSparse`

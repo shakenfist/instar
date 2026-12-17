@@ -1171,6 +1171,11 @@ struct SerialDecoder {
     /// sends no result for an image it will not read, so this is what
     /// [`info_without_a_result`] renders in place of the generic text.
     vhd_footer_checksum_refused: bool,
+    /// The `ImageFormat` code of the structured target `convert` refused
+    /// to write from a native LUKS container holding a raw payload: an
+    /// `error` message whose `operation` is
+    /// `shared::LuksStructuredTargetRefusal::OPERATION` (issue #1102).
+    luks_structured_target: Option<u32>,
 }
 
 /// qemu's wording for a VHD whose footer copy at offset 0 fails its
@@ -1191,6 +1196,28 @@ fn vhd_footer_checksum_error(decoder: &SerialDecoder, input: &str) -> Option<Str
     Some(format!(
         "Could not open '{path}': Incorrect header checksum \
          (the VHD footer copy at offset 0 does not match its checksum)"
+    ))
+}
+
+/// The error for a `convert` the guest refused because the input is a
+/// native LUKS container whose payload would have been written as raw
+/// sectors under a structured target's name, or `None` if that is not
+/// what the guest refused.
+fn luks_structured_target_error(
+    decoder: &SerialDecoder,
+    input: &str,
+    output: &str,
+) -> Option<String> {
+    let target = decoder.luks_structured_target?;
+    Some(format!(
+        "convert: cannot write {} output {} from the LUKS container {}: the container does \
+         not hold a qcow2 image, so its decrypted payload could only be written as raw \
+         sectors, and writing a {} image from it is not supported. Convert it to raw with \
+         -O raw instead",
+        image_format_name(target),
+        escape::terminal_safe_path(Path::new(output)),
+        escape::terminal_safe_path(Path::new(input)),
+        image_format_name(target),
     ))
 }
 
@@ -1262,6 +1289,7 @@ impl SerialDecoder {
             last_io_failure: None,
             last_vhd_block_placement: None,
             vhd_footer_checksum_refused: false,
+            luks_structured_target: None,
         }
     }
 
@@ -1603,6 +1631,9 @@ impl SerialDecoder {
                     self.last_differencing_refusal = Some(err.status);
                 } else if err.operation == shared::VhdFooterChecksumRefusal::OPERATION {
                     self.vhd_footer_checksum_refused = true;
+                } else if err.operation == shared::LuksStructuredTargetRefusal::OPERATION {
+                    // `status` is the requested target's `ImageFormat` code.
+                    self.luks_structured_target = Some(err.status);
                 } else if err.operation == shared::VhdBlockPlacementRefusal::OPERATION {
                     // `sector` is the refused block's host byte offset.
                     self.last_vhd_block_placement = Some(err.sector);
@@ -21680,7 +21711,9 @@ fn execute_convert(
         // `send_error` and is rendered here in place of the generic
         // "convert operation failed", which is what issue #547 was
         // filed over.
-        if serial_decoder.last_differencing_refusal.is_some() {
+        if serial_decoder.last_differencing_refusal.is_some()
+            || serial_decoder.luks_structured_target.is_some()
+        {
             // Remove the output path even though it is not always
             // empty. Nothing was written to it, but a pre-allocated raw
             // output or a fixed VHDX was sized before the guest ran, so
@@ -21704,6 +21737,11 @@ fn execute_convert(
             } else {
                 "convert"
             };
+            if let Some(refusal) =
+                luks_structured_target_error(&serial_decoder, &exec.input, &exec.output)
+            {
+                return Err(refusal.into());
+            }
             return Err(serial_decoder
                 .differencing_refusal_error(op, DifferencingComposition::Supported)
                 .into());

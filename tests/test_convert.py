@@ -6057,6 +6057,48 @@ class TestConvertNativeLuks(InstarTestBase):
             )
 
 
+    def test_convert_native_luks_to_structured_target_is_refused(self):
+        """A raw LUKS payload cannot be written as a structured target.
+
+        The decrypted payload is written as raw sectors, so exiting 0
+        would hand the caller a raw file under the name of the format
+        they asked for.
+        """
+        image = self.get_image('luks-v1-aes-xts')
+        if not image.path.exists():
+            self.skipTest(
+                f'Image not found: {image.path}'
+            )
+
+        for output_format in ('vmdk', 'qcow2', 'vpc', 'vhdx'):
+            with self.subTest(output_format=output_format):
+                with ScratchFile(suffix='.img') as out:
+                    out_path = Path(out.name)
+                    out_path.unlink()
+                    stdout, stderr, rc = self.run_instar_convert(
+                        image.path, out_path,
+                        output_format=output_format,
+                        luks_passphrase='test-passphrase'
+                    )
+                    self.assertNotEqual(
+                        rc, 0,
+                        f'LUKS to {output_format} exited 0: '
+                        f'{stdout}{stderr}'
+                    )
+                    self.assertIn(
+                        str(image.path), stderr,
+                        'the refusal must name the LUKS input'
+                    )
+                    self.assertIn(
+                        output_format, stderr,
+                        'the refusal must name the requested format'
+                    )
+                    self.assertFalse(
+                        out_path.exists(),
+                        'a refused conversion must leave no output'
+                    )
+
+
 class TestConvertNativeLuksV2(InstarTestBase):
     """Test conversion of native LUKS v2 containers (Argon2id
     KDF)."""
