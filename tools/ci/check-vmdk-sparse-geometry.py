@@ -389,7 +389,8 @@ def main():
     print(f'check-vmdk-sparse-geometry: {len(extents)} pinned sparse extents in {EXPECTED_CASES} cases and '
           f'{EXPECTED_GROUPS} version groups hold {len(geometries)} distinct geometries; {checked} Rust '
           f'literals assert them and agree, and {len(unchecked)} more state geometries the pin set has none '
-          f'of (a non-default grain, the 1 TiB capacity or a monolithicSparse geometry outside this check's case prefix), which nothing here can check.')
+          f'of (a non-default grain, the 1 TiB capacity or a monolithicSparse geometry outside the case '
+          f'prefix this check covers), which nothing here can check.')
     return 0
 
 
