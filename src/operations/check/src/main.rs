@@ -358,13 +358,10 @@ pub unsafe extern "C" fn _start() -> u64 {
     //
     // A descriptor whose *first* extent is sparse is left to the
     // detection, though. Its device starts with that extent's own VMDK4
-    // header, which detects as vmdk, and every sparse extent the
-    // descriptor names is then walked at its own place in the device
-    // (`check_sparse_extents`), as `qemu-img check` passes such an
-    // image too. Overriding it would trade that walk for a
-    // not-supported answer, so only a descriptor led by a flat extent,
-    // whose first sector is payload, has its format taken from the
-    // table.
+    // header, which detects as vmdk, and `check_sparse_extents` then
+    // walks every sparse extent it names, as `qemu-img check` does.
+    // Overriding it would trade that walk for a not-supported answer,
+    // so only a flat-led descriptor has its format taken from the table.
     let (
         descriptor_source,
         descriptor_led_by_sparse,
