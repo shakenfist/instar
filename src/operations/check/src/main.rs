@@ -721,6 +721,8 @@ unsafe fn read_image_u32(
 /// its length in whole sectors, as a single-file image gets from its
 /// device's capacity. What follows is the next extent's, so an offset at
 /// or past this is not the extent's own.
+/// Rounded to the device sector, not the host's 512-byte run, so a cut-off
+/// grain stays accepted as in a single-file image; do not tighten it.
 fn extent_bound(extent: &ChainExtent, sector_size: usize) -> u64 {
     extent
         .file_length
@@ -783,7 +785,8 @@ unsafe fn check_sparse_extents(
         if !first {
             result.corruptions = result.corruptions.saturating_add(found.corruptions);
             result.total_errors = result.total_errors.saturating_add(found.total_errors);
-            result.flags |= found.flags;
+            // Findings only: a later extent's "not supported" must not hide earlier errors.
+            result.flags |= found.flags & CheckResult::FLAG_HAS_CORRUPTIONS;
         }
         first = false;
     }

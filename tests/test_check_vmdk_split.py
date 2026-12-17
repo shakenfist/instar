@@ -56,7 +56,7 @@ from pathlib import Path
 
 from base import InstarTestBase
 from helpers import qemu_pins
-from helpers.vmdk_structure import (HEADER_GD_OFFSET, HEADER_OVERHEAD, HEADER_RGD_OFFSET, descriptor_extents, read_descriptor)
+from helpers.vmdk_structure import (HEADER_DESCRIPTOR_OFFSET, HEADER_GD_OFFSET, HEADER_OVERHEAD, HEADER_RGD_OFFSET, descriptor_extents, read_descriptor)
 from test_create_vmdk_split_flat import GIB, SECTOR
 
 SPLIT_FLAT = 'twoGbMaxExtentFlat'
@@ -224,6 +224,15 @@ def damage_truncate_to_header(extent):
 
 def damage_remove(extent):
     os.unlink(extent)
+
+
+def damage_embedded_descriptor_names_two_extents(extent):
+    """Write two extent lines into the extent's own reserved descriptor region."""
+    region = _read(extent, HEADER_DESCRIPTOR_OFFSET, '<Q') * SECTOR
+    assert region, f'{extent} has no embedded descriptor region'
+    with open(extent, 'r+b') as handle:
+        handle.seek(region)
+        handle.write(b'RW 1 FLAT "a" 0\nRW 1 FLAT "b" 0\n\0')
 
 
 class _SplitCheckBase(InstarTestBase):
@@ -459,6 +468,16 @@ class TestCheckSplitRefusedAtDiscovery(_SplitCheckBase):
         self.refused(results, 'overwritten magic', 'is not in VMDK format')
         self.assertEqual([], [name for name, _, stderr, _ in results if 'does not support checks' in stderr])
 
+    def test_info_still_describes_an_image_check_refuses(self):
+        """Deliberate divergence from `qemu-img info`: only `check` applies the open-time extent tests."""
+        image = self.sparse_image()
+        damage_magic(image.extents[1])
+        _, stderr, rc = self.check(image)
+        self.assertEqual(1, rc, stderr)
+        stdout, stderr, rc = self.run_instar('info', image.descriptor)
+        self.assertEqual(0, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertIn('vmdk', stdout)
+
     def test_truncation_below_the_metadata_is_refused(self):
         """An extent shorter than the overhead its own header declares is refused, whatever its length."""
         results = self.sweep(self.sparse_image, _on_extent(damage_truncate_to_header))
@@ -541,6 +560,16 @@ class TestCheckSplitFoundByTheWalk(_SplitCheckBase):
         """
         self.assert_errors_found(self.sparse_image, _on_extent(damage_gte_into_next_extent),
                                  'grain table entry just past the extent end')
+
+    def test_a_later_extents_descriptor_region_does_not_hide_earlier_errors(self):
+        """A later extent naming several extents of its own must not turn exit 2 into 'not supported'."""
+        image = self.sparse_image()
+        damage_gte_past_eof(image.extents[0])
+        damage_embedded_descriptor_names_two_extents(image.extents[2])
+        stdout, stderr, rc = self.check(image, '--output', 'json')
+        self.assertEqual(2, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        report = json.loads(stdout)
+        self.assertGreaterEqual(report['check-errors'], 1, report)
 
     def test_each_error_exits_2_not_a_discovery_refusal(self):
         """Walk-found damage prints a report, which is how it differs from a refusal at discovery."""

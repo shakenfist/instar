@@ -467,9 +467,8 @@ Same shortcut and rationale as
 `qemu-img: Image format driver does not support resize` on
 every qemu-img version from 6.0.0 through 10.2.0 (which the
 matrix exercises). instar resizes a monolithicSparse VMDK, a VPC and
-a VHDX, except a fixed or a differencing VHDX, which it refuses too,
-and every VMDK descriptor, which it refuses as qemu-img does (see
-[Future work](#future-work)). The baselines record qemu's rejection
+a VHDX. It refuses a fixed or a differencing VHDX, and every VMDK
+descriptor, as qemu-img does (see [Future work](#future-work)). The baselines record qemu's rejection
 verbatim, both as documentation of the cross-tool gap and as a
 tripwire for the day qemu adds support. With no qemu side to diff
 against, the `TestResizeConsistency` suite covers vmdk/vhd/vhdx via

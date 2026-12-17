@@ -142,8 +142,9 @@ Its device is the extents laid end to end, each beginning with its own
 VMDK4 header, and the guest walks the grain directory and tables of
 each at that extent's own place in the device, exactly as it does for
 monolithicSparse. An offset inside an extent is bounded by that
-extent's own file, so a grain-table entry that runs off the end of one
-extent is an error rather than a read of the next. A flat extent in
+extent's file rounded up to a whole device sector, as a single-file
+image's is, so a grain-table entry more than one device sector past
+the end of an extent's file is an error rather than a read of the next. A flat extent in
 such a descriptor has nothing to walk and is skipped. Only a
 descriptor that starts with a flat extent and names a sparse one later
 answers "does not support checks" and exits 63, under the name `vmdk`;
