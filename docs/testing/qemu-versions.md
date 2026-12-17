@@ -154,8 +154,9 @@ split VMDK tests meet no new capability gap on the RHEL legs.
 
 **The distro matrix covers the split VMDK work without a job of its own.**
 The merge-queue selection (`test-container-matrix-queue` in the `Makefile`)
-is the whole suite less six named VHD conversion tests, which moved to the
-nightly selection for their cost. Every split VMDK module -- check, info,
+is the whole suite less the malicious-image and benchmark sets and six
+named VHD conversion tests, the last of which moved to the nightly
+selection for their cost. Every split VMDK module -- check, info,
 convert, measure and the create pins -- therefore runs on all seven distros
 (Debian 12 and 13, Ubuntu 22.04 and 24.04, Fedora, Rocky 9 and Rocky 10)
 on every merge. The pins add a check no baseline can:
@@ -467,7 +468,8 @@ problem for every new file.
 `tests/test_qemu_create_pins.py` keeps it honest. It fails when a
 build is present that the pin does not list, when 6.0.0, 6.2.0,
 8.2.0, 10.2.0 or the host `qemu-img` no longer produce what the pin
-says, and when a VHDX create case gains a second group.
+says, and when a VHDX create or monolithicSparse case gains a second
+group.
 
 **What the pin proves, and what re-reads it.** The unit tests execute
 four of the eighty versions, each reproducing every case: the oldest
@@ -475,27 +477,32 @@ four of the eighty versions, each reproducing every case: the oldest
 `ddb.toolsVersion` (6.2.0, where the split cases change group), one
 between (8.2.0) and the newest (10.2.0). They are four tests rather than
 one loop so stestr can spread them across workers, since each takes ten
-to twenty-odd seconds. The other seventy-six versions are re-checked in CI by the
-"Check the qemu create pin matrix" step of the `integration-core` job in
+to twenty-odd seconds. The other seventy-six versions are re-checked in CI by
+the "Check the qemu create pin matrix" step of the `integration-core` job in
 `.github/workflows/functional-tests.yml`, which runs
 `tools/sweep-qemu-create.py --check` over the whole pin on every pull
 request. It sits in that job rather than beside the other half of the
 split VMDK pin guard in the lint job because the eighty static
 `qemu-img` builds are 1.1 GiB of git-LFS objects, so the check needs a
 runner that already has instar-testdata, and the lint job deliberately
-has none. The step fails on a difference and never re-pins: a pin
+has none. The step fails on a difference, or on a pinned version with no build
+present, and never re-pins: a pin
 changes only when a person runs the tool with `--write` and reads the
 diff.
 
 Measured on 2026-12-18, the whole matrix -- 80 versions by 57 cases --
 re-checks in 80 to 105 seconds at `--jobs 4`, the spread being host
 load across repeated runs. That includes the two `monolithicSparse`
-cases, whose 5 GiB sparse image per build took it up from around 60
-seconds; it is small against an `integration-core` leg that runs for
+cases; the 5 GiB one is the expensive one because of the metadata qemu
+writes for a 5 GiB capacity, not the file's length (704 KiB, the
+`file_length` the pin records), and it took the check up from around 60
+seconds. It is small against an `integration-core` leg that runs for
 many minutes.
 
 When instar-testdata gains a qemu build, re-pin every version and
-case. Measured on 2026-12-18 it takes 114 seconds at `--jobs 2`, and a
+case. It took 114 seconds at `--jobs 2` on 2026-12-18 (the two timings
+were taken under different host load, so the speedup from more workers
+is not visible in them), and a
 re-pin of the unchanged builds is byte-identical to the committed file:
 
 ```bash

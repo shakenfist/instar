@@ -101,9 +101,13 @@ def write_pin(path: Path, results: dict) -> None:
         print(f'  {name}: {len(groups)} group{"s" if len(groups) != 1 else ""} ({spans})', file=sys.stderr)
 
 
-def check_pin(path: Path, results: dict) -> list:
+def check_pin(path: Path, results: dict, require_all: bool = False) -> list:
+    """Compare `results` with the pin; with `require_all`, a pinned version that was not measured is a difference."""
     pin = qemu_pins.load_pin(path)
     differences = []
+    if require_all:
+        for version in sorted(set(pin['versions']) - set(results), key=qemu_pins.version_key):
+            differences.append(f'version {version}: pinned but no qemu-img build was measured')
     for version in sorted(results, key=qemu_pins.version_key):
         if version not in pin['versions']:
             differences.append(f'version {version}: not in the pin')
@@ -168,7 +172,7 @@ def main(argv=None) -> int:
     if args.write:
         write_pin(args.write, results)
         return 0
-    differences = check_pin(args.check, results)
+    differences = check_pin(args.check, results, require_all=not args.versions)
     for message in differences:
         print(message)
     if differences:

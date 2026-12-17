@@ -1119,7 +1119,7 @@ over data the guest already holds.
 
 **14. Baselines across the version matrix.** Phase 14's survey
 falsified both halves of this intent as work still to do, and corrected
-it here. The baselines exist: the pin holds 80 versions and 55 cases, of
+it here. The baselines exist: the survey found 80 versions and 55 cases (the pin now holds 57), of
 which twenty are split-relevant, each with exactly two version groups at
 the `ddb.toolsVersion` boundary, and `instar-testdata` carries `check`,
 `map`, `measure` and `qemu-img` baselines at all 80 versions for the

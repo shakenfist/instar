@@ -1349,24 +1349,6 @@ jobs:
           ${GITHUB_WORKSPACE}/instar/tools/ci/check-vmdk-split-pins.py
           --testdata "${TESTDATA_PATH}"
 
-      # Every qemu create pin in the matrix against the real qemu-img
-      # builds in the testdata clone: one create per version and case,
-      # compared with tests/golden/qemu-create-pins.json. The unit tests
-      # reproduce only four of the eighty versions, every case each, so a
-      # pin edited for one version and wrong for another is caught here
-      # and nowhere else. It needs the
-      # clone for the static qemu-img builds, which is why it lives in this
-      # job, and the default testdata location is not where CI puts it, so
-      # --testdata is explicit. It fails on any difference and never
-      # re-pins; a pin is changed by a person running the tool with
-      # --write and reading the diff.
-      - name: Check the qemu create pin matrix
-        run: >-
-          ${GITHUB_WORKSPACE}/instar/tools/sweep-qemu-create.py
-          --check ${GITHUB_WORKSPACE}/instar/tests/golden/qemu-create-pins.json
-          --testdata "${TESTDATA_PATH}"
-          --jobs 4
-
       - name: Run core integration tests
         env:
           INSTAR_REQUIRE_LANDLOCK: '1'
@@ -1406,6 +1388,30 @@ jobs:
         run: |
           cd ${GITHUB_WORKSPACE}/instar
           tools/ci/check-stestr-run.sh ${GITHUB_WORKSPACE}/test-output.txt in-output
+
+      # Every qemu create pin in the matrix against the real qemu-img
+      # builds in the testdata clone: one create per version and case,
+      # compared with tests/golden/qemu-create-pins.json. The unit tests
+      # reproduce only four of the eighty versions, every case each, so a
+      # pin edited for one version and wrong for another is caught here
+      # and nowhere else. It needs the clone for the static qemu-img
+      # builds, which is why it lives in this job, and the default
+      # testdata location is not where CI puts it, so --testdata is
+      # explicit. It fails on any difference, including a pinned version
+      # with no build present, and never re-pins; a pin is changed by a
+      # person running the tool with --write and reading the diff. It runs
+      # after the core suite so a spurious difference under load costs the
+      # pin verdict only, not the suite's. The builds are project-owned
+      # testdata, run on the host and given sizes to create rather than an
+      # image to parse; the scratch images go under the workspace, not the
+      # runner's /tmp.
+      - name: Check the qemu create pin matrix
+        run: >-
+          ${GITHUB_WORKSPACE}/instar/tools/sweep-qemu-create.py
+          --check "${GITHUB_WORKSPACE}/instar/tests/golden/qemu-create-pins.json"
+          --testdata "${TESTDATA_PATH}"
+          --scratch "${GITHUB_WORKSPACE}/sweep-scratch"
+          --jobs 4
 
       - name: Test --chain flag (backing chain discovery)
         run: |

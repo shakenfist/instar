@@ -244,8 +244,9 @@ def _vmdk_convert_pair(size: str) -> list:
 
 # The commands whose results are pinned. Each is a dict with a unique
 # `name`, a `kind` (which decides what `run_case` measures), and the
-# arguments: for `vhdx-create`, `vmdk-flat`, `vmdk-monolithic` and `vmdk-multi` the argv
-# between `create` and the image path, plus the size; for `vhdx-convert`
+# arguments: for `vhdx-create`, `vmdk-flat`, `vmdk-monolithic` and
+# `vmdk-multi` the argv between `create` and the image path, plus the
+# size; for `vhdx-convert`
 # the `-o` value; for `vmdk-convert` the `-o` value and the length of the
 # source to convert; for `prealloc` the format, its other options and the
 # image suffix. A `vmdk-multi` case may also carry `existing`, files to
@@ -896,7 +897,9 @@ def _run_vmdk_monolithic(qemu_img, case: dict, workdir: Path) -> dict:
     `rgd_offset_sectors`, `gd_offset_sectors` and `overhead_sectors` say how
     the file is laid out, and the extent's `file_length` is how long qemu
     left it. The descriptor is embedded in that file, so there are no other
-    files to name.
+    files to name, and its text is deliberately not pinned (the split cases
+    witness the `ddb.toolsVersion` boundary): the single version group
+    speaks only for the header and the file length.
     """
     image = workdir / f'{IMAGE_STEM}.vmdk'
     proc = _create(qemu_img, case, image, workdir)
