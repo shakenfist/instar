@@ -159,8 +159,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         """Keep the server's own chatter out of the test's output."""
         self.server_state.log.append(fmt % args)
 
+    def _path(self):
+        """The file this connection is served from."""
+        return self.server_state.path_for(self.client_address)
+
+    def _etag(self):
+        return self.server_state.etag(self._path())
+
     def _total(self):
-        return os.path.getsize(self.server_state.path)
+        return os.path.getsize(self._path())
 
     def _requested_range(self, total):
         """The byte range this request asks for, or None if it asks for none.
@@ -189,7 +196,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         """The headers a conditional read can pin this source to."""
         if self._behaviour == BEHAVIOUR_NO_VALIDATOR:
             return
-        self.send_header('ETag', self.server_state.etag())
+        self.send_header('ETag', self._etag())
         self.send_header(
             'Last-Modified',
             datetime.datetime(2026, 1, 2, 3, 4, 5).strftime('%a, %d %b %Y %H:%M:%S GMT'))
@@ -201,7 +208,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Accept-Ranges', 'bytes')
         self._send_validator()
         self.end_headers()
-        with open(self.server_state.path, 'rb') as handle:
+        with open(self._path(), 'rb') as handle:
             self.wfile.write(handle.read())
 
     def _send_status_only(self, status, location=None, retry_after=None):
@@ -295,11 +302,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         # turns the conditional ranged request into a request for the whole
         # body. Serving that honestly is what makes a changed source visible
         # to the fetcher as a reply that is not a 206.
-        if conditional is not None and conditional != state.etag():
+        if conditional is not None and conditional != self._etag():
             self._send_whole_body(total)
             return
 
-        with open(state.path, 'rb') as handle:
+        with open(self._path(), 'rb') as handle:
             handle.seek(start)
             chunk = handle.read(end - start + 1)
 
@@ -381,6 +388,7 @@ class _Server(http.server.ThreadingHTTPServer):
         """
         connection, address = self.socket.accept()
         self.state.connections += 1
+        self.state.number_connection(address)
         self.state.delay_accept()
         if self.tls_context is not None:
             try:
@@ -395,8 +403,13 @@ class _Server(http.server.ThreadingHTTPServer):
 class _State:
     """What one server knows: its file, its behaviour (fixed or a per-GET sequence) and what it was asked."""
 
-    def __init__(self, path, behaviour, sequence=None, accept_delay_ms=0, request_delay_ms=0):
+    def __init__(self, path, behaviour, sequence=None, accept_delay_ms=0, request_delay_ms=0,
+                 later_path=None, later_from_connection=2):
         self.path = str(path)
+        self._later_path = str(later_path) if later_path is not None else None
+        self._later_from = later_from_connection
+        # Which connection, counting from one, each live peer address is.
+        self._connection_numbers = {}
         self.behaviour = behaviour
         self._sequence = list(sequence) if sequence else None
         self._lock = threading.Lock()
@@ -412,8 +425,21 @@ class _State:
         # One `(first, last, if_range)` per ranged GET, in the order they
         # arrived.
         self.conditions = []
-        with open(self.path, 'rb') as handle:
-            self._digest = hashlib.sha256(handle.read()).hexdigest()[:16]
+        self._digests = {}
+        for served in (self.path, self._later_path):
+            if served is not None:
+                with open(served, 'rb') as handle:
+                    self._digests[served] = hashlib.sha256(handle.read()).hexdigest()[:16]
+
+    def number_connection(self, address):
+        """Record which connection `address` is; the accept loop is the only caller."""
+        self._connection_numbers[address] = self.connections
+
+    def path_for(self, address):
+        """The file the connection from `address` is served from."""
+        if self._later_path is not None and self._connection_numbers.get(address, 1) >= self._later_from:
+            return self._later_path
+        return self.path
 
     def next_behaviour(self):
         """What the GET now arriving is answered with.
@@ -439,9 +465,9 @@ class _State:
         if self._request_delay:
             time.sleep(self._request_delay)
 
-    def etag(self):
+    def etag(self, path=None):
         """A strong entity tag, which is the only kind `If-Range` can use."""
-        return '"{}-{}"'.format(self._digest, self.generation)
+        return '"{}-{}"'.format(self._digests[str(path) if path is not None else self.path], self.generation)
 
 
 class RangeServer:
@@ -468,8 +494,14 @@ class RangeServer:
                    accept_delay_ms=accept_delay_ms, request_delay_ms=request_delay_ms)
 
     def __init__(self, path, behaviour=BEHAVIOUR_CORRECT, certificate=None, key=None,
-                 anchor=None, sequence=None, accept_delay_ms=0, request_delay_ms=0):
+                 anchor=None, sequence=None, accept_delay_ms=0, request_delay_ms=0,
+                 later_path=None, later_from_connection=2):
         """Serve `path`, answering every GET with `behaviour`.
+
+        `later_path` names a different object, served on every connection from
+        number `later_from_connection` (counted from one) onward under the
+        same URL, as a pool of backends that disagree about one name would. A
+        reader that opens the source once only ever meets `path`.
 
         `sequence`, a list of behaviours, replaces that for a test that needs
         the answer to change: GET number N is answered with entry N, the probe
@@ -486,7 +518,8 @@ class RangeServer:
         """
         self.anchor = anchor
         self._state = _State(path, behaviour, sequence, accept_delay_ms=accept_delay_ms,
-                             request_delay_ms=request_delay_ms)
+                             request_delay_ms=request_delay_ms,
+                             later_path=later_path, later_from_connection=later_from_connection)
         self._scheme = 'http' if certificate is None else 'https'
         handler = type('_BoundHandler', (_Handler,), {'server_state': self._state})
         self._server = _Server(('127.0.0.1', 0), handler)

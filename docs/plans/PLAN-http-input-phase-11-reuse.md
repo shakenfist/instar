@@ -430,6 +430,57 @@ below the threshold decision 4 set. The operator's answer to back brief point
 so steps 11b and 11c run, and the optimisation is what the change also
 happens to do rather than the reason it lands.
 
+### The tests that one operation reads one object, run both ways
+
+`tests/test_http_one_object.py` serves `cirros-qcow2` on the first connection
+and a different object on every later connection under the same URL
+(`later_path=` on `tests/helpers/range_server.py`), then runs `convert -O raw`.
+The switch is on the connection, not the request count: the probe makes two
+requests and the convert twenty-odd, so a count has no fixed boundary, while the
+second open is always a second connection. Two cases:
+
+* an unrecognised 3 MiB object. The old binary fails loudly with only
+  `convert operation failed` (`connections=2`), naming no change of object.
+* a copy of the first object with 64 bytes flipped at 11/20 of its length: same
+  format, same length, a different validator and content. The test first
+  converts the copy on its own and requires that to succeed and differ. Offsets
+  at 55, 65 and 75 per cent did; 85 per cent did not convert at all. The old
+  binary **succeeds silently** (`rc=0`, `connections=2`, `requests=28`) with an
+  output whose digest is neither object's: this is the defect.
+
+Both runs below are of the file as committed, and both were run twice, once by
+the step and once again by the managing session, which reproduced every figure
+quoted here. The quotes keep the result line and the assertion that fired; the
+traceback frames between them say only where in the file the assertion is.
+
+Old binary (`instar-pre-11b`, named through `INSTAR_BINARY_PATH`):
+
+```
+selection contains 2 tests
+{1} ...test_a_convert_never_mixes_two_versions_of_one_object [1.091s] ... FAILED
+AssertionError: failed without naming a change of object:
+    rc=1 connections=2 requests=4
+{0} ...test_a_convert_of_a_changed_but_valid_object_is_not_silently_mixed [2.297s] ... FAILED
+AssertionError: reported success on an output that is not the first object:
+    rc=0 connections=2 requests=28
+Ran: 2 tests -- Passed: 0, Failed: 2
+```
+
+This branch's binary, one connection in each case and output identical to the
+first object's conversion:
+
+```
+selection contains 2 tests
+{1} ...test_a_convert_never_mixes_two_versions_of_one_object [1.442s] ... ok
+{0} ...test_a_convert_of_a_changed_but_valid_object_is_not_silently_mixed [2.085s] ... ok
+Ran: 2 tests -- Passed: 2, Failed: 0
+```
+
+Both runs were classified with `tools/ci/check-stestr-run.sh` ("2 of 2 tests
+executed, 0 skipped, against 2 discovered; no worker lost" each time); the five
+sibling classes that use the fixture pass unchanged (90 tests with these two,
+also classified clean against a discovered count of 90).
+
 ### What the one open changed, measured directly
 
 The reuse landed, and the managing session measured it as an A and B rather
