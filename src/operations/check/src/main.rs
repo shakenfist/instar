@@ -756,7 +756,9 @@ unsafe fn check_sparse_extents(
         let bound = extent_bound(extent, sector_size);
 
         // The extent's header begins its file, which need not begin a
-        // device sector.
+        // device sector. The host lays extents out on 512-byte
+        // boundaries, so at least 512 of the 79 header bytes are always
+        // in this sector; a short slice is a parse failure, not unsound.
         let sector = extent.device_offset / sector_size as u64;
         let within = (extent.device_offset % sector_size as u64) as usize;
         let mut buffer = [0u8; MAX_SECTOR_SIZE];
@@ -785,7 +787,13 @@ unsafe fn check_sparse_extents(
         if !first {
             result.corruptions = result.corruptions.saturating_add(found.corruptions);
             result.total_errors = result.total_errors.saturating_add(found.total_errors);
-            // Findings only: a later extent's "not supported" must not hide earlier errors.
+            // A later extent that was not walked ("not supported") is
+            // unvalidated, so it counts as an error rather than a clean skip.
+            if found.flags & CheckResult::FLAG_NOT_SUPPORTED != 0 {
+                result.corruptions = result.corruptions.saturating_add(1);
+                result.total_errors = result.total_errors.saturating_add(1);
+                result.flags |= CheckResult::FLAG_HAS_CORRUPTIONS;
+            }
             result.flags |= found.flags & CheckResult::FLAG_HAS_CORRUPTIONS;
         }
         first = false;
