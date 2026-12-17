@@ -55,6 +55,7 @@ KIND_VHDX_CONVERT = 'vhdx-convert'
 KIND_PREALLOC = 'prealloc'
 KIND_VMDK_FLAT = 'vmdk-flat'
 KIND_VMDK_MULTI = 'vmdk-multi'
+KIND_VMDK_MONOLITHIC = 'vmdk-monolithic'
 KIND_VMDK_CONVERT = 'vmdk-convert'
 
 PREALLOC_MODES = ('off', 'falloc', 'full', 'metadata')
@@ -212,6 +213,11 @@ def _vmdk_multi(subformat: str, size: str, suffix: str = '', existing=None) -> d
     return case
 
 
+def _vmdk_monolithic(size: str) -> dict:
+    return {'name': f'vmdk-monolithic-sparse-{size}', 'kind': KIND_VMDK_MONOLITHIC,
+            'args': ['-f', 'vmdk', '-o', 'subformat=monolithicSparse'], 'size': size}
+
+
 def _vmdk_multi_pair(size: str) -> list:
     """The same size in both split subformats, sparse first."""
     return [_vmdk_multi('twoGbMaxExtentSparse', size), _vmdk_multi('twoGbMaxExtentFlat', size)]
@@ -238,7 +244,7 @@ def _vmdk_convert_pair(size: str) -> list:
 
 # The commands whose results are pinned. Each is a dict with a unique
 # `name`, a `kind` (which decides what `run_case` measures), and the
-# arguments: for `vhdx-create`, `vmdk-flat` and `vmdk-multi` the argv
+# arguments: for `vhdx-create`, `vmdk-flat`, `vmdk-monolithic` and `vmdk-multi` the argv
 # between `create` and the image path, plus the size; for `vhdx-convert`
 # the `-o` value; for `vmdk-convert` the `-o` value and the length of the
 # source to convert; for `prealloc` the format, its other options and the
@@ -331,6 +337,13 @@ CASES = [
                 existing=[f'{IMAGE_STEM}-s002.vmdk']),
     _vmdk_multi('twoGbMaxExtentFlat', '5G', suffix='-existing-extent',
                 existing=[f'{IMAGE_STEM}-f002.vmdk']),
+
+    # The single-extent sparse subformat, whose one file holds the header, an
+    # embedded descriptor and both grain directories. The small size has a
+    # one-sector directory; 5 GiB has 160 grain tables, so its directory
+    # spans two sectors and the redundant copy's placement depends on it.
+    _vmdk_monolithic('64M'),
+    _vmdk_monolithic('5G'),
 
     # The split subformats as convert targets, where the grain tables carry
     # the data's placement rather than the zeros a create leaves. The source
@@ -876,6 +889,23 @@ def _run_vmdk_multi(qemu_img, case: dict, workdir: Path) -> dict:
     return result
 
 
+def _run_vmdk_monolithic(qemu_img, case: dict, workdir: Path) -> dict:
+    """Create a monolithicSparse VMDK and record its header and the file's length.
+
+    `structure` is the header the one extent is walked with, whose `flags`,
+    `rgd_offset_sectors`, `gd_offset_sectors` and `overhead_sectors` say how
+    the file is laid out, and the extent's `file_length` is how long qemu
+    left it. The descriptor is embedded in that file, so there are no other
+    files to name.
+    """
+    image = workdir / f'{IMAGE_STEM}.vmdk'
+    proc = _create(qemu_img, case, image, workdir)
+    result = {'rc': proc.returncode, 'stderr': normalise_stderr(proc.stderr, workdir), 'structure': None}
+    if proc.returncode == 0:
+        result['structure'] = _vmdk_structure(image)
+    return result
+
+
 def _split_source_blocks(size: int) -> tuple:
     """The `CONVERT_SOURCE_BLOCK` indices a split-convert source of `size` bytes holds data at.
 
@@ -1037,6 +1067,7 @@ RUNNERS = {
     KIND_PREALLOC: _run_prealloc,
     KIND_VMDK_FLAT: _run_vmdk_flat,
     KIND_VMDK_MULTI: _run_vmdk_multi,
+    KIND_VMDK_MONOLITHIC: _run_vmdk_monolithic,
     KIND_VMDK_CONVERT: _run_vmdk_convert,
 }
 

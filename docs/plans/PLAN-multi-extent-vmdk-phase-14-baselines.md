@@ -350,6 +350,21 @@ held 4 KiB afterwards, so the cases clean up after themselves.
 eighty pinned groups had never been re-read since the sweep wrote
 them, and reading all eighty costs a minute.
 
+Re-measured after step 14b, which added two cases:
+
+```
+measured 80 versions x 57 cases in 104.1 s
+80 versions x 57 cases match tests/golden/qemu-create-pins.json
+```
+
+The 5 GiB `monolithicSparse` case creates a 5 GiB sparse image per
+version, which is what lifted the matrix from 63 s to 104 s -- a 65%
+rise. The conclusion is unchanged, because the step runs on a leg that
+takes many minutes, but **104 s is the figure to document, not 63**.
+The cheaper 64 MiB case alone would not do: only the 5 GiB size
+produces a grain directory spanning more than one sector, which is the
+shape the pin exists to witness.
+
 ### qemu-img measures a VMDK source and refuses a VMDK target, 2026-12-18
 
 Host `qemu-img` 10.0.13 (Debian `1:10.0.13+ds-0+deb13u1`), against
@@ -435,6 +450,16 @@ order is measured. Decision 2, gate 2, step 14a and done items 2 and 3
 are corrected at source above: the check becomes a step in
 `integration-core`, and the `paths` filter goes, since a step on a leg
 that would have run anyway has nothing to save by filtering.
+
+### Step 14b moved the matrix cost, 2026-12-18
+
+Adding the two `monolithicSparse` cases took the whole-matrix check
+from 62.9 s to 104.1 s, because the 5 GiB case creates a 5 GiB sparse
+image for each of the eighty builds. Step 14a was committed with the
+old figure in its commit message; Measurements above now carries both,
+and step 14c documents 104 s. The 5 GiB size is kept despite being
+most of the cost, since the one-sector grain directory of the 64 MiB
+case cannot witness a directory-placement error that spans sectors.
 
 ### Planning, 2026-12-18
 
