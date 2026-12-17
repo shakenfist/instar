@@ -791,6 +791,9 @@ new module is added here in the same change.
   answers its first connection with one object and every later one with a
   different object, which either reports the first whole or fails naming
   the change
+- `tests/test_image_lock.py` - mutating subcommands refuse an image another
+  process holds an OFD lock on (`Failed to get "write" lock`) and leave its
+  bytes alone; the locks are taken by the test process, not by a VM
 - `tests/test_info_chain_sizes.py` - `info --chain` reports a VMDK
   descriptor's allocation as the whole image's, as qemu-img does
 - `tests/test_info_http.py` - `info` over `http://` and `https://`, with the

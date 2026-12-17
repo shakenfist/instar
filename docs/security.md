@@ -16,6 +16,7 @@ National Vulnerability Database record.
    - [The KVM sandbox](#the-kvm-sandbox)
    - [Parser vulnerability containment](#parser-vulnerability-containment)
    - [The host/fetcher partition](#the-hostfetcher-partition)
+   - [Concurrent writers](#concurrent-writers)
 2. [Format auto-detection](#format-auto-detection)
 3. [Disclosed vulnerabilities](#disclosed-vulnerabilities)
 4. [Cross-Platform qemu-img Vulnerabilities](#cross-platform-qemu-img-vulnerabilities)
@@ -202,6 +203,45 @@ resolution without anything noticing (see
 [info.md](info.md#known-limitation-a-source-pinned-by-its-modification-date-has-one-second-resolution)).
 And the partition says nothing about what the guest does with the bytes,
 which is the previous section's subject.
+
+### Concurrent writers
+
+The sandbox protects the host from an image's contents. It does not
+protect an image from a second writer, so every subcommand that writes
+an image -- `resize`, `rebase`, `commit`, `amend`, `snapshot` (when it
+changes the image), `bitmap`, `check --repair`, `create`, `convert`'s
+output and `dd`'s output -- takes an advisory write lock on it, as
+`qemu-img` does, and refuses to run when another process holds a
+conflicting lock:
+
+```
+Failed to get "write" lock on "disk.qcow2": is another process using the image?
+```
+
+The lock is an open file description lock (`fcntl(F_OFD_SETLK)`, not
+blocking, so the refusal is immediate) over the whole file. A running
+QEMU holds read locks on the permission bytes of its disk, which
+conflict with it, so `instar resize` against a running VM's disk is
+refused, and a QEMU started while an instar command is writing is
+refused in turn. `create` and `convert` take the lock before truncating
+an output that already exists, so a refusal leaves it untouched.
+
+What the lock does not do:
+
+* The read-only subcommands (`info`, `check` without `--repair`,
+  `compare`, `map`, `measure`) take no lock, so a writer is not
+  detected underneath a reader, and `qemu-img`'s `-U`/`--force-share`
+  has no equivalent because there is nothing to share past.
+* It is advisory. It stops QEMU, `qemu-img` and other instar runs; it
+  does not stop a process that never asks.
+* The lock is one write lock over the whole file, not qemu's
+  per-permission byte ranges, so qemu-img's distinction between a
+  writer and a reader that tolerates one is not reproduced.
+* A filesystem that cannot lock (some network and FUSE filesystems)
+  gets no lock and no refusal.
+* The descriptor of a split or flat VMDK is written after its extents
+  and is not itself locked; the extents are, so a running VM using the
+  image is still refused.
 
 ## Format auto-detection
 

@@ -26,6 +26,7 @@ mod created_files;
 mod error;
 mod escape;
 mod fetch;
+mod image_lock;
 mod io_thread;
 mod ioevent;
 mod kvm_stats;
@@ -13967,6 +13968,7 @@ fn run_resize_raw(
         .read(true)
         .write(true)
         .open(&args.filename)?;
+    image_lock::lock_for_write(&file, Path::new(&args.filename))?;
     file.set_len(new_virtual_size)?;
     if new_virtual_size > probed.current_virtual_size {
         let added = new_virtual_size - probed.current_virtual_size;

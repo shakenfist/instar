@@ -1,0 +1,161 @@
+"""Tests for the advisory write lock mutating subcommands take (#1006).
+
+`qemu-img` takes an OFD lock on every image it opens and refuses to
+write to one another process holds. A running QEMU holds read locks on
+single bytes of its disk (its permission bytes at offsets 100+ and
+200+), and `instar` must refuse to write underneath it. These tests
+play QEMU's part: the test process takes OFD locks of the same shape on
+an image and then runs a mutating subcommand against it, which must
+exit non-zero with qemu-img's wording and leave the image's bytes
+untouched.
+
+Locks are taken in the test process, not by a VM, so what is proved is
+the refusal when a conflicting lock is held, not interoperation with a
+real QEMU. Read-only subcommands are deliberately not covered: they do
+not lock, and `test_a_reader_is_not_refused` pins that.
+
+The non-raw cases need `/dev/kvm`; the raw ones do not.
+"""
+
+import fcntl
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+from base import InstarTestBase
+
+LOCK_REFUSED = 'Failed to get "write" lock'
+
+# struct flock on x86_64 Linux: short l_type, short l_whence, off_t l_start,
+# off_t l_len, pid_t l_pid, in native alignment.
+_FLOCK = 'hhqqi'
+
+# QEMU's byte layout: the permission bytes start at 100 and the
+# shared-permission bytes at 200, the write permission being bit 1.
+QEMU_PERM_WRITE_BYTE = 101
+QEMU_SHARED_PERM_WRITE_BYTE = 201
+
+
+def _ofd_lock(fd, lock_type, start, length):
+    request = struct.pack(_FLOCK, lock_type, 0, start, length, 0)
+    fcntl.fcntl(fd, fcntl.F_OFD_SETLK, request)
+
+
+class _HeldLocks(object):
+    """Hold OFD locks on a path for the duration of a with block."""
+
+    def __init__(self, path, locks):
+        self.path = path
+        self.locks = locks
+        self.fd = None
+
+    def __enter__(self):
+        self.fd = open(self.path, 'r+b')
+        for lock_type, start, length in self.locks:
+            _ofd_lock(self.fd.fileno(), lock_type, start, length)
+        return self
+
+    def __exit__(self, *exc):
+        self.fd.close()
+
+
+QEMU_LIKE = [
+    (fcntl.F_RDLCK, QEMU_PERM_WRITE_BYTE, 1),
+    (fcntl.F_RDLCK, QEMU_SHARED_PERM_WRITE_BYTE, 1),
+]
+WHOLE_FILE = [(fcntl.F_WRLCK, 0, 0)]
+
+
+class TestImageLock(InstarTestBase):
+    """A mutating subcommand refuses an image another process holds."""
+
+    def _run(self, *argv, timeout=120):
+        cmd = [str(self.get_instar_binary()), *[str(a) for a in argv]]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=timeout)
+            return r.stdout, r.stderr, r.returncode
+        except subprocess.TimeoutExpired:
+            return '', 'Timeout after {}s'.format(timeout), -1
+
+    def _make(self, td, name, fmt, size='4M'):
+        path = Path(td) / name
+        _, stderr, rc = self._run('create', '-f', fmt, path, size)
+        self.assertEqual(rc, 0, stderr)
+        return path
+
+    def _assert_refused(self, rc, stderr, path, before):
+        self.assertNotEqual(rc, 0, 'expected the lock to refuse the write')
+        self.assertIn(LOCK_REFUSED, stderr)
+        self.assertEqual(path.read_bytes(), before,
+                         'the image changed although the lock was held')
+
+    def _refused_with(self, locks, fmt, build_argv, name=None):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._make(td, name or 'image.' + fmt, fmt)
+            before = path.read_bytes()
+            with _HeldLocks(path, locks):
+                _, stderr, rc = self._run(*build_argv(path, Path(td)))
+            self._assert_refused(rc, stderr, path, before)
+
+    # ----------------- raw, no guest needed -----------------
+
+    def test_resize_raw_refused_under_qemu_like_locks(self):
+        self._refused_with(QEMU_LIKE, 'raw', lambda p, d: (
+            'resize', '-f', 'raw', p, '8M'))
+
+    def test_resize_raw_refused_under_whole_file_lock(self):
+        self._refused_with(WHOLE_FILE, 'raw', lambda p, d: (
+            'resize', '-f', 'raw', p, '8M'))
+
+    def test_create_raw_over_a_locked_image_does_not_truncate_it(self):
+        self._refused_with(QEMU_LIKE, 'raw', lambda p, d: (
+            'create', '-f', 'raw', p, '4M'))
+
+    def test_dd_output_over_a_locked_image_does_not_truncate_it(self):
+        def argv(path, td):
+            source = td / 'source.raw'
+            source.write_bytes(b'\x01' * 4096)
+            return ('dd', '-O', 'raw', 'if=' + str(source), 'of=' + str(path))
+        self._refused_with(QEMU_LIKE, 'raw', argv)
+
+    def test_convert_output_over_a_locked_image_does_not_truncate_it(self):
+        def argv(path, td):
+            source = td / 'source.raw'
+            source.write_bytes(b'\x01' * 4096)
+            return ('convert', '-O', 'raw', source, path)
+        self._refused_with(QEMU_LIKE, 'raw', argv)
+
+    # ----------------- lock released, no false refusal -----------------
+
+    def test_resize_raw_succeeds_once_the_lock_is_released(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._make(td, 'image.raw', 'raw')
+            with _HeldLocks(path, QEMU_LIKE):
+                _, stderr, rc = self._run('resize', '-f', 'raw', path, '8M')
+                self.assertNotEqual(rc, 0)
+            _, stderr, rc = self._run('resize', '-f', 'raw', path, '8M')
+            self.assertEqual(rc, 0, stderr)
+            self.assertEqual(path.stat().st_size, 8 * 1024 * 1024)
+
+    def test_a_reader_is_not_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._make(td, 'image.raw', 'raw')
+            with _HeldLocks(path, QEMU_LIKE):
+                _, stderr, rc = self._run('info', '-f', 'raw', path)
+            self.assertEqual(rc, 0, stderr)
+
+    # ----------------- qcow2, needs the guest -----------------
+
+    def test_resize_qcow2_refused_under_qemu_like_locks(self):
+        self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
+            'resize', '-f', 'qcow2', p, '8M'))
+
+    def test_snapshot_create_refused_under_qemu_like_locks(self):
+        self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
+            'snapshot', '-c', 'tag', p))
+
+    def test_create_qcow2_over_a_locked_image_does_not_truncate_it(self):
+        self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
+            'create', '-f', 'qcow2', p, '4M'))

@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::created_files::CreatedOutputFiles;
 use crate::fetch::RemoteSource;
+use crate::image_lock;
 
 /// One member of a concatenated backing store.
 ///
@@ -226,12 +227,18 @@ impl BackingStore {
         let file = if read_only {
             File::open(path)?
         } else {
-            OpenOptions::new()
+            // Not `O_TRUNC`: the file is emptied only once the lock
+            // says it is not in use, because truncating an image
+            // another process has open is the damage the lock exists
+            // to prevent.
+            let file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
-                .truncate(true)
-                .open(path)?
+                .truncate(false)
+                .open(path)?;
+            image_lock::lock_and_truncate(&file, path)?;
+            file
         };
 
         // An input is measured by `input_length`, because `read_at`
@@ -535,10 +542,11 @@ impl BackingStore {
                 .read(true)
                 .write(true)
                 .create(true)
-                .truncate(true)
+                .truncate(false)
                 .mode(0o644)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(path)?;
+            image_lock::lock_and_truncate(&file, path)?;
             file.set_len(*declared_len)?;
             members.push(ConcatMember {
                 file,
@@ -581,6 +589,7 @@ impl BackingStore {
     /// when the resize will append.
     pub fn open_rw_existing(path: &Path, capacity: Option<u64>) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
+        image_lock::lock_for_write(&file, path)?;
         let actual_size = file.metadata()?.len();
         let exposed = capacity.unwrap_or(actual_size).max(actual_size);
         Ok(Self {
