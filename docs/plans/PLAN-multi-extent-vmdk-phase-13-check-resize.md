@@ -732,6 +732,23 @@ rc 1 with the same message, and extent 1 `gdOffset` is rc 2.
   mechanism goes on the issue when this phase lands.
 - **`#1051`**, the report lines qemu-img does not print, is untouched
   and its fix would change this phase's own baselines.
+- **`#1115`**, `info` describing a split VMDK whose sparse extent is
+  truncated, where `qemu-img info` refuses it at exit 1 and `check`
+  now refuses it too. Filed from this phase: the measurement is that
+  `instar info` exits 0 and reports a sound 3 GiB image for a file
+  `instar check` refuses at exit 1, so two subcommands disagree about
+  whether it can be opened. Left alone here because making `info`
+  refuse would change its describe-anything contract rather than fix a
+  defect, and that is a decision rather than a patch.
+- **`#1116`**, `info` sizing a split VMDK from the descriptor's
+  declared spans where `qemu-img` uses each extent header's capacity.
+  Also filed from this phase, and sharper than it first looked: with
+  extent 1's declared span halved and its header untouched, `instar
+  info` answers 2 GiB and `qemu-img info` answers 3 GiB, both at exit
+  0, and the per-child sizes differ too. It is partly an internal
+  inconsistency, since the attach-time tests already refuse some
+  header-versus-span disagreements, so whichever source is made
+  authoritative should match what those refusals enforce.
 - **An error report does not say which extent was damaged.** `check`
   answers "1 errors were found on the image" for a fault in any extent,
   and neither the human report nor the JSON names the extent, so a
