@@ -8629,10 +8629,7 @@ mod tests {
             LuksStructuredTargetRefusal::OPERATION,
             VhdFooterChecksumRefusal::OPERATION
         );
-        assert_ne!(
-            LuksStructuredTargetRefusal::OPERATION,
-            IoFailure::OPERATION
-        );
+        assert_ne!(LuksStructuredTargetRefusal::OPERATION, IoFailure::OPERATION);
     }
 
     #[test]

@@ -1482,12 +1482,14 @@ pub fn resolve_vmdk_flat_descriptor(
             _ => extent_size,
         };
 
-        virtual_size = virtual_size.checked_add(extent_virtual_size).ok_or_else(|| {
-            ChainError::PathResolutionError(format!(
-                "VMDK descriptor '{}' total virtual size overflows u64",
-                descriptor_path.display()
-            ))
-        })?;
+        virtual_size = virtual_size
+            .checked_add(extent_virtual_size)
+            .ok_or_else(|| {
+                ChainError::PathResolutionError(format!(
+                    "VMDK descriptor '{}' total virtual size overflows u64",
+                    descriptor_path.display()
+                ))
+            })?;
 
         let cluster_size = sparse_header
             .as_ref()

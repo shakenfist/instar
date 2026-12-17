@@ -99,7 +99,11 @@ mod tests {
     use tempfile::NamedTempFile;
 
     fn open_rw(path: &Path) -> File {
-        OpenOptions::new().read(true).write(true).open(path).unwrap()
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap()
     }
 
     #[test]
