@@ -357,6 +357,79 @@ inside `mint_trust_chain`. And the fixture has five callers, not four:
 `tests/test_http_faults.py` uses it with per-request sequences and must
 keep working alongside the four this plan named.
 
+### What a second open costs, measured
+
+Step 11a extended `tests/helpers/range_server.py` to count accepted
+connections and completed TLS handshakes apart from requests, and to wait a
+configurable number of milliseconds before taking up a connection and before
+answering a request. Every figure below is `instar convert -O raw <url>
+<file>` against that server over TLS on kasm, timed around the subprocess and
+read from the fixture's own counters, seven repeats for `cirros-qcow2` and
+three for `debian-12-sfagent`. The injected latency is 25 ms, a moderate
+same-continent round trip, with 100 ms run as well to show what distance does
+and does not change. The fixture takes its accept wait before the handshake
+begins, so one wait covers the connect and the handshake together where a
+network charges each its own: every injected figure is a floor.
+
+`cirros-qcow2`, 20.7 MB on disk and 112 MiB virtual:
+
+| Run | Conn | TLS | Requests | Repeated ranges | Median | Range |
+|-----|------|-----|----------|-----------------|--------|-------|
+| convert, no injected latency | 2 | 2 | 28 | 2 | 1.204 s | 1.032-1.246 |
+| convert, 25 ms | 2 | 2 | 28 | 2 | 1.732 s | 1.577-1.869 |
+| convert, 100 ms | 2 | 2 | 28 | 2 | 3.852 s | 3.705-4.064 |
+| convert, 25 ms on the accept only | 2 | 2 | 28 | 2 | 1.257 s | 1.136-1.419 |
+| convert, 25 ms on the replies only | 2 | 2 | 28 | 2 | 1.809 s | 1.631-1.999 |
+| convert, 1000 ms on the accept only | 2 | 2 | 28 | 2 | 2.947 s | 2.756-3.168 |
+| `info` over the URL | 1 | 1 | 2 | 0 | 0.271 s | 0.255-0.309 |
+| `info` over a `file://` URL | 0 | 0 | 0 | 0 | 0.157 s | 0.152-0.166 |
+| convert from a local path | 0 | 0 | 0 | 0 | 0.398 s | 0.375-0.413 |
+
+`debian-12-sfagent`, 467 MB on disk and 2.76 GiB virtual:
+
+| Run | Conn | TLS | Requests | Repeated ranges | Median | Range |
+|-----|------|-----|----------|-----------------|--------|-------|
+| convert, no injected latency | 2 | 2 | 483 | 2 | 12.579 s | 12.560-15.327 |
+| convert, 25 ms | 2 | 2 | 483 | 2 | 28.705 s | 27.904-30.023 |
+| `info` over the URL | 1 | 1 | 2 | 0 | 0.270 s | 0.260-0.276 |
+| `info` over a `file://` URL | 0 | 0 | 0 | 0 | 0.187 s | 0.181-0.190 |
+
+The counters settle what the second open is on the wire: two connections and
+two handshakes for one convert, and exactly two repeated byte ranges, the
+`bytes=0-0` pin and the first 64 KiB block, which the second fetcher asks for
+again because its cache is empty. Nothing else is duplicated, because the
+probe reads only those two.
+
+What it costs divides into a fixed part and a per-round-trip part. The fixed
+part is 0.113 s for the smaller image and 0.082 s for the larger, taken as
+`info` over the URL minus `info` over a `file://` URL -- the same fetcher
+spawn and confinement on both sides of that subtraction, so what is left is
+the resolution, the screening, the connect, the handshake and the pinning
+GET. The per-round-trip part is one accept, measured at 0.87 of an injected
+wait from the 1000 ms run, and two repeated requests at 0.86 each from the
+replies-only run, so 2.59 waits. That puts the second open at 0.178 s of a
+1.732 s convert at 25 ms (10.3 per cent) for `cirros-qcow2`, and 0.147 s of
+28.705 s (0.5 per cent) for `debian-12-sfagent`. Because the cost is fixed
+while the conversion is not, 20.7 MB is roughly where the saving stops being
+a tenth of the run: a convert that takes longer than about 1.8 s at 25 ms
+saves less than ten per cent of itself.
+
+The 25 ms `cirros-qcow2` figure was re-run independently by the managing
+session, with its own driver rather than the step's, because a measurement
+that decides a gate should not be taken on one report's word: three repeats
+gave a median of 1.670 s over 1.615-1.794, and the counters agreed exactly at
+two connections, two handshakes and 28 requests. The script is
+`/srv/nobackups/claude-tmp/claude-1000/s/457097791573/scratchpad/p11/review-11a/recheck.py`.
+
+**The gate is not met for a representative convert, and the phase continues
+anyway.** Ten point three per cent is the share for a 20.7 MB image, and the
+share falls as the image grows, to half a per cent at 467 MB; remote inputs
+worth converting are cloud images of that size and larger, so the saving is
+below the threshold decision 4 set. The operator's answer to back brief point
+3 governs what follows: the correctness half justifies the phase on its own,
+so steps 11b and 11c run, and the optimisation is what the change also
+happens to do rather than the reason it lands.
+
 ## Future work
 
 * **The two opens' measurements are never compared.** Removing the second
