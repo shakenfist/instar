@@ -488,10 +488,11 @@ changes only when a person runs the tool with `--write` and reads the
 diff.
 
 Measured on 2026-12-18, the whole matrix -- 80 versions by 57 cases --
-re-checks in 104 seconds at `--jobs 4`. That figure includes the two
-`monolithicSparse` cases, whose 5 GiB sparse image per build took it up
-from 63 seconds; it is small against an `integration-core` leg that runs
-for many minutes.
+re-checks in 80 to 105 seconds at `--jobs 4`, the spread being host
+load across repeated runs. That includes the two `monolithicSparse`
+cases, whose 5 GiB sparse image per build took it up from around 60
+seconds; it is small against an `integration-core` leg that runs for
+many minutes.
 
 When instar-testdata gains a qemu build, re-pin every version and
 case. Measured on 2026-12-18 it takes 114 seconds at `--jobs 2`, and a
