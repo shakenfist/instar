@@ -298,11 +298,22 @@ they are fixed in step 13g alongside the change, not twice.
    write behaviour in a plan whose standard has been byte-identical
    parity, and would need the output-extent machinery pointed at an
    image that already exists -- a materially larger piece of work than
-   the rest of this phase combined. The refusal message gains the
-   subformat name and says that `qemu-img` refuses too, so a user who
-   hits it learns it is not an instar gap. The decline is recorded in
-   writing in *Future work* with this reasoning, as the template
-   requires.
+   the rest of this phase combined. The refusal message says that no
+   VMDK subformat can be resized in place, by instar or by `qemu-img`,
+   so a user who hits it learns it is not an instar gap, and points at
+   what to do instead. The decline is recorded in writing in *Future
+   work* with this reasoning, as the template requires.
+
+   It does **not** name the subformat, which is what this decision
+   first said and what step 13e corrected. The refusal is
+   `probe_resize_target`'s `other =>` arm
+   (`src/vmm/src/main.rs:13761`), which holds only a
+   `shared::ImageFormat`; the descriptor's `createType` is not
+   available there, and reading it would mean parsing descriptor text
+   inside a pre-launch probe -- the second of the two audited
+   exceptions to "format structures are parsed in the guest". That is a
+   poor trade for a name the user already knows, having just typed the
+   filename.
 
 7. **`#927` stays filed.** `info --chain` has the same
    first-extent-only shape and the knowledge from 13b/13c would
@@ -365,7 +376,7 @@ exit 2 for VMDK to diverge from. Decision 2 carries that correction.
 | 13b | high | opus | none | **Host-side per-extent validation at chain discovery.** In `src/vmm/src/main.rs`, where the descriptor's extents are laid out (`layout_descriptor_extents`, ~`:5470-5500`) and where `run_check` discovers the chain (~`:18097-18120`), add the open-time validations that 13a's matrix assigns to exit 1, and fix the "Backing file not found" wording so a missing *extent* is named an extent rather than a backing file -- that message is shared with `map` and `measure`, so change it where it is produced and check every caller's tests. Every field you need is already on `ChainExtent` (`src/shared/src/lib.rs:5540-5567`): `file_length` is the measured length of the real file and `virtual_span` is what the descriptor declares. Do not add an ABI field. An extent file *longer* than required is not an error (decision 5). Match qemu's message shape as 13a recorded it, without copying its text verbatim where instar's own phrasing is clearer. Host unit tests for each new refusal. **Commit subject: `Validate a descriptor's extents at discovery.`** |
 | 13c | xhigh | opus | worktree | **Walk every sparse extent in the guest.** In `src/operations/check/src/main.rs`, replace the first-extent-only behaviour with a loop over `cc.device_extents(0)`. For each `KIND_SPARSE` extent, run the existing `check_vmdk` grain walk rebased to that extent's `device_offset`; `KIND_FLAT` extents have nothing to walk, as today. Do not write a second walker (decision 4) -- parameterise the existing one by base offset. The stale justification comment at `check/main.rs:345-358` must be rewritten, not appended to: it argues that later extents are on later devices, which phase 3 made untrue. Aggregate errors across extents and report them as `check_vmdk` already reports them for one; stop at the first error within an extent, as it already does. Constraints: this is a `no_std` guest binary; `src/check.bin` is 65,504 of 786,432 bytes today, so there is room, but run `make check-binary-sizes` and record the new figure. Verify with `make test-rust` and the touched Python classes; do **not** run `make test-ci` or `make test-integration` -- they take this host down (instar#996). **Commit subject: `Check every sparse extent, not just the first.`** |
 | 13d | high | sonnet | none | **Integration tests for the damage matrix.** Add a Python integration test module covering 13a's matrix for both split subformats, asserting instar's exit code and message against the oracle 13a recorded, including the cases that must stay exit 0 so a future change cannot quietly tighten them. Follow `tests/test_measure_vmdk_split.py` (phase 12, 14 tests in 4 classes) for structure, and the `instar-add-test-image` conventions for fixtures. Fixtures are created at test time, not committed: a split-sparse extent is mostly holes and git-LFS stores holes as bytes. Register the module wherever the suite requires it and run it with `stestr run <module>`, classifying the run with `tools/ci/check-stestr-run.sh <log> <expected>` rather than reading the totals block, which prints `Failed: 0` for a run that lost a worker. **Commit subject: `Test check against a damaged split VMDK.`** |
-| 13e | medium | sonnet | none | **The resize refusal message.** At `src/vmm/src/main.rs:13557-13562`, make the message name the subformat it refused and state that `qemu-img` refuses every VMDK subformat too, so the user learns it is not an instar gap. Keep exit 1. Do not touch the guest's `UnsupportedSubformat` path (`src/crates/resize/src/vmdk.rs`), which is reachable only for a VMDK4 file such as `streamOptimized` and is not what a descriptor hits. Add or update host unit tests, and update any existing test that asserts the old message text. **Commit subject: `Say which VMDK subformat resize refused.`** |
+| 13e | medium | sonnet | none | **The resize refusal message.** At `src/vmm/src/main.rs:13557-13562`, make the message name the subformat it refused and state that `qemu-img` refuses every VMDK subformat too, so the user learns it is not an instar gap. Keep exit 1. Do not touch the guest's `UnsupportedSubformat` path (`src/crates/resize/src/vmdk.rs`), which is reachable only for a VMDK4 file such as `streamOptimized` and is not what a descriptor hits. Add or update host unit tests, and update any existing test that asserts the old message text. **Commit subject: `Explain why resize refuses a VMDK descriptor.`** |
 | 13f | medium | sonnet | none | **Mutation-test the new validation.** Add cases to `tools/mutate-differencing.sh` for each new refusal in 13b and for the per-extent loop in 13c, proving a test fails when each is broken. Raise `EXPECTED_CASES` (260 today, `:655`), add the group, and update `docs/testing/differencing.md` -- the count appears at `:122`, in the group table, and in the total at `:157`, and all three must agree. **Bash reads a script incrementally as it runs, so never edit this script while a run of it is in flight** -- phase 11 lost a step to exactly that. Run each mutant under `timeout` and count a timeout as killed. Restore every mutated file from a copy, never with `git checkout <dir>`, and clear `__pycache__` after restoring a Python file: CPython trusts a `.pyc` on (mtime, size) at one-second granularity, so a same-length mutant restored in the same second goes on running. Confirm `git status --short` is empty afterwards. **Commit subject: `Mutate the split VMDK check validation.`** |
 | 13g | medium | sonnet | none | **Documentation.** Fix the two false claims this phase's change makes fixable: `docs/check.md:139-142`, whose "as `qemu-img check` does" clause is falsified for a damaged later extent and which never says later extents were skipped; and `docs/resize.md:646-651`, which names the wrong refusal code and whose "several output devices" reason was retired by phases 3 and 6 -- replace the reason with the real one, the absence of any qemu oracle. Update `docs/format-coverage.md`'s check and resize rows if they distinguish these subformats, and `docs/check.md:120-131`'s flat paragraph only if 13a found it inaccurate. State the new per-extent guarantee in `docs/check.md` positively, so the next reader can tell what is validated without reading the code. No plan phase, step or decision numbers in any shipped file, and no reference to `PLAN-*.md`. **Commit subject: `Document what check validates across extents.`** |
 
@@ -424,8 +435,14 @@ not ticked.
    words "Backing file", and `map` and `measure` still pass their own
    tests for the same condition.
 8. `instar resize` on all three of split sparse, split flat and
-   monolithicFlat names the subformat it refused and mentions that
-   `qemu-img` cannot resize VMDK; exit stays 1.
+   monolithicFlat says that instar cannot resize a VMDK descriptor in
+   place and that `qemu-img` cannot resize any VMDK subformat either,
+   and points at `convert` or `create`; exit stays 1. It does not name
+   the subformat and does not print the format enum's `Debug` name --
+   see decision 6, which 13e corrected. `monolithicSparse` still
+   resizes at exit 0, so the message must not claim instar cannot
+   resize any VMDK. Every other unsupported format keeps the previous
+   generic wording.
 9. No sentence in `docs/check.md` or `docs/resize.md` states a
    behaviour the binary does not have. Checked by re-reading every
    claim in `docs/check.md:118-150` and `docs/resize.md:104-112` and

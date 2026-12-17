@@ -13653,6 +13653,16 @@ struct ProbedResizeTarget {
     size_granularity: u64,
 }
 
+/// Refusal for a VMDK descriptor, whichever subformat it names. The text
+/// does not name the subformat: the probe holds only the detected format,
+/// and reading the descriptor's createType would mean parsing descriptor
+/// text before the guest launches.
+const VMDK_DESCRIPTOR_RESIZE_REFUSAL: &str =
+    "resize: instar cannot resize a VMDK descriptor in place, \
+and qemu-img cannot resize any VMDK subformat either. \
+Use 'instar convert' to write the image to a format that can be resized, \
+or 'instar create' an image of the size you want";
+
 /// Probe the resize target's format and current virtual size.
 /// Honours `-f FMT` if given; otherwise auto-detects via
 /// `shared::format_detection::detect_format_from_header`.
@@ -13756,6 +13766,7 @@ fn probe_resize_target(
                 u64::from(logical_sector_size),
             )
         }
+        shared::ImageFormat::VmdkDescriptor => return Err(VMDK_DESCRIPTOR_RESIZE_REFUSAL.into()),
         other => {
             return Err(format!(
                 "resize: format {:?} is not supported for in-place resize",
@@ -18118,6 +18129,9 @@ fn open_check_input(
         repair: false,
     })
 }
+
+#[cfg(test)]
+mod resize_probe_tests;
 
 #[cfg(test)]
 mod check_input_tests {
