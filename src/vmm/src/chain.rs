@@ -202,6 +202,12 @@ pub struct ExternalDataFile {
     /// figure as `extent_size`; nothing lays that device out, because it
     /// is a device of its own.
     pub file_length: Result<u64, String>,
+    /// What a VMDK sparse extent's own header says about its file, or
+    /// why it could not be read as one, taken when the chain was
+    /// discovered; `None` for a flat extent and for a QCOW2 external
+    /// data file. A sparse extent that reaches attachment with `None`
+    /// here is a host bug, as one with no kind is.
+    pub sparse_header: Option<Result<SparseExtentHeader, String>>,
 }
 
 /// Information about a single image in the backing chain.
@@ -353,6 +359,11 @@ pub enum ChainError {
     },
     /// Backing file does not exist
     BackingFileNotFound(PathBuf),
+    /// A VMDK descriptor names an extent file that does not exist. An
+    /// extent is the image's own data, not a backing file, and a
+    /// message that calls it one sends the reader looking for a backing
+    /// reference the image does not have.
+    ExtentFileNotFound(PathBuf),
     /// Chain depth exceeds maximum
     ChainTooDeep { depth: u32, max: u32 },
     /// Circular reference detected in backing chain
@@ -417,6 +428,9 @@ impl std::fmt::Display for ChainError {
             }
             ChainError::BackingFileNotFound(path) => {
                 write!(f, "Backing file not found: {}", path.display())
+            }
+            ChainError::ExtentFileNotFound(path) => {
+                write!(f, "Extent file not found: {}", path.display())
             }
             ChainError::ChainTooDeep { depth, max } => {
                 write!(f, "Backing chain depth {depth} exceeds maximum of {max}")
@@ -1157,6 +1171,12 @@ pub struct ResolvedVmdkExtent {
     /// cluster size, so it is read here, where the path has just been
     /// validated and the line's kind is known.
     pub cluster_size: Option<u64>,
+    /// What a sparse extent's own header says, or why it could not be
+    /// read as one, and `None` for a flat extent. Carried rather than
+    /// raised here because resolution also feeds the commands that only
+    /// describe an image; the attachment that has to read the extent is
+    /// what refuses a header it cannot use.
+    pub sparse_header: Option<Result<SparseExtentHeader, String>>,
 }
 
 /// Result of resolving a VMDK descriptor's extents on the host.
@@ -1213,16 +1233,25 @@ pub fn descriptor_cluster_size<'a>(
     )
 }
 
-/// The grain size a sparse extent's own binary header declares, in
-/// bytes. `None` for a flat extent, which has no grain size, and for a
-/// sparse extent whose header cannot be read, does not carry the VMDK4
-/// magic, or declares a zero grain size.
+/// What a sparse extent's own binary header says about the file that
+/// holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SparseExtentHeader {
+    /// The grain size, in bytes. Never zero.
+    pub grain_size_bytes: u64,
+    /// How many bytes at the start of the file the header says are
+    /// metadata (`overheadSectors` in bytes). A file shorter than this
+    /// cannot hold the tables the header describes.
+    pub overhead_bytes: u64,
+}
+
+/// Read a sparse extent's own binary header.
 ///
-/// qemu-img refuses to open an image whose sparse extent is any of
-/// those three, so there is no output to be unlike; reporting no
-/// cluster size is as close as an `info` that still describes the
-/// descriptor can come, and the guest's reader refuses the same extent
-/// when something tries to read it.
+/// The error says why the file is not a usable sparse extent: it is not
+/// a regular file, it cannot be opened or read to the end of a header,
+/// it does not carry the VMDK4 magic, its header does not parse, or it
+/// declares a zero grain size. qemu-img refuses an image whose sparse
+/// extent is any of those at open time.
 ///
 /// Only a regular file is opened. The path is one the descriptor named,
 /// and the allowlist constrains where it may point but not what it may
@@ -1232,18 +1261,15 @@ pub fn descriptor_cluster_size<'a>(
 /// `O_NONBLOCK` closes the window between the check and the open, where
 /// the regular file could be replaced by a FIFO; on a regular file it
 /// does nothing.
-fn extent_cluster_size(path: &Path, kind: VmdkExtentKind) -> Option<u64> {
+fn read_sparse_extent_header(path: &Path) -> Result<SparseExtentHeader, String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
-    if kind != VmdkExtentKind::Sparse {
-        return None;
-    }
     if !std::fs::metadata(path)
         .map(|m| m.is_file())
         .unwrap_or(false)
     {
-        return None;
+        return Err("is not a regular file".to_string());
     }
     let mut header = [0u8; vmdk::HEADER_FULL_SIZE];
     std::fs::OpenOptions::new()
@@ -1251,17 +1277,54 @@ fn extent_cluster_size(path: &Path, kind: VmdkExtentKind) -> Option<u64> {
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .and_then(|mut file| file.read_exact(&mut header))
-        .ok()?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                "is too short to hold a VMDK sparse extent header".to_string()
+            } else {
+                format!("header could not be read: {e}")
+            }
+        })?;
     let magic = u32::from_le_bytes(
         header[vmdk::MAGIC_OFFSET..vmdk::MAGIC_OFFSET + 4]
             .try_into()
             .expect("four bytes"),
     );
     if magic != vmdk::VMDK4_MAGIC {
+        return Err(
+            "is not in VMDK format: its header does not carry the sparse extent magic".to_string(),
+        );
+    }
+    let parsed = vmdk::Vmdk4HeaderFull::parse(&header)
+        .ok_or_else(|| "has a VMDK sparse extent header that does not parse".to_string())?;
+    if parsed.grain_size_bytes == 0 {
+        return Err("declares a grain size of zero".to_string());
+    }
+    let overhead_bytes = parsed
+        .overhead_sectors
+        .checked_mul(shared::VMDK_SECTOR_SIZE)
+        .ok_or_else(|| "declares a metadata length that overflows".to_string())?;
+    Ok(SparseExtentHeader {
+        grain_size_bytes: parsed.grain_size_bytes,
+        overhead_bytes,
+    })
+}
+
+/// The grain size a sparse extent's own binary header declares, in
+/// bytes. `None` for a flat extent, which has no grain size, and for a
+/// sparse extent whose header cannot be read, does not carry the VMDK4
+/// magic, or declares a zero grain size.
+///
+/// This is the describing view of an extent that
+/// [`read_sparse_extent_header`] would refuse: `info` and the chain
+/// printer report no cluster size for it and carry on, and the
+/// attachment that has to read the extent is what refuses it.
+fn extent_cluster_size(path: &Path, kind: VmdkExtentKind) -> Option<u64> {
+    if kind != VmdkExtentKind::Sparse {
         return None;
     }
-    let grain_size = vmdk::Vmdk4HeaderFull::parse(&header)?.grain_size_bytes;
-    (grain_size > 0).then_some(grain_size)
+    read_sparse_extent_header(path)
+        .ok()
+        .map(|header| header.grain_size_bytes)
 }
 
 /// Read a VMDK descriptor, validate it, and resolve its extent file(s)
@@ -1373,7 +1436,14 @@ pub fn resolve_vmdk_flat_descriptor(
             )));
         }
 
-        let path = validate_backing_path(descriptor_path, extent.filename, security_config)?;
+        // An extent is the image's own data, so one that is absent is
+        // not a missing backing file, whatever the path resolver calls
+        // its own failure.
+        let path = validate_backing_path(descriptor_path, extent.filename, security_config)
+            .map_err(|e| match e {
+                ChainError::BackingFileNotFound(path) => ChainError::ExtentFileNotFound(path),
+                other => other,
+            })?;
 
         let extent_size = extent.size_sectors.checked_mul(512).ok_or_else(|| {
             ChainError::PathResolutionError(format!(
@@ -1390,13 +1460,19 @@ pub fn resolve_vmdk_flat_descriptor(
             ))
         })?;
 
-        let cluster_size = extent_cluster_size(&path, kind);
+        let sparse_header =
+            (kind == VmdkExtentKind::Sparse).then(|| read_sparse_extent_header(&path));
+        let cluster_size = sparse_header
+            .as_ref()
+            .and_then(|header| header.as_ref().ok())
+            .map(|header| header.grain_size_bytes);
 
         resolved_extents.push(ResolvedVmdkExtent {
             path,
             extent_size,
             kind,
             cluster_size,
+            sparse_header,
         });
     }
 
@@ -2769,6 +2845,131 @@ mod tests {
         );
         let no_extents: [(&Path, VmdkExtentKind); 0] = [];
         assert_eq!(descriptor_cluster_size(no_extents), None);
+    }
+
+    /// A sparse extent file of `length` bytes whose header declares
+    /// `grain_size_sectors` and `overhead_sectors`.
+    fn write_sparse_extent_of(
+        path: &Path,
+        grain_size_sectors: u64,
+        overhead_sectors: u64,
+        length: usize,
+    ) {
+        let mut bytes = vec![0u8; length];
+        bytes[vmdk::MAGIC_OFFSET..vmdk::MAGIC_OFFSET + 4]
+            .copy_from_slice(&vmdk::VMDK4_MAGIC.to_le_bytes());
+        bytes[vmdk::GRAIN_SIZE_OFFSET..vmdk::GRAIN_SIZE_OFFSET + 8]
+            .copy_from_slice(&grain_size_sectors.to_le_bytes());
+        bytes[vmdk::OVERHEAD_OFFSET..vmdk::OVERHEAD_OFFSET + 8]
+            .copy_from_slice(&overhead_sectors.to_le_bytes());
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn a_sparse_extents_header_gives_its_grain_size_and_metadata_length() {
+        let tmp = TempDir::new().unwrap();
+        let extent = tmp.path().join("s001.vmdk");
+        write_sparse_extent_of(&extent, 128, 640, 4096);
+        assert_eq!(
+            read_sparse_extent_header(&extent),
+            Ok(SparseExtentHeader {
+                grain_size_bytes: 65536,
+                overhead_bytes: 640 * 512,
+            })
+        );
+    }
+
+    #[test]
+    fn a_sparse_extent_that_is_not_one_is_refused_with_the_reason() {
+        let tmp = TempDir::new().unwrap();
+        let reason = |name: &str, bytes: Vec<u8>| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            read_sparse_extent_header(&path).expect_err(name)
+        };
+
+        // Not VMDK4 magic: instar used to read such an extent as raw.
+        let mut junk = vec![0u8; 4096];
+        junk[..4].copy_from_slice(b"JUNK");
+        assert!(reason("junk.vmdk", junk).contains("not in VMDK format"));
+
+        // Too short to hold the header the magic would introduce.
+        assert!(reason("short.vmdk", vec![0u8; 16]).contains("too short"));
+
+        // A header with the magic and no grain size.
+        let zero = tmp.path().join("zero.vmdk");
+        write_sparse_extent_of(&zero, 0, 640, 4096);
+        assert!(read_sparse_extent_header(&zero)
+            .unwrap_err()
+            .contains("grain size of zero"));
+
+        // A directory and a path that is not there are not extents.
+        assert!(read_sparse_extent_header(tmp.path())
+            .unwrap_err()
+            .contains("not a regular file"));
+        assert!(read_sparse_extent_header(&tmp.path().join("gone.vmdk")).is_err());
+    }
+
+    #[test]
+    fn a_sparse_extents_metadata_length_that_overflows_is_refused() {
+        let tmp = TempDir::new().unwrap();
+        let extent = tmp.path().join("s001.vmdk");
+        write_sparse_extent_of(&extent, 128, u64::MAX / 256, 4096);
+        assert!(read_sparse_extent_header(&extent)
+            .unwrap_err()
+            .contains("overflows"));
+    }
+
+    #[test]
+    fn resolve_descriptor_carries_what_a_sparse_extents_header_says() {
+        // Resolution describes; it is attachment that refuses. So a
+        // sparse extent that cannot be used is resolved, with the
+        // reason beside it, and one that can carries what the length
+        // check needs.
+        let tmp = TempDir::new().unwrap();
+        let resolved =
+            resolve_two_extent_descriptor(&tmp, ["SPARSE", "SPARSE"], |first, second| {
+                write_sparse_extent_of(first, 128, 640, 4096);
+                std::fs::write(second, vec![0u8; 4096]).unwrap();
+            });
+        assert_eq!(
+            resolved.extents[0].sparse_header,
+            Some(Ok(SparseExtentHeader {
+                grain_size_bytes: 65536,
+                overhead_bytes: 640 * 512,
+            }))
+        );
+        assert!(matches!(&resolved.extents[1].sparse_header, Some(Err(_))));
+        assert_eq!(resolved.extents[1].cluster_size, None);
+
+        let flat = resolve_two_extent_descriptor(&tmp, ["FLAT", "FLAT"], |first, second| {
+            std::fs::write(first, vec![0u8; 512]).unwrap();
+            std::fs::write(second, vec![0u8; 512]).unwrap();
+        });
+        assert_eq!(flat.extents[0].sparse_header, None);
+    }
+
+    #[test]
+    fn resolve_descriptor_names_an_absent_extent_as_an_extent() {
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let text = "# Disk DescriptorFile\n\
+                    version=1\n\
+                    CID=1\n\
+                    createType=\"twoGbMaxExtentFlat\"\n\
+                    RW 1024 FLAT \"foo-f001.vmdk\" 0\n";
+        std::fs::write(&desc, text).unwrap();
+
+        let err = resolve_vmdk_flat_descriptor(&desc, &default_security_config()).unwrap_err();
+        match &err {
+            ChainError::ExtentFileNotFound(path) => {
+                assert!(path.ends_with("foo-f001.vmdk"), "{path:?}");
+            }
+            other => panic!("expected ExtentFileNotFound, got {other:?}"),
+        }
+        let said = err.to_string();
+        assert!(said.contains("Extent file not found"), "{said}");
+        assert!(!said.contains("Backing file"), "{said}");
     }
 
     #[test]

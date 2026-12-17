@@ -328,8 +328,8 @@ pub unsafe extern "C" fn _start() -> u64 {
         }
     };
 
-    // Whether device 0 is a VMDK descriptor, and whether every extent
-    // it names is flat.
+    // Whether device 0 is a VMDK descriptor, whether its first extent is
+    // sparse, whether every extent is flat, and the extents themselves.
     //
     // This comes from the chain config rather than from the bytes,
     // because a descriptor's device is its extent files laid end to end
@@ -350,24 +350,28 @@ pub unsafe extern "C" fn _start() -> u64 {
     // rule is the two sides disagreeing about the layout rather than a
     // corruption in the image: refuse it, as the chain reader does.
     // A table whose device 0 is not a descriptor is not checked here:
-    // check reads only device 0, so extents on a later device are
-    // never read, and the override below is the only thing the table
-    // decides. Under `--unsafe-quirks` the table decides nothing --
-    // the payload is answered for as raw -- so it is not refused there
-    // either.
+    // it describes a descriptor further down the chain, whose extents
+    // check does not walk, and the override below is the only thing the
+    // table decides. Under `--unsafe-quirks` the table decides nothing
+    // -- the payload is answered for as raw -- so it is not refused
+    // there either.
     //
     // A descriptor whose *first* extent is sparse is left to the
-    // detection, though. Its device starts with that extent's own
-    // VMDK4 header, which detects as vmdk, and `check_vmdk` walks the
-    // grain directory behind it -- the twoGbMaxExtentSparse validation
-    // check has always done, and `qemu-img check` passes such an image
-    // too. Overriding it would trade that walk for a not-supported
-    // answer, so only a descriptor led by a flat extent, whose first
-    // sector is payload, has its format taken from the table.
-    let (descriptor_source, descriptor_led_by_sparse, descriptor_all_flat, descriptor_table_sound) = {
+    // detection, though. Its device starts with that extent's own VMDK4
+    // header, which detects as vmdk, and `check_sparse_extents` then
+    // walks every sparse extent it names, as `qemu-img check` does.
+    // Overriding it would trade that walk for a not-supported answer,
+    // so only a flat-led descriptor has its format taken from the table.
+    let (
+        descriptor_source,
+        descriptor_led_by_sparse,
+        descriptor_all_flat,
+        descriptor_table_sound,
+        descriptor_extents,
+    ) = {
         let chain_result = (call_table.get_chain_config)();
         if chain_result.ptr.is_null() || chain_result.len == 0 {
-            (false, false, false, true)
+            (false, false, false, true, &[][..])
         } else {
             let cc = &*(chain_result.ptr as *const ChainConfig);
             let is_descriptor = cc.is_valid()
@@ -386,9 +390,9 @@ pub unsafe extern "C" fn _start() -> u64 {
                 // table is the host and guest disagreeing, like any other
                 // unsound one -- not a descriptor with no flat lead.
                 let sound = !extents.is_empty() && cc.extents_are_sound(cc.device_count as usize);
-                (true, led_by_sparse, all_flat, sound)
+                (true, led_by_sparse, all_flat, sound, extents)
             } else {
-                (false, false, false, true)
+                (false, false, false, true, &[][..])
             }
         }
     };
@@ -425,6 +429,13 @@ pub unsafe extern "C" fn _start() -> u64 {
                 (call_table.verbose_print)(b"check: vmdk not supported (quirks)\n\0".as_ptr());
                 result.flags |= CheckResult::FLAG_NOT_SUPPORTED;
                 result.image_end_offset = actual_size;
+            } else if descriptor_led_by_sparse {
+                bytes_read += check_sparse_extents(
+                    &mut result,
+                    call_table,
+                    input_sector_size,
+                    descriptor_extents,
+                );
             } else {
                 bytes_read += check_vmdk(
                     &buffer,
@@ -432,6 +443,7 @@ pub unsafe extern "C" fn _start() -> u64 {
                     call_table,
                     input_sector_size,
                     actual_size,
+                    0,
                 );
             }
         }
@@ -500,13 +512,14 @@ pub unsafe extern "C" fn _start() -> u64 {
             // quarter of its declared span).
             //
             // A descriptor led by a sparse extent never reaches this
-            // arm: its first sector is that extent's VMDK4 header and
-            // `check_vmdk` walks it (see `led_by_sparse` above). What
-            // does reach it with a sparse extent is a descriptor led by
-            // a flat one and naming a sparse one later, whose sparse
-            // extent carries grain metadata check does not walk from
-            // here. Such a descriptor keeps the not-supported answer
-            // and gains only the right format name.
+            // arm: its first sector is that extent's VMDK4 header, and
+            // `check_sparse_extents` walks every sparse extent it names
+            // (see `descriptor_led_by_sparse` above). What does reach
+            // it with a sparse extent is a descriptor led by a flat one
+            // and naming a sparse one later, whose sparse extent
+            // carries grain metadata check does not walk from here.
+            // Such a descriptor keeps the not-supported answer and
+            // gains only the right format name.
             if descriptor_all_flat {
                 (call_table.verbose_print)(
                     b"check: vmdk flat descriptor, extents hold no metadata\n\0".as_ptr(),
@@ -589,15 +602,18 @@ fn detect_qcow2_only(buffer: &[u8], len: usize) -> ImageFormat {
 /// Read the GD offset from a streamOptimized VMDK footer.
 ///
 /// The footer is a copy of the VMDK4 header located at EOF - 1024
-/// bytes (between the footer marker and EOS marker).
+/// bytes (between the footer marker and EOS marker). `base` and
+/// `actual_size` place the image's file in device 0, so the footer is
+/// found from the end of that file and not of the device.
 unsafe fn read_vmdk_footer_gd_offset(
     call_table: &CallTable,
     sector_size: usize,
+    base: u64,
     actual_size: u64,
     input_capacity: u64,
     bytes_read: &mut u64,
 ) -> Option<u64> {
-    let footer_byte_offset = actual_size.checked_sub(1024)?;
+    let footer_byte_offset = base.checked_add(actual_size.checked_sub(1024)?)?;
     let footer_sector = footer_byte_offset / sector_size as u64;
     let offset_in_sector = (footer_byte_offset % sector_size as u64) as usize;
 
@@ -669,6 +685,119 @@ fn count_extent_lines(desc: &[u8]) -> u32 {
     count
 }
 
+/// Read the little-endian u32 `offset` bytes into the sparse image
+/// whose file begins `base` bytes into device 0.
+///
+/// A sparse image counts every offset it holds from the start of its
+/// own file, so this is the one place `base` is added to turn such an
+/// offset into one the device is read at.
+#[allow(clippy::too_many_arguments)]
+unsafe fn read_image_u32(
+    call_table: &CallTable,
+    base: u64,
+    offset: u64,
+    sector_size: usize,
+    input_capacity: u64,
+    cached_sector: &mut u64,
+    cache_buf: *mut u8,
+    bytes_read: &mut u64,
+) -> Option<u32> {
+    vmdk::read_u32_le_cached(
+        call_table,
+        0,
+        base.checked_add(offset)?,
+        sector_size,
+        input_capacity,
+        cached_sector,
+        cache_buf,
+        bytes_read,
+    )
+}
+
+/// How many bytes of device 0 a sparse extent's file is taken to occupy:
+/// its length in whole sectors, as a single-file image gets from its
+/// device's capacity. What follows is the next extent's, so an offset at
+/// or past this is not the extent's own.
+/// Rounded to the device sector, not the host's 512-byte run, so a cut-off
+/// grain stays accepted as in a single-file image; do not tighten it.
+fn extent_bound(extent: &ChainExtent, sector_size: usize) -> u64 {
+    extent
+        .file_length
+        .checked_next_multiple_of(sector_size as u64)
+        .unwrap_or(u64::MAX)
+}
+
+/// Check every sparse extent of the VMDK descriptor on device 0.
+///
+/// The extents are the descriptor's files laid end to end behind the
+/// one device, each a sparse image at its `device_offset` and walked by
+/// `check_vmdk` there. A flat extent has no metadata to walk.
+///
+/// The first extent is walked into `result`, whose statistics (clusters
+/// checked and allocated, fragmentation, image end) are what the report
+/// prints for a descriptor. A later extent is walked into a result of
+/// its own and adds only its errors, so a sound image reports what it
+/// always has.
+unsafe fn check_sparse_extents(
+    result: &mut CheckResult,
+    call_table: &CallTable,
+    sector_size: usize,
+    extents: &[ChainExtent],
+) -> u64 {
+    let mut bytes_read: u64 = 0;
+    let mut first = true;
+    for extent in extents {
+        if extent.kind != ChainExtent::KIND_SPARSE {
+            continue;
+        }
+        let bound = extent_bound(extent, sector_size);
+
+        // The extent's header begins its file, which need not begin a
+        // device sector. The host lays extents out on 512-byte
+        // boundaries, so at least 512 of the 79 header bytes are always
+        // in this sector; a short slice is a parse failure, not unsound.
+        let sector = extent.device_offset / sector_size as u64;
+        let within = (extent.device_offset % sector_size as u64) as usize;
+        let mut buffer = [0u8; MAX_SECTOR_SIZE];
+        let header_read =
+            (call_table.read_input_sector)(0, sector, buffer.as_mut_ptr(), sector_size);
+        let header = buffer.get(within..sector_size).unwrap_or(&[]);
+
+        let mut found = CheckResult::new();
+        let walked = if first { &mut *result } else { &mut found };
+        if header_read {
+            bytes_read += sector_size as u64;
+            bytes_read += check_vmdk(
+                header,
+                walked,
+                call_table,
+                sector_size,
+                bound,
+                extent.device_offset,
+            );
+        } else {
+            walked.corruptions += 1;
+            walked.total_errors += 1;
+            walked.flags |= CheckResult::FLAG_HAS_CORRUPTIONS;
+            (call_table.debug_print)(b"check: vmdk extent header unreadable\n\0".as_ptr());
+        }
+        if !first {
+            result.corruptions = result.corruptions.saturating_add(found.corruptions);
+            result.total_errors = result.total_errors.saturating_add(found.total_errors);
+            // A later extent that was not walked ("not supported") is
+            // unvalidated, so it counts as an error rather than a clean skip.
+            if found.flags & CheckResult::FLAG_NOT_SUPPORTED != 0 {
+                result.corruptions = result.corruptions.saturating_add(1);
+                result.total_errors = result.total_errors.saturating_add(1);
+                result.flags |= CheckResult::FLAG_HAS_CORRUPTIONS;
+            }
+            result.flags |= found.flags & CheckResult::FLAG_HAS_CORRUPTIONS;
+        }
+        first = false;
+    }
+    bytes_read
+}
+
 /// Check VMDK4 image structural integrity.
 ///
 /// Validates:
@@ -682,15 +811,29 @@ fn count_extent_lines(desc: &[u8]) -> u32 {
 /// - Compressed grain marker validation (LBA, compressed size, bounds)
 /// - Redundant Grain Directory (RGD) cross-check when FLAG_USE_RGD set
 /// - Fragmentation measurement
+///
+/// `base` is where the image's file begins in device 0 and `actual_size`
+/// how many bytes of it the file occupies: zero and the whole device for
+/// a single-file image, an extent's `device_offset` and bound for one
+/// extent of a descriptor. Offsets inside the image count from its own
+/// file and are checked against `actual_size`; `base` is added only
+/// where the device is read. `actual_size` is the file rounded up to a
+/// whole device sector (see `extent_bound`), so an entry more than one
+/// device sector past the file's end is an error, while one inside that
+/// padding reads padding or the next extent's first bytes, as in a
+/// single-file image.
 unsafe fn check_vmdk(
     header: &[u8],
     result: &mut CheckResult,
     call_table: &CallTable,
     sector_size: usize,
     actual_size: u64,
+    base: u64,
 ) -> u64 {
     let mut bytes_read: u64 = 0;
-    let input_capacity = actual_size / sector_size as u64;
+    // The device's capacity, not the image's: reads land at `base` plus
+    // an offset.
+    let input_capacity = (call_table.get_input_capacity)(0);
 
     // Parse full header
     let hdr = match vmdk::Vmdk4HeaderFull::parse(header) {
@@ -760,7 +903,7 @@ unsafe fn check_vmdk(
 
     // Parse descriptor for multi-extent detection
     if hdr.desc_offset_sectors > 0 && hdr.desc_size_sectors > 0 {
-        let desc_byte_offset = hdr.desc_offset_sectors * 512;
+        let desc_byte_offset = base.saturating_add(hdr.desc_offset_sectors * 512);
         let desc_sector = desc_byte_offset / sector_size as u64;
         if desc_sector < input_capacity {
             let mut desc_buf = [0u8; MAX_SECTOR_SIZE];
@@ -808,6 +951,7 @@ unsafe fn check_vmdk(
         match read_vmdk_footer_gd_offset(
             call_table,
             sector_size,
+            base,
             actual_size,
             input_capacity,
             &mut bytes_read,
@@ -929,9 +1073,9 @@ unsafe fn check_vmdk(
             }
         };
 
-        let gd_entry = match vmdk::read_u32_le_cached(
+        let gd_entry = match read_image_u32(
             call_table,
-            0,
+            base,
             gd_byte_off,
             sector_size,
             input_capacity,
@@ -1008,9 +1152,9 @@ unsafe fn check_vmdk(
                 }
             };
 
-            let gte = match vmdk::read_u32_le_cached(
+            let gte = match read_image_u32(
                 call_table,
-                0,
+                base,
                 gte_byte_off,
                 sector_size,
                 input_capacity,
@@ -1070,9 +1214,9 @@ unsafe fn check_vmdk(
                     );
                 } else {
                     // Read marker LBA (u64 LE at marker offset)
-                    let marker_lba = vmdk::read_u32_le_cached(
+                    let marker_lba = read_image_u32(
                         call_table,
-                        0,
+                        base,
                         grain_off,
                         sector_size,
                         input_capacity,
@@ -1080,9 +1224,9 @@ unsafe fn check_vmdk(
                         marker_cache.as_mut_ptr(),
                         &mut bytes_read,
                     );
-                    let marker_lba_hi = vmdk::read_u32_le_cached(
+                    let marker_lba_hi = read_image_u32(
                         call_table,
-                        0,
+                        base,
                         grain_off + 4,
                         sector_size,
                         input_capacity,
@@ -1091,9 +1235,9 @@ unsafe fn check_vmdk(
                         &mut bytes_read,
                     );
                     // Read compressed size (u32 LE at marker offset + 8)
-                    let marker_csize = vmdk::read_u32_le_cached(
+                    let marker_csize = read_image_u32(
                         call_table,
-                        0,
+                        base,
                         grain_off + 8,
                         sector_size,
                         input_capacity,
@@ -1293,9 +1437,9 @@ unsafe fn check_vmdk(
                                 None => break,
                             };
 
-                            let gd_val = vmdk::read_u32_le_cached(
+                            let gd_val = read_image_u32(
                                 call_table,
-                                0,
+                                base,
                                 primary_off,
                                 sector_size,
                                 input_capacity,
@@ -1303,9 +1447,9 @@ unsafe fn check_vmdk(
                                 gd_cache.as_mut_ptr(),
                                 &mut bytes_read,
                             );
-                            let rgd_val = vmdk::read_u32_le_cached(
+                            let rgd_val = read_image_u32(
                                 call_table,
-                                0,
+                                base,
                                 rgd_off,
                                 sector_size,
                                 input_capacity,
@@ -1376,9 +1520,9 @@ unsafe fn check_vmdk(
                                             None => break,
                                         };
 
-                                        let p_gte = vmdk::read_u32_le_cached(
+                                        let p_gte = read_image_u32(
                                             call_table,
-                                            0,
+                                            base,
                                             p_gte_off,
                                             sector_size,
                                             input_capacity,
@@ -1386,9 +1530,9 @@ unsafe fn check_vmdk(
                                             gt_cache.as_mut_ptr(),
                                             &mut bytes_read,
                                         );
-                                        let r_gte = vmdk::read_u32_le_cached(
+                                        let r_gte = read_image_u32(
                                             call_table,
-                                            0,
+                                            base,
                                             r_gte_off,
                                             sector_size,
                                             input_capacity,

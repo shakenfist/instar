@@ -4928,6 +4928,7 @@ fn discover_backing_chain(
                         file_length: std::fs::metadata(&e.path)
                             .map(|m| m.len())
                             .map_err(|err| err.to_string()),
+                        sparse_header: e.sparse_header.clone(),
                     })
                     .collect(),
             });
@@ -5071,6 +5072,7 @@ fn discover_backing_chain(
                     extent_size: data_size,
                     vmdk_extent_kind: None,
                     file_length: Ok(data_size),
+                    sparse_header: None,
                 });
             }
         }
@@ -5545,6 +5547,48 @@ fn layout_descriptor_extents(
         let device_len = file_length
             .checked_next_multiple_of(VMDK_SECTOR_SIZE)
             .ok_or_else(too_long)?;
+
+        // A sparse extent has to hold the metadata its own header
+        // declares, and one that cannot is refused here, as it is when
+        // qemu-img opens the image, rather than left for the guest's
+        // walk to find a table running off its end. The test is on the
+        // length in whole sectors, which is the one qemu measured to
+        // refuse 327,168 bytes of a 327,680-byte header and open
+        // 327,169. A longer file is fine: the grains need not fill it.
+        if kind == shared::ChainExtent::KIND_SPARSE {
+            match &extent.sparse_header {
+                Some(Ok(header)) => {
+                    if device_len < header.overhead_bytes {
+                        return Err(format!(
+                            "VMDK descriptor '{}' extent '{}' is truncated: its header \
+                             declares {} bytes of metadata and the file is {file_length} \
+                             bytes",
+                            terminal_safe_path(&image.path),
+                            terminal_safe_path(&extent.path),
+                            header.overhead_bytes
+                        )
+                        .into());
+                    }
+                }
+                Some(Err(reason)) => {
+                    return Err(format!(
+                        "VMDK descriptor '{}' extent '{}' {reason}",
+                        terminal_safe_path(&image.path),
+                        terminal_safe_path(&extent.path)
+                    )
+                    .into());
+                }
+                None => {
+                    return Err(format!(
+                        "internal error: VMDK descriptor '{}' sparse extent '{}' reached \
+                         device attachment without the header read when it was discovered",
+                        terminal_safe_path(&image.path),
+                        terminal_safe_path(&extent.path)
+                    )
+                    .into());
+                }
+            }
+        }
         let next_offset = device_offset.checked_add(device_len).ok_or_else(too_long)?;
 
         laid_out.push(DescriptorExtent {
@@ -7467,6 +7511,7 @@ mod chain_member_disk_size_tests {
                     path,
                     extent_size,
                     vmdk_extent_kind: Some(crate::chain::VmdkExtentKind::Flat),
+                    sparse_header: None,
                 })
                 .collect(),
         }
@@ -7607,6 +7652,7 @@ mod info_extent_figures_tests {
             extent_size,
             kind,
             cluster_size,
+            sparse_header: None,
         }
     }
 
@@ -7685,6 +7731,7 @@ mod info_extent_figures_tests {
                     path,
                     extent_size: 1 << 20,
                     vmdk_extent_kind: Some(kind),
+                    sparse_header: None,
                 })
                 .collect(),
         }
@@ -7762,6 +7809,7 @@ mod info_extent_figures_tests {
             path: kindless,
             extent_size: 1 << 20,
             vmdk_extent_kind: None,
+            sparse_header: None,
         });
         assert_eq!(chain_member_cluster_size(&image), 0);
     }
@@ -7791,6 +7839,7 @@ mod chain_config_writer_tests {
                     extent_size,
                     vmdk_extent_kind: None,
                     file_length: Ok(extent_size),
+                    sparse_header: None,
                 })
                 .collect(),
         }
@@ -7810,11 +7859,21 @@ mod chain_config_writer_tests {
         for (i, (file_length, span, kind)) in extents.iter().enumerate() {
             let path = dir.join(format!("extent-s{i:03}.vmdk"));
             std::fs::write(&path, vec![0u8; *file_length as usize]).expect("write extent");
+            // A sparse extent's header, as discovery would have read
+            // it: a plain grain size and no metadata the file has to
+            // be long enough to hold.
+            let sparse_header = (*kind == crate::chain::VmdkExtentKind::Sparse).then_some(Ok(
+                crate::chain::SparseExtentHeader {
+                    grain_size_bytes: 65536,
+                    overhead_bytes: 0,
+                },
+            ));
             files.push(ExternalDataFile {
                 path,
                 extent_size: *span,
                 vmdk_extent_kind: Some(*kind),
                 file_length: Ok(*file_length),
+                sparse_header,
             });
         }
         ChainImage {
@@ -8284,6 +8343,149 @@ mod chain_config_writer_tests {
             err.contains(&image.external_data_files[1].path.display().to_string()),
             "names the extent: {err}"
         );
+    }
+
+    /// A descriptor of sparse extents whose files are `lengths` long,
+    /// each header declaring `overhead_bytes` of metadata.
+    fn sparse_descriptor(
+        dir: &std::path::Path,
+        lengths: &[u64],
+        overhead_bytes: u64,
+    ) -> ChainImage {
+        use crate::chain::VmdkExtentKind::Sparse;
+
+        let extents: Vec<(u64, u64, crate::chain::VmdkExtentKind)> =
+            lengths.iter().map(|&len| (len, 1 << 31, Sparse)).collect();
+        let mut image = descriptor(dir, &extents);
+        for file in &mut image.external_data_files {
+            file.sparse_header = Some(Ok(crate::chain::SparseExtentHeader {
+                grain_size_bytes: 65536,
+                overhead_bytes,
+            }));
+        }
+        image
+    }
+
+    // qemu-img refuses to open an image whose sparse extent is shorter
+    // than the metadata its header declares, at any position, so the
+    // check is on every extent and not on the first. The boundary is
+    // the one measured against it: an extent declaring 640 sectors of
+    // metadata is refused at 327,168 bytes and opens at 327,169, which
+    // is whole sectors compared with whole sectors.
+    #[test]
+    fn layout_descriptor_extents_refuses_a_sparse_extent_shorter_than_its_metadata() {
+        let tmp = TempDir::new().unwrap();
+        let overhead = 640 * 512;
+        let image = sparse_descriptor(tmp.path(), &[overhead, overhead - 512, overhead], overhead);
+
+        let err = layout_descriptor_extents(&image)
+            .expect_err("a truncated second extent is refused")
+            .to_string();
+        assert!(err.contains("is truncated"), "{err}");
+        assert!(err.contains(&format!("declares {overhead} bytes")), "{err}");
+        assert!(
+            err.contains(&format!("file is {} bytes", overhead - 512)),
+            "{err}"
+        );
+        assert!(
+            err.contains(&image.path.display().to_string()),
+            "names the descriptor: {err}"
+        );
+        assert!(
+            err.contains(&image.external_data_files[1].path.display().to_string()),
+            "names the extent: {err}"
+        );
+    }
+
+    #[test]
+    fn layout_descriptor_extents_measures_a_sparse_extent_against_its_metadata_in_sectors() {
+        let tmp = TempDir::new().unwrap();
+        let overhead = 640 * 512;
+        // One byte into the last sector still fills it, as it does for
+        // qemu-img; the whole sector before does not.
+        for (length, accepted) in [
+            (overhead - 512, false),
+            (overhead - 511, true),
+            (overhead, true),
+            (overhead + 1, true),
+            (overhead * 4, true),
+        ] {
+            let dir = tmp.path().join(format!("l{length}"));
+            std::fs::create_dir(&dir).unwrap();
+            let image = sparse_descriptor(&dir, &[length], overhead);
+            assert_eq!(
+                layout_descriptor_extents(&image).is_ok(),
+                accepted,
+                "an extent of {length} bytes declaring {overhead} of metadata"
+            );
+        }
+    }
+
+    // An extent whose header could not be used is refused with the
+    // reason discovery gave, and the file named. This is what an
+    // overwritten magic reached before: the extent was attached as if it
+    // were raw and the guest was left to fail, or to say nothing.
+    #[test]
+    fn layout_descriptor_extents_refuses_a_sparse_extent_whose_header_was_unusable() {
+        let tmp = TempDir::new().unwrap();
+        let mut image = sparse_descriptor(tmp.path(), &[4096, 4096], 0);
+        image.external_data_files[0].sparse_header = Some(Err(
+            "is not in VMDK format: its header does not carry the sparse extent magic".to_string(),
+        ));
+
+        let err = layout_descriptor_extents(&image)
+            .expect_err("an extent with a bad magic is refused")
+            .to_string();
+        assert!(err.contains("is not in VMDK format"), "{err}");
+        assert!(
+            err.contains(&image.path.display().to_string()),
+            "names the descriptor: {err}"
+        );
+        assert!(
+            err.contains(&image.external_data_files[0].path.display().to_string()),
+            "names the extent: {err}"
+        );
+
+        // The same on a later extent, because an extent that is not the
+        // first is no less part of the image.
+        let mut later = sparse_descriptor(tmp.path(), &[4096, 4096, 4096], 0);
+        later.external_data_files[2].sparse_header = Some(Err(
+            "header could not be read: Input/output error".to_string(),
+        ));
+        let err = layout_descriptor_extents(&later)
+            .expect_err("an unreadable header on the last extent is refused")
+            .to_string();
+        assert!(err.contains("could not be read"), "{err}");
+    }
+
+    // A sparse extent whose header was never read is a host bug, as an
+    // extent with no kind is: the length check would otherwise be
+    // skipped without a word.
+    #[test]
+    fn layout_descriptor_extents_refuses_a_sparse_extent_whose_header_did_not_arrive() {
+        let tmp = TempDir::new().unwrap();
+        let mut image = sparse_descriptor(tmp.path(), &[4096], 0);
+        image.external_data_files[0].sparse_header = None;
+
+        let err = layout_descriptor_extents(&image)
+            .expect_err("a sparse extent with no header is refused")
+            .to_string();
+        assert!(err.contains("internal error"), "{err}");
+        assert!(
+            err.contains(&image.external_data_files[0].path.display().to_string()),
+            "names the extent: {err}"
+        );
+    }
+
+    // A flat extent has no header and no metadata, so the length check
+    // has nothing to say about it however short it is.
+    #[test]
+    fn layout_descriptor_extents_does_not_apply_the_metadata_test_to_a_flat_extent() {
+        use crate::chain::VmdkExtentKind::Flat;
+
+        let tmp = TempDir::new().unwrap();
+        let image = descriptor(tmp.path(), &[(512, 1 << 20, Flat), (512, 1 << 20, Flat)]);
+        assert!(layout_descriptor_extents(&image).is_ok());
     }
 
     // A length discovery could not take is carried to attachment rather
@@ -13451,6 +13653,16 @@ struct ProbedResizeTarget {
     size_granularity: u64,
 }
 
+/// Refusal for a VMDK descriptor, whichever subformat it names. The text
+/// does not name the subformat: the probe holds only the detected format,
+/// and reading the descriptor's createType would mean parsing descriptor
+/// text before the guest launches.
+const VMDK_DESCRIPTOR_RESIZE_REFUSAL: &str =
+    "resize: instar cannot resize a VMDK descriptor in place, \
+and qemu-img cannot resize any VMDK subformat either. \
+Use 'instar convert' to write the image to a format that can be resized, \
+or 'instar create' an image of the size you want";
+
 /// Probe the resize target's format and current virtual size.
 /// Honours `-f FMT` if given; otherwise auto-detects via
 /// `shared::format_detection::detect_format_from_header`.
@@ -13554,6 +13766,7 @@ fn probe_resize_target(
                 u64::from(logical_sector_size),
             )
         }
+        shared::ImageFormat::VmdkDescriptor => return Err(VMDK_DESCRIPTOR_RESIZE_REFUSAL.into()),
         other => {
             return Err(format!(
                 "resize: format {:?} is not supported for in-place resize",
@@ -17916,6 +18129,9 @@ fn open_check_input(
         repair: false,
     })
 }
+
+#[cfg(test)]
+mod resize_probe_tests;
 
 #[cfg(test)]
 mod check_input_tests {

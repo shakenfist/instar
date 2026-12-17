@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=260
+EXPECTED_CASES=285
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -714,7 +714,8 @@ check_case_count() {
         "device-count cases##^integration_case '(bench|check)-chain-device-count-guard-removed'##\\*\\*[0-9]+ device-count cases\\*\\*" \
         "multi-extent output, host side cases##^rust_case '(concat-|output-table-|output-write-|split-open-|descriptor-token-)##\\*\\*[0-9]+ multi-extent output, host side cases\\*\\*" \
         "split convert cases##^(rust|integration)_case 'convert-split-##\\*\\*[0-9]+ split convert cases\\*\\*" \
-        "split measure cases##^(rust|integration)_case 'measure-split-##\\*\\*[0-9]+ split measure cases\\*\\*"
+        "split measure cases##^(rust|integration)_case 'measure-split-##\\*\\*[0-9]+ split measure cases\\*\\*" \
+        "split check cases##^(rust|integration)_case 'check-split-##\\*\\*[0-9]+ split check cases\\*\\*"
     do
         label="${spec%%##*}"
         pattern="${spec#*##}"
@@ -1956,7 +1957,7 @@ rust_case 'vmm-extent-header-read-opens-anything' "${CHAIN_LIB}" \
         .map(|m| m.is_file())
         .unwrap_or(false)
     {
-        return None;
+        return Err("is not a regular file".to_string());
     }
     let mut header = [0u8; vmdk::HEADER_FULL_SIZE];
     std::fs::OpenOptions::new()
@@ -3745,6 +3746,281 @@ integration_case 'measure-split-guest-fallback-restored' "${MEASURE_OP}" \
         _ => return Err(MeasureError::InvalidOption),' \
     '        _ => VmdkSubformat::MonolithicSparse, // MUTATED' \
     "${SPLIT_MEASURE_AGAINST_CREATE}.test_the_prediction_covers_exactly_what_create_writes"
+
+# ---------------------------------------------------------------------
+# split check
+#
+# `check` over a twoGbMaxExtentSparse or twoGbMaxExtentFlat descriptor
+# validates every extent, in two places. The host refuses an extent
+# whose header it cannot use, or whose file is shorter than the
+# metadata that header declares, when it lays the descriptor out as a
+# device; those guards are in ordinary workspace code and are judged by
+# their own unit tests with rust_case, and again through the real binary
+# where the wiring from discovery to the exit code is the property. The
+# guest's per-extent walk is in the check operation, which `cargo test
+# --workspace` excludes, so it can only be judged through the real
+# binary and tests/test_check_vmdk_split.py.
+#
+# The two truncation mutants that matter are on the same comparison.
+# `device_len` is the extent's length rounded up to a whole sector, and
+# comparing the raw file length with the declared metadata instead
+# refuses a file one byte into the last metadata sector, which qemu-img
+# opens. A comparison that is only off by one is caught by the same
+# boundary test.
+# ---------------------------------------------------------------------
+
+SPLIT_CHECK_TEST='test_check_vmdk_split'
+SPLIT_CHECK_REFUSED="${SPLIT_CHECK_TEST}.TestCheckSplitRefusedAtDiscovery"
+SPLIT_CHECK_WALK="${SPLIT_CHECK_TEST}.TestCheckSplitFoundByTheWalk"
+SPLIT_CHECK_SOUND="${SPLIT_CHECK_TEST}.TestCheckSplitSound"
+SPLIT_CHECK_NOT_ONE='a_sparse_extent_that_is_not_one_is_refused_with_the_reason'
+SPLIT_CHECK_SHORTER='layout_descriptor_extents_refuses_a_sparse_extent_shorter_than_its_metadata'
+SPLIT_CHECK_SECTORS='layout_descriptor_extents_measures_a_sparse_extent_against_its_metadata_in_sectors'
+SPLIT_CHECK_UNUSABLE='layout_descriptor_extents_refuses_a_sparse_extent_whose_header_was_unusable'
+SPLIT_CHECK_ABSENT_HEADER='layout_descriptor_extents_refuses_a_sparse_extent_whose_header_did_not_arrive'
+SPLIT_CHECK_FLAT='layout_descriptor_extents_does_not_apply_the_metadata_test_to_a_flat_extent'
+SPLIT_CHECK_EXTENT_NAMED='resolve_descriptor_names_an_absent_extent_as_an_extent'
+
+# The magic is checked before any field is decoded. Without the check a
+# file that is not VMDK4 reaches the parse and is refused, if at all, for
+# some other reason, or is attached.
+rust_case 'check-split-magic-unchecked' "${CHAIN_LIB}" \
+    '    if magic != vmdk::VMDK4_MAGIC {
+        return Err(' \
+    '    if false && magic != vmdk::VMDK4_MAGIC { // MUTATED
+        return Err(' \
+    instar "${SPLIT_CHECK_NOT_ONE}"
+
+# `read_exact` is what makes a short file an error. A single `read`
+# returns the bytes there are and leaves the rest of the header zero, so
+# a short file would be judged by what the zeros decode to.
+rust_case 'check-split-header-read-not-exact' "${CHAIN_LIB}" \
+    '        .and_then(|mut file| file.read_exact(&mut header))' \
+    '        .and_then(|mut file| file.read(&mut header).map(|_| ())) // MUTATED' \
+    instar "${SPLIT_CHECK_NOT_ONE}"
+
+# A short file is named as one rather than reported as an unreadable
+# header, which sends the reader looking for an I/O error.
+rust_case 'check-split-short-file-not-named' "${CHAIN_LIB}" \
+    '            if e.kind() == std::io::ErrorKind::UnexpectedEof {' \
+    '            if false && e.kind() == std::io::ErrorKind::UnexpectedEof { // MUTATED' \
+    instar "${SPLIT_CHECK_NOT_ONE}"
+
+# Only a regular file is opened. A directory opens for reading and then
+# fails in the read, which is a refusal for the wrong reason, and a FIFO
+# or device would be opened at all.
+rust_case 'check-split-regular-file-unchecked' "${CHAIN_LIB}" \
+    '        .map(|m| m.is_file())' \
+    '        .map(|_| true) // MUTATED' \
+    instar "${SPLIT_CHECK_NOT_ONE}"
+
+# The truncation refusal removed outright.
+rust_case 'check-split-truncation-check-removed' "${VMM_MAIN_LIB}" \
+    '                    if device_len < header.overhead_bytes {' \
+    '                    if false && device_len < header.overhead_bytes { // MUTATED' \
+    instar "${SPLIT_CHECK_SHORTER}"
+
+# An extent exactly as long as its metadata is not truncated.
+rust_case 'check-split-truncation-off-by-one' "${VMM_MAIN_LIB}" \
+    '                    if device_len < header.overhead_bytes {' \
+    '                    if device_len <= header.overhead_bytes { // MUTATED' \
+    instar "${SPLIT_CHECK_SECTORS}"
+
+# The raw file length in place of the rounded one refuses a file one
+# byte into the last metadata sector, which qemu-img opens.
+rust_case 'check-split-truncation-raw-length' "${VMM_MAIN_LIB}" \
+    '                    if device_len < header.overhead_bytes {' \
+    '                    if file_length < header.overhead_bytes { // MUTATED' \
+    instar "${SPLIT_CHECK_SECTORS}"
+
+# Every extent is measured, not the first alone: a truncated second
+# extent is what the test builds.
+rust_case 'check-split-truncation-first-extent-only' "${VMM_MAIN_LIB}" \
+    '        if kind == shared::ChainExtent::KIND_SPARSE {
+            match &extent.sparse_header {' \
+    '        if kind == shared::ChainExtent::KIND_SPARSE && device_offset == 0 { // MUTATED
+            match &extent.sparse_header {' \
+    instar "${SPLIT_CHECK_SHORTER}"
+
+# A flat extent has no header to measure, so applying the test to one
+# reaches the arm for a header that never arrived.
+rust_case 'check-split-flat-extent-measured' "${VMM_MAIN_LIB}" \
+    '        if kind == shared::ChainExtent::KIND_SPARSE {
+            match &extent.sparse_header {' \
+    '        if true { // MUTATED
+            match &extent.sparse_header {' \
+    instar "${SPLIT_CHECK_FLAT}"
+
+# The reason discovery gave for an unusable header is what refuses the
+# extent. Dropping the arm attaches the extent and leaves the guest to
+# fail, or to say nothing.
+IFS= read -r -d '' CHECK_SPLIT_UNUSABLE_ARM <<'ARM' || true
+                Some(Err(reason)) => {
+                    return Err(format!(
+                        "VMDK descriptor '{}' extent '{}' {reason}",
+                        terminal_safe_path(&image.path),
+                        terminal_safe_path(&extent.path)
+                    )
+                    .into());
+                }
+ARM
+CHECK_SPLIT_UNUSABLE_ARM="${CHECK_SPLIT_UNUSABLE_ARM%$'\n'}"
+rust_case 'check-split-unusable-header-attached' "${VMM_MAIN_LIB}" \
+    "${CHECK_SPLIT_UNUSABLE_ARM}" \
+    '                Some(Err(reason)) => {
+                    let _ = reason; // MUTATED
+                }' \
+    instar "${SPLIT_CHECK_UNUSABLE}"
+
+# A sparse extent whose header was never read is a host bug, and
+# skipping it silently would skip the length test with it.
+IFS= read -r -d '' CHECK_SPLIT_NO_HEADER_ARM <<'ARM' || true
+                None => {
+                    return Err(format!(
+                        "internal error: VMDK descriptor '{}' sparse extent '{}' reached \
+                         device attachment without the header read when it was discovered",
+                        terminal_safe_path(&image.path),
+                        terminal_safe_path(&extent.path)
+                    )
+                    .into());
+                }
+ARM
+CHECK_SPLIT_NO_HEADER_ARM="${CHECK_SPLIT_NO_HEADER_ARM%$'\n'}"
+rust_case 'check-split-missing-header-skipped' "${VMM_MAIN_LIB}" \
+    "${CHECK_SPLIT_NO_HEADER_ARM}" \
+    '                None => {} // MUTATED' \
+    instar "${SPLIT_CHECK_ABSENT_HEADER}"
+
+# An absent extent is an extent file, not a backing file. The path
+# resolver's own error is the backing-file one and the mapping is what
+# renames it where a descriptor's extents are resolved.
+rust_case 'check-split-extent-not-found-unmapped' "${CHAIN_LIB}" \
+    '                ChainError::BackingFileNotFound(path) => ChainError::ExtentFileNotFound(path),' \
+    '                ChainError::BackingFileNotFound(path) => ChainError::BackingFileNotFound(path), // MUTATED' \
+    instar "${SPLIT_CHECK_EXTENT_NAMED}"
+
+# The wording is the other half: the right variant printed as the old
+# one.
+rust_case 'check-split-extent-not-found-worded-as-backing' "${CHAIN_LIB}" \
+    '                write!(f, "Extent file not found: {}", path.display())' \
+    '                write!(f, "Backing file not found: {}", path.display()) // MUTATED' \
+    instar "${SPLIT_CHECK_EXTENT_NAMED}"
+
+# The same host guards through the real binary, where what matters is
+# that discovery's answer becomes exit 1 with no guest report.
+integration_case 'check-split-unusable-header-attached-binary' "${VMM_MAIN_LIB}" \
+    "${CHECK_SPLIT_UNUSABLE_ARM}" \
+    '                Some(Err(reason)) => {
+                    let _ = reason; // MUTATED
+                }' \
+    "${SPLIT_CHECK_REFUSED}.test_overwritten_magic_is_refused"
+
+integration_case 'check-split-truncation-check-removed-binary' "${VMM_MAIN_LIB}" \
+    '                    if device_len < header.overhead_bytes {' \
+    '                    if false && device_len < header.overhead_bytes { // MUTATED' \
+    "${SPLIT_CHECK_REFUSED}.test_truncation_below_the_metadata_is_refused"
+
+integration_case 'check-split-truncation-raw-length-binary' "${VMM_MAIN_LIB}" \
+    '                    if device_len < header.overhead_bytes {' \
+    '                    if file_length < header.overhead_bytes { // MUTATED' \
+    "${SPLIT_CHECK_REFUSED}.test_the_truncation_boundary_is_sharp_to_the_byte"
+
+integration_case 'check-split-extent-not-found-unmapped-binary' "${CHAIN_LIB}" \
+    '                ChainError::BackingFileNotFound(path) => ChainError::ExtentFileNotFound(path),' \
+    '                ChainError::BackingFileNotFound(path) => ChainError::BackingFileNotFound(path), // MUTATED' \
+    "${SPLIT_CHECK_REFUSED}.test_an_absent_extent_is_refused_for_both_subformats"
+
+# The guest walk. Each damaged-extent test sweeps the first, second and
+# last extent of a three-extent image, so a walk that does not reach an
+# extent, or reaches it at the wrong place, is judged on the extent it
+# misses.
+#
+# Walking only the first extent is the false clean this work closed.
+integration_case 'check-split-walk-first-extent-only' "${CHECK_OP}" \
+    '    for extent in extents {
+        if extent.kind != ChainExtent::KIND_SPARSE {' \
+    '    for extent in extents.iter().take(1) { // MUTATED
+        if extent.kind != ChainExtent::KIND_SPARSE {' \
+    "${SPLIT_CHECK_WALK}.test_grain_table_entry_past_eof"
+
+# A later extent is walked into a result of its own, and what it found
+# has to be folded back into the one that sets the exit code.
+integration_case 'check-split-later-errors-not-folded' "${CHECK_OP}" \
+    '        if !first {
+            result.corruptions' \
+    '        if false && !first { // MUTATED
+            result.corruptions' \
+    "${SPLIT_CHECK_WALK}.test_grain_table_entry_past_eof"
+
+# Offsets inside an extent count from that extent's file, and `base` is
+# what turns one into a place in the device. Dropping it reads extent
+# one's bytes for every extent, so even a sound image reports errors.
+integration_case 'check-split-base-dropped-from-reads' "${CHECK_OP}" \
+    '        base.checked_add(offset)?,' \
+    '        offset, // MUTATED' \
+    "${SPLIT_CHECK_SOUND}.test_sound_split_sparse_is_clean"
+
+# The header is read from the extent's own sector. Reading extent one's
+# for every extent hands the walk a header that is not the extent's.
+#
+# This and the next case are judged by the sound-image test and not by a
+# damage test, deliberately. Each reads the wrong extent's bytes, so
+# every later extent reports errors whatever is wrong with it, and a
+# damage test that only asks for exit 2 is satisfied by the wrong
+# reason: measured, the damage tests still pass against both mutants.
+integration_case 'check-split-header-read-from-first-extent' "${CHECK_OP}" \
+    '        let sector = extent.device_offset / sector_size as u64;' \
+    '        let sector = 0; // MUTATED' \
+    "${SPLIT_CHECK_SOUND}.test_sound_split_sparse_is_clean"
+
+# The same confusion one level down: the walk is handed a base of zero,
+# so the tables it reads are extent one's.
+integration_case 'check-split-base-not-passed-to-walk' "${CHECK_OP}" \
+    '                bound,
+                extent.device_offset,
+            );' \
+    '                bound,
+                0, // MUTATED
+            );' \
+    "${SPLIT_CHECK_SOUND}.test_sound_split_sparse_is_clean"
+
+# Each extent is bounded by its own file, so a truncated extent is
+# found by the walk. Bounding it by the whole device lets an entry past
+# the end address the next extent's bytes. The truncation boundary test
+# is what notices: the damaged grain table entry in the next-extent test
+# is also a mismatch with the redundant table, so that test exits 2
+# without the bound.
+integration_case 'check-split-extent-bound-is-the-device' "${CHECK_OP}" \
+    '                bound,
+                extent.device_offset,
+            );' \
+    '                u64::MAX, // MUTATED
+                extent.device_offset,
+            );' \
+    "${SPLIT_CHECK_REFUSED}.test_the_truncation_boundary_is_sharp_to_the_byte"
+
+# The bound is the file's length in whole sectors, as a single-file
+# image's is. The raw length refuses a grain that starts inside the last,
+# partly filled sector, which the device does hold and qemu-img reads.
+integration_case 'check-split-extent-bound-not-rounded' "${CHECK_OP}" \
+    '        .checked_next_multiple_of(sector_size as u64)
+        .unwrap_or(u64::MAX)' \
+    '        .checked_add(0) // MUTATED
+        .unwrap_or(u64::MAX)' \
+    "${SPLIT_CHECK_TEST}.TestCheckSplitMustNotTighten.test_truncation_inside_the_grain_data_is_clean"
+
+# A flat extent has no metadata to walk, and walking its payload as a
+# sparse image reads garbage for a header. Only a descriptor led by a
+# sparse extent reaches the walk, so the test rewrites a split-sparse
+# image to name a flat extent second.
+integration_case 'check-split-flat-extent-walked' "${CHECK_OP}" \
+    '        if extent.kind != ChainExtent::KIND_SPARSE {
+            continue;
+        }' \
+    '        if false && extent.kind != ChainExtent::KIND_SPARSE { // MUTATED
+            continue;
+        }' \
+    "${SPLIT_CHECK_SOUND}.test_a_flat_extent_after_a_sparse_one_is_not_walked"
 
 # ---------------------------------------------------------------------
 # Totals

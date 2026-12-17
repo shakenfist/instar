@@ -50,8 +50,11 @@ The host-side client:
   - magic checks at fixed offsets, to pick a format
     (`shared::format_detection`)
   - for a VMDK descriptor, the descriptor's text and each sparse extent's
-    header, to find the extent files and their grain size
-    (`resolve_vmdk_flat_descriptor` in `src/vmm/src/chain.rs`)
+    header, to find the extent files and their grain size, and to read
+    the declared metadata length (`overheadSectors`), which is compared
+    with the file's length to refuse a truncated extent
+    (`resolve_vmdk_flat_descriptor` and `read_sparse_extent_header` in
+    `src/vmm/src/chain.rs`)
   - for the in-place operations, the header fields they size their work
     from, parsed with the same format crates the guest links, all in
     `src/vmm/src/main.rs`: `rebase` reads a qcow2 or VMDK4 header
