@@ -421,16 +421,22 @@ files named.
 4. `docs/security.md` no longer states that `remote-input.md`
    describes the second confined process.
 5. `grep -rin 'partition is total\|total partition' docs/ README.md
-   ARCHITECTURE.md` returns nothing.
+   ARCHITECTURE.md --exclude-dir=plans` returns nothing. The directory is
+   excluded for the same reason the `docs-line-references` hook excludes
+   it: this plan has to quote the phrase it forbids in order to explain
+   why it forbids it.
 6. Every claim the new section makes that phase 9's list places under
    "still only asserted" or "evidenced by policy state only" is marked
    in the text as an argument or a read-back rather than a
    demonstration. Enumerated one by one in the execution notes, with
    the sentence that does the marking.
-7. The diff touches only `docs/security.md`, `docs/security-audits.md`,
-   `docs/remote-input.md`, `docs/index.md`, `ARCHITECTURE.md`,
-   `README.md` and this plan file. `git diff --stat develop...HEAD`
-   shows no other path.
+7. The shipped documentation the branch changes is only
+   `docs/security.md`, `docs/security-audits.md`,
+   `docs/remote-input.md`, `docs/index.md`, `ARCHITECTURE.md` and
+   `README.md`: `git diff --stat develop...HEAD -- . ':!docs/plans'`
+   shows no other path. `docs/plans/` is excluded because the branch's
+   first commit is the previous phase's close-out, which touches that
+   phase's files and not this one's.
 8. `ARCHITECTURE.md`'s *Where the detail lives* table has a remote
    input row, and `git diff develop...HEAD -- ARCHITECTURE.md` shows no
    other hunk.
@@ -453,6 +459,149 @@ files named.
 
 Items 3 and 6 are the two that cannot be checked by a grep alone and
 are reported with their evidence rather than ticked.
+
+## Execution notes
+
+### The back brief, 2026-12-17 AEDT (+1100)
+
+Three gates were put to the operator before any step ran, and all three
+were answered in one round.
+
+**The section's shape.** The plan left this open deliberately, because
+an outline is cheap to propose and a written section is expensive to
+restructure. Decided: prose paragraphs matching the voice and density
+of `### The KVM sandbox` and `### Parser vulnerability containment`
+beside it, with no `####` sub-headings, even though the section carries
+seven distinct claims and is longer than either neighbour. The
+alternative considered and rejected was a sub-heading per claim, which
+scans better and links more precisely but would have made this the only
+structurally different section in the file. A third option, splitting
+the tested-versus-argued passage out into `docs/security-audits.md`
+beside the standing properties, was rejected for the reason decision 4
+gives: the evidence split is what makes the claims citable, and moving
+it to the audit ledger puts it where fewer readers look.
+
+**The README.** Confirmed that `## Security` should name the confined
+fetcher as instar's other containment boundary, as a clause in the
+existing paragraph with a link, rather than being left describing one
+boundary where there are now two.
+
+**#1041.** The plan gated reopening it, because the issue is closed and
+should not be and reopening is an action on GitHub rather than in the
+tree. Done on 2026-12-17, with a comment recording that the pull
+request which closed it existed only to delete this plan's claim that
+it was fixed, and closed it by quoting the wording it was removing. The
+behaviour still reproduces, so no document this phase writes may
+describe it as fixed.
+
+### Step 10a, 2026-12-17 AEDT (+1100)
+
+Written by an opus sub-agent at high effort. One file, `docs/security.md`,
+gained the section and lost the dangling sentence.
+
+**What the step proved wrong in this plan.** The plan's seventh claim said a
+pin detects a change only when the server supplies a validator. That
+understates what the code does: a source offering neither a strong entity
+tag nor a modification date is refused outright at open, reported as not
+pinnable, so there is no unpinned read to worry about. The residual gap is
+narrower and more interesting -- a source pinned by its modification date
+can be rewritten inside that date's one-second resolution without anything
+noticing -- and the section states that instead, linking to the known
+limitation that already documents it. Verified at the refusal site in the
+fetcher's remote module and the message the client renders for it.
+
+**Two corrections the management session made.** The section said a fork is
+"refused once the process limit is zero", which states an rlimit value and so
+breaks this phase's own rule that mechanism lives on the mechanism page; it
+now says the fork is refused by the process limit the fetcher sets on itself,
+which is the claim without the number. And one sentence read "degrades to the
+attacker controls the image", which needed rewriting rather than rewrapping.
+Four paragraphs were reflowed after those edits.
+
+**One criterion was wrong and is corrected at source.** Criterion 5 grepped
+`docs/` for the word this phase refuses to use, which this plan necessarily
+quotes in order to explain why it refuses it, so the criterion failed on its
+own plan file. It now excludes the plans directory, for the same reason the
+`docs-line-references` hook does.
+
+**An extra, kept deliberately.** The brief asked for the new section to be
+listed in the table of contents. The sub-agent added nested entries for all
+three subsections of the threat model, not just the new one, which makes that
+the only one of the file's ten top-level sections whose children are listed.
+It is kept: the threat model is the analytical part of a page whose remaining
+sections are a catalogue of individual vulnerabilities, and a reader scanning
+the contents for whether a network input is contained should not have to open
+the section to find out. Whether the rest of the file follows is a question
+this phase does not answer.
+
+**Not claimed.** The descriptor read-back test covers a file-backed fetcher
+only; nothing reads a remote fetcher's descriptor set. The section says a
+live fetcher without claiming the remote case.
+
+
+### Step 10b, 2026-12-17 AEDT (+1100)
+
+Written by a sonnet sub-agent at medium effort. Five files, each gaining a
+line or two, all of them pointing at the section step 10a wrote.
+
+The standing-property list in `docs/security-audits.md` was renumbered from
+eight items to nine. Checked afterwards that nothing anywhere cites a
+standing property by number, and that the list runs 1 to 9 without a gap.
+
+**One correction the management session made.** The README clause arrived as
+a parenthetical nested inside a sentence that already ends in a
+parenthetical, which read badly. It is now a plain "beyond the KVM sandbox,
+and the confined fetcher process that keeps network and TLS code out of the
+process holding `/dev/kvm`" clause, which is what the operator asked for.
+
+### Step 10c, 2026-12-17 AEDT (+1100)
+
+A read-only audit by an opus sub-agent at high effort, which changed nothing
+and reported. It took every factual sentence the two step commits added and
+looked for the page that owns each fact. It is the step that earned its
+place: six claims were wrong or overreaching and are corrected in a commit
+of their own.
+
+**The audit caught an error the management session had introduced.** Step
+10a wrote that a fork is "refused once the process limit is zero", which
+states an rlimit value and so breaks this phase's own rule about where
+mechanism lives. The management session rewrote it as "the process limit the
+fetcher sets on itself" -- and that is false. The privileged side sets the
+limit between the fork and the exec, because it is enforced at fork rather
+than at exec and so has to be in place before the fetcher starts. Rewriting
+a claim to drop a number changed the claim, which is the general lesson
+worth keeping: a rewrite made for a style rule still needs checking against
+the code.
+
+**What else it found.** The allowlist was described as the calls a backend
+was measured making, where each policy is that list plus a margin of calls
+never seen. "The one message it does parse from the fetcher" was wrong,
+since the privileged side parses a reply to every request it sends. The
+degradation argument claimed the fetcher "can do nothing but return bytes"
+three paragraphs after saying it holds standard error, which under
+`--verbose` is the user's terminal; both the escape-sequence write and the
+chosen exit status are now named. The kernel-support caveat was applied to
+every refusal including the one a resource limit enforces. And "cannot read
+the user's files" needed the `file://` exception, where the fetcher is
+handed the input it was told to read.
+
+**A gap the audit surfaced that was not in the plan.** Only three resource
+limits are set on the fetcher, and neither address space nor processor time
+is among them, so a compromised fetcher can consume both without bound. The
+section now says so beside the absent whole-operation deadline. It is a real
+gap rather than a documentation defect, so it is recorded in the master
+plan's Future work rather than fixed here.
+
+**One claim kept although it has no owning page.** That the privileged
+binary gains no HTTP, TLS or async-runtime dependency is stated nowhere else
+under `docs/`. It is true of the manifest today and is exactly the kind of
+structural claim this section exists to record, so it stays.
+
+**A criterion this phase disproved.** Criterion 7 enumerated the files the
+branch may touch and named only this phase's, forgetting that the branch's
+first commit is the previous phase's close-out, which necessarily touches
+four more plan files. It now counts the shipped documentation and says why
+`docs/plans/` is excluded.
 
 ## Back brief
 

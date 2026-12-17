@@ -2284,6 +2284,26 @@ chosen to defer to here, so that we do not forget them.
   `docs/remote-input.md`'s table without a link. Writing a command's
   first user guide is not this plan's work, which is why it is here
   rather than done.
+* **The fetcher has no bound on memory or processor time.** Three
+  resource limits are set on it before the `exec` -- no new process, no
+  core dump, and a small descriptor ceiling -- and neither address
+  space nor CPU time is among them, so a fetcher that a hostile server
+  has taken over can consume as much of both as the machine will give
+  it. Phase 10's audit surfaced this while checking the claim that a
+  compromised fetcher can do nothing but return bytes; the threat model
+  now names it alongside the absent whole-operation deadline, which is
+  documentation rather than a fix. Whether to set either limit is a
+  judgement about what a legitimate fetcher needs at peak, which wants
+  measuring rather than guessing, and the readahead cache's own bound
+  is the obvious starting point.
+* **Nothing reads a remote fetcher's descriptor set.** The test that
+  reads `/proc/<pid>/fd` of a live fetcher and asserts the whole set
+  rather than the absence of one descriptor covers the file backend
+  only. A remote fetcher receives its connection over the socket after
+  the `exec`, so its descriptor set at steady state is a different set
+  and is asserted nowhere. Phase 10 found this while deciding what the
+  threat model may claim, and the section is written to claim only what
+  the file-backed read-back supports.
 
 ### Bugs fixed during this work
 
