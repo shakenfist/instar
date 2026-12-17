@@ -180,14 +180,31 @@ phase 10's work, with #845.
    command for no new information. Recorded in the plan and corrected
    in the intent.
 
-2. **Wire the full matrix check into CI, on every pull request that
-   touches a writer or the pin.** Not nightly-only. At 63 seconds the
-   usual argument for a nightly -- that a full sweep is too slow for
-   the queue -- does not apply, and a nightly finds a writer
+2. **Wire the full matrix check into CI on pull requests, as a step
+   in a job that already has the testdata.** Not nightly-only: at 63
+   seconds the usual argument for a nightly -- that a full sweep is too
+   slow for the queue -- does not apply, and a nightly finds a writer
    regression a day after the pull request that caused it, when the
-   author has moved on. The trigger is a path filter on the format
-   crates, the pin helper and the pin file, so it costs nothing on the
-   many pull requests that cannot affect it.
+   author has moved on. Michael chose pull requests over the nightly in
+   the back brief.
+
+   The shape changed when the costs were measured, and the plan is
+   corrected here rather than in the step alone. The 80 static builds
+   are 1.1 GiB of git-LFS objects, so the check needs a testdata-bearing
+   runner; the lint job the plan first pointed at, `ci-tooling`,
+   deliberately has none, which is why the split VMDK guard already runs
+   its fixture half elsewhere. A new job would therefore need the
+   `instar` runner label and an `xl` leg, and adding `xl` demand is
+   precisely what is on hold while conductor's provisioning order is
+   measured. A step inside `integration-core`, which has already paid
+   for the testdata, costs one more minute on a leg that runs for many
+   and asks for no new provisioning.
+
+   That also makes the `paths` filter unnecessary. A filter existed to
+   stop a new job running on pull requests that cannot affect a pin; a
+   step on a leg that was going to run anyway has nothing to save, and
+   a filter whose list drifts out of step with the files that matter is
+   a guard that silently stops guarding.
 
 3. **Take #1081 into this phase.** It is `monolithicSparse`, not
    multi-extent, so it sits slightly outside the plan's subject. It
@@ -234,7 +251,7 @@ take it in because the master plan already assigned it here.
 
 | Step | Effort | Model | Isolation | Brief for sub-agent |
 |---|---|---|---|---|
-| 14a. Guard the whole pin matrix in CI | Medium | Sonnet 5.5 | Shared worktree | Add a job that runs `tools/sweep-qemu-create.py --check tests/golden/qemu-create-pins.json --jobs 4` over every build. Trigger: a `paths` filter on `src/crates/vmdk/**`, `src/crates/vhdx/**`, `src/crates/vpc/**`, `tests/helpers/qemu_pins.py`, `tests/helpers/vmdk_structure.py`, `tests/helpers/vhdx_structure.py`, `tools/sweep-qemu-create.py` and `tests/golden/qemu-create-pins.json`. It needs the testdata checkout, so follow how `.github/workflows/functional-tests.yml:635` prepares it for `check-vmdk-split-pins.py` -- `tools/ci/prepare-testdata.sh`, and the LFS canary guard, because a pin check against unmaterialised LFS pointers would pass by measuring nothing. Measured cost on this host: 62.9 s at `--jobs 4`, 2.7-5.3 s a version. The job must fail, not re-pin, on a difference. Do not touch the four `test_pinned_*_reproduces` tests: they stay, because they run on every distro leg where this job runs once. Commit subject: "Re-check every pinned qemu build in CI." |
+| 14a. Guard the whole pin matrix in CI | Medium | Sonnet 5.5 | Shared worktree | Add a step running `tools/sweep-qemu-create.py --check tests/golden/qemu-create-pins.json --jobs 4` over every build, **as a step in the existing `integration-core` job** of `.github/workflows/functional-tests.yml`, beside the split VMDK fixture guard at `:1347`. Not a new job and not a `paths` filter: see decision 2 for why the shape changed. It goes there because the sweep needs the 80 static qemu-img builds, which are 1.1 GiB of git-LFS objects, and `integration-core` is a testdata-bearing leg that has already run `tools/ci/prepare-testdata.sh` with its LFS canary guard -- a pin check against unmaterialised pointers would pass by measuring nothing. Use `${TESTDATA_PATH}` as that job's other testdata steps do, and `--jobs 4`. Measured cost on this host: 62.9 s at `--jobs 4`, 2.7-5.3 s a version, against a leg that already runs for many minutes. The step must fail, not re-pin, on a difference. Do not touch the four `test_pinned_*_reproduces` tests: they stay, because they run on every distro leg where this step runs once. Commit subject: "Re-check every pinned qemu build in CI." |
 | 14b. The monolithicSparse structure case (#1081) | High | Opus 5 | Shared worktree | Add the case #1081 specifies: `monolithicSparse` at two sizes, one small and one 5 GiB so the grain directory spans more than one sector, recording `flags`, `rgd_offset_sectors`, `gd_offset_sectors`, `overhead_sectors` and the file length per version. `tests/helpers/vmdk_structure.py:169-188` already parses and serialises all five, so this is a case kind and a runner beside `_run_vmdk_multi` (`tests/helpers/qemu_pins.py:865`), not a new parser. Then re-sweep with `--write` and commit the pin. `tools/ci/check-vmdk-split-pins.py:49` has `EXPECTED_MULTI_CASES = 14`, which counts multi-extent cases: decide whether the new case joins that count or needs its own, and say which in the commit. **A case that comes back with more than one version group is a finding, not a re-pin** -- #1082 says instar and qemu already disagree here, so a boundary in qemu's own output across 80 builds is new information and stops for a decision. Commit subject: "Pin qemu's monolithicSparse structure." |
 | 14c. State what the matrix covers | Medium | Sonnet 5.5 | Shared worktree | In `docs/testing/qemu-versions.md`, in the `qemu-img create pins` section at `:326`: which four versions the suite re-verifies and why those four, that the remaining seventy-six are re-checked by 14a's job and on what trigger, and the measured cost. Record that the merge-queue selection (`Makefile:1012`) runs the split VMDK tests on all seven distros and that `test_host_qemu_img_matches_nearest_pin` compares each distro's own qemu-img against the nearest pin, so the distro matrix is covered by the suite and not by a VMDK-specific job; and that `vmdk` is not among the drivers RHEL's `qemu-kvm` omits (`docs/testing.md:95`). Add decision 4's note on the uneven `compare` corpus where the baseline documentation lives (`:192` onwards), naming `tests/test_convert_split_sparse.py` as what covers it instead. State the survey's limit: the testdata baselines were confirmed present, not diffed against a current generator, and #845 owns that. No plan citations in the docs. Commit subject: "Document what the qemu pin matrix proves." |
 
@@ -248,9 +265,9 @@ and 14c documents what 14a and 14b did.
    group, stop and report the boundary rather than committing a pin
    that encodes it. A boundary is a finding about qemu, and #1082
    turns on what qemu does here.
-2. **Before 14a is written**, if the back brief answers decision 2
-   with the nightly fallback. The trigger shape is cheap to choose and
-   expensive to redo once the job exists.
+2. ~~Before 14a is written, if the back brief answers decision 2 with
+   the nightly fallback.~~ Answered: pull requests, not the nightly. The
+   gate is closed.
 
 ## Risks and mitigations
 
@@ -266,13 +283,13 @@ and 14c documents what 14a and 14b did.
 1. `tools/sweep-qemu-create.py --check tests/golden/qemu-create-pins.json --jobs 4`
    exits 0 and its summary names 80 versions and every case, on the
    branch head.
-2. The new CI job exists, and `grep -rn 'sweep-qemu-create' .github/
+2. The check runs in CI, and `grep -rn 'sweep-qemu-create' .github/
    tools/ci/ Makefile` finds an invocation where before the phase it
    found none outside the tool's own docstring.
-3. The job's `paths` filter names every file whose change could alter
-   a pinned result: the three format crates, the three structure
-   helpers, the pin helper, the sweep and the pin file. Checked by
-   reading the filter against that list.
+3. That invocation sits in a job that prepares the testdata, and reads
+   it from the same variable the job's other testdata steps use.
+   Checked by reading the step against its neighbours, and by
+   confirming no new job and no new runner label were added.
 4. A deliberately altered pin makes the check exit 1 and name the
    differing field. Verified by mutating one value in a copy of the
    pin, running `--check` against the copy, and restoring it.
@@ -381,6 +398,43 @@ no workflow, no `tools/ci` script and no `Makefile` target.
 ## Execution notes
 
 To be filled in as the phase runs.
+
+### The back brief, 2026-12-18
+
+Answered before any step ran, in one call:
+
+| Question | Answer |
+|---|---|
+| Where the full matrix check runs | **Pull requests**, not the nightly |
+| #1081's monolithicSparse case | **Take it in**, so step 14b stands |
+| Phase 13's two bookkeeping gaps | **Both**: file the extent-identity issue, and comment on #927 |
+| May this session push and open the pull request | **Yes**, push and open it |
+
+Phase 13's two gaps are not this phase's work and are not in its step
+table; they were done alongside it, before step 14a ran, and the pull
+request does not depend on them. The extent-identity finding is now
+**#1119**, and #927 carries a comment recording the mechanism: that
+phase 3 concatenated every extent behind one device, which falsified
+the comment the guest's single-extent walk relied on, and that
+`ChainExtent` already publishes what a per-extent walk needs. The
+comment also carries the two cautions that cost phase 13 a review
+round -- a later extent's flags must not be merged wholesale, and an
+unwalked extent is unvalidated rather than clean.
+
+### The CI shape changed before step 14a ran, 2026-12-18
+
+The plan's step 14a named `ci-tooling` as the job to copy, on the
+strength of its running `check-vmdk-split-pins.py`. Checking that
+premise before briefing the step showed it is the wrong model: that
+job deliberately carries no testdata, which is why the same guard's
+fixture half already runs in `integration-core` instead, and the sweep
+needs the 80 static qemu-img builds -- measured at 1.1 GiB of git-LFS
+objects. A new job would have needed the `instar` label and an `xl`
+leg, and new `xl` demand is on hold while conductor's provisioning
+order is measured. Decision 2, gate 2, step 14a and done items 2 and 3
+are corrected at source above: the check becomes a step in
+`integration-core`, and the `paths` filter goes, since a step on a leg
+that would have run anyway has nothing to save by filtering.
 
 ### Planning, 2026-12-18
 
