@@ -733,7 +733,7 @@ this table whether it is merged.
 | 9. Streaming grain tables | [PLAN-multi-extent-vmdk-phase-09-grain-tables.md](PLAN-multi-extent-vmdk-phase-09-grain-tables.md) | Complete | 05455088 |
 | 10. Sparse create | [PLAN-multi-extent-vmdk-phase-10-sparse-create.md](PLAN-multi-extent-vmdk-phase-10-sparse-create.md) | Complete | 05484d88 |
 | 11. convert -O vmdk multi-extent | [PLAN-multi-extent-vmdk-phase-11-convert.md](PLAN-multi-extent-vmdk-phase-11-convert.md) | Complete | 16abd783 |
-| 12. measure | [PLAN-multi-extent-vmdk-phase-12-measure.md](PLAN-multi-extent-vmdk-phase-12-measure.md) | In progress | |
+| 12. measure | [PLAN-multi-extent-vmdk-phase-12-measure.md](PLAN-multi-extent-vmdk-phase-12-measure.md) | Complete | 455e2e3f |
 | 13. check and resize | PLAN-multi-extent-vmdk-phase-13-check-resize.md | Not started | |
 | 14. Baselines across the version matrix | PLAN-multi-extent-vmdk-phase-14-baselines.md | Not started | |
 | 15. Integration tests | PLAN-multi-extent-vmdk-phase-15-integration.md | Not started | |
