@@ -362,7 +362,10 @@ instar recognises these VMDK input variants:
   take no device slots of their own, so there is nothing between
   the two.
 
-`info`, `check`, `compare` and `convert` read all three. `map` and
+`info`, `check`, `compare` and `convert` read all three. `check`
+walks the grain metadata of every sparse extent, not only the first;
+what it validates, and what its report does not say, is in
+[check.md](../check.md#vmdk-validation). `map` and
 `measure` refuse every descriptor-driven source; see
 [map.md](../map.md#vmdk-multi-extent-sources-are-refused).
 
