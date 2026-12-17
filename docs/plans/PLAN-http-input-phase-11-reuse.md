@@ -430,6 +430,23 @@ below the threshold decision 4 set. The operator's answer to back brief point
 so steps 11b and 11c run, and the optimisation is what the change also
 happens to do rather than the reason it lands.
 
+### What the one open changed, measured directly
+
+The reuse landed, and the managing session measured it as an A and B rather
+than as a decomposition: the same driver, the same server and the same five
+repeats against a binary built before the change and one built after, in one
+sitting so that host load is shared. `cirros-qcow2` convert over TLS goes from
+two connections, two handshakes and 28 requests to one, one and 26, and the
+two repeated byte ranges are gone. Wall time goes from a median 0.959 s to
+0.838 s with no injected latency, and from 1.686 s to 1.540 s at 25 ms: a
+saving of 0.121 s and 0.146 s, which is 12.6 and 8.7 per cent of the run.
+
+That confirms the fixed cost step 11a derived by subtraction, 0.113 s, rather
+than correcting it, and it leaves the gate verdict where it was. Two separate
+runs of the same measurement minutes apart differ by more than the saving
+does, which is why the A and B had to share a sitting: an earlier comparison
+across sittings appeared to show a 0.386 s saving and was host noise.
+
 ## Future work
 
 * **The two opens' measurements are never compared.** Removing the second

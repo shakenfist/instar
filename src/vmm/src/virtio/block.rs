@@ -174,6 +174,23 @@ impl VirtioBlockDevice {
         &mut self.backing
     }
 
+    /// Take the store out, consuming the device.
+    ///
+    /// For a host that has to hand the same bytes to a second guest: a
+    /// remote store owns the fetcher serving it, and dropping the device
+    /// would reap that fetcher and make the next guest pay for a whole
+    /// new connection to the same object -- and pin a second version of
+    /// it, which nothing then compares against the first.
+    ///
+    /// The device itself is never reused, and this is why the store
+    /// leaves by consuming it: `state` has completed one guest's feature
+    /// negotiation and `last_io_error` may be carrying that guest's
+    /// first failure, and neither is reset anywhere. Only the bytes
+    /// travel.
+    pub fn into_backing(self) -> BackingStore {
+        self.backing
+    }
+
     /// Record a backing-store failure, and log it. The request is still
     /// completed, with an error status, so this is the only place the
     /// errno is kept.

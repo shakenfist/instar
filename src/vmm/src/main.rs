@@ -4308,16 +4308,34 @@ fn execute_info_operation(
     // Open backing store (input only, read-only)
     let input_backing = BackingStore::open(input_path, true, None, false)?;
 
-    execute_info_operation_on(
+    // The store is let go here: a path can be opened again for nothing, so
+    // there is nobody for it to be handed on to.
+    Ok(execute_info_operation_on(
         input_backing,
         input_size,
         &input_path.display().to_string(),
         sector_size,
         unsafe_quirks,
-    )
+    )?
+    .result)
 }
 
-/// Execute the info operation over an input that is already open.
+/// What the sandboxed parse found, and the store it read it through.
+///
+/// The store comes back so that a caller which goes on to run a second
+/// guest over the same bytes reads them through the same open input. For a
+/// remote input that is the difference between one fetcher and two, and --
+/// the reason it is not merely an optimisation -- between one pinned
+/// version of the object and two that nothing compares with each other.
+struct DescribedInput {
+    /// What the parse reported.
+    result: InfoOperationResult,
+    /// The store the parse read through, still open.
+    input_backing: BackingStore,
+}
+
+/// Execute the info operation over an input that is already open, and give
+/// the input back.
 ///
 /// Split from [`execute_info_operation`] so that an input with no path can
 /// be described at all: the format a chain config declares for a device has
@@ -4329,13 +4347,17 @@ fn execute_info_operation(
 /// The split is deliberately not a widening of the path-based entry point:
 /// the length it takes is still the stat's, so chain discovery measures a
 /// block-device member exactly as it did (issue #1045).
+///
+/// The store returns on the success path only. Every failure drops it, and
+/// so reaps a remote input's fetcher, because a failure here ends the
+/// operation: there is no second guest for the bytes to be handed to.
 fn execute_info_operation_on(
     input_backing: BackingStore,
     input_size: u64,
     input_name: &str,
     sector_size: u32,
     unsafe_quirks: bool,
-) -> Result<InfoOperationResult, Box<dyn std::error::Error>> {
+) -> Result<DescribedInput, Box<dyn std::error::Error>> {
     // Auto-discover binaries in same directory as executable
     let core_path = get_binary_path("core.bin");
     let operation_path = get_binary_path("info.bin");
@@ -4569,12 +4591,31 @@ fn execute_info_operation_on(
         thread.stop();
     }
 
-    captured_result.ok_or_else(|| {
+    let Some(result) = captured_result else {
         // One input device, so the reason came from the file `input_name`
         // names and nothing else. An operation that attaches a chain cannot
         // say that, and check says so differently for that reason.
         let reason = device_set.io_error_for(true);
-        info_without_a_result(&serial_decoder, input_name, reason.as_deref()).into()
+        return Err(info_without_a_result(&serial_decoder, input_name, reason.as_deref()).into());
+    };
+
+    // `thread.stop()` above joins the I/O thread, and that join -- not the
+    // order these lines happen to be written in -- is what makes taking the
+    // store back sound: until the join returns, the I/O thread may be inside
+    // a read through this very store, and no `Arc` count proves otherwise
+    // because it holds one of the clones. Reclaiming above that line would
+    // race a live reader. The device set holds the other clone and is
+    // dropped here; it is read above, on the path that has no result, which
+    // is why the reclaim comes second rather than first.
+    drop(device_set);
+    let device = Arc::try_unwrap(input_device)
+        .map_err(|_| "the input device outlived the guest that was reading it")?
+        .into_inner()
+        .map_err(|_| "the input device's lock was poisoned by a failed read")?;
+
+    Ok(DescribedInput {
+        result,
+        input_backing: device.into_backing(),
     })
 }
 
@@ -10366,24 +10407,30 @@ struct StandaloneImage {
 /// exit 0 on numbers measured against the wrong image.
 ///
 /// The format comes from the same sandboxed parse chain discovery uses, and
-/// for the same reason: the host does not read image headers. That costs a
-/// second fetcher for the same URL -- one for the parse, one for the
-/// operation's own VM -- which is the price of keeping the parse inside the
-/// partition. The first is reaped when the probe's device is dropped.
+/// for the same reason: the host does not read image headers. The parse runs
+/// in a guest of its own, over the same open input the operation's guest
+/// then reads: the parse's VM gives the store back and a fresh device is
+/// built around it. Opening the input a second time instead would describe
+/// one version of a remote object and read another, because each open pins
+/// its own, and nothing compares the two.
 fn describe_standalone_image(
     source: &fetch::InputSource,
     name: &str,
     sector_size: u32,
     verbose: bool,
 ) -> Result<StandaloneImage, Box<dyn std::error::Error>> {
-    let mut probe = fetch::open_info_input(source, verbose)?;
-    let probe_length = probe.device_size;
+    let fetch::OpenedInput {
+        backing: mut probe_backing,
+        device_size: probe_length,
+        apparent_size,
+        disk_size,
+    } = fetch::open_info_input(source, verbose)?;
     // A VMDK descriptor names its extents as siblings of itself, so it is the
     // same case as an external data file and is refused for the same reason:
     // the extent is a second object, named relative to a descriptor that has
     // no directory. Asked of the bytes rather than of the request target,
     // because what the URL ends in is a guess about somebody else's naming.
-    if fetch::reads_as_vmdk_descriptor(&mut probe.backing) {
+    if fetch::reads_as_vmdk_descriptor(&mut probe_backing) {
         return Err(format!(
             "instar cannot read {name} because it is a VMDK descriptor, whose extents are \
              sibling files named relative to the descriptor, and so further objects a URL \
@@ -10391,9 +10438,11 @@ fn describe_standalone_image(
         )
         .into());
     }
-    let described =
-        execute_info_operation_on(probe.backing, probe_length, name, sector_size, false)
-            .map_err(|e| format!("error describing {name}: {e}"))?;
+    let DescribedInput {
+        result: described,
+        input_backing,
+    } = execute_info_operation_on(probe_backing, probe_length, name, sector_size, false)
+        .map_err(|e| format!("error describing {name}: {e}"))?;
 
     if let Some(backing) = described.backing_file.as_deref() {
         return Err(format!(
@@ -10434,9 +10483,17 @@ fn describe_standalone_image(
     }
 
     let format = ImageFormat::from_str(&described.format);
-    // A second fetcher, for the operation's own VM. The probe's store has
-    // been dropped with its device by now, so its fetcher is already reaped.
-    let opened = fetch::open_info_input(source, verbose)?;
+    // The input the parse read, handed on to the operation's own VM behind a
+    // device of its own. The measurements come from the open the store is
+    // still serving, so the format and cluster size above and every byte the
+    // operation reads describe the same object: a remote source pins one
+    // version per open, and two opens pin two.
+    let opened = fetch::OpenedInput {
+        backing: input_backing,
+        device_size: probe_length,
+        apparent_size,
+        disk_size,
+    };
     // A raw or unknown image has no header stating a virtual size, so the
     // guest reports the capacity of the device it was handed; the length
     // rounded up to a 512-byte sector is what qemu-img reports, the same
