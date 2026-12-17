@@ -599,7 +599,7 @@ there is a confined process to put it in.
 | 8. Failure semantics and UX | [PLAN-http-input-phase-08-failures.md](PLAN-http-input-phase-08-failures.md) | Complete | 1159aa5a |
 | 9. Tests and fuzzing | [PLAN-http-input-phase-09-tests.md](PLAN-http-input-phase-09-tests.md) | Complete | 98c5a483 |
 | 10. Documentation and threat model | [PLAN-http-input-phase-10-docs.md](PLAN-http-input-phase-10-docs.md) | Complete | 17ee09e4 |
-| 11. Chain fetcher reuse | PLAN-http-input-phase-11-reuse.md | Not started | |
+| 11. Chain fetcher reuse | [PLAN-http-input-phase-11-reuse.md](PLAN-http-input-phase-11-reuse.md) | In progress | |
 | 12. Whole-body sources and `--spool` | PLAN-http-input-phase-12-spool.md | Not started | |
 | 13. Push audit | - | Not started | |
 
@@ -1468,23 +1468,47 @@ sandbox and none for the process split.
 placed here rather than inserted at 8 for two reasons. Phases 8, 9 and
 10 are referred to by number in this plan and in four landed phase
 plans, while the push audit is referred to by number nowhere, so
-appending costs no rewriting of history. And reuse is an optimisation
-with no observable behaviour change -- the same bytes, fewer processes
--- so phase 10's documentation is not falsified by it, and it wants
-phase 9's fault-injection rig and phase 6's replay harness
-(`src/fetch/src/remote/replay.rs`) in place to show whether it saves
-anything measurable, rather than asserting that it does.
+appending costs no rewriting of history. And reuse does not falsify
+phase 10's documentation, which states where the partition runs rather
+than how many processes cross it.
 
-The work: `convert`, `check` and `compare` open a remote level 0 twice,
-once for chain discovery's probe and once for the operation's own VM.
-Collapsing that means the VMM holding one `BackingStore` across several
+Phase 11's planning survey on 2026-12-18 found this section wrong in
+both of its framing claims and corrected them here. The two opens are
+not chain discovery's: a URL never reaches chain discovery, which
+`resolve_image_input` gives only a local path, and both opens are inside
+`describe_standalone_image` -- the probe, and then the operation's own
+VM, under a comment that says so. The operations that make them are
+`convert`, `compare`, `dd` and `bench`, the four that resolve an input
+through that function. `check` opens once, through `open_check_input`,
+and so do `info`, `measure`, `copy`, `map` and `snapshot list`.
+
+Collapsing the pair means the VMM holding one `BackingStore` across two
 guest VMs, where it is moved by value into the VM today. The fetcher
 needs no change and must not get one -- it cannot serve a second source,
 and widening it to do so would undo phase 4's confinement for a
-performance feature, which phase 6 already declined once for the same
-reason. What a second open actually costs is a TLS handshake, the pin
-and a cold cache, not the single ranged GET that `HttpSource::open`
-issues, so the phase should measure before it builds.
+performance feature. That argument is phase 7's rather than phase 6's:
+what phase 6 declined was widening the sandbox for concurrency, so only
+the principle carries and not the case. What a second open costs is a
+fetcher spawn and the confinement that process applies to itself, a DNS
+resolution and address screening, a TLS handshake, a protocol init
+exchange, a freshly pinned validator and a cold cache -- not the single
+ranged GET that `HttpSource::open` issues. Neither instrument this
+section expected to measure that with can: phase 6's replay harness
+(`src/fetch/src/remote/replay.rs`) counts requests and bytes for one
+in-process source over plain TCP and reads no clock, and phase 9's
+fixture counts requests but no connections and times nothing. So the
+phase builds the measurement before it builds the change.
+
+The reuse is also not the pure optimisation this section first called
+it. Each open pins its own HTTP validator and nothing compares the two:
+the format and cluster size an operation reports come from the probe's
+pin, while every byte it reads comes from the second's, and the length
+the probe measured is never checked against the second open's. A remote
+object that changes between the two opens is therefore described as one
+version and converted as another, with no error, and `compare` -- four
+opens for two URLs, to answer whether two objects are the same -- is the
+most exposed. One open is one pin, so the phase removes that by
+construction rather than by adding a cross-check.
 
 **12. Whole-body sources and `--spool`.** Split out of phase 8 on
 2026-12-12 and appended for the same reason phase 11 was: the push
