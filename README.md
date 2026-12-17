@@ -79,8 +79,11 @@ is the reference for `copy`.
 
 ## Security
 
-Security is the point of this project. Beyond the KVM sandbox, instar
-tightens qemu-img's riskiest behaviours (for example, a backing-file
+Security is the point of this project. Beyond the KVM sandbox, and the
+[confined fetcher process](docs/security.md#the-hostfetcher-partition)
+that keeps network and TLS code out of the process holding `/dev/kvm`
+when the input is a URL, instar tightens qemu-img's riskiest behaviours
+(for example, a backing-file
 reference must resolve inside an allowlist of directories before
 anything is opened — the defence against several backing-file disclosure
 CVEs), and the codebase undergoes

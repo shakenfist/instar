@@ -242,23 +242,32 @@ These architectural properties are verified during every audit:
    Everything a command reads *through* an image still parses in the
    guest.
 
-2. **Rust memory safety:** The codebase is written in Rust with
+2. **Host/fetcher partition:** A URL input is read by two processes.
+   The host resolves, screens and pins the address and connects;
+   the fetcher, `instar-fetch`, speaks HTTP and TLS to the server
+   over that one connected socket and is treated as hostile. It is
+   started before `/dev/kvm` is opened, so it inherits no handle to
+   it, and it reaches the host only through a length-checked
+   `SOCK_SEQPACKET` protocol. See
+   [the partition](security.md#the-hostfetcher-partition).
+
+3. **Rust memory safety:** The codebase is written in Rust with
    explicit `unsafe` blocks for hardware access and FFI. All unsafe
    blocks have been audited and classified.
 
-3. **Bounded decompression:** Decompression buffers are statically
+4. **Bounded decompression:** Decompression buffers are statically
    bounded (COMPRESSED_BUF_SIZE for input, cluster_size for output).
    Compression bombs cannot cause unbounded memory allocation.
 
-4. **Backing chain allowlist:** The VMM validates backing file paths
+5. **Backing chain allowlist:** The VMM validates backing file paths
    against a user-configured allowlist before mapping them into the
    guest. Path traversal attacks are blocked at the host level.
 
-5. **Feature bit enforcement:** Unknown QCOW2 incompatible feature
+6. **Feature bit enforcement:** Unknown QCOW2 incompatible feature
    bits cause immediate rejection. External data file and other
    dangerous features are blocked.
 
-6. **Raw format hardening:** Files without valid format headers or
+7. **Raw format hardening:** Files without valid format headers or
    partition tables are named `unknown` rather than `raw` by default
    (the `--unsafe-quirks` flag names them `raw`, matching qemu-img).
    Each operation decides what the name means for it; in backing
@@ -266,12 +275,12 @@ These architectural properties are verified during every audit:
    does, and the backing-path allowlist is what keeps a backing
    reference away from files that are not images.
 
-7. **Checked arithmetic:** All critical address calculations
+8. **Checked arithmetic:** All critical address calculations
    (L1/L2 lookups, BAT indexing, grain table offsets) use Rust's
    checked arithmetic (`checked_mul`, `checked_add`) to prevent
    integer overflow.
 
-8. **No advisory locking -- a deliberate gap, not a property to
+9. **No advisory locking -- a deliberate gap, not a property to
    rely on.** `qemu-img` takes an OFD lock (`fcntl(F_OFD_SETLKW)`)
    on every image it opens and refuses to write to one another
    process holds; that is what stops it resizing a running VM's
