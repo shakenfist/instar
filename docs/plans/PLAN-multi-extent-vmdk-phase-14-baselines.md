@@ -216,12 +216,19 @@ phase 10's work, with #845.
 4. **Do not generate `compare` baselines for the split fixtures.**
    `compare-human` has none for `vmdk-split-sparse-*` or
    `vmdk-multi-flat`, where `osboxes-vmdk-split-sparse` has a full
-   set, so the corpus is genuinely uneven. But `compare` on these
-   images is covered by `tests/test_convert_split_sparse.py`, which
-   compares a descriptor against qemu's own conversion directly, and
-   that is a stronger check than a recorded string. Document the
-   unevenness and why it is acceptable; do not add ~324 files to
-   testdata to make a table look full.
+   set, so the corpus is genuinely uneven. The decision stands, but
+   step 14c found its stated reason too broad and it is corrected
+   here. `instar compare` on a split descriptor is tested against
+   qemu's own conversion by `TestCompareSplitSparse`, for **one**
+   fixture only, `vmdk-split-sparse-5g-boundary`; the other three
+   split-sparse fixtures are covered for `convert` against qemu's read
+   rather than for `compare`, and `vmdk-multi-flat` has no `compare`
+   case at all. A baseline corpus is still the wrong fix, because a
+   comparison against qemu's live output proves more than a recorded
+   string does, so the gap is recorded in Future work as wanting a
+   test rather than wanting baselines. Document the unevenness and its
+   limit. The plan's earlier "~324 files" figure is dropped: neither
+   step 14c nor this session could reproduce it.
 
 5. **The guard fails on a difference; it does not re-pin.**
    `docs/testing/qemu-versions.md:449` already states the rule -- a
@@ -405,10 +412,14 @@ no workflow, no `tools/ci` script and no `Makefile` target.
 - **#1110, `measure` refuses VMDK descriptor sources.** This phase
   establishes that qemu-img measures them, so the issue has an oracle
   whenever it is picked up.
-- **The `compare` baseline corpus is uneven** across the split
-  fixtures, by decision 4. If `compare` ever loses its dedicated test,
-  the corpus becomes the only coverage and the decision should be
-  revisited.
+- **`vmdk-multi-flat` has no `compare` coverage at all**, and three of
+  the four split-sparse fixtures are covered for `convert` rather than
+  for `compare`. Found by step 14c while documenting decision 4, which
+  had assumed the dedicated test covered all of them; it covers
+  `vmdk-split-sparse-5g-boundary` alone. The fix wanted is a test, not
+  a baseline: extend `TestCompareSplitSparse` past its one fixture.
+  Not taken on here because this phase changes no behaviour and
+  `compare` is untouched by it.
 
 ## Execution notes
 

@@ -77,8 +77,8 @@ class TestQemuCreatePins(InstarTestBase):
     # first with ddb.toolsVersion in a monolithicFlat descriptor, the newest
     # and one between, so a writer change anywhere in the range shows up.
     # One test per version rather than one loop, so stestr can spread them
-    # across workers; each takes over 20 seconds (tests/stestr-timing.txt
-    # has the measured times).
+    # across workers; each takes ten to twenty-odd seconds
+    # (tests/stestr-timing.txt has the measured times).
     def test_pinned_6_0_0_reproduces(self):
         self._check_version('6.0.0')
 
