@@ -793,6 +793,10 @@ mod tests {
         dev.record_io_error("read", 512, &std::io::Error::from_raw_os_error(28));
         assert_eq!(dev.last_io_error.as_deref(), Some("Input/output error"));
 
+        // The store's write lock is released only when it is dropped, and
+        // a second open of the same file is refused while it is held.
+        drop(dev);
+
         // An error with no such suffix is kept whole rather than being
         // truncated at a substring that is not there.
         let mut other = VirtioBlockDevice::new(

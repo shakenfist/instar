@@ -1945,6 +1945,10 @@ mod tests {
             );
         }
 
+        // The first store's write locks are held until it is dropped, and
+        // a fresh store on the same files is refused while they are.
+        drop(store);
+
         // And every boundary the table publishes is one the store will
         // not write across. A fresh store per boundary, because the
         // first refusal makes the store's failure stick and every
