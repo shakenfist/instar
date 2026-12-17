@@ -263,6 +263,21 @@ they are fixed in step 13g alongside the change, not twice.
    already stricter than qemu on extent 1 and already documented as
    such.
 
+   Step 13a qualified this, and the qualification belongs here rather
+   than only in the measurements: **`qemu-img check` never exits 2 on a
+   VMDK at all**, in any of 450 runs, so the open-versus-check stage is
+   invisible in qemu's own exit codes. Following qemu's stage therefore
+   buys parity only for the open-time cases. For the one grain-level
+   fault qemu does catch -- a grain-table entry pointing past EOF --
+   qemu exits 1 where instar exits 2. That divergence is deliberate and
+   predates this phase: it is what instar already answers for extent 1
+   and for every monolithicSparse image, and `docs/check.md:129-131`
+   already says the report is instar's and not qemu's. So the second
+   half of this rule rests on consistency with instar's own shipped
+   convention, not on parity, and changing it would change
+   monolithicSparse too. An absent extent is an open-time case and
+   already exits 1.
+
 3. **Walk every sparse extent, do not sample.** A walk that stops at
    the first extent is what produced the defect; a walk that stops at
    the first *error* is fine and is what `check_vmdk` already does.
@@ -333,6 +348,15 @@ else -- in which case the truncation case moves to exit 2 and only the
 unreadable-header case stays at exit 1. That is why 13a runs first and
 gate 1 holds the rest.
 
+**13a reported and the gate did not fire.** Truncation below the
+metadata length is refused by `qemu-img info` itself at every version
+measured, so it is an open-time case and stays at exit 1; the rule
+stands as written. One sentence of the argument above does not. "Ten
+phases of this plan have treated a divergence in exit code from
+qemu-img as a defect" is the right standard for the open-time cases,
+but it cannot be the reason for the exit-2 half, because qemu has no
+exit 2 for VMDK to diverge from. Decision 2 carries that correction.
+
 ## Steps
 
 | Step | Effort | Model | Isolation | Brief for sub-agent |
@@ -385,6 +409,8 @@ not ticked.
    extent has a corrupt `gdOffset` exits non-zero. Today it exits 0.
 2. The same, for the second extent truncated below its metadata
    length. Today it exits 0.
+   13a widened this: truncation is a false clean at **every** position,
+   extent 1 included, so the criterion covers extent 1 as well.
 3. The same, for a corrupt grain-directory entry in the second extent.
 4. The exit code in items 1-3 is the one 13a's matrix assigns, and the
    plan's *Measurements* records the matrix it was taken from.
@@ -433,6 +459,17 @@ not ticked.
 21. The master plan's phase 12 row reads `Complete` with `455e2e3f`,
     and `docs/plans/index.md` carries the matching ✓.
 
+22. `instar check` on an extent whose VMDK4 magic is overwritten exits
+    1 at discovery, not 63. Today extent 1 exits 63 with "This image
+    format (raw) does not support checks", because instar falls back to
+    reading the first extent as a raw file, and a later extent exits 0.
+    Found by 13a, beyond what the plan anticipated.
+
+23. `instar check` on an extent truncated *inside* its grain data, with
+    its metadata intact, still exits 0. qemu-img accepts this and so
+    must instar; it is the sparse analogue of decision 5, and 13d tests
+    it as a case that must not tighten.
+
 ## Measurements
 
 ### What qemu-img and instar do with a damaged split extent, 2026-12-17
@@ -479,6 +516,164 @@ Cross-checked by the survey against static builds 6.0.0, 8.2.0 and
 `src/check.bin` 65,504 of 786,432 bytes (8%). `src/resize.bin` 91,656
 (12%).
 
+### Where qemu-img's validation boundary sits, 2026-12-17 (step 13a)
+
+Method. Three 5 GiB fixtures, so three extents (2 GiB, 2 GiB, 1 GiB
+for the sparse and flat subformats alike): `sp` (blank
+`twoGbMaxExtentSparse`, no grains), `spd` (the same with one 64 KiB
+grain written into each extent, built by `qemu-img convert` from a raw
+file) and `fl` (`twoGbMaxExtentFlat`). Each damage class was applied to
+extent 1, 2 and 3 (last) in a fresh copy: 75 cells, each run through
+`qemu-img info` and `qemu-img check` at 10.0.13, 6.0.0, 7.2.0, 8.2.0,
+9.0.0 and 10.2.0, and `instar check`, 975 commands, each one's own exit
+code, stdout and stderr captured, no pipelines. Transcripts are in the
+13a session scratchpad (`results/<fixture>/<position>/<class>/`);
+they are not committed. `qemu-img info` opens the image and does not
+check it, so a failure there is an open-time refusal and a failure only
+in `check` is a check-time one. The fixtures were never damaged in
+place and the pristine copies were re-hashed afterwards.
+
+Every qemu-img cell below is **identical across all six versions**
+(exit codes, stdout and stderr, down to the message text, in all 75
+cells) and **identical across extent positions 1, 2 and last** apart
+from the extent's own length or sector number in the message. `sp` and
+`spd` agree on every class they share.
+
+| Damage (extent file unless stated) | qemu `info` | qemu `check` | Stage | `instar check`, extent 1 | `instar check`, extent 2 and last |
+|---|---|---|---|---|---|
+| 1. VMDK4 magic overwritten | rc 1 `Image not in VMDK format` | rc 1, same | **open** | rc 63 `This image format (raw) does not support checks` | rc 0, clean |
+| 2. `gdOffset` = `0xffff_ffff_ffff_ffff` | rc 1 `Failed to read footer: Input/output error` | rc 1, same | **open** | rc 2, 1 error | rc 0, clean |
+| 2b. `gdOffset` = `0x10000000` sectors (not the sentinel) | rc 0 | rc 0, clean | none | rc 2, 1 error | rc 0, clean |
+| 3. grain-directory entry 0 = `0x10000000` | rc 0 | rc 0, clean | none | rc 2, 1 error | rc 0, clean |
+| 3b. grain-table entry for the one grain = `0x10000000` | rc 0 | rc 1; stderr `ERROR: cluster offset for sector N points after EOF`, `qemu-img: Check failed: Invalid argument`; stdout empty | **check** | rc 2, 2 errors | rc 0, clean |
+| 4a. truncated to metadata length minus 512 | rc 1 `File truncated, expecting at least 327680 bytes` (196608 for extent 3) | rc 1, same | **open** | rc 0, clean | rc 0, clean |
+| 4b. truncated to 512 bytes | rc 1, same message | rc 1, same | **open** | rc 0, clean | rc 0, clean |
+| 5. truncated 32 KiB into its grain | rc 0 | rc 0, clean | none | rc 0, clean | rc 0, clean |
+| 6. file absent | rc 1 `Could not open 'sp.vmdk': Could not open 'sp-s002.vmdk': No such file or directory` | rc 1, same | **open** | rc 1 `Backing file not found: .../sp-s002.vmdk` | rc 1, same |
+| 7. descriptor span +65,536 sectors, flat | rc 0 | rc 0, clean | none | rc 0, clean | rc 0, clean |
+| 7. same, sparse | rc 0, virtual size unchanged | rc 0, clean | none | rc 0, clean | rc 0, clean |
+| 8. descriptor span -65,536 sectors, flat | rc 0 | rc 0, clean | none | rc 0, clean | rc 0, clean |
+| 8. same, sparse | rc 0, virtual size unchanged | rc 0, clean | none | rc 0, clean | rc 0, clean |
+
+Classes 2b and 3b are additions to the brief's eight. 2b is needed
+because `0xffff_ffff_ffff_ffff` is qemu's "grain directory is in a
+footer" sentinel, so class 2 exercises the footer path and says nothing
+about a merely wrong `gdOffset`. 3b is the only class that reaches the
+grain walk.
+
+#### What the matrix settles
+
+1. **Truncation below the metadata length is refused at open, at every
+   version.** `qemu-img info` fails with the same message as `check`,
+   so the trigger for gate 1 ("qemu validates extent length somewhere
+   other than open") is **not met** and decision 2's truncation case
+   stays at exit 1 at discovery. The same holds for an unreadable
+   magic, the footer sentinel and an absent extent.
+2. **The open-time length test is sharp and measured to the byte.** On
+   an extent whose header says 640 sectors of metadata (327,680 bytes),
+   a file of 327,168 bytes is refused and one of 327,169 bytes opens.
+   That is consistent with qemu comparing the file length rounded up to
+   a whole sector against `overhead * 512`; the rounding is inferred
+   from that threshold, the threshold itself is measured. A file longer
+   than the metadata requires is never refused, which agrees with
+   decision 5.
+3. **qemu-img check never exits 2 on a VMDK.** Across all 450 qemu
+   `check` runs the exit code is 0 or 1 and nothing else, including
+   for the one class (3b) where it finds a grain-level fault. It
+   reports that as `Check failed: Invalid argument` and exit 1, not as
+   a corruption count. **This qualifies decision 2's rationale.** The
+   plan argues that stage decides the exit code because qemu exits 1
+   for an open-time refusal; but qemu also exits 1 for a check-time
+   one, so the open/check split is **invisible in qemu's exit codes**.
+   Exit 2 for a grain-level fault in a later extent is instar's own
+   convention (it is what instar already does on extent 1, and
+   `docs/check.md` already says the report is instar's), not parity.
+   The decision can still stand on that basis, and the open-time cases
+   still need exit 1 to match qemu, but the sentence "instar would
+   exit 2 where `qemu-img check` exits 1 on the same bytes" is true of
+   class 3b as well, so decision 2's text should say that this
+   divergence already exists on extent 1 and is deliberate, rather than
+   present parity as the reason for the split.
+4. **qemu-img check does validate grain metadata inside an extent it
+   opened, but only the grain-table entries, and weakly.** Class 3b is
+   caught, at check, naming the guest sector. Classes 2b and 3 are not:
+   qemu opens through a `gdOffset` or a grain-directory entry that points
+   past EOF and reports the image clean. Reading such an image back
+   with `qemu-img convert -O raw` exits 0 and silently returns zeros
+   for the data that was in the unreachable table (measured: the first
+   differing byte is the grain at 2 GiB + 1 MiB). The mechanism, a read
+   past EOF being zero-filled by the file layer, is inferred, not
+   measured. instar is stricter than qemu here on extent 1 (exit 2 on
+   2b and 3 where qemu exits 0), as `docs/check.md` already says.
+5. **qemu-img check does not catch a truncated grain.** It rejects a
+   grain-table entry only when the grain *starts* at or beyond the end
+   of the file: with the extent cut to exactly the metadata length
+   (327,680) `check` exits 1, at 327,681 bytes it exits 0 with the grain
+   missing 65,535 of its 65,536 bytes. Class 5 therefore exits 0 at
+   qemu, and a read-back (`convert -O raw`, exit 0) returns zeros for
+   the cut tail (first differing byte at offset 2 GiB + 1 MiB +
+   32,768). `instar check` agrees with qemu on class 5, so no extra
+   strictness is expected of the phase there, and the plan's "file
+   truncated inside the grain data" case should be tested as **stays
+   exit 0**, matching decision 5's spirit, not as an error.
+6. **For a sparse extent qemu ignores the descriptor's declared span.**
+   Editing a sparse extent's span in the descriptor leaves `qemu-img
+   info`'s virtual size at 5 GiB for both a longer and a shorter span,
+   so there is no span-versus-file test to mirror for sparse. (That
+   qemu takes the size from the extent's own header is inferred.) For
+   a flat extent the descriptor span is honoured (5.03 GiB and 4.97
+   GiB) and qemu-img accepts a span that disagrees with the file in
+   either direction. Both agree with the shipped flat rule in
+   `docs/check.md:133-137`.
+
+#### instar against the same cells
+
+Extents 2 and last are checked for nothing. `instar check` exits 0 and
+reports the image clean for classes 1, 2, 2b, 3, 3b, 4a and 4b on both
+of them, which is the defect this phase exists for, now measured for
+the whole matrix and for a third extent. The only non-zero results are
+extent 1 (rc 2 for 2, 2b, 3 and 3b; rc 63 for 1) and an absent extent
+at any position (rc 1).
+
+**Three things the 2026-12-17 table above did not record:**
+
+- **Truncating extent 1 is also a false clean.** `instar check` exits 0
+  on an extent 1 cut below its metadata (4a, 4b); qemu-img exits 1. The
+  four-row table above only truncated extent 2, so the fix is not
+  confined to later extents.
+- **A bad magic on extent 1 exits 63**, with `This image format (raw)
+  does not support checks`: instar falls back to treating the first
+  extent as a raw file. qemu-img exits 1. This is a third code on the
+  same damage and should be an open-time exit 1 like the others.
+- A missing extent produces `Backing file not found` at **all three
+  positions and both subformats**, so the wording fix is needed for
+  flat as well as sparse.
+
+Nothing in the earlier table is contradicted: extent 2 `gdOffset` and
+extent 2 truncation are false cleans again (rc 0), extent 2 deleted is
+rc 1 with the same message, and extent 1 `gdOffset` is rc 2.
+
+#### Notes and limits
+
+- **Fixtures agree before damage.** `instar create` and `qemu-img
+  create` give byte-identical extent files for both subformats. The
+  descriptors differ in exactly one line, `CID=`: instar writes the
+  fixed `fffffffe` and qemu a random value. Anything that calls the two
+  outputs "byte-identical" is therefore comparing with the CID
+  normalised. This is not a defect. Both fixtures check clean under
+  both tools.
+- **The data-bearing fixture is qemu-built only.** The release binary
+  (built 2026-12-14) refuses `convert -O vmdk --subformat
+  twoGbMaxExtentSparse`, listing only `monolithicSparse`,
+  `streamOptimized` and `monolithicFlat`, although `docs/convert.md`
+  describes it. Not investigated: the binary may predate that work.
+  `check` and `resize` are unaffected, and the blank-fixture results,
+  which use instar's own `create`, agree with the data fixture's.
+- Class 7 and 8 on a sparse extent also show a pre-existing difference
+  outside this phase: `instar info` reports the descriptor's span
+  (5.03 GiB and 4.97 GiB) where qemu-img reports the header's 5 GiB.
+  Not checked against the code and not part of `check`.
+
 ## Future work
 
 - **Growing a split VMDK by appending extents is declined**, not
@@ -502,6 +697,76 @@ Cross-checked by the survey against static builds 6.0.0, 8.2.0 and
 To be filled in as the phase runs. Expected: the false clean on a
 damaged later extent, and the "Backing file not found" wording for an
 extent.
+
+## Execution notes
+
+### The back brief, 2026-12-17
+
+All four points answered before any step ran, in one sitting:
+
+1. **Decision 2, the exit codes:** follow qemu's boundary. Exit 1 at
+   discovery for damage qemu rejects when opening; exit 2 from the
+   grain walk for damage it opens through. 13a then qualified the
+   *reason* for the second half, and decision 2 records that.
+2. **Decision 6, resize:** keep refusing, with a message that names the
+   subformat and says qemu-img refuses too. Appending extents is
+   declined, not deferred.
+3. **The behaviour change ships as the fix.** `check` will exit
+   non-zero on images it reports clean today; that is the defect being
+   corrected, and it is called out in the documentation step and the
+   pull request body.
+4. **This session may push and open the pull request** when the
+   definition of done has been run.
+
+### Gate 1, after step 13a, 2026-12-17
+
+**The gate did not fire; the plan's rule stands.** 13a ran 975
+commands over 75 damage cells at six qemu versions. Truncation below
+the metadata length is refused by `qemu-img info` itself, so it is an
+open-time case and keeps exit 1, which is what gate 1 existed to
+confirm. Every qemu cell agreed across all six versions and across
+extent positions.
+
+Three things 13a found that the plan did not anticipate, all recorded
+at source rather than carried as a side note:
+
+- **Truncation is a false clean at every position**, extent 1
+  included, not only in later extents. Definition of done item 2 is
+  widened accordingly. The per-extent length check fixes all positions
+  at once, so this costs no extra work.
+- **A corrupt magic on extent 1 exits 63**, because instar falls back
+  to reading that extent as raw. That is a third exit code for one
+  damage class and it is wrong on a VMDK that is checkable; it becomes
+  an open-time exit 1 in 13b. New definition of done item 22.
+- **Truncation inside the grain data must stay exit 0.** qemu accepts
+  it, so 13d tests it as a case that must not tighten. New item 23.
+
+Two observations outside the phase's scope, neither acted on:
+
+- `instar info` reports a sparse extent's declared descriptor span
+  where qemu-img reports the header's capacity, so a descriptor whose
+  span was edited reads as 5.03 GiB against qemu's 5 GiB. Pre-existing,
+  not part of `check`, and to be filed rather than fixed here.
+- Instar's and qemu's split VMDK output differ in the `CID=` line --
+  instar writes a fixed `fffffffe`, qemu a random value -- with the
+  extent files byte-identical. Not a defect, but it means the
+  "byte-identical to qemu-img" claims in phases 10 and 11 are
+  comparisons with the CID normalised, which is worth knowing when
+  reading them.
+
+### The binary used for measurement, 2026-12-17
+
+13a's qemu-img columns are independent of instar's build, but its
+`instar check` columns were taken with `src/target/release/instar` from
+2026-12-14. That binary's own `convert --subformat` help lists only
+`monolithicSparse`, `streamOptimized` and `monolithicFlat`, so it was
+built from a tree predating phase 11's convert work despite its
+timestamp, and the management session's first claim that it was
+representative rested on too narrow a window of history -- the
+`check` and `resize` paths were in fact touched repeatedly through
+December. The binary was rebuilt from this branch before any of 13a's
+instar-side results were relied on, and the headline cells were
+re-measured against it.
 
 ## Back brief
 
