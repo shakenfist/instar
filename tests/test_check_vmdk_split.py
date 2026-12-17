@@ -355,6 +355,37 @@ class TestCheckSplitSound(_SplitCheckBase):
     def test_sound_split_flat_is_clean(self):
         self.assert_clean_image(self.flat_image(), 'split-flat')
 
+    def test_a_flat_extent_after_a_sparse_one_is_not_walked(self):
+        """A descriptor that leads with a sparse extent and names a flat one later is clean.
+
+        A flat extent has no grain metadata to walk, and walking one as though
+        it had would read its payload as a header and report errors on a sound
+        image. `qemu-img check` exits 0 on the same image. instar's writers
+        never produce this shape, so the descriptor is rewritten here: the
+        second extent of a three GiB split-sparse image is replaced by a flat
+        file of the same span. A descriptor led by a flat extent takes another
+        route entirely, which is why the sparse extent comes first.
+        """
+        directory = self.fresh_dir()
+        descriptor = directory / f'{IMAGE_STEM}.vmdk'
+        _, stderr, rc = self.run_instar('create', '-q', '-f', 'vmdk', '-o', f'subformat={SPLIT_SPARSE}', descriptor,
+                                        3 * GIB)
+        self.assertEqual(0, rc, f'creating the image failed: {stderr}')
+        image = _Image(descriptor)
+        self.assertEqual(2, len(image.extents), 'three GiB should be two extents')
+
+        second = image.declared[1]
+        flat = directory / f'{IMAGE_STEM}-f002.vmdk'
+        with open(flat, 'wb') as handle:
+            handle.truncate(second['sectors'] * SECTOR)
+        image.extents[1].unlink()
+        text, _ = read_descriptor(descriptor)
+        old = f'RW {second["sectors"]} {second["kind"]} "{second["filename"]}"'
+        self.assertEqual(1, text.count(old), f'{old!r} not found exactly once in the descriptor')
+        descriptor.write_text(text.replace(old, f'RW {second["sectors"]} FLAT "{flat.name}" 0'))
+
+        self.assert_clean_image(_Image(descriptor), 'sparse extent then flat extent')
+
     def test_sound_split_sparse_reports_the_first_extents_allocation(self):
         """The report counts clusters on the first extent alone, three extents or not.
 
