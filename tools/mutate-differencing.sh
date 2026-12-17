@@ -1956,7 +1956,7 @@ rust_case 'vmm-extent-header-read-opens-anything' "${CHAIN_LIB}" \
         .map(|m| m.is_file())
         .unwrap_or(false)
     {
-        return None;
+        return Err("is not a regular file".to_string());
     }
     let mut header = [0u8; vmdk::HEADER_FULL_SIZE];
     std::fs::OpenOptions::new()

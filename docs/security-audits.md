@@ -225,11 +225,12 @@ These architectural properties are verified during every audit:
    itself (at most 8 KiB, `MAX_DESCRIPTOR_BYTES`), parsed to resolve
    and validate the extent paths before anything is attached; and
    the first 79 bytes of each sparse extent, parsed for the grain
-   size `info` reports as a cluster size. Both are bounded by
+   size `info` reports as a cluster size and for the metadata length
+   the extent's file must be at least as long as. Both are bounded by
    construction -- fixed-size buffers, magic checked before
    decoding, safe-Rust parsers over slices, and results that are
-   reported rather than used to compute a host-side offset or
-   length. See
+   reported or compared with a file's length to refuse a damaged
+   image, never used to compute a host-side offset or length. See
    [vmdk/vmdk-extents.md](vmdk/vmdk-extents.md#instar-support). The
    second is the pre-launch probes of `rebase`, `resize`, `amend`
    and `bitmap`, which parse the image's header (and for a VHDX its
