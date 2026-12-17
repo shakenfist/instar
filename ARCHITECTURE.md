@@ -201,6 +201,7 @@ documented in
 | What each format parser supports | [docs/format-internals.md](docs/format-internals.md) |
 | qemu-img parity and coverage matrix | [docs/format-coverage.md](docs/format-coverage.md) |
 | Security model, format auto-detection, image-handling CVE catalogue | [docs/security.md](docs/security.md) |
+| Reading an input over the network: operations, arguments, wire protocol | [docs/remote-input.md](docs/remote-input.md), [docs/crates/fetch-protocol.md](docs/crates/fetch-protocol.md) |
 | Unsafe-code audit results | [docs/security-audits.md](docs/security-audits.md) |
 | Safe versus unsafe quirks | [docs/quirks.md](docs/quirks.md) |
 | Building, dev containers, toolchain pinning, conventions, CI, releases | [docs/development.md](docs/development.md) and its parts |
