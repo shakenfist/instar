@@ -20965,6 +20965,10 @@ fn execute_convert(
     // a structured target, which grows by design, and a device with no
     // capacity.
     let mut no_create_finish: Option<NoCreateFinish> = None;
+    // The length a fixed VHDX's file must be left at, when this run opened
+    // one. Its device is opened longer than this -- see the branch below --
+    // so the file is cut back to it once the guest has finished.
+    let mut vhdx_fixed_file_length: Option<u64> = None;
     let output_backing = if exec.no_create {
         // `--no-create` writes into a target the user supplied, so the
         // target has to be opened as it stands. `BackingStore::open` is
@@ -21129,9 +21133,10 @@ fn execute_convert(
         split.open(&mut split_opened)?
     } else if is_vhdx_fixed {
         // A fixed VHDX's file is as long as qemu-img's from the start, so
-        // the device is exactly that long and the file is extended to it
-        // before the guest runs. `output_capacity` is the layout's file
-        // length (compute_output_capacity's fixed branch). The layout is
+        // the file is extended to its final length -- rounded up to a whole
+        // output sector -- before the guest runs, and cut back to the layout's
+        // file length afterwards. `output_capacity` is that file length
+        // (compute_output_capacity's fixed branch). The layout is
         // computed here, as create computes its own, so both pass the
         // same geometry to the shared opener; an EFBIG from the
         // filesystem is then refused by name for both.
@@ -21139,6 +21144,7 @@ fn execute_convert(
             vhdx::layout(capacity_vsize, exec.output_block_size, false).map_err(|e| {
                 format!("convert: cannot lay out a fixed VHDX of {capacity_vsize} bytes: {e:?}")
             })?;
+        vhdx_fixed_file_length = Some(geometry.fixed_file_length);
         // convert's own cleanup is `output_cleanup` below, which keeps
         // an output holding bytes; this record exists only so a refused
         // `set_len` does not remove a file the user already had.
@@ -21148,6 +21154,11 @@ fn execute_convert(
             &output_file_path,
             &exec.output,
             &geometry,
+            // The guest writes whole output sectors, so the last write of a
+            // file that ends inside one is a padded full sector. The device
+            // has to take it; the file is cut back to its real length once
+            // the guest finishes.
+            sector_rounded(geometry.fixed_file_length, exec.sector_size),
             &mut opened,
         )?
     } else if is_structured_output {
@@ -21913,6 +21924,17 @@ fn execute_convert(
                     output_file_path.display()
                 )
             })?;
+    }
+
+    // A fixed VHDX's device was rounded up to a whole output sector so the
+    // guest's padded final write would be taken; cut the file back to the
+    // length its layout declares. The length is the one that open rounded,
+    // so the pair cannot disagree about the layout. `None` is anything that
+    // did not open a fixed VHDX here, every `--no-create` run included --
+    // there the target's length is the user's.
+    if let Some(file_length) = vhdx_fixed_file_length {
+        let f = std::fs::OpenOptions::new().write(true).open(&output_file_path)?;
+        f.set_len(file_length)?;
     }
 
     // For monolithicFlat output, truncate the flat extent file to
@@ -26030,6 +26052,7 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
                 output_path,
                 &args.filename,
                 &geometry,
+                geometry.fixed_file_length,
                 cleanup.files(),
             )?,
             geometry.fixed_file_length,
@@ -26336,10 +26359,21 @@ fn fixed_vhdx_geometry(
 /// Open a fixed VHDX's output, extended sparsely to its final length.
 ///
 /// `BackingStore::open` creates (or truncates) the file and `set_len`s it
-/// to the fixed file length the layout gives, before the guest runs. The
-/// device is then exactly that long, so the guest cannot leave the file
-/// the wrong length, and the guest's own capacity check catches a host
-/// that sized it differently. When the filesystem refuses the length with
+/// to `device_len`, before the guest runs, so the guest cannot leave the
+/// file short and its own capacity check catches a host that sized the
+/// device below the layout.
+///
+/// `device_len` is the layout's `fixed_file_length` rounded up to a whole
+/// output sector, which is not always that length: the guest addresses
+/// the output in whole sectors, so a file ending inside one is finished
+/// by a zero-padded full-sector write that a device cut to the exact
+/// length would refuse part way (issue #879). The caller that rounds it
+/// is the caller that cuts the file back afterwards. `create` passes the
+/// layout's length unrounded: it writes the headers, the BAT and the
+/// metadata and leaves the payload a hole, so none of its writes reaches
+/// the sector the file ends inside.
+///
+/// When the filesystem refuses the length with
 /// `EFBIG` the file is removed again -- if this run created it, which is
 /// [`CreatedOutputFiles`]'s rule -- so a refused open leaves nothing it
 /// made behind, and the error says what was asked for and why it could
@@ -26360,10 +26394,11 @@ fn open_fixed_vhdx_output(
     path: &Path,
     filename: &str,
     geometry: &vhdx::VhdxLayout,
+    device_len: u64,
     opened: &mut created_files::CreatedOutputFiles,
 ) -> Result<BackingStore, Box<dyn std::error::Error>> {
     opened.record_open(path);
-    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {
+    BackingStore::open(path, false, Some(device_len), false).map_err(|e| {
         if e.raw_os_error() == Some(libc::EFBIG) {
             opened.remove_created();
         }
@@ -29018,8 +29053,15 @@ mod create_option_tests {
         std::fs::write(&path, b"old contents").unwrap();
         let geometry = vhdx::layout(64 * 1024 * 1024, 0, false).unwrap();
         let mut opened = created_files::CreatedOutputFiles::default();
-        let backing =
-            open_fixed_vhdx_output("create", &path, "f.vhdx", &geometry, &mut opened).unwrap();
+        let backing = open_fixed_vhdx_output(
+            "create",
+            &path,
+            "f.vhdx",
+            &geometry,
+            geometry.fixed_file_length,
+            &mut opened,
+        )
+        .unwrap();
         assert_eq!(backing.size(), geometry.fixed_file_length);
         assert!(!backing.is_sparse());
         drop(backing);

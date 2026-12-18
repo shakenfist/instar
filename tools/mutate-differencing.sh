@@ -2870,8 +2870,8 @@ rust_case 'create-host-vhdx-fixed-backing-refusal-removed' "${VMM_MAIN}" \
 # serves convert as well, so the convert case below mutates the same
 # lines against its own test.
 integration_case 'create-host-vhdx-fixed-efbig-mapping-removed' "${VMM_MAIN}" \
-    $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            opened.remove_created();\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
-    $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
+    $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            opened.remove_created();\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
+    $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
     'test_create.TestCreateVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
 
 # A fixed VHDX convert, from the host's CLI gate to the guest's BAT
@@ -2926,8 +2926,8 @@ integration_case 'convert-host-vhdx-fixed-output-sized-as-dynamic' "${VMM_MAIN}"
 # sharing the helper would otherwise have left convert's ceiling
 # refusal resting on create's test.
 integration_case 'convert-host-vhdx-fixed-efbig-mapping-removed' "${VMM_MAIN}" \
-    $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            opened.remove_created();\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
-    $'    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
+    $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            opened.remove_created();\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
+    $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
     'test_convert.TestConvertVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
 
 # Fixed VHDX measure, from the host's -o parser to the guest's calculator.
