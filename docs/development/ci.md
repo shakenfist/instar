@@ -152,6 +152,55 @@ The one exception is `mermaid-lint.yml`, which runs on
 ships `docker.io`, so it needs no install step -- but the label has to be
 listed in `.github/actionlint.yaml` or actionlint rejects the workflow.
 
+### Fork pull requests
+
+**A pull request from a fork runs nothing until a maintainer releases
+it, and no job in this repository carries a fork guard of its own.**
+That is the whole posture, and it is one setting rather than a property
+of the workflows: this repository's Actions contributor-approval policy
+is `all_external_contributors`, not the default that covers first-time
+contributors only. One gate stands in front of every job, so nothing
+is asked of the jobs themselves.
+
+The gate is what makes the runner pool above safe to point at a
+contributor's code. Almost every job here runs on the self-hosted pool,
+those runners hold credentials that reach the rest of the fleet, and a
+job that runs `make instar` runs a build script out of the checkout. A
+guard on each job would be the other way to arrange this, and would
+cost every fork pull request its CI signal; the gate costs a maintainer
+an explicit decision per run instead.
+
+Three things about what the gate does and does not do, each of which
+has been got wrong here before:
+
+- **The runs are created, and wait.** They are not suppressed. Each
+  `pull_request` run appears within seconds and attempt 1 ends
+  `action_required`. Anything reading a run's status alone -- a
+  dashboard, a script -- sees completed runs on a pull request where
+  nothing executed. Release them with "Approve and run workflows" on
+  the checks tab.
+- **Approval is per run, not per contributor.** A contributor approved
+  on one commit does not inherit that approval for the next push, which
+  is the difference between this policy and the default.
+- **It does not cover `pull_request_target`.** No approval gate holds
+  that trigger. This repository declares no such workflow today, and a
+  job added under it would need a fork guard of its own, or to read the
+  head as data and never check it out.
+
+The setting itself is not in any file here. It is read with
+
+```bash
+gh api repos/shakenfist/instar/actions/permissions/fork-pr-contributor-approval
+```
+
+which answers `{"approval_policy": "all_external_contributors"}` and
+needs a credential with administrative access -- `GITHUB_TOKEN` cannot
+be granted it, so no workflow can check this. `.github/fork-posture.json`
+declares the posture in the form the fleet's `fork-guards` consistency
+audit reads, and points back at this section; that file is a statement
+of what the setting is, and nothing in the repository can prove it, so
+the two are kept in step by whoever changes either.
+
 ### apt and its locks
 
 A runner can still be running its own apt job (`apt-daily`, or an
