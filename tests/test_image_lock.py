@@ -145,7 +145,7 @@ class TestImageLock(InstarTestBase):
         with tempfile.TemporaryDirectory() as td:
             path = self._make(td, 'image.raw', 'raw')
             with _HeldLocks(path, QEMU_LIKE):
-                _, stderr, rc = self._run('info', '-f', 'raw', path)
+                _, stderr, rc = self._run('info', path)
             self.assertEqual(rc, 0, stderr)
 
     # ----------------- qcow2, needs the guest -----------------
