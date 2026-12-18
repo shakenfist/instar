@@ -19,7 +19,7 @@ Nothing here reaches the network. The server binds a loopback address on a
 port the kernel chooses, and the TLS chain is minted in the test's own
 temporary directory and trusted only by the one run that was given it.
 
-# Why the request counter is part of the server
+# Why the counters and the delays are part of the server
 
 Several of the properties being proved are about requests that must never
 happen: a URL naming a loopback address without the opt-in, a URL naming the
@@ -28,6 +28,15 @@ refused by the privileged process before it resolves or connects, and the
 only way to show that from outside is a server that was listening and was
 never spoken to. So every handler increments a counter, and `requests` is
 read after the run.
+
+Accepted connections and completed TLS handshakes are counted apart from
+requests, because one keep-alive connection carries many of them: how many
+times an operation opened the source is a fact about connections, and no
+request count can report it. For the same reason the server can be told to
+wait a fixed number of milliseconds before it takes up a connection and
+before it answers each request, which puts a chosen round trip in front of
+exchanges that otherwise happen at loopback speed. That is the only way on
+one machine to see what an open costs a reader the object is far away from.
 """
 
 import datetime
@@ -38,6 +47,7 @@ import os
 import ssl
 import sys
 import threading
+import time
 
 
 # The behaviours a server can be built with. Each names what the server does
@@ -149,8 +159,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         """Keep the server's own chatter out of the test's output."""
         self.server_state.log.append(fmt % args)
 
+    def _path(self):
+        """The file this connection is served from."""
+        return self.server_state.path_for(self.client_address)
+
+    def _etag(self):
+        return self.server_state.etag(self._path())
+
     def _total(self):
-        return os.path.getsize(self.server_state.path)
+        return os.path.getsize(self._path())
 
     def _requested_range(self, total):
         """The byte range this request asks for, or None if it asks for none.
@@ -179,7 +196,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         """The headers a conditional read can pin this source to."""
         if self._behaviour == BEHAVIOUR_NO_VALIDATOR:
             return
-        self.send_header('ETag', self.server_state.etag())
+        self.send_header('ETag', self._etag())
         self.send_header(
             'Last-Modified',
             datetime.datetime(2026, 1, 2, 3, 4, 5).strftime('%a, %d %b %Y %H:%M:%S GMT'))
@@ -191,7 +208,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Accept-Ranges', 'bytes')
         self._send_validator()
         self.end_headers()
-        with open(self.server_state.path, 'rb') as handle:
+        with open(self._path(), 'rb') as handle:
             self.wfile.write(handle.read())
 
     def _send_status_only(self, status, location=None, retry_after=None):
@@ -212,6 +229,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         # connection reuses a handler, which would otherwise leave whatever
         # the last GET on it was answered with.
         self._behaviour = state.behaviour
+        state.delay_request()
         total = self._total()
         self.send_response(200)
         self.send_header('Content-Length', str(total))
@@ -223,6 +241,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         state = self.server_state
         state.requests += 1
         behaviour = self._behaviour = state.next_behaviour()
+        state.delay_request()
 
         if behaviour == BEHAVIOUR_STALL:
             # Nothing is sent, not even a status line: the request is left
@@ -283,11 +302,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         # turns the conditional ranged request into a request for the whole
         # body. Serving that honestly is what makes a changed source visible
         # to the fetcher as a reply that is not a 206.
-        if conditional is not None and conditional != state.etag():
+        if conditional is not None and conditional != self._etag():
             self._send_whole_body(total)
             return
 
-        with open(state.path, 'rb') as handle:
+        with open(self._path(), 'rb') as handle:
             handle.seek(start)
             chunk = handle.read(end - start + 1)
 
@@ -349,28 +368,78 @@ class _Server(http.server.ThreadingHTTPServer):
     """
 
     state = None
+    # The TLS context a connection is wrapped in once it has been accepted, or
+    # None for a plain server. Held here and applied per connection rather than
+    # to the listening socket, so that accepting a connection and completing
+    # its handshake are two events the server can count separately.
+    tls_context = None
 
     def handle_error(self, request, client_address):
         self.state.log.append(
             'connection from {} ended: {!r}'.format(client_address, sys.exc_info()[1]))
 
+    def get_request(self):
+        """Take up one connection, counting it and its handshake.
+
+        The accept delay is taken before the handshake begins, so it stands in
+        for the round trips of the connect and the handshake together; a
+        handshake that fails is not counted and leaves the connection closed,
+        as `socketserver` expects of an `OSError` from here.
+        """
+        connection, address = self.socket.accept()
+        self.state.connections += 1
+        self.state.number_connection(address)
+        self.state.delay_accept()
+        if self.tls_context is not None:
+            try:
+                connection = self.tls_context.wrap_socket(connection, server_side=True)
+            except OSError:
+                connection.close()
+                raise
+            self.state.handshakes += 1
+        return connection, address
+
 
 class _State:
     """What one server knows: its file, its behaviour (fixed or a per-GET sequence) and what it was asked."""
 
-    def __init__(self, path, behaviour, sequence=None):
+    def __init__(self, path, behaviour, sequence=None, accept_delay_ms=0, request_delay_ms=0,
+                 later_path=None, later_from_connection=2):
         self.path = str(path)
+        self._later_path = str(later_path) if later_path is not None else None
+        self._later_from = later_from_connection
+        # Which connection, counting from one, each live peer address is.
+        self._connection_numbers = {}
         self.behaviour = behaviour
         self._sequence = list(sequence) if sequence else None
         self._lock = threading.Lock()
         self.requests = 0
+        # Incremented from the accept loop only, which is one thread, so these
+        # two need no lock while `requests` is raised by each handler thread.
+        self.connections = 0
+        self.handshakes = 0
+        self._accept_delay = accept_delay_ms / 1000.0
+        self._request_delay = request_delay_ms / 1000.0
         self.generation = 0
         self.log = []
         # One `(first, last, if_range)` per ranged GET, in the order they
         # arrived.
         self.conditions = []
-        with open(self.path, 'rb') as handle:
-            self._digest = hashlib.sha256(handle.read()).hexdigest()[:16]
+        self._digests = {}
+        for served in (self.path, self._later_path):
+            if served is not None:
+                with open(served, 'rb') as handle:
+                    self._digests[served] = hashlib.sha256(handle.read()).hexdigest()[:16]
+
+    def number_connection(self, address):
+        """Record which connection `address` is; the accept loop is the only caller."""
+        self._connection_numbers[address] = self.connections
+
+    def path_for(self, address):
+        """The file the connection from `address` is served from."""
+        if self._later_path is not None and self._connection_numbers.get(address, 1) >= self._later_from:
+            return self._later_path
+        return self.path
 
     def next_behaviour(self):
         """What the GET now arriving is answered with.
@@ -386,20 +455,34 @@ class _State:
                 return self._sequence.pop(0)
             return self._sequence[0]
 
-    def etag(self):
+    def delay_accept(self):
+        """Wait the configured time before a connection is taken up."""
+        if self._accept_delay:
+            time.sleep(self._accept_delay)
+
+    def delay_request(self):
+        """Wait the configured time before a request is answered."""
+        if self._request_delay:
+            time.sleep(self._request_delay)
+
+    def etag(self, path=None):
         """A strong entity tag, which is the only kind `If-Range` can use."""
-        return '"{}-{}"'.format(self._digest, self.generation)
+        return '"{}-{}"'.format(self._digests[str(path) if path is not None else self.path], self.generation)
 
 
 class RangeServer:
     """A loopback ranged-GET server over one file, as a context manager.
 
     `url` is what to hand `instar info`. `requests` counts every request the
-    server answered, which is how a test shows that one was never made.
+    server answered, which is how a test shows that one was never made;
+    `connections` and `handshakes` count the connections taken up and the TLS
+    handshakes finished, which is how it shows how many times the source was
+    opened.
     """
 
     @classmethod
-    def over_tls(cls, path, directory, behaviour=BEHAVIOUR_CORRECT):
+    def over_tls(cls, path, directory, behaviour=BEHAVIOUR_CORRECT, accept_delay_ms=0,
+                 request_delay_ms=0):
         """A TLS server over `path`, carrying the anchor that trusts it.
 
         The chain is minted into `directory`, which the caller owns and
@@ -407,19 +490,36 @@ class RangeServer:
         `INSTAR_FETCH_TRUST_ANCHOR`.
         """
         anchor, chain, key = mint_trust_chain(directory)
-        return cls(path, behaviour=behaviour, certificate=chain, key=key, anchor=anchor)
+        return cls(path, behaviour=behaviour, certificate=chain, key=key, anchor=anchor,
+                   accept_delay_ms=accept_delay_ms, request_delay_ms=request_delay_ms)
 
     def __init__(self, path, behaviour=BEHAVIOUR_CORRECT, certificate=None, key=None,
-                 anchor=None, sequence=None):
+                 anchor=None, sequence=None, accept_delay_ms=0, request_delay_ms=0,
+                 later_path=None, later_from_connection=2):
         """Serve `path`, answering every GET with `behaviour`.
+
+        `later_path` names a different object, served on every connection from
+        number `later_from_connection` (counted from one) onward under the
+        same URL, as a pool of backends that disagree about one name would. A
+        reader that opens the source once only ever meets `path`.
 
         `sequence`, a list of behaviours, replaces that for a test that needs
         the answer to change: GET number N is answered with entry N, the probe
         being the first, and the last entry applies to every GET after the
         list is used up. `HEAD` does not consume an entry.
+
+        `accept_delay_ms` is waited out once per connection before it is taken
+        up, and `request_delay_ms` before each request is answered, which is
+        how a run on one machine is made to pay a round trip it would pay to a
+        server elsewhere. The accept wait is taken before the TLS handshake
+        starts rather than during it, so it charges the connect and the
+        handshake one wait between them where a network charges each its own:
+        a cost measured this way is a floor, not an estimate.
         """
         self.anchor = anchor
-        self._state = _State(path, behaviour, sequence)
+        self._state = _State(path, behaviour, sequence, accept_delay_ms=accept_delay_ms,
+                             request_delay_ms=request_delay_ms,
+                             later_path=later_path, later_from_connection=later_from_connection)
         self._scheme = 'http' if certificate is None else 'https'
         handler = type('_BoundHandler', (_Handler,), {'server_state': self._state})
         self._server = _Server(('127.0.0.1', 0), handler)
@@ -428,7 +528,7 @@ class RangeServer:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(str(certificate), str(key))
-            self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
+            self._server.tls_context = context
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -455,6 +555,16 @@ class RangeServer:
     @property
     def requests(self):
         return self._state.requests
+
+    @property
+    def connections(self):
+        """Connections accepted, whether or not a handshake or a request followed."""
+        return self._state.connections
+
+    @property
+    def handshakes(self):
+        """TLS handshakes completed, which is zero for a server without a certificate."""
+        return self._state.handshakes
 
     @property
     def conditions(self):
