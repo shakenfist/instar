@@ -483,8 +483,8 @@ refusal to the wrapped case is tracked in
 [#1127](https://github.com/shakenfist/instar/issues/1127).
 
 A container wrapping a qcow2 image is unaffected: the inner image is the
-conversion source and the target format is honoured. The refusal is
-raised by the guest, because only decrypting the first payload sector
+conversion source and the target format is honoured. The refusal of a
+raw payload is raised by the guest, because only decrypting the first payload sector
 tells it what the container holds.
 
 ### VMDK split convert writes its descriptor last

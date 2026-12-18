@@ -87,10 +87,12 @@ def lock_sites():
         lines = path.read_text().splitlines()
         in_tests, tests_indent = False, ''
         for index, line in enumerate(lines):
-            opened = re.match(r'^(\s*)mod \w*tests\b', line)
-            if opened:
+            opened = re.match(r'^(\s*)mod \w+\s*\{', line)
+            if (opened and index
+                    and lines[index - 1].strip() == '#[cfg(test)]'):
                 in_tests, tests_indent = True, opened.group(1)
-            elif in_tests and line == f'{tests_indent}}}':
+            elif in_tests and re.match(
+                    rf'^{re.escape(tests_indent)}\}}\s*(//.*)?$', line):
                 in_tests = False
             if in_tests or not CALL.search(line):
                 continue
@@ -126,7 +128,7 @@ def main():
             problems.append(
                 f'{len(sites)} lock sites is past what this check can spell; '
                 'extend NUMBER_WORDS')
-        elif not re.search(rf'\b{word}\b[^.]*\bplaces?\b', text):
+        elif not re.search(rf'\b{word}\s+places\b', text):
             problems.append(
                 f'{doc.relative_to(REPO_ROOT)}: does not say the lock is '
                 f'taken in {word} places, which is how many there are')

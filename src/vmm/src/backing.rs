@@ -1223,19 +1223,21 @@ impl BackingStore {
     ///
     /// Through the held descriptor, not a reopen of the path, which could
     /// by then be a different file and would conflict with the write
-    /// lock. The cached `capacity` and `current_size` are left alone, so
-    /// this is only for a store no longer being read.
+    /// lock. The cached `capacity` and `current_size` follow it.
     ///
     /// Refused for a store that is not one local file: a concatenated
     /// store's length is its members' and a remote source has none.
-    pub fn set_len(&self, len: u64) -> io::Result<()> {
+    pub fn set_len(&mut self, len: u64) -> io::Result<()> {
         let Storage::Single(file) = &self.storage else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "a backing store that is not one local file has no length to set",
             ));
         };
-        file.set_len(len)
+        file.set_len(len)?;
+        self.capacity = len;
+        self.current_size = len;
+        Ok(())
     }
 
     /// Get the capacity of the backing store.

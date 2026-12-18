@@ -27,6 +27,11 @@
 //! only the descriptor a command writes through takes the lock; the
 //! reopen-and-`fsync` and preallocation passes that follow do not.
 
+// `F_OFD_SETLK` needs the 64-bit `struct flock`; a 32-bit `off_t` build would
+// get `EINVAL` on every file, which `lock_for_write` tolerates as "no OFD
+// locks here" and would so write unlocked everywhere.
+const _: () = assert!(core::mem::size_of::<libc::off_t>() == 8);
+
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;

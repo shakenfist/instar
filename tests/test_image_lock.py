@@ -119,7 +119,7 @@ class TestImageLock(InstarTestBase):
             'Custom {', stderr,
             'the refusal reached the user as a Rust Debug dump')
         self.assertNotIn(
-            'for write failed', stderr,
+            'failed: Failed to get', stderr,
             'the refusal was wrapped in a prefix that names the path twice')
         self.assertEqual(path.read_bytes(), before,
                          'the image changed although the lock was held')
@@ -170,11 +170,10 @@ class TestImageLock(InstarTestBase):
     def test_a_fifo_output_still_fails_at_its_own_refusal(self):
         """The lock must not change how a FIFO output is refused.
 
-        `lock_for_write` runs before any file-type test, so it is
-        attempted on a FIFO too. `create -f raw` into one must still fail
-        where it always did -- at `ftruncate` -- rather than at the lock:
-        a kernel answering the FIFO lock with an errno outside the
-        tolerated set would turn a known refusal into a different one.
+        `lock_for_write` skips a FIFO by file type without calling
+        `fcntl`. `create -f raw` into one must still fail where it always
+        did -- at `ftruncate` -- so skipping the lock does not move the
+        refusal.
         """
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / 'output.raw'

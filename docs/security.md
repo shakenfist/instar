@@ -231,7 +231,9 @@ takes read locks on them when it checks another process's), both of
 which conflict with it, so `instar resize` against a running VM's disk is
 refused, and a QEMU started while an instar command is writing is
 refused in turn. `create` and `convert` take the lock before truncating
-an output that already exists, so a refusal leaves it untouched. A split
+an output that already exists, so a refusal leaves its contents untouched (a split
+output's earlier extents have their timestamps moved by the
+extendability probe). A split
 VMDK output is locked in full before any of its extent files is emptied,
 for the same reason: a refusal on the last extent must not arrive with
 the first already destroyed.
