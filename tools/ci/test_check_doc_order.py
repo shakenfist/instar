@@ -90,12 +90,16 @@ class CheckerTestCase(unittest.TestCase):
         self.assertIn('docs/orphan: holds markdown but has no order.yml', err)
 
     def test_phase_plan_need_not_be_listed_but_a_master_plan_must_be(self):
-        self.write('docs/sub/PLAN-x-phase-01-pin.md', '')
+        # The PLAN- names below are fixture content written into the
+        # temporary tree, not pointers: the checker recognises a plan by
+        # that prefix, so a fixture exercising it cannot be named anything
+        # else, and no plan of these names exists here to point at.
+        self.write('docs/sub/PLAN-x-phase-01-pin.md', '')  # audit-ok: plan-reference
         self.assertEqual(self.run_checker(), (0, ''))
-        self.write('docs/sub/PLAN-x.md', '')
+        self.write('docs/sub/PLAN-x.md', '')  # audit-ok: plan-reference
         code, err = self.run_checker()
         self.assertEqual(code, 1)
-        self.assertIn('PLAN-x.md is not listed', err)
+        self.assertIn('PLAN-x.md is not listed', err)  # audit-ok: plan-reference
 
     def test_directory_without_markdown_needs_no_order_yml(self):
         self.write('docs/assets/pic.png', '')
