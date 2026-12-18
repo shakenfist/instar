@@ -3491,6 +3491,11 @@ fn print_info_result(
         // use the virtual size from headers.
         let effective_virtual_size = if info.format == "raw" || info.format == "unknown" {
             sector_rounded_length(file_size)
+        } else if let Some(resolved) = vmdk_flat {
+            // The guest sums the spans the descriptor declares; qemu-img
+            // sums each sparse extent's own header capacity, which the host
+            // resolved.
+            resolved.virtual_size
         } else {
             info.virtual_size
         };
@@ -3795,6 +3800,10 @@ fn print_info_result_json(
     let is_unstructured = info.format == "raw" || info.format == "unknown";
     let effective_virtual_size = if is_unstructured {
         sector_rounded_length(child_file_length)
+    } else if let Some(resolved) = vmdk_flat {
+        // As in the human output: the host's header-capacity sum, not the
+        // guest's sum of the descriptor's spans.
+        resolved.virtual_size
     } else {
         info.virtual_size
     };

@@ -25,7 +25,9 @@ from pathlib import Path
 
 from base import InstarTestBase
 
-LOCK_REFUSED = 'Failed to get "write" lock'
+# main() prints an error with {:?}, so the quotes in qemu-img's message arrive
+# backslash-escaped.
+LOCK_REFUSED = 'Failed to get \\"write\\" lock'
 
 # struct flock on x86_64 Linux: short l_type, short l_whence, off_t l_start,
 # off_t l_len, pid_t l_pid, in native alignment.
