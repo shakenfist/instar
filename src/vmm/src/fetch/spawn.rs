@@ -174,7 +174,15 @@ pub(super) fn spawn_fetcher_binary(
     // Opened, checked and refused before anything is spawned, so that a bad
     // input costs nothing and is reported in terms of the path the user gave.
     let file = open_regular_file(path)?;
-    let started = start_fetcher(fetcher, ChildBacking::File(file.as_fd()), inherit_stderr)?;
+    let started = start_fetcher(
+        fetcher,
+        ChildBacking::File(file.as_fd()),
+        inherit_stderr,
+        // No file-size limit: a file-backed fetcher is handed a descriptor to
+        // read and has no call that could open another, so the only regular
+        // file it could write is the stderr its caller chose.
+        None,
+    )?;
     // The fork has taken its copy, so the parent closes its own.
     drop(file);
 
@@ -227,12 +235,18 @@ pub(super) struct StartedFetcher {
 /// Start `fetcher` with `backing`, and return it before anything is said to
 /// it.
 ///
+/// `file_size_cap` bounds every regular file the child may write, which is
+/// the spool file a pouring fetcher is handed and nothing else. `None` leaves
+/// the limit where the kernel had it; see the closure below for why that is
+/// the default rather than zero.
+///
 /// Call this before opening `/dev/kvm`, for the reason given on
 /// [`spawn_file_fetcher`].
 pub(super) fn start_fetcher(
     fetcher: &Path,
     backing: ChildBacking<'_>,
     inherit_stderr: bool,
+    file_size_cap: Option<u64>,
 ) -> io::Result<StartedFetcher> {
     let (ours, theirs) = SeqPacketSocket::pair()?;
 
@@ -303,12 +317,15 @@ pub(super) fn start_fetcher(
     // it is also the precondition for an unprivileged process installing a
     // seccomp filter on itself at all.
     //
-    // It does not set a file-size limit, although a fetcher that writes
-    // nothing looks like a free win for one. Its stderr is a file the caller
-    // chose: `instar info --verbose file:///x 2>log` makes it a regular
-    // file, and a zero file-size limit turns the fetcher's first diagnostic
-    // line into a SIGXFSZ. The limit would kill the process for printing
-    // what it was asked to print.
+    // It sets a file-size limit only for a fetcher that has a file to fill,
+    // and the reason is the one that kept the limit out of here when no
+    // fetcher had one. A fetcher's stderr is a file the caller chose:
+    // `instar info --verbose file:///x 2>log` makes it a regular file, and a
+    // zero `RLIMIT_FSIZE` turns the fetcher's first diagnostic line into a
+    // SIGXFSZ -- the limit killing the process for printing what it was asked
+    // to print. A pouring fetcher's cap is measured against the object it is
+    // pouring, which is orders of magnitude past anything its stderr could
+    // reach, so the two do not collide there.
     //
     // It does not make the child undumpable either. What that would protect
     // against is a process of the same uid attaching to the fetcher, and
@@ -324,10 +341,11 @@ pub(super) fn start_fetcher(
     // only async-signal-safe work is permitted: a thread holding a lock in
     // the parent did not come across the fork, so taking that lock here
     // would deadlock a process that can never be released. It therefore
-    // makes one or two `dup2` calls, three `setrlimit` calls and one `prctl`,
-    // and nothing else. It captures two descriptor numbers by value, allocates
-    // nothing, locks nothing and formats nothing; `io::Error::last_os_error`
-    // only records errno, and the message for it is rendered by the parent.
+    // makes one or two `dup2` calls, three or four `setrlimit` calls and one
+    // `prctl`, and nothing else. It captures three numbers by value,
+    // allocates nothing, locks nothing and formats nothing;
+    // `io::Error::last_os_error` only records errno, and the message for it is
+    // rendered by the parent.
     //
     // The limits come after the `dup2` calls, which is the only order that
     // works: the descriptors being copied are staged on numbers that may be
@@ -351,6 +369,14 @@ pub(super) fn start_fetcher(
             // somewhere nobody asked for them.
             set_hard_limit(libc::RLIMIT_CORE, 0)?;
             set_hard_limit(libc::RLIMIT_NOFILE, CHILD_MAX_FILES)?;
+            // The cap on a spooled copy, which the kernel enforces so that
+            // nothing depends on the untrusted half counting correctly: at
+            // the cap the write fails and the process takes SIGXFSZ. The
+            // privileged side reads that death for what it is rather than as
+            // a sandbox failure.
+            if let Some(bytes) = file_size_cap {
+                set_hard_limit(libc::RLIMIT_FSIZE, bytes)?;
+            }
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
                 return Err(io::Error::last_os_error());
             }

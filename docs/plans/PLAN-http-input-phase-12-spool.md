@@ -186,11 +186,21 @@ afterwards by reading the file it owns.
 `spawn.rs:349-353` already sets three hard limits in the child between
 fork and exec, so this is a fourth line in a pattern that exists. A
 kernel-enforced cap does not depend on the fetcher counting correctly:
-at the cap the write fails and the process takes `SIGXFSZ`. Without
-`--spool` the limit is zero, which is a quiet hardening of every run --
-the fetcher has never written a regular file and now cannot. With
+at the cap the write fails and the process takes `SIGXFSZ`. With
 `--spool` it is the smaller of a fixed ceiling and the free space on the
 spool directory, both measured by the privileged side before the spawn.
+
+Without `--spool` the limit is left unset. This decision originally said
+zero, calling it a quiet hardening because the fetcher had never written
+a regular file -- and that was wrong, as 12c found and `spawn.rs` already
+said: the one file it writes is the stderr its caller chose, so
+`instar info --verbose file:///x 2>log` writes a regular file on every
+run. `RLIMIT_FSIZE` bounds a file's size rather than the bytes a process
+writes, so a zero limit kills the fetcher on its first diagnostic line,
+and any small floor kills it on an append past that floor. There is no
+value that hardens the non-spooling case without breaking redirected
+diagnostics, so the limit is set only when there is a spool file to
+bound.
 
 **3. A spooled source becomes an ordinary local input.** The drain
 finishes before the guest starts; the privileged side then opens the
@@ -285,7 +295,15 @@ it, and the tests must have both sides to run against.
 
 Each of these is a command or a check, not a claim.
 
-1. `grep -rn 'does not have yet' src/ docs/` returns nothing.
+1. `grep -rl 'does not have yet' src/ docs/ --exclude-dir=plans |
+   xargs -r grep -l -- '--spool'` returns nothing: no file that mentions
+   the flag still says instar lacks it. The criterion first written here
+   grepped for `does not have yet` alone, which could never have returned
+   nothing -- it also matches a sentence about a socket the fetcher has
+   not been handed yet (`src/fetch/src/main.rs:406`) and one about write
+   paths instar lacks (`docs/snapshot.md:165`). Matching the phrase alone
+   on one line fails the other way, because `docs/info.md:233-234` wraps
+   it mid-sentence.
 2. `grep -rn 'spool' src/ docs/ tests/ --include='*.rs' --include='*.md'
    --include='*.py' -i --exclude-dir=plans` shows the flag documented in
    `docs/remote-input.md` and `docs/info.md`, and no file still calling it
@@ -417,6 +435,39 @@ sharing the windowed tests' server rig; the clean alternative is
 extracting that rig into a module of its own, which is a 330-line move
 that would bury the step's actual change. Left as future tidying rather
 than done here. The figure was checked against `wc -l`, not predicted.
+
+**12c reversed half of decision 2, and the decision is corrected above
+rather than only noted here.** `RLIMIT_FSIZE` is not set at all when
+there is no spool file. The reasoning is in the decision; what matters
+for the record is that the plan asserted the fetcher writes no regular
+file while `spawn.rs:183` already said the opposite, and nobody caught it
+until a step tried to build on it.
+
+**The cap and the deadline came out at `min(16 GiB, free space)` and
+16444 seconds.** The deadline is 60 seconds plus the cap divided by a
+1 MiB/s floor, which is four and a half hours at the ceiling and less
+whenever free space binds. It bounds an honest slow transfer; a server
+that has gone quiet is caught by the fetcher's own per-read deadline
+long before this.
+
+**An object over the cap is refused before the pour starts, by comparing
+`Content-Length` with the cap.** The kernel's `SIGXFSZ` path remains as
+the backstop for a server that sends more than it declared, and the
+sentence for it names the cap, the directory and the declared size and
+says plainly that the limit stopped the fetcher rather than anything
+being wrong with it. That was the phase's first named risk, and the
+ordinary case now never reaches the kernel's enforcement at all.
+
+**The spool file is opened once and that descriptor does everything.**
+The pour, the `fstat` and the guest's reads all go through it rather
+than through a second open of the path, so what is measured and what is
+read are the file this run created and not whatever the name resolves to
+later. The plan did not ask for that and it closes a real window.
+
+**`tools/source-size-baseline` gains two entries and raises two**, all
+measured with `wc -l`: `client.rs` at 1694 and `fetch/connect.rs` at
+1523 both crossed the threshold at which the ratchet starts tracking a
+file, `backing.rs` went 2638 to 2684 and `main.rs` 31624 to 31725.
 
 **Three things 12b settled that 12c depends on.** The drain pours the
 body of the *opening* request, so there is exactly one request on one

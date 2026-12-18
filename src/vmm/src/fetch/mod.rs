@@ -60,6 +60,7 @@
 //!   down. `std::process::exit` is the one path a `Drop` cannot cover, so an
 //!   operation serving a remote input returns its errors through `main`.
 
+use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
@@ -74,6 +75,7 @@ mod input;
 mod progress;
 mod scope;
 mod spawn;
+mod spool;
 mod url;
 
 use progress::ReadProgress;
@@ -97,6 +99,11 @@ pub use input::{
 // Which argument of which operation may name a URL. Consulted once, before
 // a subcommand runs, rather than by each operation for itself.
 pub use scope::check_url_scope;
+
+// `--spool`, which every subcommand that may be given a URL flattens into
+// its own arguments, and the copy it writes, which the backing store over
+// that copy takes over together with its removal.
+pub use spool::{SpoolArgs, SpoolCleanup, SpoolFile};
 
 /// What an input argument turned out to be.
 #[derive(Debug, PartialEq, Eq)]
@@ -293,6 +300,13 @@ pub struct RemoteSource {
     /// about it. Per-source because the final line belongs to the end of this
     /// source's life, which is this type's `Drop` and nothing else's.
     progress: ReadProgress,
+    /// How the fetcher exited, once something has waited for it.
+    ///
+    /// Kept because the status can be wanted twice: once by whoever asked
+    /// [`RemoteSource::settle`] why an exchange failed, and once by the drop
+    /// that reports a child which was killed. A `wait` answers only the first
+    /// caller.
+    exited: Option<ExitStatus>,
 }
 
 impl RemoteSource {
@@ -309,6 +323,7 @@ impl RemoteSource {
             // Replaced wholesale once the capacity is known; a source whose
             // init never completes reads nothing and reports nothing.
             progress: ReadProgress::new(0),
+            exited: None,
         }
     }
 
@@ -358,6 +373,45 @@ impl RemoteSource {
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
+
+    /// End the fetcher now and say how it exited, or `None` if it has not.
+    ///
+    /// What [`Drop`] does to stop the child, asked for early because a failed
+    /// exchange has one explanation the protocol cannot carry: a fetcher the
+    /// kernel killed says nothing at all, the socket simply stops answering,
+    /// and the signal is the only account of it anybody has. A caller that
+    /// has to tell the file-size limit doing its job from the sandbox failing
+    /// asks here.
+    ///
+    /// It costs nothing extra. Closing the socket is how the fetcher is told
+    /// to stop and the wait is the one the drop would have made; the drop
+    /// still says its piece about a child that was killed, from the status
+    /// this recorded.
+    pub fn settle(&mut self) -> Option<ExitStatus> {
+        let _ = self.client.take();
+        self.exited = self.wait_out_the_grace().ok().flatten();
+        self.exited
+    }
+
+    /// Wait up to [`REAP_GRACE`] for the child, polling every
+    /// [`REAP_POLL`].
+    ///
+    /// `Ok(None)` is the grace having run out with the child still there,
+    /// which is the case a kill answers; `Err` is a child that cannot be
+    /// waited for, and so also cannot be confirmed killed.
+    fn wait_out_the_grace(&mut self) -> io::Result<Option<ExitStatus>> {
+        if let Some(status) = self.exited {
+            return Ok(Some(status));
+        }
+        let started = Instant::now();
+        loop {
+            match self.child.try_wait()? {
+                Some(status) => return Ok(Some(status)),
+                None if started.elapsed() >= REAP_GRACE => return Ok(None),
+                None => std::thread::sleep(REAP_POLL),
+            }
+        }
+    }
 }
 
 /// The name of `signal`, for the handful a fetcher could plausibly die on.
@@ -402,6 +456,13 @@ fn signal_name(signal: i32) -> Option<&'static str> {
 /// mistake and not the user's, and saying so is the difference between a bug
 /// that gets reported and a user who concludes their image is broken.
 ///
+/// `SIGXFSZ` gets its own sentence for the opposite reason: it is the one
+/// signal here that is working as intended. A fetcher pouring a source into a
+/// spool file runs under an `RLIMIT_FSIZE` the privileged side set, and the
+/// way that limit refuses an oversized object is by killing the process. Told
+/// in the words a crash gets, it would read as the sandbox having failed on
+/// an object one byte too large.
+///
 /// The signals a user sends -- an interrupt from the terminal, a hangup, a
 /// quit, a polite termination -- get a sentence of their own too, because a
 /// Ctrl-C reaches every process in the foreground group and the fetcher may be
@@ -426,6 +487,14 @@ fn reaped_fetcher_note(pid: u32, status: ExitStatus) -> Option<String> {
              call its sandbox does not allow. That is a bug in instar rather than anything wrong \
              with the input or the way it was invoked, and the input it was serving was not read \
              to the end"
+        ));
+    }
+    if signal == libc::SIGXFSZ {
+        return Some(format!(
+            "instar: the fetcher (pid {pid}) was stopped by {named}, which means the copy it was \
+             writing reached the size limit instar set on it before it started. That is the \
+             limit doing its job rather than anything wrong with the fetcher or with instar's \
+             sandbox, and the run's own error says what the limit was"
         ));
     }
     if matches!(
@@ -464,32 +533,26 @@ impl Drop for RemoteSource {
         let _ = self.client.take();
 
         let started = Instant::now();
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => {
-                    // The status is the only account of a fetcher that was
-                    // killed, so it is read here rather than discarded: this
-                    // is the last moment it exists.
-                    if let Some(note) = reaped_fetcher_note(self.child.id(), status) {
-                        eprintln!("{note}");
-                    }
-                    return;
+        match self.wait_out_the_grace() {
+            Ok(Some(status)) => {
+                // The status is the only account of a fetcher that was
+                // killed, so it is read here rather than discarded: this is
+                // the last moment it exists.
+                if let Some(note) = reaped_fetcher_note(self.child.id(), status) {
+                    eprintln!("{note}");
                 }
-                Ok(None) => {}
-                Err(err) => {
-                    // Nothing useful is left to do: the child cannot be
-                    // waited for, so it also cannot be confirmed killed.
-                    eprintln!(
-                        "instar: could not wait for the fetcher (pid {}): {err}",
-                        self.child.id()
-                    );
-                    return;
-                }
+                return;
             }
-            if started.elapsed() >= REAP_GRACE {
-                break;
+            Ok(None) => {}
+            Err(err) => {
+                // Nothing useful is left to do: the child cannot be waited
+                // for, so it also cannot be confirmed killed.
+                eprintln!(
+                    "instar: could not wait for the fetcher (pid {}): {err}",
+                    self.child.id()
+                );
+                return;
             }
-            std::thread::sleep(REAP_POLL);
         }
 
         let pid = self.child.id();
@@ -1038,6 +1101,33 @@ mod tests {
         assert!(
             unnamed.contains(&format!("signal {}", libc::SIGWINCH)),
             "an unnamed signal is not identified at all: {unnamed}"
+        );
+    }
+
+    /// The one signal here that is the sandbox working rather than failing.
+    ///
+    /// A fetcher pouring a source into a spool file is killed by the kernel
+    /// when the copy reaches the limit the privileged side set, so an object
+    /// one byte over the cap reaches this function. Told in the words a crash
+    /// gets, it would read as instar's confinement having been breached by a
+    /// large image.
+    #[test]
+    fn a_fetcher_stopped_by_its_size_limit_is_not_told_as_a_crash() {
+        let note = reaped_fetcher_note(4242, ExitStatus::from_raw(libc::SIGXFSZ))
+            .expect("a fetcher killed by a signal is reported");
+        assert!(
+            note.contains("SIGXFSZ") && note.contains(&format!("signal {}", libc::SIGXFSZ)),
+            "the note does not name the signal: {note}"
+        );
+        assert!(
+            note.contains("size limit"),
+            "the note does not say what stopped the fetcher: {note}"
+        );
+        assert!(
+            !note.contains("bug in instar")
+                && !note.contains("system call")
+                && !note.contains("rather than exiting"),
+            "the size limit doing its job was described as the fetcher misbehaving: {note}"
         );
     }
 

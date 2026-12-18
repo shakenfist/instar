@@ -305,6 +305,42 @@ pub fn pin_target(
     Ok(PinnedEndpoint::new(first))
 }
 
+/// How a remote source is to be read, settled before the fetcher exists.
+///
+/// The fetcher cannot move between these: a source opened to be read a
+/// window at a time was asked for a range and pinned to a validator, and one
+/// opened to be poured out was asked for neither. Which it is decides what
+/// the opening request asks the server for, so it has to be known before the
+/// request is built -- and the cap has to be known before that, because it is
+/// a limit set on the child between its fork and its exec.
+pub enum Reading {
+    /// A window at a time, from a server that serves byte ranges.
+    Windowed,
+    /// Once, whole, into a file of at most `cap` bytes.
+    Whole {
+        /// What `RLIMIT_FSIZE` is set to on the fetcher.
+        cap: u64,
+    },
+}
+
+impl Reading {
+    /// The file-size limit the fetcher runs under.
+    ///
+    /// `None` leaves the limit alone, which is what every fetcher but a
+    /// pouring one gets, for the reason the spawn's own comment gives.
+    fn file_size_cap(&self) -> Option<u64> {
+        match self {
+            Self::Windowed => None,
+            Self::Whole { cap } => Some(*cap),
+        }
+    }
+
+    /// Whether the open request asks for the whole body.
+    fn drains(&self) -> bool {
+        matches!(self, Self::Whole { .. })
+    }
+}
+
 /// Connect to the pinned address and send the fetcher the open request that
 /// carries the descriptor.
 ///
@@ -313,14 +349,25 @@ pub fn pin_target(
 /// they cross the socket, so the fetcher composes no part of its request line.
 /// `trust_anchor` is DER, empty when there is none; the fetcher can open no
 /// path, so an extra anchor has to arrive this way.
+///
+/// `reading` decides which request this is. A pouring one asks for no range
+/// at all, which is also what lifts the two refusals a range-less source
+/// meets -- a `200` where a range was asked for, and a source with nothing to
+/// pin it to -- because neither question is put.
 pub fn open_remote_source(
     socket: &SeqPacketSocket,
     target: &RemoteTarget,
     trust_anchor: &[u8],
     endpoint: &mut PinnedEndpoint,
     dialer: &dyn Dial,
+    reading: &Reading,
 ) -> Result<(), String> {
-    let request = OpenRequest::new(
+    let build = if reading.drains() {
+        OpenRequest::new_to_drain
+    } else {
+        OpenRequest::new
+    };
+    let request = build(
         target.scheme(),
         target.host_header(),
         target.target(),
@@ -444,30 +491,38 @@ pub fn spawn_remote_fetcher(
     allowance: Allowance,
     trust_anchor: &[u8],
     verbose: bool,
+    reading: Reading,
 ) -> Result<RemoteSource, String> {
     let endpoint = pin_target(&SystemResolver, target, allowance)?;
     let fetcher = crate::get_binary_path(FETCHER_BINARY);
-    spawn_remote_fetcher_binary(&fetcher, target, endpoint, trust_anchor, verbose)
+    spawn_remote_fetcher_binary(&fetcher, target, endpoint, trust_anchor, verbose, reading)
 }
 
 /// Start `fetcher` serving `target` at an address that is already pinned.
 ///
 /// Separate from [`spawn_remote_fetcher`] so that a test can run the binary
 /// it has just built against an endpoint it pinned itself, which is also the
-/// only way a test reaches a server it can actually bind.
-fn spawn_remote_fetcher_binary(
+/// only way a test reaches a server it can actually bind. Reachable from the
+/// rest of the module tree for that reason and no other.
+pub(super) fn spawn_remote_fetcher_binary(
     fetcher: &std::path::Path,
     target: &RemoteTarget,
     endpoint: PinnedEndpoint,
     trust_anchor: &[u8],
     verbose: bool,
+    reading: Reading,
 ) -> Result<RemoteSource, String> {
     let StartedFetcher {
         child,
         socket,
         confinement,
-    } = spawn::start_fetcher(fetcher, ChildBacking::Remote, verbose)
-        .map_err(|err| err.to_string())?;
+    } = spawn::start_fetcher(
+        fetcher,
+        ChildBacking::Remote,
+        verbose,
+        reading.file_size_cap(),
+    )
+    .map_err(|err| err.to_string())?;
 
     // The child is alive from here, so it is owned by a value whose `Drop`
     // reaps it before anything else can fail.
@@ -479,6 +534,7 @@ fn spawn_remote_fetcher_binary(
         trust_anchor,
         &confinement,
         verbose,
+        &reading,
     )?);
     confinement.say_report(verbose);
     Ok(source)
@@ -498,8 +554,16 @@ fn open_and_init(
     trust_anchor: &[u8],
     confinement: &super::confine::KernelConfinement,
     verbose: bool,
+    reading: &Reading,
 ) -> Result<FetchClient, String> {
-    open_remote_source(&socket, target, trust_anchor, &mut endpoint, &SystemDialer)?;
+    open_remote_source(
+        &socket,
+        target,
+        trust_anchor,
+        &mut endpoint,
+        &SystemDialer,
+        reading,
+    )?;
     let replacements = Replacements::new(endpoint, SystemDialer);
     FetchClient::with_reconnector(socket, Box::new(replacements))
         .map_err(|err| spawn::explain_init_failure(err, &confinement.confine_argument(), verbose))
@@ -1105,8 +1169,15 @@ mod tests {
         let (ours, theirs) = SeqPacketSocket::pair().expect("a control socket");
         let fetcher = fetcher_reconnecting(theirs, per_read);
         let mut endpoint = PinnedEndpoint::new(socket_addr("93.184.216.34"));
-        open_remote_source(&ours, &target("example.com"), &[], &mut endpoint, &dialer)
-            .expect("the open request is sent");
+        open_remote_source(
+            &ours,
+            &target("example.com"),
+            &[],
+            &mut endpoint,
+            &dialer,
+            &Reading::Windowed,
+        )
+        .expect("the open request is sent");
         let replacements = Replacements::new(endpoint, Arc::clone(&dialer));
         let client = FetchClient::with_reconnector(ours, Box::new(replacements))
             .expect("the init exchange completes");
@@ -1198,8 +1269,15 @@ mod tests {
 
         let target = parse_http_url(Scheme::Https, "example.com:8443/images/d.qcow2?sig=1")
             .expect("the test target parses");
-        open_remote_source(&ours, &target, &[], &mut endpoint, &SystemDialer)
-            .expect("the open request is sent");
+        open_remote_source(
+            &ours,
+            &target,
+            &[],
+            &mut endpoint,
+            &SystemDialer,
+            &Reading::Windowed,
+        )
+        .expect("the open request is sent");
 
         let mut buf = vec![0u8; MAX_OPEN_REQUEST_LEN];
         let (len, mut fds) = theirs
@@ -1232,6 +1310,7 @@ mod tests {
             &anchor,
             &mut endpoint,
             &SystemDialer,
+            &Reading::Windowed,
         )
         .expect("the open request is sent");
 
@@ -1400,6 +1479,7 @@ mod tests {
             PinnedEndpoint::new(server.addr),
             &[],
             true,
+            Reading::Windowed,
         )
         .expect("the fetcher serves the loopback server");
 
@@ -1430,7 +1510,7 @@ mod tests {
         let server = HttpServer::start(image_bytes(4096)).expect("a loopback server");
         let target = parse_http_url(Scheme::Http, &format!("{}/image.raw", server.addr))
             .expect("the server's address parses as a target");
-        let why = spawn_remote_fetcher(&target, Allowance::default(), &[], true)
+        let why = spawn_remote_fetcher(&target, Allowance::default(), &[], true, Reading::Windowed)
             .err()
             .expect("a loopback address is refused");
         assert!(why.contains("loopback address"), "{why}");
