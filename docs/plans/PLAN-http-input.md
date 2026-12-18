@@ -599,7 +599,7 @@ there is a confined process to put it in.
 | 8. Failure semantics and UX | [PLAN-http-input-phase-08-failures.md](PLAN-http-input-phase-08-failures.md) | Complete | 1159aa5a |
 | 9. Tests and fuzzing | [PLAN-http-input-phase-09-tests.md](PLAN-http-input-phase-09-tests.md) | Complete | 98c5a483 |
 | 10. Documentation and threat model | [PLAN-http-input-phase-10-docs.md](PLAN-http-input-phase-10-docs.md) | Complete | 17ee09e4 |
-| 11. Chain fetcher reuse | [PLAN-http-input-phase-11-reuse.md](PLAN-http-input-phase-11-reuse.md) | In progress | |
+| 11. Chain fetcher reuse | [PLAN-http-input-phase-11-reuse.md](PLAN-http-input-phase-11-reuse.md) | Complete | 669488f6 |
 | 12. Whole-body sources and `--spool` | PLAN-http-input-phase-12-spool.md | Not started | |
 | 13. Push audit | - | Not started | |
 
