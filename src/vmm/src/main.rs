@@ -21933,7 +21933,9 @@ fn execute_convert(
     // did not open a fixed VHDX here, every `--no-create` run included --
     // there the target's length is the user's.
     if let Some(file_length) = vhdx_fixed_file_length {
-        let f = std::fs::OpenOptions::new().write(true).open(&output_file_path)?;
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&output_file_path)?;
         f.set_len(file_length)?;
     }
 
