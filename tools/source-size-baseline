@@ -25,7 +25,7 @@
 5545 src/crates/vhd/src/lib.rs
 9411 src/crates/vhdx/src/lib.rs
 4622 src/crates/vmdk/src/lib.rs
-1628 src/fetch/src/remote/tests.rs
+1835 src/fetch/src/remote/tests.rs
 1629 src/operations/bench/src/main.rs
 2009 src/operations/bitmap/src/main.rs
 4800 src/operations/check/src/main.rs
