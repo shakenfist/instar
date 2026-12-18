@@ -257,11 +257,15 @@ impl SplitOutput {
             Err(SplitOpenError::Refused(message)) => Err(message.into()),
             Err(SplitOpenError::Io(e)) => {
                 opened.remove_created();
-                Err(format!(
-                    "convert: opening the vmdk {} extents of '{}' failed: {}",
-                    self.shape.subformat(),
-                    terminal_safe_path(&self.descriptor),
-                    e
+                Err(crate::image_lock::open_failure(
+                    || {
+                        format!(
+                            "convert: opening the vmdk {} extents of '{}' failed",
+                            self.shape.subformat(),
+                            terminal_safe_path(&self.descriptor)
+                        )
+                    },
+                    &e,
                 )
                 .into())
             }

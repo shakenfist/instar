@@ -39,7 +39,7 @@
 2731 src/vmm/src/backing.rs
 3372 src/vmm/src/chain.rs
 31786 src/vmm/src/main.rs
-1915 src/vmm/src/vmdk_create.rs
+1919 src/vmm/src/vmdk_create.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
 2259 tests/test_bench.py

@@ -52,7 +52,9 @@ The host-side client:
   - for a VMDK descriptor, the descriptor's text and each sparse extent's
     header, to find the extent files and their grain size, and to read
     the declared metadata length (`overheadSectors`), which is compared
-    with the file's length to refuse a truncated extent
+    with the file's length to refuse a truncated extent, and its
+    `capacity`, which is what `info` reports as the extent's virtual
+    size and what the chain config declares
     (`resolve_vmdk_flat_descriptor` and `read_sparse_extent_header` in
     `src/vmm/src/chain.rs`)
   - for the in-place operations, the header fields they size their work

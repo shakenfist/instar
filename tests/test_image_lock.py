@@ -15,7 +15,7 @@ real QEMU. Read-only subcommands are deliberately not covered: they do
 not lock, and `test_a_reader_is_not_refused` pins that.
 
 Every subcommand docs/security.md lists as locking has a case here, one
-per host open site, so dropping the lock from any one of them fails a
+per host open site (the split VMDK output among them), so dropping the lock from any one of them fails a
 test rather than only contradicting the documentation.
 
 The non-raw cases need `/dev/kvm`; the raw ones do not.
@@ -235,6 +235,37 @@ class TestImageLock(InstarTestBase):
         """
         self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
             'bench', '-w', '-c', '1', p))
+
+    # ----------------- a split output, so several files -----------------
+
+    def test_convert_to_a_split_vmdk_refused_when_one_extent_is_locked(self):
+        """The refusal is the documented line, and no other extent is emptied.
+
+        `open_concatenated_rw` locks every extent before it empties any,
+        so a lock on the middle one must leave the first and last
+        byte-for-byte as they were. Only an end-to-end case shows that,
+        and the refusal must arrive unwrapped like every other site's.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / 'source.raw'
+            with open(source, 'wb') as f:
+                f.truncate(5 * 1024 ** 3)
+            out = Path(td) / 'out.vmdk'
+            argv = ('convert', '-O', 'vmdk', '--subformat',
+                    'twoGbMaxExtentSparse', source, out)
+            _, stderr, rc = self._run(*argv)
+            self.assertEqual(rc, 0, stderr)
+
+            extents = [Path(td) / 'out-s00{}.vmdk'.format(i)
+                       for i in (1, 2, 3)]
+            before = [e.read_bytes() for e in extents]
+            with _HeldLocks(extents[1], QEMU_LIKE):
+                _, stderr, rc = self._run(*argv)
+            self._assert_refused(rc, stderr, extents[1], before[1])
+            self.assertEqual(
+                [extents[0].read_bytes(), extents[2].read_bytes()],
+                [before[0], before[2]],
+                'an extent was emptied although another was refused')
 
     # ----------------- a chain, so two images -----------------
 
