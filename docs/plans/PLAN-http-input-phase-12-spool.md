@@ -339,18 +339,65 @@ Three things need Mikal's answer before 12a runs.
    lift only the range refusal and leave a source with no validator
    refused?
 
+## Execution notes
+
+Implementation began 2026-12-19, Australia/Sydney.
+
+**The back brief was answered before 12a ran, and every answer took the
+plan's recommendation.** The descriptor route stands, so the fetcher
+writes the spool file and no syscall or Landlock rule is added. The
+`RLIMIT_FSIZE` ceiling is **16 GiB**, which was the one number the plan
+left for Mikal: the cap is `min(16 GiB, free space on the spool
+directory)`, and zero without `--spool`. `--spool` takes a required
+directory argument with no default. Decision 7 stands, so `--spool`
+lifts the no-validator refusal as well as the range refusal.
+
+**12a's brief was widened after checking its premises.** Three things
+the step table did not say turned out to be load-bearing, and were
+added before the step ran:
+
+- Adding a status at 15 moves `RESERVED_STATUS_FIRST` to 16 and
+  `RESERVED_STATUS_LAST` to 15, and the prose explaining why an empty
+  reserved range is kept rather than deleted has to be rewritten with
+  them. Three tests walk those constants.
+- Opcode 5 is the next free value because 2 and 3 are reserved for the
+  flush and capacity-requery messages, and 4 is the reconnection
+  exchange. The table named 5 without saying why, and a reader meeting
+  1, 4, 5 will ask.
+- Three parts of `wire.rs`'s module doc go stale: the layout table, the
+  descriptor count in `# Descriptors`, and `# Where the messages live`,
+  whose "the three that open a source further away than a file" cannot
+  be fixed by bumping a number, because a drain opens nothing.
+
+**`DrainRequest` puts its reserved `flags` beside the opcode rather than
+last.** Every other message puts it last. A drain request carries only an
+opcode and an id, so flags-last would mean either four bytes of implicit
+padding, which the module doc forbids by name, or an explicit filler
+field and a 24-byte header for 12 bytes of content. The field's own doc
+says why.
+
+**`make test-rust` was not denied.** It was refused twice during
+planning with `[Undermining Oversight]`, and ran to exit 0 here on the
+same tree and the same command. The denial is contextual rather than a
+standing rule against the command.
+
+**The phase 11 follow-up defect listed under *Future work* has moved.**
+It is no longer waiting: it is pull request #1129, which carries the
+fix, a reproducer for the parse-then-fail conjunction, and a restructure
+that put the check where a test can guard it.
+
 ## Future work
 
 - **A chunked-transfer decoder**, which would let a server with no
   `Content-Length` be spooled. Out of scope above; the refusal names it.
-- **The phase 11 follow-up defect.** `execute_info_operation_on` in
-  `src/vmm/src/main.rs` does not consult `device_set.io_error_for(true)`
+- **The phase 11 follow-up defect**, now pull request #1129 and no
+  longer outstanding. `execute_info_operation_on` in
+  `src/vmm/src/main.rs` did not consult `device_set.io_error_for(true)`
   on its success path, so a probe that parsed a header but whose read
-  then failed hands the operation a backing store whose fetch client is
+  then failed handed the operation a backing store whose fetch client is
   finished -- `src/crates/fetch-protocol/src/client.rs:237` and `:1306`
   record that a failed exchange ends the client rather than leaving it
-  usable. The window is phase 11's and is on `develop` now. It wants a
-  follow-up pull request against phase 11, not a step here.
+  usable. The window was phase 11's and reached `develop`.
 - **An address-space or processor-time bound on the fetcher.**
   `RLIMIT_AS` and `RLIMIT_CPU` appear nowhere in `src/`; this phase adds
   `RLIMIT_FSIZE` and leaves those two where the master plan's future work

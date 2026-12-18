@@ -219,6 +219,18 @@ fn status_error(status: Status, what: &str) -> Option<io::Error> {
              requests or is temporarily unavailable, rather than refusing the read, so this \
              is a source to read again when it is not",
         ),
+        // Names the header, because the person reading this is the one who
+        // can go and look at what their server sends. The kind is
+        // `Unsupported` for the reason `RangeUnsupported`, `NotPinnable` and
+        // `Redirected` are: the source answered, and it is instar that
+        // declines to read what it answered with.
+        Status::NoContentLength => (
+            io::ErrorKind::Unsupported,
+            "the source did not say how large the object is -- it sent no Content-Length -- \
+             and instar will not read a body of unknown length, because a truncated one \
+             could not be told from a complete one, so fetch the object yourself and give \
+             instar the file, or serve it from somewhere that states its size",
+        ),
     };
     Some(io::Error::new(kind, format!("fetch {what}: {sentence}")))
 }
@@ -1111,6 +1123,32 @@ mod tests {
         Ok(())
     }
 
+    /// A source that never said how large the object is gets a sentence
+    /// naming the header it left out, and does not get the one written for a
+    /// source that cannot serve a range: `--spool` lifts that refusal and
+    /// does not lift this one, so offering it here would send a user to a
+    /// flag that will refuse them again.
+    #[test]
+    fn no_content_length_status_names_the_header_it_needs() -> io::Result<()> {
+        error_status_case(
+            Status::NoContentLength,
+            io::ErrorKind::Unsupported,
+            "no Content-Length",
+        )?;
+        let sentence = status_error(Status::NoContentLength, "read")
+            .expect("an error")
+            .to_string();
+        assert!(
+            sentence.contains("unknown length"),
+            "the sentence does not say what instar will not read: {sentence}"
+        );
+        assert!(
+            !sentence.contains("--spool"),
+            "the sentence names a flag that does not lift this refusal: {sentence}"
+        );
+        Ok(())
+    }
+
     /// Every status renders a sentence, and the sentence is this crate's.
     ///
     /// The status vocabulary exists so that a user reading about a failure is
@@ -1138,6 +1176,7 @@ mod tests {
             Status::NotPinnable,
             Status::Redirected,
             Status::Overloaded,
+            Status::NoContentLength,
         ];
         let mut sentences = Vec::new();
         for status in every {
@@ -1261,6 +1300,7 @@ mod tests {
             (Status::NotPinnable, io::ErrorKind::Unsupported),
             (Status::Redirected, io::ErrorKind::Unsupported),
             (Status::Overloaded, io::ErrorKind::Other),
+            (Status::NoContentLength, io::ErrorKind::Unsupported),
         ];
         for (status, kind) in cases {
             let (client, handle) = spawn_peer(InitReply::new(status, 0, 0), |_| {})?;
