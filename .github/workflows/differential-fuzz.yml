@@ -91,15 +91,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "iterations=${INPUT_ITERATIONS}" >> $GITHUB_OUTPUT
-            echo "timeout=${INPUT_TIMEOUT}" >> $GITHUB_OUTPUT
+            echo "iterations=${INPUT_ITERATIONS}" >> "$GITHUB_OUTPUT"
+            echo "timeout=${INPUT_TIMEOUT}" >> "$GITHUB_OUTPUT"
           elif [ "$EVENT_NAME" = "pull_request" ]; then
-            echo "iterations=100" >> $GITHUB_OUTPUT
-            echo "timeout=30" >> $GITHUB_OUTPUT
+            echo "iterations=100" >> "$GITHUB_OUTPUT"
+            echo "timeout=30" >> "$GITHUB_OUTPUT"
           else
             # schedule (nightly)
-            echo "iterations=1000" >> $GITHUB_OUTPUT
-            echo "timeout=30" >> $GITHUB_OUTPUT
+            echo "iterations=1000" >> "$GITHUB_OUTPUT"
+            echo "timeout=30" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Run differential fuzzing

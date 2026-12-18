@@ -176,6 +176,16 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: tools/ci/check-fuzz-targets.sh
 
+      # The workflows are the only shell nothing here lints: actionlint
+      # runs in pre-commit alone, and it reports nothing at all when
+      # shellcheck is absent. --config-only is what this runner can
+      # check -- that no shellcheck rule is suppressed for the
+      # workflows -- and the pre-commit hook checks the rest, beside
+      # the actionlint that needs it. Its tests run in ci-tooling.
+      - name: Check no shellcheck rule is suppressed for the workflows
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: tools/ci/check-workflow-shell.sh --config-only
+
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -467,6 +477,14 @@ jobs:
       - name: Test the fuzz target registration guard
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-fuzz-targets.sh
+
+      # The guard's whole subject is a lint that reports nothing, so the
+      # test stubs both a shellcheck that works and one that is silent:
+      # it needs no shellcheck of its own. The guard itself runs in
+      # check_paths.
+      - name: Test the workflow shell lint guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/test-check-workflow-shell.sh
 
       # Five operations compose a differencing image, so anything in
       # the tree saying instar cannot read or compose one is false.
@@ -1201,13 +1219,16 @@ jobs:
           # The job asked for the testdata disk above, so a cache that is not
           # there is an infrastructure fault and not a cue to clone.
           TESTDATA_REQUIRE_CACHE: '1'
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh"
 
       - name: Resparsify test images
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
 
       - name: Download packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1220,7 +1241,7 @@ jobs:
           PACKAGE_DIR: ${{ github.workspace }}/packages
           MATRIX_LOG: ${{ github.workspace }}/matrix.log
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           tools/ci/run-matrix-entry.sh \
             "${{ matrix.distro.name }}" \
             "${{ matrix.distro.image }}" \
@@ -1266,13 +1287,16 @@ jobs:
           # The job asked for the testdata disk above, so a cache that is not
           # there is an infrastructure fault and not a cue to clone.
           TESTDATA_REQUIRE_CACHE: '1'
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh"
 
       - name: Resparsify test images
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1280,14 +1304,14 @@ jobs:
 
       - name: Build instar
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           set +e
-          make instar 2>&1 | tee ${GITHUB_WORKSPACE}/build-log.txt
+          make instar 2>&1 | tee "${GITHUB_WORKSPACE}/build-log.txt"
           build_exit_code=${PIPESTATUS[0]}
           set -e
-          if [ ${build_exit_code} -ne 0 ]; then
+          if [ "${build_exit_code}" -ne 0 ]; then
             echo "Build failed with exit code ${build_exit_code}"
-            exit ${build_exit_code}
+            exit "${build_exit_code}"
           fi
 
       # INSTAR_REQUIRE_LIBVHDI makes the libvhdi oracle cross-check a
@@ -1346,7 +1370,7 @@ jobs:
       # passes quietly when the clone is absent. Text only: no instar.
       - name: Check the split VMDK fixture literal
         run: >-
-          ${GITHUB_WORKSPACE}/instar/tools/ci/check-vmdk-split-pins.py
+          "${GITHUB_WORKSPACE}/instar/tools/ci/check-vmdk-split-pins.py"
           --testdata "${TESTDATA_PATH}"
 
       - name: Run core integration tests
@@ -1357,14 +1381,14 @@ jobs:
           INSTAR_REQUIRE_STRACE: '1'
           INSTAR_REQUIRE_ZSTD: '1'
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           set +e
-          make test-container-core TESTDATA_PATH=${TESTDATA_PATH} 2>&1 | tee ${GITHUB_WORKSPACE}/test-output.txt
+          make test-container-core TESTDATA_PATH="${TESTDATA_PATH}" 2>&1 | tee "${GITHUB_WORKSPACE}/test-output.txt"
           test_exit_code=${PIPESTATUS[0]}
           set -e
-          if [ ${test_exit_code} -ne 0 ]; then
+          if [ "${test_exit_code}" -ne 0 ]; then
             echo "Core integration tests failed with exit code ${test_exit_code}"
-            exit ${test_exit_code}
+            exit "${test_exit_code}"
           fi
 
       # The exit code above is not the whole result. A stestr worker
@@ -1386,8 +1410,8 @@ jobs:
       # quietly checking less than this comment claims.
       - name: Check the core run was not truncated
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
-          tools/ci/check-stestr-run.sh ${GITHUB_WORKSPACE}/test-output.txt in-output
+          cd "${GITHUB_WORKSPACE}/instar"
+          tools/ci/check-stestr-run.sh "${GITHUB_WORKSPACE}/test-output.txt" in-output
 
       # Every qemu create pin in the matrix against the real qemu-img
       # builds in the testdata clone: one create per version and case,
@@ -1407,7 +1431,7 @@ jobs:
       # runner's /tmp.
       - name: Check the qemu create pin matrix
         run: >-
-          ${GITHUB_WORKSPACE}/instar/tools/sweep-qemu-create.py
+          "${GITHUB_WORKSPACE}/instar/tools/sweep-qemu-create.py"
           --check "${GITHUB_WORKSPACE}/instar/tests/golden/qemu-create-pins.json"
           --testdata "${TESTDATA_PATH}"
           --scratch "${GITHUB_WORKSPACE}/sweep-scratch"
@@ -1422,7 +1446,7 @@ jobs:
 
       - name: Test --chain flag (backing chain discovery)
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           TESTDATA=${TESTDATA_PATH}
 
           # Helper function to run instar and capture output regardless of exit code
@@ -1561,13 +1585,16 @@ jobs:
           # The job asked for the testdata disk above, so a cache that is not
           # there is an infrastructure fault and not a cue to clone.
           TESTDATA_REQUIRE_CACHE: '1'
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh"
 
       - name: Resparsify test images
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1575,26 +1602,26 @@ jobs:
 
       - name: Build instar
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           set +e
-          make instar 2>&1 | tee ${GITHUB_WORKSPACE}/build-log.txt
+          make instar 2>&1 | tee "${GITHUB_WORKSPACE}/build-log.txt"
           build_exit_code=${PIPESTATUS[0]}
           set -e
-          if [ ${build_exit_code} -ne 0 ]; then
+          if [ "${build_exit_code}" -ne 0 ]; then
             echo "Build failed with exit code ${build_exit_code}"
-            exit ${build_exit_code}
+            exit "${build_exit_code}"
           fi
 
       - name: Run QCOW2/VMDK/RAW convert + compare tests
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           set +e
-          make test-container-convert-qcow2 TESTDATA_PATH=${TESTDATA_PATH} 2>&1 | tee ${GITHUB_WORKSPACE}/test-output.txt
+          make test-container-convert-qcow2 TESTDATA_PATH="${TESTDATA_PATH}" 2>&1 | tee "${GITHUB_WORKSPACE}/test-output.txt"
           test_exit_code=${PIPESTATUS[0]}
           set -e
-          if [ ${test_exit_code} -ne 0 ]; then
+          if [ "${test_exit_code}" -ne 0 ]; then
             echo "QCOW2/VMDK/RAW convert tests failed with exit code ${test_exit_code}"
-            exit ${test_exit_code}
+            exit "${test_exit_code}"
           fi
 
       # Same guard as integration-core, for the same reason: a crashed
@@ -1605,8 +1632,8 @@ jobs:
       # which has counted its own selection all along.
       - name: Check the convert run was not truncated
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
-          tools/ci/check-stestr-run.sh ${GITHUB_WORKSPACE}/test-output.txt in-output
+          cd "${GITHUB_WORKSPACE}/instar"
+          tools/ci/check-stestr-run.sh "${GITHUB_WORKSPACE}/test-output.txt" in-output
 
       - name: Upload test artifacts
         if: failure()
@@ -1648,13 +1675,16 @@ jobs:
           # The job asked for the testdata disk above, so a cache that is not
           # there is an infrastructure fault and not a cue to clone.
           TESTDATA_REQUIRE_CACHE: '1'
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh"
 
       - name: Resparsify test images
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1662,33 +1692,33 @@ jobs:
 
       - name: Build instar
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           set +e
-          make instar 2>&1 | tee ${GITHUB_WORKSPACE}/build-log.txt
+          make instar 2>&1 | tee "${GITHUB_WORKSPACE}/build-log.txt"
           build_exit_code=${PIPESTATUS[0]}
           set -e
-          if [ ${build_exit_code} -ne 0 ]; then
+          if [ "${build_exit_code}" -ne 0 ]; then
             echo "Build failed with exit code ${build_exit_code}"
-            exit ${build_exit_code}
+            exit "${build_exit_code}"
           fi
 
       - name: Run VHD/VHDX convert tests
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           set +e
-          make test-container-convert-vhd TESTDATA_PATH=${TESTDATA_PATH} 2>&1 | tee ${GITHUB_WORKSPACE}/test-output.txt
+          make test-container-convert-vhd TESTDATA_PATH="${TESTDATA_PATH}" 2>&1 | tee "${GITHUB_WORKSPACE}/test-output.txt"
           test_exit_code=${PIPESTATUS[0]}
           set -e
-          if [ ${test_exit_code} -ne 0 ]; then
+          if [ "${test_exit_code}" -ne 0 ]; then
             echo "VHD/VHDX convert tests failed with exit code ${test_exit_code}"
-            exit ${test_exit_code}
+            exit "${test_exit_code}"
           fi
 
       # See integration-convert-qcow2.
       - name: Check the convert run was not truncated
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
-          tools/ci/check-stestr-run.sh ${GITHUB_WORKSPACE}/test-output.txt in-output
+          cd "${GITHUB_WORKSPACE}/instar"
+          tools/ci/check-stestr-run.sh "${GITHUB_WORKSPACE}/test-output.txt" in-output
 
       - name: Upload test artifacts
         if: failure()
@@ -1742,7 +1772,7 @@ jobs:
           make snapshot-harnesses 2>&1 | tee harness-output.txt
           harness_exit_code=${PIPESTATUS[0]}
           set -e
-          exit ${harness_exit_code}
+          exit "${harness_exit_code}"
 
       - name: Upload harness output
         if: failure()
@@ -1785,16 +1815,19 @@ jobs:
           # The job asked for the testdata disk above, so a cache that is not
           # there is an infrastructure fault and not a cue to clone.
           TESTDATA_REQUIRE_CACHE: '1'
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh"
 
       # Git operations fill the images' sparse holes with real zeros,
       # which changes the allocated size qemu-img reports and so the
       # disk_size the comparison tests check.
       - name: Resparsify test images
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1802,7 +1835,7 @@ jobs:
 
       - name: Build instar
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           # The crossval step runs in the dev/test image (instar-build)
           # via a raw docker run, so build it here alongside the release
           # binary.
@@ -1811,7 +1844,7 @@ jobs:
 
       - name: Run oslo crossval with oslo.utils master
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           docker run --rm \
             --device=/dev/kvm \
             -u "$(id -u):$(id -g)" \
@@ -1914,10 +1947,10 @@ jobs:
           NEEDS_JSON: "${{ toJSON(needs) }}"
         name: Transform outcomes
         run: |
-          echo "ALL_SUCCESS=$(echo "$NEEDS_JSON" | jq '. | to_entries | map([.value.result == "success", .value.result == "skipped"] | any) | all')" >>$GITHUB_ENV
+          echo "ALL_SUCCESS=$(echo "$NEEDS_JSON" | jq '. | to_entries | map([.value.result == "success", .value.result == "skipped"] | any) | all')" >> "$GITHUB_ENV"
 
       - name: Check outcomes
-        run: "[ $ALL_SUCCESS == true ]"
+        run: '[ "$ALL_SUCCESS" == true ]'
 
   # The merge queue's required check. THIS is the job name to configure
   # in branch protection -- not the individual matrix entries, whose
@@ -1952,7 +1985,7 @@ jobs:
           NEEDS_JSON: "${{ toJSON(needs) }}"
         name: Transform outcomes
         run: |
-          echo "ALL_SUCCESS=$(echo "$NEEDS_JSON" | jq '. | to_entries | map([.value.result == "success", .value.result == "skipped"] | any) | all')" >>$GITHUB_ENV
+          echo "ALL_SUCCESS=$(echo "$NEEDS_JSON" | jq '. | to_entries | map([.value.result == "success", .value.result == "skipped"] | any) | all')" >> "$GITHUB_ENV"
 
       - name: Check outcomes
-        run: "[ $ALL_SUCCESS == true ]"
+        run: '[ "$ALL_SUCCESS" == true ]'

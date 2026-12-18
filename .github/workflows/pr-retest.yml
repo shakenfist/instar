@@ -175,10 +175,10 @@ jobs:
           if gh workflow run "${RETEST_WORKFLOW}" \
             --repo "${REPO}" \
             --ref "${PR_REF}"; then
-            echo "dispatched=true" >> $GITHUB_OUTPUT
+            echo "dispatched=true" >> "$GITHUB_OUTPUT"
             echo "Dispatched ${RETEST_WORKFLOW} successfully"
           else
-            echo "dispatched=false" >> $GITHUB_OUTPUT
+            echo "dispatched=false" >> "$GITHUB_OUTPUT"
             echo "Dispatching ${RETEST_WORKFLOW} failed"
           fi
 

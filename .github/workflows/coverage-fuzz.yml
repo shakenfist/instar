@@ -84,7 +84,8 @@ jobs:
           # The job asked for the testdata disk above, so a cache that is not
           # there is an infrastructure fault and not a cue to clone.
           TESTDATA_REQUIRE_CACHE: '1'
-        run: ${GITHUB_WORKSPACE}/tools/ci/prepare-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/tools/ci/prepare-testdata.sh"
 
       - name: Verify corpus push token
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -129,12 +130,12 @@ jobs:
 
             # Capped to what fits before the job's deadline in the run
             # step, once the build has taken what it takes.
-            echo "duration=${DURATION}" >> $GITHUB_OUTPUT
-            echo "targets=${TARGETS}" >> $GITHUB_OUTPUT
+            echo "duration=${DURATION}" >> "$GITHUB_OUTPUT"
+            echo "targets=${TARGETS}" >> "$GITHUB_OUTPUT"
           elif [ "$EVENT_NAME" = "pull_request" ]; then
             # Build + single target smoke test
-            echo "duration=10" >> $GITHUB_OUTPUT
-            echo "targets=fuzz_format_detect" >> $GITHUB_OUTPUT
+            echo "duration=10" >> "$GITHUB_OUTPUT"
+            echo "targets=fuzz_format_detect" >> "$GITHUB_OUTPUT"
           else
             # schedule (nightly) — per-target durations are tiered in the
             # run step via tools/ci/fuzz-tier.sh against NIGHTLY_BUDGET_SECONDS
@@ -142,8 +143,8 @@ jobs:
             # is emitted only as a defensive fallback. When the deep-tier
             # share drops near the fast-tier floor, shard across jobs rather
             # than cut further (see docs/testing/coverage-fuzzing.md, "CI integration").
-            echo "duration=1000" >> $GITHUB_OUTPUT
-            echo "targets=" >> $GITHUB_OUTPUT
+            echo "duration=1000" >> "$GITHUB_OUTPUT"
+            echo "targets=" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Seed corpus from testdata
@@ -415,7 +416,7 @@ jobs:
           done <<< "$PLAN"
 
           echo "Total crashes found: $CRASHES_FOUND"
-          echo "crashes_found=$CRASHES_FOUND" >> $GITHUB_ENV
+          echo "crashes_found=$CRASHES_FOUND" >> "$GITHUB_ENV"
 
           # A run where every crash was filed successfully is green, so
           # put the counts somewhere a reader sees without opening the
@@ -430,15 +431,15 @@ jobs:
             echo "- non-zero exits: $CRASHES_FOUND"
             echo "- could not be reported: $REPORT_FAILURES"
             echo "- exited without an artifact: $NO_ARTIFACT"
-          } >> $GITHUB_STEP_SUMMARY
+          } >> "$GITHUB_STEP_SUMMARY"
 
           # Deliberately does NOT fail here. Failing this step would skip
           # the corpus push below, throwing away the night's new corpus
           # -- one of the three harms the original bug caused. The counts
           # are handed to the final step instead, which runs with
           # always() after everything that persists work.
-          echo "report_failures=$REPORT_FAILURES" >> $GITHUB_ENV
-          echo "no_artifact_targets=$NO_ARTIFACT" >> $GITHUB_ENV
+          echo "report_failures=$REPORT_FAILURES" >> "$GITHUB_ENV"
+          echo "no_artifact_targets=$NO_ARTIFACT" >> "$GITHUB_ENV"
 
       # This step is the point of the nightly run, not its epilogue:
       # coverage-guided fuzzing only gets deeper if the corpus survives

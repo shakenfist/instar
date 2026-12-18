@@ -277,7 +277,8 @@ jobs:
           # The job asked for the testdata disk above, so a cache that is not
           # there is an infrastructure fault and not a cue to clone.
           TESTDATA_REQUIRE_CACHE: '1'
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh"
 
       # git-lfs writes every image fully allocated, and the tree is
       # 7.46 GiB of mostly zeros. Every job that runs the Python suite
@@ -290,13 +291,15 @@ jobs:
       # update changed on a runner whose tree is the testdata disk's
       # copy-on-write overlay.
       - name: Resparsify test images
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       # jq is for the issue reporter's deduplication, which runs only on
       # the failure path -- but installing it there would be one more
       # thing to go wrong on the night something is already wrong.
       - name: Install Docker
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh jq
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh" jq
 
       - name: Download packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -312,7 +315,7 @@ jobs:
           # them rather than restated here.
           MATRIX_SET: nightly
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           tools/ci/run-matrix-entry.sh \
             "${{ matrix.distro.name }}" \
             "${{ matrix.distro.image }}" \
@@ -320,7 +323,8 @@ jobs:
 
       - name: Install GitHub CLI on host
         if: failure()
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-gh-cli.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-gh-cli.sh"
 
       # The point of the whole job. The issue names the distro and the
       # failing tests, because that pair is the signal: one distro red
@@ -333,7 +337,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           tools/ci/report-nightly-matrix-failure.sh \
             "${{ matrix.distro.name }}" \
             "${{ matrix.distro.image }}" \
@@ -428,17 +432,20 @@ jobs:
           # The job asked for the testdata disk above, so a cache that is not
           # there is an infrastructure fault and not a cue to clone.
           TESTDATA_REQUIRE_CACHE: '1'
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh"
 
       # See the matching step on the legs above.
       - name: Resparsify test images
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       # jq is for the issue reporter's deduplication, which runs only on
       # the failure path -- but installing it there would be one more
       # thing to go wrong on the night something is already wrong.
       - name: Install Docker
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh jq
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh" jq
 
       - name: Download packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -465,7 +472,7 @@ jobs:
           # leave root-owned files in it.
           STESTR_TIMING_OUT: ${{ github.workspace }}/timing/stestr-timing.txt
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           tools/ci/run-matrix-entry.sh \
             "Debian 13 (full suite)" \
             "debian:13" \
@@ -485,7 +492,8 @@ jobs:
 
       - name: Install GitHub CLI on host
         if: failure()
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-gh-cli.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-gh-cli.sh"
 
       # Keyed on the suite step rather than on the job, and on "did not
       # succeed" rather than "failed": a suite that failed and a leg that
@@ -496,7 +504,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           tools/ci/report-nightly-matrix-failure.sh \
             "Debian 13 (full suite)" \
             "debian:13" \
@@ -640,12 +648,13 @@ jobs:
       # runs no container.
       - name: Install python3 and jq on host
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           tools/ci/apt-get.sh update
           tools/ci/apt-get.sh install -y python3 jq
 
       - name: Install GitHub CLI on host
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/install-gh-cli.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/install-gh-cli.sh"
 
       # The two ways a refresh can fail to happen rather than fail: the
       # measuring job did not succeed, or it succeeded without writing
@@ -713,7 +722,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_RUN_ID: ${{ github.run_id }}
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           tools/ci/fetch-previous-stestr-timing.sh \
             "${{ github.workspace }}/timing-previous/stestr-timing.txt"
 
@@ -730,7 +739,7 @@ jobs:
         # failed, the issue filed below can quote the publisher's own
         # output.
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           ARGS=("${{ github.workspace }}/timing/stestr-timing.txt")
           if [ "${FETCH_OUTCOME}" = "success" ] && [ -s "${PREVIOUS}" ]; then
             ARGS+=(--previous "${PREVIOUS}")
@@ -746,9 +755,9 @@ jobs:
             2>&1 | tee "${{ github.workspace }}/timing-publish.log"
           publish_exit_code=${PIPESTATUS[0]}
           set -e
-          if [ ${publish_exit_code} -ne 0 ]; then
+          if [ "${publish_exit_code}" -ne 0 ]; then
             echo "Timing refresh failed with exit code ${publish_exit_code}"
-            exit ${publish_exit_code}
+            exit "${publish_exit_code}"
           fi
 
       # Without this a publisher bug is a red run and nothing else, and
@@ -769,7 +778,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           tools/ci/report-nightly-matrix-failure.sh \
             --kind timing-refresh \
             "Debian 13 (full suite)" \
@@ -790,7 +799,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           tools/ci/report-nightly-matrix-failure.sh \
             --kind timing-unmeasured \
             "Debian 13 (full suite)" \
