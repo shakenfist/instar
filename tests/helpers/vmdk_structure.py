@@ -97,8 +97,9 @@ VMDK4_MAGIC = b'KDMV'
 VMDK3_MAGIC = b'COWD'
 
 # VMDK4 header fields, as file offsets: the magic, then the packed
-# VMDK4Header. `num_gtes_per_gt` (44) and `compressAlgorithm` (77) are
-# deliberately not read; see the module docstring.
+# VMDK4Header. `compressAlgorithm` (77) is not read at all; `num_gtes_per_gt`
+# (44) is read by `check_consistency` only and not recorded in `SparseHeader`
+# (see `HEADER_NUM_GTES_PER_GT`).
 HEADER_VERSION = 4
 HEADER_FLAGS = 8
 HEADER_CAPACITY = 12
@@ -645,7 +646,8 @@ def _directory_findings(index: int, reader: _Reader, name: str, offset_sectors: 
     the file. Entries past the last table are not looked at: qemu zeroes
     them and VMware addresses a further table with the next one.
     """
-    tables = -(-(-(-capacity // grain)) // NUM_GTES_PER_GT)
+    grains = -(-capacity // grain)
+    tables = -(-grains // NUM_GTES_PER_GT)
     size = tables * GRAIN_ENTRY_BYTES
     label = f'extent {index} {name} grain directory'
     start = offset_sectors * SECTOR_SIZE

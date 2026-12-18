@@ -475,6 +475,16 @@ class TestVmdkConsistency(_VmdkTestCase):
                 self.assertEqual(((), ()), (report.findings, report.unchecked))
                 self.assertTrue(report.consistent)
 
+    def test_the_vmware_split_sparse_fixture_is_consistent(self):
+        # The rules are writer-agnostic: this 26-extent image has rgd at
+        # sector 1, gd at 510 and overhead 1024, none of which qemu's
+        # arithmetic would produce, and it must still report clean.
+        image = self._testdata_root / 'custom' / 'format-coverage' / 'osboxes-vmdk-split-sparse'
+        if not image.exists():
+            self.skipTest(f'Test image not found: {image}')
+        report = check_consistency(image)
+        self.assertEqual(((), ()), (report.findings, report.unchecked))
+
     def test_a_descriptor_and_header_that_disagree_about_the_span(self):
         descriptor = self.split_sparse()
         self.edit_descriptor(descriptor, 'RW 2097152 SPARSE', 'RW 2097024 SPARSE')
