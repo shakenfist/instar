@@ -479,6 +479,29 @@ reply timeout does not fit a drain.** `DEFAULT_REPLY_TIMEOUT` is set as
 poured inside it, so the drain exchange needs a deadline of its own
 rather than the one every other reply gets.
 
+**12d extended the shared server rig rather than building its own.**
+`tests/helpers/range_server.py` gains four behaviours -- a range-less
+server with no validator, one that states no length, one that declares
+the whole length and sends half, and one that declares a tebibyte and
+sends nothing. The change is additive: every existing behaviour constant
+takes the same path it did before. Six other modules use that rig, so
+all six were re-run rather than reasoned about: 90 tests, classified by
+`tools/ci/check-stestr-run.sh` as `90 of 90 executed, 0 skipped, no
+worker lost`. The new module's own 8 were classified the same way.
+
+**The `SIGXFSZ` backstop is covered at the unit level and not end to
+end.** `reaped_fetcher_note` is driven with a real `SIGXFSZ` exit status
+and its sentence asserted (`src/vmm/src/fetch/mod.rs:1116`), so the
+signal-to-sentence mapping cannot regress silently. What no test
+reaches is the whole path: it needs a server that sends more than it
+declared *and* a cap low enough to bind, and the cap is
+`min(16 GiB, free space)` on filesystems here with hundreds of gigabytes
+free. A filesystem small enough would need root to mount. Four
+integration tests assert the complementary property -- that an ordinary
+over-cap refusal, a truncated transfer and a missing length are never
+reported as a fetcher death -- which is the direction the risk actually
+runs.
+
 **The phase 11 follow-up defect listed under *Future work* has moved.**
 It is no longer waiting: it is pull request #1129, which carries the
 fix, a reproducer for the parse-then-fail conjunction, and a restructure
