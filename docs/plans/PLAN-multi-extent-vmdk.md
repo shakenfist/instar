@@ -735,7 +735,7 @@ this table whether it is merged.
 | 11. convert -O vmdk multi-extent | [PLAN-multi-extent-vmdk-phase-11-convert.md](PLAN-multi-extent-vmdk-phase-11-convert.md) | Complete | 16abd783 |
 | 12. measure | [PLAN-multi-extent-vmdk-phase-12-measure.md](PLAN-multi-extent-vmdk-phase-12-measure.md) | Complete | 455e2e3f |
 | 13. check and resize | [PLAN-multi-extent-vmdk-phase-13-check-resize.md](PLAN-multi-extent-vmdk-phase-13-check-resize.md) | Complete | b17bbcd9 |
-| 14. Baselines across the version matrix | [PLAN-multi-extent-vmdk-phase-14-baselines.md](PLAN-multi-extent-vmdk-phase-14-baselines.md) | In progress | |
+| 14. Baselines across the version matrix | [PLAN-multi-extent-vmdk-phase-14-baselines.md](PLAN-multi-extent-vmdk-phase-14-baselines.md) | Complete | 3d74551a |
 | 15. Integration tests | PLAN-multi-extent-vmdk-phase-15-integration.md | Not started | |
 | 16. Fuzzing | PLAN-multi-extent-vmdk-phase-16-fuzz.md | Not started | |
 | 17. Documentation | PLAN-multi-extent-vmdk-phase-17-docs.md | Not started | |
