@@ -1198,7 +1198,15 @@ pub struct ResolvedVmdkDescriptor {
     /// `twoGbMaxExtent*` subformats, length N.
     pub extents: Vec<ResolvedVmdkExtent>,
     /// Total virtual size across all extents in bytes, summing each
-    /// extent's `virtual_size`.
+    /// extent's `virtual_size`. This is not only what `info` prints: it
+    /// becomes `ChainImage::virtual_size`, so it is the size the chain
+    /// config declares and the one `convert`, `compare` and `bench`
+    /// work from. The device the guest reads through is still laid out
+    /// from each extent's `extent_size`, so for a descriptor whose line
+    /// span and header capacity disagree the host sizes the operation
+    /// from the header while the extent table routes by the line. That
+    /// is harmless only because such an extent is refused before any
+    /// read of it completes.
     pub virtual_size: u64,
     /// Parent filename hint from descriptor, if present.
     /// Analogous to QCOW2 backing-filename.
@@ -2881,10 +2889,10 @@ mod tests {
     }
 
     /// A sparse extent file of `length` bytes whose header declares
-    /// `grain_size_sectors`, `overhead_sectors` and a capacity of 1024
-    /// sectors.
-    /// `capacity_sectors` is the header's own capacity, which a
-    /// descriptor line's span need not agree with -- the disagreement
+    /// `grain_size_sectors`, `overhead_sectors` and `capacity_sectors`.
+    ///
+    /// The capacity is a parameter because a descriptor line's span
+    /// need not agree with it -- the disagreement
     /// `resolve_vmdk_flat_descriptor` settles in the header's favour, so
     /// a test that leaves the two equal cannot tell which one was used.
     fn write_sparse_extent_of(

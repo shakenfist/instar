@@ -479,6 +479,15 @@ refuse the extent. A sparse extent whose header cannot be read is
 reported at its line's span. See
 [vmdk/vmdk-extents.md](vmdk/vmdk-extents.md#instar-support).
 
+The figure is not only `info`'s. It becomes the descriptor's declared
+virtual size in the chain config, so it is also the size `convert`,
+`compare` and `bench` work from, while the device the guest reads
+through is still laid out from each extent line's span. For a
+disagreeing descriptor the host therefore sizes the operation from the
+headers while the guest routes reads by the lines, which is harmless
+only because the guest refuses such an extent before any read of it
+completes.
+
 ## Differencing images
 
 A differencing VHD (`disk_type == 4`) or differencing VHDX (`HasParent`

@@ -32,16 +32,61 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
+/// The first words of the refusal, which are qemu-img's own.
+///
+/// Public so that the renderers below can recognise the refusal among
+/// other `WouldBlock` errors without matching on wording twice.
+pub const REFUSAL: &str = "Failed to get \"write\" lock";
+
+/// Whether `err` is this module's refusal of a lock someone else holds.
+pub fn is_refusal(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::WouldBlock && err.to_string().starts_with(REFUSAL)
+}
+
+/// Render a failed open-for-write for the user.
+///
+/// `context` is the caller's own description of the open, such as
+/// `convert: open '/x/disk.vmdk' for write failed`. A lock refusal
+/// replaces it rather than being wrapped in it: the refusal already
+/// names the path and says what to do about it, so the prefix would
+/// name the path twice and read as two stacked failures. Every other
+/// error keeps the prefix, which is the only thing saying which open
+/// failed.
+pub fn open_failure(context: impl FnOnce() -> String, err: &io::Error) -> String {
+    if is_refusal(err) {
+        err.to_string()
+    } else {
+        format!("{}: {err}", context())
+    }
+}
+
+/// The sentence a lock refusal should reach the user as, if `err` is
+/// one.
+///
+/// A refusal raised by an open that nothing wraps arrives at `main` as
+/// an `io::Error`, whose `{:?}` is the `Custom { kind: .., error: .. }`
+/// struct rather than the sentence inside it. Recognising it in the one
+/// place that prints a fatal error, rather than at each of the opens
+/// that can raise it, is what makes every subcommand refuse in the same
+/// words.
+pub fn refusal_message(err: &(dyn std::error::Error + 'static)) -> Option<String> {
+    err.downcast_ref::<io::Error>()
+        .filter(|e| is_refusal(e))
+        .map(|e| e.to_string())
+}
+
 /// Take the write lock on `file`, which must be open for writing.
 ///
 /// A conflicting lock is refused with `ErrorKind::WouldBlock` and
-/// qemu-img's wording, `Failed to get "write" lock`.
+/// qemu-img's wording, [`REFUSAL`].
 ///
 /// A filesystem or kernel that cannot lock at all (`ENOLCK`,
 /// `EOPNOTSUPP`, `ENOSYS`, `EINVAL`) is not an error: refusing there
 /// would make every output on that filesystem unwritable, and there is
 /// no lock to have lost to. The image is then unprotected, which is the
-/// state of every instar release before this lock existed.
+/// state of every instar release before this lock existed, so it is
+/// said at `warn!`: an operator who relies on the documented refusal
+/// has no other way to learn it is not in force.
 pub fn lock_for_write(file: &File, path: &Path) -> io::Result<()> {
     // SAFETY: `flock` is plain data and all-zero is a valid value of it.
     let mut request: libc::flock = unsafe { std::mem::zeroed() };
@@ -64,11 +109,16 @@ pub fn lock_for_write(file: &File, path: &Path) -> io::Result<()> {
         Some(libc::EAGAIN) | Some(libc::EACCES) => Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             format!(
-                "Failed to get \"write\" lock on {path:?}: is another process using the image?"
+                "{REFUSAL} on '{}': is another process using the image?",
+                crate::escape::terminal_safe_path(path)
             ),
         )),
         Some(libc::ENOLCK) | Some(libc::EOPNOTSUPP) | Some(libc::ENOSYS) | Some(libc::EINVAL) => {
-            log::debug!("{path:?}: the filesystem does not support locking ({err}); not locked");
+            log::warn!(
+                "'{}' could not be locked for writing ({err}); it is not protected from a \
+                 second writer",
+                crate::escape::terminal_safe_path(path)
+            );
             Ok(())
         }
         _ => Err(err),
@@ -85,6 +135,16 @@ pub fn lock_for_write(file: &File, path: &Path) -> io::Result<()> {
 /// where `set_len` would fail instead.
 pub fn lock_and_truncate(file: &File, path: &Path) -> io::Result<()> {
     lock_for_write(file, path)?;
+    truncate_if_regular(file)
+}
+
+/// Empty `file` if it is a regular file, having already locked it.
+///
+/// Separate from [`lock_and_truncate`] for the multi-file output,
+/// which locks every member before emptying any of them: emptying as
+/// it went would leave the earlier members destroyed by a command that
+/// then refuses on a later one.
+pub fn truncate_if_regular(file: &File) -> io::Result<()> {
     if file.metadata()?.is_file() {
         file.set_len(0)?;
     }
@@ -176,6 +236,66 @@ mod tests {
         let file = open_rw(tmp.path());
         lock_and_truncate(&file, tmp.path()).unwrap();
         assert_eq!(std::fs::metadata(tmp.path()).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn the_refusal_quotes_the_path_without_debug_escaping() {
+        let tmp = NamedTempFile::new().unwrap();
+        let first = open_rw(tmp.path());
+        lock_for_write(&first, tmp.path()).unwrap();
+
+        let second = open_rw(tmp.path());
+        let err = lock_for_write(&second, tmp.path()).expect_err("the lock is held");
+        assert!(
+            err.to_string()
+                .contains(&format!("on '{}'", tmp.path().display())),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn open_failure_replaces_the_context_for_a_refusal_only() {
+        let tmp = NamedTempFile::new().unwrap();
+        let first = open_rw(tmp.path());
+        lock_for_write(&first, tmp.path()).unwrap();
+        let second = open_rw(tmp.path());
+        let refusal = lock_for_write(&second, tmp.path()).expect_err("the lock is held");
+        let rendered = open_failure(
+            || "convert: open 'x' for write failed".to_string(),
+            &refusal,
+        );
+        assert!(rendered.starts_with(REFUSAL), "{rendered}");
+
+        let other = io::Error::from_raw_os_error(libc::EACCES);
+        let rendered = open_failure(|| "convert: open 'x' for write failed".to_string(), &other);
+        assert!(
+            rendered.starts_with("convert: open 'x' for write failed: "),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn refusal_message_recognises_only_the_refusal() {
+        let tmp = NamedTempFile::new().unwrap();
+        let first = open_rw(tmp.path());
+        lock_for_write(&first, tmp.path()).unwrap();
+        let second = open_rw(tmp.path());
+        let refusal = lock_for_write(&second, tmp.path()).expect_err("the lock is held");
+
+        let boxed: Box<dyn std::error::Error> = Box::new(refusal);
+        let message = refusal_message(boxed.as_ref()).expect("a refusal is recognised");
+        assert!(message.starts_with(REFUSAL), "{message}");
+
+        // A `WouldBlock` from somewhere else is not this refusal, and
+        // an unrelated error is not either.
+        let elsewhere: Box<dyn std::error::Error> = Box::new(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "a socket timed out",
+        ));
+        assert!(refusal_message(elsewhere.as_ref()).is_none());
+        let unrelated: Box<dyn std::error::Error> =
+            Box::from("convert: something else".to_string());
+        assert!(refusal_message(unrelated.as_ref()).is_none());
     }
 
     #[test]

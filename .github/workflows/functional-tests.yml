@@ -167,6 +167,13 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: python3 -I tools/ci/check-test-modules.py
 
+      # Here for the same reason: a docs-only pull request that edits
+      # either security page can break the enumeration both derive the
+      # locking-subcommand list from.
+      - name: Check the documented write-lock sites are the code's
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: python3 -I tools/ci/check-image-lock-sites.py
+
       # Here because it also checks the fuzz target count three docs
       # pages state, and a docs-only pull request skips ci-tooling. A
       # target missing from coverage-fuzz.yml's TARGETS array is never
@@ -341,6 +348,13 @@ jobs:
       - name: Check the address-policy mutation patterns still land
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/mutate/address-policy.sh --check-patterns
+
+      # And for the image-lock harness, one of whose cases lands in
+      # docs/security.md: the write-lock site enumeration is kept true
+      # by a script, so a document is part of what it mutates.
+      - name: Check the image-lock mutation patterns still land
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/mutate/image-lock.sh --check-patterns
 
       - name: Test the literal replace helper
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}

@@ -150,10 +150,9 @@ refuses both.
   source is refused before any file is created.
 - **Refused:** `-c` (neither subformat compresses), `--no-create` (the
   extents are paths instar derives from the descriptor's name, as for
-  monolithicFlat above), and a LUKS input, for both subformats and for
-  monolithicFlat: the host declares the output's size before the guest
-  decrypts anything, and for a LUKS-wrapped QCOW2 that is the payload's size
-  rather than the inner image's.
+  monolithicFlat above), and a LUKS input (see
+  [A native LUKS container is refused as a structured target](#a-native-luks-container-is-refused-as-a-structured-target),
+  which covers monolithicFlat as well).
 - **A pre-existing extent file is emptied in place**, not refused and not
   unlinked: this is what qemu-img does, and it differs from `create`, which
   refuses (see [create.md](create.md#twogbmaxextentflat)). A symlink at a
@@ -470,6 +469,18 @@ output is written from such a container.
 Writing the requested format from a raw payload, rather than refusing
 it, would need a structured writer behind a native LUKS source; whether
 instar should have one is an open question with no tracking issue.
+
+The flat and split VMDK targets -- `monolithicFlat`,
+`twoGbMaxExtentFlat` and `twoGbMaxExtentSparse` -- are refused on the
+host instead, before the conversion starts, because the host declares
+those outputs' sizes before the guest has decrypted anything and for a
+LUKS-wrapped qcow2 the size it has is the payload's rather than the
+inner image's. That refusal covers a raw payload too, by choice: the
+host cannot tell a raw payload from a wrapped one until the container
+is decrypted, which happens in the guest. A flat VMDK of decrypted raw
+sectors is a conversion instar could do and now declines; narrowing the
+refusal to the wrapped case is tracked in
+[#1127](https://github.com/shakenfist/instar/issues/1127).
 
 A container wrapping a qcow2 image is unaffected: the inner image is the
 conversion source and the target format is honoured. The refusal is

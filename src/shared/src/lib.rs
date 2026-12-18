@@ -8619,17 +8619,31 @@ mod tests {
 
     #[test]
     fn luks_structured_target_marker_c_string_matches_operation() {
+        // Against the whole set, as the sibling markers are: the host
+        // dispatches these through a chain of string comparisons, and
+        // this one is read in the same `convert` failure branch as
+        // `last_differencing_refusal`, so a collision with any of them
+        // would report the wrong refusal rather than none.
+        for other in [
+            "cpu-exception",
+            "convert",
+            "dd",
+            DifferencingRefusal::OPERATION,
+            InvalidL2EntryRefusal::OPERATION,
+            DataFileEntryRefusal::OPERATION,
+            MalformedL2EntryRefusal::OPERATION,
+            VhdFooterChecksumRefusal::OPERATION,
+            VhdBlockPlacementRefusal::OPERATION,
+            IoFailure::OPERATION,
+        ] {
+            assert_ne!(LuksStructuredTargetRefusal::OPERATION, other);
+        }
         let c = LuksStructuredTargetRefusal::OPERATION_C;
         assert_eq!(c.last().copied(), Some(0));
         assert_eq!(
             &c[..c.len() - 1],
             LuksStructuredTargetRefusal::OPERATION.as_bytes()
         );
-        assert_ne!(
-            LuksStructuredTargetRefusal::OPERATION,
-            VhdFooterChecksumRefusal::OPERATION
-        );
-        assert_ne!(LuksStructuredTargetRefusal::OPERATION, IoFailure::OPERATION);
     }
 
     #[test]

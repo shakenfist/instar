@@ -3364,13 +3364,13 @@ rust_case 'concat-open-member-mode' "${BACKING_LIB}" \
     '                .mode(0o600) // MUTATED' \
     instar 'test_concatenated_rw_member_mode_matches_the_descriptor'
 
-# The extension is the only thing refusing a member that is not a
-# regular file: the constructor has no file-type check, on the argument
-# that `set_len` answers EINVAL for a FIFO or a device node. Dropping
-# the `?` is what that argument is worth if nothing tests it.
-rust_case 'concat-open-member-extension-checked' "${BACKING_LIB}" \
-    '            file.set_len(*declared_len)?;' \
-    '            let _ = file.set_len(*declared_len); // MUTATED' \
+# The probe in the locking pass -- the file set to the length it has --
+# is the only thing refusing a member that is not a regular file: there
+# is no file-type check, on the argument that `set_len` answers EINVAL
+# for a FIFO. Its ordering is tools/mutate/image-lock.sh's case.
+rust_case 'concat-open-member-length-probe-checked' "${BACKING_LIB}" \
+    '            file.set_len(current_len)?;' \
+    '            let _ = file.set_len(current_len); // MUTATED' \
     instar 'test_concatenated_rw_refuses_a_fifo_member'
 
 # An overflowing end used to be computed before the match on storage, so

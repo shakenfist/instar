@@ -511,7 +511,13 @@ impl BackingStore {
             }
         }
 
-        let mut members = Vec::with_capacity(extents.len());
+        // Opened and locked in full before any member is emptied.
+        // Emptying as each one is locked would leave a refusal on
+        // member N having already destroyed members 1 to N-1 -- the
+        // damage the lock exists to prevent, done by the command that
+        // refuses. The addressable-range check runs here for the same
+        // reason.
+        let mut opened = Vec::with_capacity(extents.len());
         let mut start = 0u64;
         for (path, declared_len) in extents {
             // The same flags the read-only constructor uses, plus write
@@ -520,18 +526,7 @@ impl BackingStore {
             // appears, with no timeout, so the operation would hang
             // rather than fail. On a regular file the flag does nothing.
             //
-            // Truncated, so a member that was already there starts
-            // empty. Extending a shorter file to its run would leave
-            // whatever it held showing through every part of the run
-            // nothing writes -- and a writer that skips the source's
-            // zero ranges writes nothing over most of a sparse image,
-            // so the result would be somebody else's bytes inside an
-            // image that reads as complete. Every caller writing
-            // through this store treats the run as reading zero where
-            // it wrote nothing, which is true of a file it created and
-            // only made true of one it found by truncating it. The
-            // single-file output constructor truncates for the same
-            // reason.
+            // Not `O_TRUNC`: emptying is the second pass's work.
             //
             // The mode is the one every output file opened through
             // `CreatedOutputFiles` gets, so an extent and the
@@ -546,23 +541,51 @@ impl BackingStore {
                 .mode(0o644)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(path)?;
-            image_lock::lock_and_truncate(&file, path)?;
-            file.set_len(*declared_len)?;
-            members.push(ConcatMember {
-                file,
-                start,
-                declared_len: *declared_len,
-                // Extended just above, so the whole declared span is on
-                // disk and there is no zero-filled tail to account for.
-                readable_len: *declared_len,
-                high_water: 0,
-            });
+            image_lock::lock_for_write(&file, path)?;
+            // Whether the file can be given a length at all is settled
+            // here, while this is still the only member opened. A FIFO
+            // or a device cannot, and finding that out in the second
+            // pass would mean the open of every later member -- which
+            // creates it -- had already happened for a store that is
+            // refused. Setting the file to the length it already has
+            // is the only probe that fails exactly as the extend
+            // below would, with the errno the kernel gives for that
+            // file type, and does nothing to a file that can take it.
+            let current_len = file.metadata()?.len();
+            file.set_len(current_len)?;
+            opened.push((file, start, *declared_len));
             start = start.checked_add(*declared_len).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "concatenated backing store exceeds the addressable range",
                 )
             })?;
+        }
+
+        // Emptied, so a member that was already there starts empty.
+        // Extending a shorter file to its run would leave whatever it
+        // held showing through every part of the run nothing writes --
+        // and a writer that skips the source's zero ranges writes
+        // nothing over most of a sparse image, so the result would be
+        // somebody else's bytes inside an image that reads as complete.
+        // Every caller writing through this store treats the run as
+        // reading zero where it wrote nothing, which is true of a file
+        // it created and only made true of one it found by truncating
+        // it. The single-file output constructor truncates for the
+        // same reason.
+        let mut members = Vec::with_capacity(extents.len());
+        for (file, start, declared_len) in opened {
+            image_lock::truncate_if_regular(&file)?;
+            file.set_len(declared_len)?;
+            members.push(ConcatMember {
+                file,
+                start,
+                declared_len,
+                // Extended just above, so the whole declared span is on
+                // disk and there is no zero-filled tail to account for.
+                readable_len: declared_len,
+                high_water: 0,
+            });
         }
 
         // Every byte of every reserved run is addressable and already
@@ -1836,6 +1859,44 @@ mod tests {
             "the open left the file at its old length, so the derived-path \
              refusal would no longer be protecting anything"
         );
+    }
+
+    /// A lock held on a later member leaves every earlier member's
+    /// bytes alone. The members are emptied in a pass of their own
+    /// after every lock is held, so a refusal on the last one cannot
+    /// arrive with the first already destroyed -- which is the damage
+    /// the lock is there to prevent, done by the command that refuses.
+    #[test]
+    fn test_concatenated_rw_refused_on_a_later_member_empties_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::write(&first, [0xABu8; 512]).unwrap();
+        std::fs::write(&second, [0xCDu8; 512]).unwrap();
+
+        // Somebody else holds the second member, as a running VM would.
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&second)
+            .unwrap();
+        image_lock::lock_for_write(&holder, &second).expect("an unlocked file locks");
+
+        let mut created = CreatedOutputFiles::default();
+        let err = expect_refusal(
+            BackingStore::open_concatenated_rw(
+                &[(first.clone(), 512), (second.clone(), 512)],
+                &mut created,
+            ),
+            "a locked member must be refused",
+        );
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            std::fs::read(&first).unwrap(),
+            [0xABu8; 512],
+            "the first member was emptied before the second was refused"
+        );
+        assert_eq!(std::fs::read(&second).unwrap(), [0xCDu8; 512]);
     }
 
     /// A reserved length the guest's own extent table could not

@@ -30,9 +30,25 @@ from pathlib import Path
 
 from base import InstarTestBase
 
-# main() prints an error with {:?}, so the quotes in qemu-img's message arrive
-# backslash-escaped.
+# main() prints an error with {:?} so that image-derived text cannot drive
+# the terminal, which is why the quotes in qemu-img's own wording arrive
+# backslash-escaped and the sentence arrives quoted. docs/security.md
+# quotes the same line.
 LOCK_REFUSED = 'Failed to get \\"write\\" lock'
+
+
+def _expected_refusal(path):
+    """The whole line a refusal prints, path included.
+
+    Asserted in full rather than by its prefix, because the two ways
+    this message goes wrong both leave the prefix intact: an
+    `io::Error` reaching `main` prints as a `Custom { kind: WouldBlock,
+    .. }` dump around it, and a call site that wraps it in its own
+    "open ... failed" names the path twice.
+    """
+    return ('Error: "{} on \'{}\': is another process using the '
+            'image?"').format(LOCK_REFUSED, path)
+
 
 # struct flock on x86_64 Linux: short l_type, short l_whence, off_t l_start,
 # off_t l_len, pid_t l_pid, in native alignment.
@@ -94,7 +110,15 @@ class TestImageLock(InstarTestBase):
 
     def _assert_refused(self, rc, stderr, path, before):
         self.assertNotEqual(rc, 0, 'expected the lock to refuse the write')
-        self.assertIn(LOCK_REFUSED, stderr)
+        self.assertIn(_expected_refusal(path), stderr,
+                      'the refusal is not the documented line; got {!r}'
+                      .format(stderr))
+        self.assertNotIn(
+            'Custom {', stderr,
+            'the refusal reached the user as a Rust Debug dump')
+        self.assertNotIn(
+            'for write failed', stderr,
+            'the refusal was wrapped in a prefix that names the path twice')
         self.assertEqual(path.read_bytes(), before,
                          'the image changed although the lock was held')
 

@@ -291,10 +291,18 @@ These architectural properties are verified during every audit:
    is held. That list is auditable by grep rather than by reading
    it: the lock is taken in `BackingStore::open` (write mode),
    `BackingStore::open_rw_existing`,
-   `BackingStore::open_concatenated_rw` and
-   `CreatedOutputFiles::open_with`, so the subcommands that lock
-   are the ones reaching those four and no list is kept in step by
-   hand. `create` and `convert` lock before they truncate. The
+   `BackingStore::open_concatenated_rw`,
+   `CreatedOutputFiles::open_with` and `run_resize_raw`, so the
+   subcommands that lock are the ones reaching those five places
+   and no list is kept in step by hand.
+   `tools/ci/check-image-lock-sites.py` keeps that enumeration
+   honest: it finds every call of the locking helpers in the vmm
+   crate and fails unless this record and
+   [security.md](security.md#concurrent-writers) both name each one
+   and agree on the count, so a site added later cannot leave this
+   paragraph asserting a property of a set that has changed.
+   `create` and `convert` lock before they truncate, and a split
+   VMDK output is locked in full before any extent is emptied. The
    sandbox does not
    cover this property: it protects the host from an image's
    contents, not an image from a concurrent writer. Not covered,
@@ -304,7 +312,8 @@ These architectural properties are verified during every audit:
    detected underneath a reader; there is no `--force-share`
    equivalent; the lock is advisory and whole-file rather than
    qemu's per-permission byte ranges; and a filesystem that
-   cannot lock is silently unlocked. See
+   cannot lock is left unlocked, which is said at `warn!` rather
+   than refused. See
    [Concurrent writers](security.md#concurrent-writers).
 
 ## CVE reproduction

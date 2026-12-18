@@ -502,10 +502,15 @@ class TestRebaseConfiguredAllowlist(TestRebaseSmoke):
             config_text = (
                 '[security]\n'
                 f'backing-path-allowlist = ["$IMAGE_DIR", "{root / "outside"}"]\n')
-            stderr, _ = self._rebase(root, config_text)
+            stderr, rc = self._rebase(root, config_text)
         self.assertNotIn(
             self.REFUSAL, stderr,
             f'rebase ignored the configured allowlist; stderr={stderr!r}')
+        # The exit code as well, or the test cannot tell the allowlist
+        # being honoured from a run that died before chain discovery --
+        # a clap error, a missing /dev/kvm or a guest fault would all
+        # leave the refusal out of stderr too.
+        self.assertEqual(rc, 0, f'rebase failed; stderr={stderr!r}')
 
 
 # ----------------------------------------------------------------------

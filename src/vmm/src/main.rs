@@ -12947,7 +12947,16 @@ fn main() -> std::process::ExitCode {
             // leaves silently.
             Ok(code) => std::process::ExitCode::from(code.0),
             Err(err) => {
-                eprintln!("Error: {err:?}");
+                // A lock refusal is advice for the user, not a system
+                // error, but it reaches here as the `io::Error` the
+                // open raised, whose `{:?}` prints the wrapper struct
+                // instead of the sentence. Rendering it as the string
+                // it would have been keeps the escaping this function
+                // relies on.
+                match image_lock::refusal_message(err.as_ref()) {
+                    Some(refusal) => eprintln!("Error: {refusal:?}"),
+                    None => eprintln!("Error: {err:?}"),
+                }
                 std::process::ExitCode::FAILURE
             }
         },
@@ -21083,10 +21092,14 @@ fn execute_convert(
         }
         let mut store =
             BackingStore::open_rw_existing(&output_file_path, Some(capacity)).map_err(|e| {
-                format!(
-                    "convert: open '{}' for write failed: {}",
-                    output_file_path.display(),
-                    e
+                image_lock::open_failure(
+                    || {
+                        format!(
+                            "convert: open '{}' for write failed",
+                            output_file_path.display()
+                        )
+                    },
+                    &e,
                 )
             })?;
         // A device too short for the conversion is refused as a short
@@ -21973,7 +21986,14 @@ fn execute_convert(
             .lock()
             .expect("lock poisoned")
             .backing_mut()
-            .set_len(file_length)?;
+            .set_len(file_length)
+            .map_err(|e| {
+                format!(
+                    "convert: cutting '{}' back to the {file_length} bytes its layout \
+                     declares failed: {e}",
+                    output_file_path.display()
+                )
+            })?;
     }
 
     // For monolithicFlat output, truncate the flat extent file to
@@ -26101,8 +26121,13 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
                 .saturating_add(64 * 1024 * 1024)
                 .max(64 * 1024 * 1024);
             cleanup.files().record_open(output_path);
-            let backing = BackingStore::open(output_path, false, Some(hint), true)
-                .map_err(|e| format!("create: open '{}' for write failed: {}", args.filename, e))?;
+            let backing =
+                BackingStore::open(output_path, false, Some(hint), true).map_err(|e| {
+                    image_lock::open_failure(
+                        || format!("create: open '{}' for write failed", args.filename),
+                        &e,
+                    )
+                })?;
             (backing, hint)
         }
     };
@@ -26484,7 +26509,7 @@ fn fixed_vhdx_open_error(
             geometry.virtual_size, geometry.fixed_file_length, filename, e
         )
     } else {
-        format!("{op}: open '{}' for write failed: {}", filename, e)
+        image_lock::open_failure(|| format!("{op}: open '{filename}' for write failed"), e)
     }
 }
 
