@@ -479,7 +479,7 @@ class TestVmdkConsistency(_VmdkTestCase):
         # The rules are writer-agnostic: this 26-extent image has rgd at
         # sector 1, gd at 510 and overhead 1024, none of which qemu's
         # arithmetic would produce, and it must still report clean.
-        image = self._testdata_root / 'custom' / 'format-coverage' / 'osboxes-vmdk-split-sparse'
+        image = self.get_image('osboxes-vmdk-split-sparse').path
         if not image.exists():
             self.skipTest(f'Test image not found: {image}')
         report = check_consistency(image)
@@ -584,6 +584,24 @@ class TestVmdkConsistency(_VmdkTestCase):
         self.assertEqual(1, len(report.findings), report.findings)
         self.assertIn('extent 1 entries per grain table', report.findings[0])
         self.assertEqual(1, len(report.unchecked))
+
+    def test_zero_grain_does_not_stop_the_layout_being_checked(self):
+        descriptor = self.split_sparse()
+        first = self.extent('image-s001.vmdk')
+        self.patch(first, 8, '<I', 0x7)
+        self.patch(first, 44, '<I', 256)
+
+        report = check_consistency(descriptor)
+        self.assertEqual((), report.unchecked)
+        self.assertIn('extent 0 entries per grain table', report.findings[0])
+
+    def test_a_zero_directory_offset_is_named_and_not_read_as_a_directory(self):
+        descriptor = self.split_sparse()
+        self.patch(self.extent('image-s001.vmdk'), 48, '<Q', 0)
+
+        report = check_consistency(descriptor)
+        self.assertEqual(1, len(report.findings), report.findings)
+        self.assertIn('extent 0 redundant grain directory: the flags promise one', report.findings[0])
 
     def test_the_capacity_is_checked_when_the_layout_is_not(self):
         descriptor = self.split_sparse()

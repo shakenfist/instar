@@ -20,7 +20,7 @@ out, does.
 
 `FORBIDDEN_IN_REFUSALS` is deliberately not applied. That tuple bans
 `\byet\b`, and both messages say "not yet supported", so the convention and
-these two messages disagree; the messages are the documented ones.
+these two messages disagree (#1125); the messages are the documented ones.
 
 The sources are the stored `vmdk-multi-flat` and `vmdk-split-sparse-5g`
 fixtures, both written by `qemu-img`. The refusal is host-side and fires before

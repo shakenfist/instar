@@ -608,10 +608,18 @@ NUM_GTES_PER_GT = 512
 GRAIN_ENTRY_BYTES = 4
 GRAIN_TABLE_SECTORS = NUM_GTES_PER_GT * GRAIN_ENTRY_BYTES // SECTOR_SIZE
 
-# `valid_new_line | use_rgd`: the flags of a sparse extent whose redundant
-# grain directory is there to be used. Anything else, a streamOptimized
-# extent's `0x30003` for one, is laid out differently and is not checked.
-LAYOUT_FLAGS = 0x3
+# The flag bits that decide a sparse extent's layout: `valid_new_line` and
+# `use_rgd` must be set, so the redundant grain directory is there to be used,
+# and `compressed` and `marker` (streamOptimized, `0x30003`) must be clear. Any
+# other extent is laid out differently and is not checked. `zero_grain` does
+# not change the layout and is ignored.
+#
+# Known limit: the directory rule below assumes a writer that preallocates
+# every grain table, as qemu and VMware do. The format lets a directory entry
+# of 0 mean "table not allocated", and a lazily-allocated extent would be
+# reported as inconsistent.
+LAYOUT_REQUIRED_FLAGS = (1 << 0) | (1 << 1)
+LAYOUT_FORBIDDEN_FLAGS = (1 << 16) | (1 << 17)
 
 # Directories are read this much at a time, so a header claiming an enormous
 # capacity costs a bounded read and not the file's whole length.
@@ -689,9 +697,9 @@ def _sparse_findings(index: int, declared: dict, reader: _Reader, unchecked: Lis
     if declared['sectors'] != header.capacity_sectors:
         findings.append(f'extent {index} capacity: the descriptor declares {declared["sectors"]} sectors and the '
                         f'header {header.capacity_sectors}')
-    if header.flags != LAYOUT_FLAGS:
+    if (header.flags & LAYOUT_REQUIRED_FLAGS) != LAYOUT_REQUIRED_FLAGS or header.flags & LAYOUT_FORBIDDEN_FLAGS:
         unchecked.append(f'extent {index}: flags {header.flags:#x} ({describe_flags(header.flags)}) are not '
-                         f'{describe_flags(LAYOUT_FLAGS)}, so the entries per grain table and the grain '
+                         f'a use_rgd layout without compression, so the entries per grain table and the grain '
                          f'directories were not checked')
         return findings
     try:
@@ -705,11 +713,17 @@ def _sparse_findings(index: int, declared: dict, reader: _Reader, unchecked: Lis
         return findings + [f'extent {index} entries per grain table: the header states {per_table}, not '
                            f'{NUM_GTES_PER_GT}']
     for name, offset in (('redundant', header.rgd_offset_sectors), ('primary', header.gd_offset_sectors)):
+        if offset in (0, GD_AT_END):
+            findings.append(f'extent {index} {name} grain directory: the flags promise one and the header puts it '
+                            f'at sector {offset}')
+            continue
         findings.extend(_directory_findings(index, reader, name, offset, header.capacity_sectors,
                                             header.grain_size_sectors))
     return findings
 
 
+# Twin of `_parse_extent`'s descriptor checks, which raise where these report;
+# an edit to one rule is an edit to both.
 def _extent_findings(index: int, declared: dict, directory: str, unchecked: List[str]) -> List[str]:
     kind, filename, offset, sectors = (declared['kind'], declared['filename'], declared['flat_offset_sectors'],
                                        declared['sectors'])
@@ -754,10 +768,12 @@ def check_consistency(path) -> ConsistencyReport:
     `parse_vmdk`, so an extent that is missing, outside the directory or
     unreadable is a finding and the rules after it still run. These rules
     relate things one image says about itself, and none depends on which
-    writer made it:
+    writer made it, with the one exception noted at `LAYOUT_REQUIRED_FLAGS`:
 
     * a `FLAT` extent's span, from its start offset for its declared sectors,
-      lies inside its file, and its start offset is inside the file;
+      lies inside its file, and its start offset is inside the file (a start
+      offset past the end also breaks the span, so one fault gives two
+      findings);
     * a start offset belongs to a `FLAT` extent only, and a `ZERO` extent
       names no file;
     * a sparse extent's header capacity is the sector count its descriptor
@@ -766,9 +782,8 @@ def check_consistency(path) -> ConsistencyReport:
     * each of its two grain directories addresses consecutive tables from
       its own first entry, and the last one ends inside the file.
 
-    The last two are skipped for an extent whose flags are not
-    `valid_new_line | use_rgd`, which is a different layout, and named in
-    `unchecked` instead. A longer flat file than its extent needs is not a
+    The last two are skipped for an extent whose flags are not a `use_rgd`
+    layout without compression, and named in `unchecked` instead. A longer flat file than its extent needs is not a
     finding. Where the grain directories and the overhead sit is a writer's
     choice and is not checked here, nor is what a directory holds past its
     last table.
