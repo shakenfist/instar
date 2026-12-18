@@ -2123,7 +2123,7 @@ mod guest_exception_tests {
     /// does, not how it came to be recorded.
     fn probed_input(
         directory: &std::path::Path,
-        io_error: Option<&str>,
+        io_error: Option<std::io::Error>,
     ) -> (
         super::DeviceSet,
         std::sync::Arc<std::sync::Mutex<super::VirtioBlockDevice>>,
@@ -2134,8 +2134,8 @@ mod guest_exception_tests {
         let backing = super::BackingStore::open(&path, true, None, false).expect("open the input");
         let mut device =
             super::VirtioBlockDevice::new(backing, 512, 512, true, 0x10000000, 0x100000);
-        if let Some(reason) = io_error {
-            device.note_io_error(reason);
+        if let Some(err) = io_error {
+            device.note_io_error(&err);
         }
         let input_device = std::sync::Arc::new(std::sync::Mutex::new(device));
         let mut device_set = super::DeviceSet::new();
@@ -2153,7 +2153,7 @@ mod guest_exception_tests {
         // that could no longer answer.
         let directory = tempfile::TempDir::new().expect("a temporary directory");
         let (device_set, input_device, input_name) =
-            probed_input(directory.path(), Some("Input/output error"));
+            probed_input(directory.path(), Some(std::io::Error::from_raw_os_error(5)));
         // A reclaimed device has no `Debug`, so the outcome is matched
         // rather than compared: the Ok arm is the regression.
         match super::reclaim_probed_input(device_set, input_device, &input_name) {
