@@ -201,7 +201,7 @@ class TestImageLock(InstarTestBase):
 
     def test_check_repair_refused_under_qemu_like_locks(self):
         self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
-            'check', '-f', 'qcow2', '--repair=all', p))
+            'check', '--repair=all', p))
 
     def test_bench_write_refused_under_qemu_like_locks(self):
         """`bench -w` attaches the top image read-write, so it locks too.
