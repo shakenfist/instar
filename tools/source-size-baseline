@@ -36,9 +36,9 @@
 2137 src/operations/rebase/src/main.rs
 2213 src/operations/snapshot/src/main.rs
 11441 src/shared/src/lib.rs
-2648 src/vmm/src/backing.rs
-3324 src/vmm/src/chain.rs
-31724 src/vmm/src/main.rs
+2670 src/vmm/src/backing.rs
+3364 src/vmm/src/chain.rs
+31761 src/vmm/src/main.rs
 1915 src/vmm/src/vmdk_create.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py

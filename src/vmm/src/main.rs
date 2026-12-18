@@ -1204,14 +1204,22 @@ fn vhd_footer_checksum_error(decoder: &SerialDecoder, input: &str) -> Option<Str
 /// native LUKS container whose payload would have been written as raw
 /// sectors under a structured target's name, or `None` if that is not
 /// what the guest refused.
+///
+/// `op` is the subcommand, as it is for every sibling refusal rendered
+/// from the same branch. `dd` shares convert's binary and cannot name a
+/// passphrase, so it stops at "LUKS container requires
+/// --luks-passphrase" before the guest reaches this refusal -- but the
+/// branch it is rendered in is dd's too, and a hardcoded name would be
+/// wrong the day `dd` grows the flag.
 fn luks_structured_target_error(
     decoder: &SerialDecoder,
+    op: &str,
     input: &str,
     output: &str,
 ) -> Option<String> {
     let target = decoder.luks_structured_target?;
     Some(format!(
-        "convert: cannot write {} output {} from the LUKS container {}: the container does \
+        "{op}: cannot write {} output {} from the LUKS container {}: the container does \
          not hold a qcow2 image, so its decrypted payload could only be written as raw \
          sectors, and writing a {} image from it is not supported. Convert it to raw with \
          -O raw instead",
@@ -1731,6 +1739,28 @@ mod guest_exception_tests {
         let msg = decoder
             .differencing_refusal_error("compare", super::DifferencingComposition::Supported);
         assert!(msg.contains("compare: a differencing VHDX image"), "{msg}");
+    }
+
+    /// The refusal is rendered from a branch `dd` shares, where every
+    /// sibling takes the subcommand. A hardcoded "convert" there names
+    /// a subcommand the user did not run.
+    #[test]
+    fn luks_structured_target_error_names_the_subcommand() {
+        let mut decoder = super::SerialDecoder::new();
+        assert!(
+            super::luks_structured_target_error(&decoder, "convert", "in.luks", "out.qcow2")
+                .is_none(),
+            "no refusal was captured"
+        );
+
+        decoder.luks_structured_target = Some(super::IMAGE_FORMAT_QCOW2);
+        let msg =
+            super::luks_structured_target_error(&decoder, "dd", "in.luks", "out.qcow2").unwrap();
+        assert!(msg.starts_with("dd: cannot write"), "{msg}");
+
+        let msg = super::luks_structured_target_error(&decoder, "convert", "in.luks", "out.qcow2")
+            .unwrap();
+        assert!(msg.starts_with("convert: cannot write"), "{msg}");
     }
 
     /// The two halves of a half-lifted tree must not contradict each
@@ -21762,7 +21792,7 @@ fn execute_convert(
                 "convert"
             };
             if let Some(refusal) =
-                luks_structured_target_error(&serial_decoder, &exec.input, &exec.output)
+                luks_structured_target_error(&serial_decoder, op, &exec.input, &exec.output)
             {
                 return Err(refusal.into());
             }
@@ -21932,11 +21962,18 @@ fn execute_convert(
     // so the pair cannot disagree about the layout. `None` is anything that
     // did not open a fixed VHDX here, every `--no-create` run included --
     // there the target's length is the user's.
+    //
+    // Cut through the descriptor the image was written through, not a
+    // reopen of the path: the guest has stopped, so this is the only hand
+    // on that store, and a reopen would shorten whatever the path names
+    // now, which is what `NoCreateFinish`'s identity check exists to stop
+    // one line above.
     if let Some(file_length) = vhdx_fixed_file_length {
-        let f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&output_file_path)?;
-        f.set_len(file_length)?;
+        output_device
+            .lock()
+            .expect("lock poisoned")
+            .backing_mut()
+            .set_len(file_length)?;
     }
 
     // For monolithicFlat output, truncate the flat extent file to

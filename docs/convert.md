@@ -423,6 +423,15 @@ as it is written, and such a file is never empty and so is always kept:
 `dd`, `convert -S 0` or `--preallocation` on a raw target, and
 `copy --preallocate-output`.
 
+A fixed VHDX is sized up front too, and its file is opened one output
+sector longer than its layout declares so that the guest's final write
+-- a padded whole sector, where the image ends inside one -- is taken.
+A successful conversion cuts the file back to the declared length; a
+kept partial output is left at the rounded length, which is up to one
+`--sector-size` (64 KiB by default) longer than a complete image of
+that size. A partial output is not a valid image in any case, so
+nothing reads that length, but it is not the length the layout states.
+
 ## Known divergences from `qemu-img convert`
 
 ### `--snapshot` resolves ID-then-name over a bounded 16-entry table
@@ -458,13 +467,9 @@ qcow2 image: the exit status is non-zero, the error names the LUKS input
 and the requested format, and no output file is left behind. Only raw
 output is written from such a container.
 
-Before this was refused, instar decrypted the payload and wrote it as raw
-sectors whatever `-O` said, and exited 0, so a caller that checked the
-exit status and not the file believed it held a VMDK (issue #1102). The
-refusal is the current answer, not a statement that the combination is
-wrong: refusing fits instar's fail-closed posture and is far less work
-than a structured writer behind a native LUKS source. Whether instar
-should write the requested format instead is an open question.
+Writing the requested format from a raw payload, rather than refusing
+it, would need a structured writer behind a native LUKS source; whether
+instar should have one is an open question with no tracking issue.
 
 A container wrapping a qcow2 image is unaffected: the inner image is the
 conversion source and the target format is honoured. The refusal is

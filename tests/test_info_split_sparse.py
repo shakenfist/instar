@@ -3,9 +3,10 @@
 A `twoGbMaxExtentSparse` image is a descriptor naming sparse extent files,
 each with its own header and grain directory. Its virtual size is the sum of
 the extent capacities, which for a well-formed image the descriptor declares
-too, and qemu-img reports the same figure. These images were once refused; a baseline comparison that skips
-proves nothing about them being read, so this pins the capability directly,
-including past the 15-extent ceiling on attached devices.
+too, and qemu-img reports the same figure. These images were once refused; a
+baseline comparison that skips proves nothing about them being read, so this
+pins the capability directly, including past the 15-extent ceiling on
+attached devices.
 
 Where a descriptor line and the extent's own header disagree about the extent's
 capacity, the header wins, as it does for qemu-img (issue #1116).

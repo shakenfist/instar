@@ -2883,15 +2883,20 @@ mod tests {
     /// A sparse extent file of `length` bytes whose header declares
     /// `grain_size_sectors`, `overhead_sectors` and a capacity of 1024
     /// sectors.
+    /// `capacity_sectors` is the header's own capacity, which a
+    /// descriptor line's span need not agree with -- the disagreement
+    /// `resolve_vmdk_flat_descriptor` settles in the header's favour, so
+    /// a test that leaves the two equal cannot tell which one was used.
     fn write_sparse_extent_of(
         path: &Path,
         grain_size_sectors: u64,
         overhead_sectors: u64,
+        capacity_sectors: u64,
         length: usize,
     ) {
         let mut bytes = vec![0u8; length];
         bytes[vmdk::CAPACITY_OFFSET..vmdk::CAPACITY_OFFSET + 8]
-            .copy_from_slice(&1024u64.to_le_bytes());
+            .copy_from_slice(&capacity_sectors.to_le_bytes());
         bytes[vmdk::MAGIC_OFFSET..vmdk::MAGIC_OFFSET + 4]
             .copy_from_slice(&vmdk::VMDK4_MAGIC.to_le_bytes());
         bytes[vmdk::GRAIN_SIZE_OFFSET..vmdk::GRAIN_SIZE_OFFSET + 8]
@@ -2905,7 +2910,7 @@ mod tests {
     fn a_sparse_extents_header_gives_its_grain_size_and_metadata_length() {
         let tmp = TempDir::new().unwrap();
         let extent = tmp.path().join("s001.vmdk");
-        write_sparse_extent_of(&extent, 128, 640, 4096);
+        write_sparse_extent_of(&extent, 128, 640, 1024, 4096);
         assert_eq!(
             read_sparse_extent_header(&extent),
             Ok(SparseExtentHeader {
@@ -2935,7 +2940,7 @@ mod tests {
 
         // A header with the magic and no grain size.
         let zero = tmp.path().join("zero.vmdk");
-        write_sparse_extent_of(&zero, 0, 640, 4096);
+        write_sparse_extent_of(&zero, 0, 640, 1024, 4096);
         assert!(read_sparse_extent_header(&zero)
             .unwrap_err()
             .contains("grain size of zero"));
@@ -2951,7 +2956,7 @@ mod tests {
     fn a_sparse_extents_metadata_length_that_overflows_is_refused() {
         let tmp = TempDir::new().unwrap();
         let extent = tmp.path().join("s001.vmdk");
-        write_sparse_extent_of(&extent, 128, u64::MAX / 256, 4096);
+        write_sparse_extent_of(&extent, 128, u64::MAX / 256, 1024, 4096);
         assert!(read_sparse_extent_header(&extent)
             .unwrap_err()
             .contains("overflows"));
@@ -2966,7 +2971,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let resolved =
             resolve_two_extent_descriptor(&tmp, ["SPARSE", "SPARSE"], |first, second| {
-                write_sparse_extent_of(first, 128, 640, 4096);
+                write_sparse_extent_of(first, 128, 640, 1024, 4096);
                 std::fs::write(second, vec![0u8; 4096]).unwrap();
             });
         assert_eq!(
@@ -2985,6 +2990,41 @@ mod tests {
             std::fs::write(second, vec![0u8; 512]).unwrap();
         });
         assert_eq!(flat.extents[0].sparse_header, None);
+    }
+
+    /// docs/info.md and docs/vmdk/vmdk-extents.md both promise that a
+    /// sparse extent whose header cannot be read is reported at its
+    /// line's span. That is the branch a malformed image takes, and the
+    /// one an adversarial image reaches, so it is pinned here against
+    /// a sibling whose header *is* readable and declares a capacity the
+    /// descriptor does not: the per-extent figures must come from
+    /// different sources, and the total must be their sum.
+    #[test]
+    fn resolve_descriptor_falls_back_to_the_line_span_for_an_unreadable_header() {
+        let tmp = TempDir::new().unwrap();
+        let resolved =
+            resolve_two_extent_descriptor(&tmp, ["SPARSE", "SPARSE"], |first, second| {
+                write_sparse_extent_of(first, 128, 640, 2048, 4096);
+                // All-zero, so it carries no VMDK magic and the read
+                // fails -- the same unreadable extent
+                // `resolve_descriptor_carries_what_a_sparse_extents_header_says`
+                // builds.
+                std::fs::write(second, vec![0u8; 4096]).unwrap();
+            });
+
+        // Both lines declare 1024 sectors. The first extent's header
+        // says 2048, and the header wins.
+        assert_eq!(resolved.extents[0].extent_size, 1024 * 512);
+        assert_eq!(resolved.extents[0].virtual_size, 2048 * 512);
+
+        assert!(matches!(&resolved.extents[1].sparse_header, Some(Err(_))));
+        assert_eq!(
+            resolved.extents[1].virtual_size, resolved.extents[1].extent_size,
+            "an unreadable header falls back to its line's span"
+        );
+        assert_eq!(resolved.extents[1].virtual_size, 1024 * 512);
+
+        assert_eq!(resolved.virtual_size, (2048 + 1024) * 512);
     }
 
     #[test]

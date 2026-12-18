@@ -209,10 +209,10 @@ which is the previous section's subject.
 The sandbox protects the host from an image's contents. It does not
 protect an image from a second writer, so every subcommand that writes
 an image -- `resize`, `rebase`, `commit`, `amend`, `snapshot` (when it
-changes the image), `bitmap`, `check --repair`, `create`, `convert`'s
-output and `dd`'s output -- takes an advisory write lock on it, as
-`qemu-img` does, and refuses to run when another process holds a
-conflicting lock:
+changes the image), `bitmap`, `check --repair`, `copy`, `bench -w`,
+`create`, `convert`'s output and `dd`'s output -- takes an advisory
+write lock on it, as `qemu-img` does, and refuses to run when another
+process holds a conflicting lock:
 
 ```
 Failed to get "write" lock on "disk.qcow2": is another process using the image?
@@ -225,6 +225,14 @@ conflict with it, so `instar resize` against a running VM's disk is
 refused, and a QEMU started while an instar command is writing is
 refused in turn. `create` and `convert` take the lock before truncating
 an output that already exists, so a refusal leaves it untouched.
+
+The list above is the set of subcommands that reach one of the four
+places the lock is taken, rather than a list maintained beside the code:
+`BackingStore::open` in write mode, `BackingStore::open_rw_existing`,
+`BackingStore::open_concatenated_rw` and `CreatedOutputFiles::open_with`
+(behind `open` and `open_read_write`). A subcommand that opens an image
+for writing goes through one of them and is locked; one that does not,
+is not.
 
 What the lock does not do:
 

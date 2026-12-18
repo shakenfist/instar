@@ -14,10 +14,15 @@ the refusal when a conflicting lock is held, not interoperation with a
 real QEMU. Read-only subcommands are deliberately not covered: they do
 not lock, and `test_a_reader_is_not_refused` pins that.
 
+Every subcommand docs/security.md lists as locking has a case here, one
+per host open site, so dropping the lock from any one of them fails a
+test rather than only contradicting the documentation.
+
 The non-raw cases need `/dev/kvm`; the raw ones do not.
 """
 
 import fcntl
+import os
 import struct
 import subprocess
 import tempfile
@@ -129,6 +134,30 @@ class TestImageLock(InstarTestBase):
             return ('convert', '-O', 'raw', source, path)
         self._refused_with(QEMU_LIKE, 'raw', argv)
 
+    def test_copy_output_over_a_locked_image_does_not_truncate_it(self):
+        def argv(path, td):
+            source = td / 'source.raw'
+            source.write_bytes(b'\x01' * 4096)
+            return ('copy', source, path)
+        self._refused_with(QEMU_LIKE, 'raw', argv)
+
+    def test_a_fifo_output_still_fails_at_its_own_refusal(self):
+        """The lock must not change how a FIFO output is refused.
+
+        `lock_for_write` runs before any file-type test, so it is
+        attempted on a FIFO too. `create -f raw` into one must still fail
+        where it always did -- at `ftruncate` -- rather than at the lock:
+        a kernel answering the FIFO lock with an errno outside the
+        tolerated set would turn a known refusal into a different one.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / 'output.raw'
+            os.mkfifo(path)
+            _, stderr, rc = self._run('create', '-f', 'raw', path, '4M')
+            self.assertNotEqual(rc, 0, 'a FIFO output must be refused')
+            self.assertIn('ftruncate failed', stderr)
+            self.assertNotIn(LOCK_REFUSED, stderr)
+
     # ----------------- lock released, no false refusal -----------------
 
     def test_resize_raw_succeeds_once_the_lock_is_released(self):
@@ -161,3 +190,56 @@ class TestImageLock(InstarTestBase):
     def test_create_qcow2_over_a_locked_image_does_not_truncate_it(self):
         self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
             'create', '-f', 'qcow2', p, '4M'))
+
+    def test_amend_refused_under_qemu_like_locks(self):
+        self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
+            'amend', '-f', 'qcow2', '-o', 'lazy_refcounts=on', p))
+
+    def test_bitmap_add_refused_under_qemu_like_locks(self):
+        self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
+            'bitmap', '--add', p, 'held'))
+
+    def test_check_repair_refused_under_qemu_like_locks(self):
+        self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
+            'check', '-f', 'qcow2', '--repair=all', p))
+
+    def test_bench_write_refused_under_qemu_like_locks(self):
+        """`bench -w` attaches the top image read-write, so it locks too.
+
+        A read test takes no lock, which is why the flag is here: it is
+        the one `bench` invocation that writes.
+        """
+        self._refused_with(QEMU_LIKE, 'qcow2', lambda p, d: (
+            'bench', '-w', '-c', '1', p))
+
+    # ----------------- a chain, so two images -----------------
+
+    def _overlay_over(self, td, base_name='base.qcow2'):
+        """A 1M qcow2 base and an overlay recording it, both in `td`."""
+        base = self._make(td, base_name, 'qcow2', size='1M')
+        overlay = Path(td) / 'overlay.qcow2'
+        _, stderr, rc = self._run(
+            'create', '-f', 'qcow2', '-b', base_name, '-F', 'qcow2',
+            overlay, '1M')
+        self.assertEqual(rc, 0, stderr)
+        return base, overlay
+
+    def test_rebase_refused_when_the_overlay_is_locked(self):
+        with tempfile.TemporaryDirectory() as td:
+            _base, overlay = self._overlay_over(td)
+            self._make(td, 'next.qcow2', 'qcow2', size='1M')
+            before = overlay.read_bytes()
+            with _HeldLocks(overlay, QEMU_LIKE):
+                _, stderr, rc = self._run(
+                    'rebase', '-u', '-F', 'qcow2', '-b', 'next.qcow2',
+                    overlay)
+            self._assert_refused(rc, stderr, overlay, before)
+
+    def test_commit_refused_when_the_base_is_locked(self):
+        """commit writes into the base, so the base is what it locks."""
+        with tempfile.TemporaryDirectory() as td:
+            base, overlay = self._overlay_over(td)
+            before = base.read_bytes()
+            with _HeldLocks(base, QEMU_LIKE):
+                _, stderr, rc = self._run('commit', overlay)
+            self._assert_refused(rc, stderr, base, before)

@@ -1196,6 +1196,28 @@ impl BackingStore {
         self.seek_end_capacity()
     }
 
+    /// Cut the one local file this store writes through back to `len`.
+    ///
+    /// Through the descriptor the store holds rather than a reopen of
+    /// the path, for the reason `device_capacity` classifies from its
+    /// own descriptor: between the write and a reopen the path can be
+    /// something else, and then the file shortened is not the file
+    /// written. The descriptor also already holds the write lock, which
+    /// a second one on the same path would conflict with.
+    ///
+    /// Refused for a store that is not one local file: a concatenated
+    /// store's length is its members' and a remote source has none, so
+    /// there is nothing a single `len` could mean.
+    pub fn set_len(&self, len: u64) -> io::Result<()> {
+        let Storage::Single(file) = &self.storage else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a backing store that is not one local file has no length to set",
+            ));
+        };
+        file.set_len(len)
+    }
+
     /// Get the capacity of the backing store.
     #[allow(dead_code)]
     pub fn size(&self) -> u64 {

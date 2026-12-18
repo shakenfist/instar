@@ -285,10 +285,17 @@ These architectural properties are verified during every audit:
    image it opens and refuses to write to one another process
    holds; that is what stops it resizing a running VM's disk.
    `resize`, `rebase`, `commit`, `amend`, `snapshot`, `bitmap`,
-   `check --repair`, `create`, `convert` and `dd` now take a write
-   lock where the host opens the image for writing, and refuse
-   with `Failed to get "write" lock` when it is held. `create`
-   and `convert` lock before they truncate. The sandbox does not
+   `check --repair`, `copy`, `bench -w`, `create`, `convert` and
+   `dd` now take a write lock where the host opens the image for
+   writing, and refuse with `Failed to get "write" lock` when it
+   is held. That list is auditable by grep rather than by reading
+   it: the lock is taken in `BackingStore::open` (write mode),
+   `BackingStore::open_rw_existing`,
+   `BackingStore::open_concatenated_rw` and
+   `CreatedOutputFiles::open_with`, so the subcommands that lock
+   are the ones reaching those four and no list is kept in step by
+   hand. `create` and `convert` lock before they truncate. The
+   sandbox does not
    cover this property: it protects the host from an image's
    contents, not an image from a concurrent writer. Not covered,
    and tracked in
