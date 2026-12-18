@@ -22,8 +22,8 @@ default = []
 std = []  # Enable for VMM parsing support
 
 [dependencies]
-micropb = { version = "0.7", features = ["container-heapless-0-9"] }
+micropb = { version = "0.8", features = ["container-heapless-0-9"] }
 heapless = "0.9"
 
 [build-dependencies]
-micropb-gen = "0.7"
+micropb-gen = "0.8"
