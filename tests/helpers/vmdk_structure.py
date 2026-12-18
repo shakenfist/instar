@@ -604,6 +604,7 @@ def structural_diff(a: Union[VmdkStructure, dict], b: Union[VmdkStructure, dict]
 # `SparseHeader` does not record. Every writer measured, qemu's and VMware's,
 # states 512.
 HEADER_NUM_GTES_PER_GT = 44
+HEADER_NUM_GTES_PER_GT_BYTES = 4
 NUM_GTES_PER_GT = 512
 GRAIN_ENTRY_BYTES = 4
 GRAIN_TABLE_SECTORS = NUM_GTES_PER_GT * GRAIN_ENTRY_BYTES // SECTOR_SIZE
@@ -660,9 +661,10 @@ def _directory_findings(index: int, reader: _Reader, name: str, offset_sectors: 
     tables = -(-grains // NUM_GTES_PER_GT)
     size = tables * GRAIN_ENTRY_BYTES
     label = f'extent {index} {name} grain directory'
+    what = f'{name} grain directory'  # the reader's messages already name the extent
     start = offset_sectors * SECTOR_SIZE
     try:
-        reader.check(start, size, label)
+        reader.check(start, size, what)
     except VmdkParseError as e:
         return [str(e)]
     first = None
@@ -670,7 +672,7 @@ def _directory_findings(index: int, reader: _Reader, name: str, offset_sectors: 
     while done < tables:
         count = min(_DIRECTORY_CHUNK_ENTRIES, tables - done)
         try:
-            raw = reader.read(start + done * GRAIN_ENTRY_BYTES, count * GRAIN_ENTRY_BYTES, label)
+            raw = reader.read(start + done * GRAIN_ENTRY_BYTES, count * GRAIN_ENTRY_BYTES, what)
         except VmdkParseError as e:
             return [str(e)]
         for position, value in enumerate(struct.unpack(f'<{count}I', raw), start=done):
@@ -691,6 +693,12 @@ def _directory_findings(index: int, reader: _Reader, name: str, offset_sectors: 
 
 
 def _sparse_findings(index: int, declared: dict, reader: _Reader, unchecked: List[str]) -> List[str]:
+    """Relate a sparse extent's descriptor line to its own header and grain directories.
+
+    Returns the findings. A layout the rules do not cover is not a finding:
+    it is appended to `unchecked`, which the caller owns, so that skipped
+    rules stay distinguishable from passed ones.
+    """
     try:
         header = _parse_sparse_header(reader)
     except VmdkParseError as e:
@@ -705,7 +713,7 @@ def _sparse_findings(index: int, declared: dict, reader: _Reader, unchecked: Lis
                          f'directories were not checked')
         return findings
     try:
-        per_table = struct.unpack('<I', reader.read(HEADER_NUM_GTES_PER_GT, GRAIN_ENTRY_BYTES,
+        per_table = struct.unpack('<I', reader.read(HEADER_NUM_GTES_PER_GT, HEADER_NUM_GTES_PER_GT_BYTES,
                                                     'entries per grain table'))[0]
     except VmdkParseError as e:
         return findings + [str(e)]
@@ -727,6 +735,11 @@ def _sparse_findings(index: int, declared: dict, reader: _Reader, unchecked: Lis
 # Twin of `_parse_extent`'s descriptor checks, which raise where these report;
 # an edit to one rule is an edit to both.
 def _extent_findings(index: int, declared: dict, directory: str, unchecked: List[str]) -> List[str]:
+    """Hold one descriptor extent line to the rules about the line and the file it names.
+
+    Returns the findings; extents it has no rules for are appended to
+    `unchecked`, which the caller owns, rather than returned.
+    """
     kind, filename, offset, sectors = (declared['kind'], declared['filename'], declared['flat_offset_sectors'],
                                        declared['sectors'])
     findings = []

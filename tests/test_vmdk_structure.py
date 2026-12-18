@@ -587,8 +587,8 @@ class TestVmdkConsistency(_VmdkTestCase):
         report = check_consistency(descriptor)
         outside = [one for one in report.findings if 'grain directory at offset' in one and 'lies outside' in one]
         self.assertEqual(2, len(outside), report.findings)
-        self.assertIn('extent 0 redundant', outside[0])
-        self.assertIn('extent 0 primary', outside[1])
+        self.assertIn('extent 0 (image-s001.vmdk): redundant grain directory', outside[0])
+        self.assertIn('extent 0 (image-s001.vmdk): primary grain directory', outside[1])
 
     def test_what_a_directory_holds_past_its_last_table_is_not_looked_at(self):
         # qemu zeroes it and VMware addresses a further table with it.

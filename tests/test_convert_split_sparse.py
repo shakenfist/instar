@@ -243,6 +243,8 @@ class TestReadGeneratedSplitFlat(_SplitSparseBase):
         with tempfile.TemporaryDirectory() as workdir, \
                 vmdk_split.split_flat_image(self._qemu_img(), self.SIZE, workdir) as image:
             self.assertEqual(self.EXTENT_SECTORS, [e['sectors'] for e in self._extents(image.descriptor)])
+            # _mark seeks within each extent file assuming it starts at its first byte.
+            self.assertEqual([0, 0, 0], [e['flat_offset_sectors'] for e in self._extents(image.descriptor)])
             self.assertEqual(3, len(image.extents))
             self._mark(image.extents)
 
