@@ -124,7 +124,16 @@ pub fn lock_for_write(file: &File, path: &Path) -> io::Result<()> {
                 crate::escape::terminal_safe_path(path)
             ),
         )),
-        Some(libc::ENOLCK) | Some(libc::EOPNOTSUPP) | Some(libc::ENOSYS) | Some(libc::EINVAL) => {
+        Some(libc::EINVAL) => {
+            log::warn!(
+                "'{}' could not be locked for writing: the kernel rejected the lock request \
+                 ({err}), which is a bug in instar or a filesystem too old to take open file \
+                 description locks; it is not protected from a second writer",
+                crate::escape::terminal_safe_path(path)
+            );
+            Ok(())
+        }
+        Some(libc::ENOLCK) | Some(libc::EOPNOTSUPP) | Some(libc::ENOSYS) => {
             log::warn!(
                 "'{}' could not be locked for writing ({err}); it is not protected from a \
                  second writer",

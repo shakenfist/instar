@@ -43,6 +43,7 @@ DOCS = [
 EXEMPT = {Path('image_lock.rs')}
 
 CALL = re.compile(r'\bimage_lock::(lock_for_write|lock_and_truncate)\s*\(')
+IMPL = re.compile(r'^(\s*)impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:]+\s+for\s+)?([A-Za-z0-9_]+)')
 FN = re.compile(r'^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)')
 
 # The documents spell the count as a word.
@@ -55,11 +56,26 @@ NUMBER_WORDS = {
 def enclosing_function(lines, index):
     """The name of the `fn` whose body holds `lines[index]`."""
     indent = len(lines[index]) - len(lines[index].lstrip())
-    for line in reversed(lines[:index]):
-        match = FN.match(line)
+    for fn_index in range(index - 1, -1, -1):
+        match = FN.match(lines[fn_index])
         if match and len(match.group(1)) < indent:
-            return match.group(2)
+            return qualified(lines, fn_index, match)
     return None
+
+
+def qualified(lines, fn_index, fn_match):
+    """`Type::name` when the `fn` sits in an `impl Type` block, else `name`.
+
+    The documents write `BackingStore::open`; matching the bare `open` would
+    be satisfied by any sentence about files.
+    """
+    name = fn_match.group(2)
+    indent = len(fn_match.group(1))
+    for line in reversed(lines[:fn_index]):
+        match = IMPL.match(line)
+        if match and len(match.group(1)) < indent:
+            return f'{match.group(2)}::{name}'
+    return name
 
 
 def lock_sites():
@@ -69,10 +85,13 @@ def lock_sites():
         if path.relative_to(SOURCE_DIR) in EXEMPT:
             continue
         lines = path.read_text().splitlines()
-        in_tests = False
+        in_tests, tests_indent = False, ''
         for index, line in enumerate(lines):
-            if re.match(r'^\s*mod tests\b', line):
-                in_tests = True
+            opened = re.match(r'^(\s*)mod \w*tests\b', line)
+            if opened:
+                in_tests, tests_indent = True, opened.group(1)
+            elif in_tests and line == f'{tests_indent}}}':
+                in_tests = False
             if in_tests or not CALL.search(line):
                 continue
             name = enclosing_function(lines, index)

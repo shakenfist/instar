@@ -20890,15 +20890,17 @@ fn execute_convert(
         _ => None,
     };
     if let (Some(subformat), ImageFormat::Luks) = (vmdk_subformat, exec.images.top_format()) {
+        let declares = match subformat {
+            "monolithicFlat" => "a flat image's descriptor declares its one extent's size",
+            _ => "a split image is cut into extents by the size its descriptor declares",
+        };
         return Err(format!(
             "convert: cannot write the {subformat} VMDK target {} from the LUKS container \
-             {}: a split image is cut into extents by the size of the disk its descriptor \
-             declares, the host takes that size before decryption, and a LUKS container's \
-             is the size of the image inside it, which only the decryption inside the \
-             sandbox can read. Convert it to a single-file image first, then convert that",
+             {}: {declares}, the host takes that size before decryption, and a LUKS \
+             container's is the size of the image inside it, which only the decryption \
+             inside the sandbox can read. Convert it to a single-file image first, then convert that",
             exec.output, exec.input
-        )
-        .into());
+        ).into());
     }
 
     // The split output's extents, cut and laid out before anything is
@@ -21010,13 +21012,11 @@ fn execute_convert(
     let mut vhdx_fixed_file_length: Option<u64> = None;
     let output_backing = if exec.no_create {
         // `--no-create` writes into a target the user supplied, so the
-        // target has to be opened as it stands. `BackingStore::open` is
-        // hard-wired to `create(true).truncate(true)`: it emptied the
-        // target, then -- with `capacity: None` -- took the capacity from
-        // the file's now-zero length, so the very first write was refused
-        // for exceeding a capacity of 0 and the user's image was already
-        // gone (issue #951). `open_rw_existing` neither creates nor
-        // truncates, which is why `resize` uses it.
+        // target has to be opened as it stands. `BackingStore::open`
+        // creates and, once locked, empties the file, so the capacity
+        // taken from its now-zero length refused the very first write
+        // with the user's image already gone (issue #951). `resize` uses
+        // `open_rw_existing`, which neither creates nor truncates.
         //
         // The capacity is the one a created target would get, which
         // `open_rw_existing` floors at the file's own length. A target

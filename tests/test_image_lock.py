@@ -1,11 +1,12 @@
 """Tests for the advisory write lock mutating subcommands take (#1006).
 
 `qemu-img` takes an OFD lock on every image it opens and refuses to
-write to one another process holds. A running QEMU holds read locks on
-single bytes of its disk (its permission bytes at offsets 100+ and
-200+), and `instar` must refuse to write underneath it. These tests
-play QEMU's part: the test process takes OFD locks of the same shape on
-an image and then runs a mutating subcommand against it, which must
+write to one another process holds. A running QEMU holds exclusive
+locks on single bytes of its disk (its permission bytes at offsets 100+
+and 200+) and takes read locks on them when it checks, and `instar`
+must refuse to write underneath it. These tests play QEMU's part with
+the weaker, read-lock shape (a write lock conflicts a fortiori): the
+test process takes OFD locks of that shape on an image and then runs a mutating subcommand against it, which must
 exit non-zero with qemu-img's wording and leave the image's bytes
 untouched.
 
@@ -15,8 +16,9 @@ real QEMU. Read-only subcommands are deliberately not covered: they do
 not lock, and `test_a_reader_is_not_refused` pins that.
 
 Every subcommand docs/security.md lists as locking has a case here, one
-per host open site (the split VMDK output among them), so dropping the lock from any one of them fails a
-test rather than only contradicting the documentation.
+per host open site (the split VMDK output among them), so dropping the
+lock from any one of them fails a test rather than only contradicting
+the documentation.
 
 The non-raw cases need `/dev/kvm`; the raw ones do not.
 """

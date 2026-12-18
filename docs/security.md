@@ -226,8 +226,9 @@ taken from an image cannot drive the terminal (see
 
 The lock is an open file description lock (`fcntl(F_OFD_SETLK)`, not
 blocking, so the refusal is immediate) over the whole file. A running
-QEMU holds read locks on the permission bytes of its disk, which
-conflict with it, so `instar resize` against a running VM's disk is
+QEMU holds exclusive locks on the permission bytes of its disk (and
+takes read locks on them when it checks another process's), both of
+which conflict with it, so `instar resize` against a running VM's disk is
 refused, and a QEMU started while an instar command is writing is
 refused in turn. `create` and `convert` take the lock before truncating
 an output that already exists, so a refusal leaves it untouched. A split
@@ -263,7 +264,9 @@ What the lock does not do:
   does not stop a process that never asks.
 * The lock is one write lock over the whole file, not qemu's
   per-permission byte ranges, so qemu-img's distinction between a
-  writer and a reader that tolerates one is not reproduced.
+  writer and a reader that tolerates one is not reproduced. A
+  concurrent `qemu-img info` against an output during a long conversion
+  is refused, where it would be allowed beside `qemu-img convert`.
 * A filesystem that cannot lock (some network and FUSE filesystems)
   gets no lock and no refusal. Refusing there would make every output
   on such a filesystem unwritable, so the command goes on, and says so

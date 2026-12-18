@@ -24,7 +24,7 @@ class TestConvertVmdkLuksRefusal(InstarTestBase):
     IMAGE_ID = 'luks-v1-qcow2-inner'
     PASSPHRASE = 'test-passphrase'
 
-    def _refused(self, subformat):
+    def _refused(self, subformat, phrase):
         image = self.get_image(self.IMAGE_ID)
         if not image.path.exists():
             self.skipTest(f'Image not found: {image.path}')
@@ -37,14 +37,15 @@ class TestConvertVmdkLuksRefusal(InstarTestBase):
             self.assertEqual(1, rc, f'{subformat} from LUKS must be refused: {stderr}')
             self.assertIn(subformat, stderr)
             self.assertIn('LUKS', stderr)
+            self.assertIn(phrase, stderr)
             self.assertEqual([], sorted(p.name for p in Path(workdir).iterdir()),
                              'a refusal must create no descriptor and no extent')
 
     def test_split_flat_is_refused(self):
-        self._refused('twoGbMaxExtentFlat')
+        self._refused('twoGbMaxExtentFlat', 'cut into extents')
 
     def test_split_sparse_is_refused(self):
-        self._refused('twoGbMaxExtentSparse')
+        self._refused('twoGbMaxExtentSparse', 'cut into extents')
 
     def test_monolithic_flat_is_refused(self):
-        self._refused('monolithicFlat')
+        self._refused('monolithicFlat', "one extent's size")
