@@ -215,22 +215,6 @@ class _SplitSparseConvertBase(_SplitSparseBase):
     def grain_size_bytes(self, geometry):
         return geometry.grain_size_sectors * SECTOR
 
-    def assert_header_states_the_entries_per_table(self, path):
-        """The header's own entries-per-table is the one the geometry was derived from.
-
-        `geometry_of` holds the header to the two directory offsets and the
-        overhead the geometry implies, and all three are a function of how
-        many entries a grain table holds. A header declaring some other
-        number describes tables of a length nothing in the image agrees
-        with, and the directory offsets alone cannot say so.
-        """
-        with open(path, 'rb') as handle:
-            handle.seek(qemu_pins.VMDK4_GTE_PER_GT_OFFSET)
-            raw = handle.read(DIRECTORY_ENTRY_LEN)
-        self.assertEqual(DIRECTORY_ENTRY_LEN, len(raw), f'{path}: the header has no entries-per-table field')
-        self.assertEqual(NUM_GTES_PER_GT, struct.unpack('<I', raw)[0],
-                         f'{path}: the header declares grain tables of a length the geometry does not')
-
     def grain_table_entries(self, path, offset_sectors, geometry):
         """Every grain table entry of the copy whose directory is at `offset_sectors`.
 
@@ -319,23 +303,23 @@ class _SplitSparseConvertBase(_SplitSparseBase):
         `qemu-img compare` reads correctly, and every comparison of instar
         against instar agrees with.
 
-        Five things have to agree: the span the descriptor declares and the
-        capacity the header declares, the two grain directory offsets and
-        the overhead against the arithmetic, the entries-per-table the
-        header states, and each directory's entries against the tables that
-        follow it. Returns the geometry of each extent, in extent order.
+        What the extents say about themselves is `check_consistency`'s: the
+        capacity against the span the descriptor declares, the entries per
+        table, and each directory's entries against one another. What is
+        asserted here is what qemu-img writes and a reader of any other
+        writer's image need not: the two grain directory offsets and the
+        overhead against the arithmetic, and each directory addressing the
+        tables that immediately follow it. Returns the parsed structure and
+        the geometry of each extent, in extent order.
         """
+        self.assert_internally_consistent(descriptor)
         geometries = []
         structure = parse_vmdk(descriptor)
         for extent, path in zip(structure.extents, self.extent_paths(descriptor)):
             with self.subTest(extent=path.name):
                 self.assertEqual(KIND_SPARSE, extent.kind)
-                self.assertEqual(EXPECTED_FLAGS, extent.header.flags,
-                                 f'{path}: a reader is told to use the redundant directory by use_rgd')
-                self.assertEqual(extent.sectors, extent.header.capacity_sectors,
-                                 f'{path}: the extent holds a span the descriptor does not declare')
+                self.assertEqual(EXPECTED_FLAGS, extent.header.flags)
                 geometry = self.geometry_of(extent)
-                self.assert_header_states_the_entries_per_table(path)
                 self.assert_directory_addresses_its_tables(path, 'redundant', geometry.rgd_offset_sectors,
                                                            geometry)
                 self.assert_directory_addresses_its_tables(path, 'primary', geometry.gd_offset_sectors, geometry)
