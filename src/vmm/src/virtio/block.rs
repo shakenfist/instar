@@ -161,6 +161,20 @@ impl VirtioBlockDevice {
         self.last_io_error.as_deref()
     }
 
+    /// Record a read failure the way a serviced request would, for a test
+    /// that needs a device which has already failed one.
+    ///
+    /// `record_io_error` is reached only from the request path, which needs
+    /// a virtqueue and a store that fails under it; a caller outside this
+    /// module cannot stand one up to assert on what the failure then means.
+    /// The first reason still wins, as it does there.
+    #[cfg(test)]
+    pub(crate) fn note_io_error(&mut self, reason: &str) {
+        if self.last_io_error.is_none() {
+            self.last_io_error = Some(reason.to_string());
+        }
+    }
+
     /// The store behind this device.
     ///
     /// For an output whose files have to be finished once the guest has
