@@ -9,7 +9,8 @@ numbers, a VMDK descriptor and its extents' headers to find the extent
 files and refuse one shorter than the metadata it declares, and the
 header fields the in-place operations (`resize`, `rebase`, `amend` and
 `bitmap`) size their work from.
-[ARCHITECTURE.md](https://github.com/shakenfist/instar/blob/develop/ARCHITECTURE.md#instars-approach) lists each one.
+[ARCHITECTURE.md](https://github.com/shakenfist/instar/blob/develop/ARCHITECTURE.md#instars-approach)
+lists each one.
 Any vulnerability in the guest's format parsing is contained within the
 sandbox. It will mostly be of interest to cloud and virtualization
 platforms (OpenStack, oVirt, Proxmox and similar) that process disk
@@ -92,8 +93,8 @@ periodic security audits covering unsafe code review, adversarial
 images, CVE reproduction, and the VMM boundary. See
 [docs/security.md](https://github.com/shakenfist/instar/blob/develop/docs/security.md),
 [docs/quirks.md](https://github.com/shakenfist/instar/blob/develop/docs/quirks.md),
-[docs/security-audits.md](https://github.com/shakenfist/instar/blob/develop/docs/security-audits.md),
-and [SECURITY.md](https://github.com/shakenfist/instar/blob/develop/SECURITY.md)
+[docs/security-audits.md](https://github.com/shakenfist/instar/blob/develop/docs/security-audits.md), and
+[SECURITY.md](https://github.com/shakenfist/instar/blob/develop/SECURITY.md)
 for vulnerability reporting.
 
 ## Documentation

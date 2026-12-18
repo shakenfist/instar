@@ -154,19 +154,24 @@ listed in `.github/actionlint.yaml` or actionlint rejects the workflow.
 
 ### Fork pull requests
 
-**A pull request from a fork runs nothing until a maintainer releases
-it, and no job in this repository carries a fork guard of its own.**
-That is the whole posture, and it is one setting rather than a property
-of the workflows: this repository's Actions contributor-approval policy
-is `all_external_contributors`, not the default that covers first-time
-contributors only. One gate stands in front of every job, so nothing
-is asked of the jobs themselves.
+**A pull request from a fork runs no `pull_request` job until a
+maintainer releases it.** That is the boundary, and it is one setting
+rather than a property of the workflows: this repository's Actions
+contributor-approval policy is `all_external_contributors`, not the
+default that covers first-time contributors only. Two jobs also carry a
+guard of their own, for reasons the gate does not remove:
+[`codeql-analysis.yml`](https://github.com/shakenfist/instar/blob/develop/.github/workflows/codeql-analysis.yml)
+because a fork's read-only token cannot upload SARIF, and a red check
+teaches contributors to ignore red checks; and
+[`mermaid-lint.yml`](https://github.com/shakenfist/instar/blob/develop/.github/workflows/mermaid-lint.yml)
+as defence in depth for a lane a pull request can itself edit. Do not
+delete either as redundant.
 
 The gate is what makes the runner pool above safe to point at a
 contributor's code. Almost every job here runs on the self-hosted pool,
 those runners hold credentials that reach the rest of the fleet, and a
 job that runs `make instar` runs a build script out of the checkout. A
-guard on each job would be the other way to arrange this, and would
+guard on every job would be the other way to arrange this, and would
 cost every fork pull request its CI signal; the gate costs a maintainer
 an explicit decision per run instead.
 
@@ -182,10 +187,15 @@ has been got wrong here before:
 - **Approval is per run, not per contributor.** A contributor approved
   on one commit does not inherit that approval for the next push, which
   is the difference between this policy and the default.
-- **It does not cover `pull_request_target`.** No approval gate holds
-  that trigger. This repository declares no such workflow today, and a
-  job added under it would need a fork guard of its own, or to read the
-  head as data and never check it out.
+- **It holds `pull_request` only.** `pull_request_target`,
+  `issue_comment` and `workflow_run` are outside it. This repository
+  declares no `pull_request_target` workflow, and a job added under it
+  would need a fork guard of its own, or to read the head as data and
+  never check it out. It does declare three `issue_comment` workflows,
+  `pr-re-review.yml`, `pr-retest.yml` and `pr-fix-tests.yml`, which run
+  on the base ref with write scopes; `shakenfist/actions/pr-bot-trigger`
+  refusing fork pull requests and unauthorised commenters is what
+  stands in for the gate there.
 
 The setting itself is not in any file here. It is read with
 

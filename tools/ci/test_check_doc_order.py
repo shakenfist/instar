@@ -6,6 +6,11 @@ checker over it, so a test that expects a failure proves the checker can
 fail, not just that today's tree is clean.
 """
 
+# audit-ok: plan-reference-file -- every PLAN-*.md name in this file is
+# fixture content written into a temporary tree: the checker recognises a
+# plan by that prefix, so a fixture exercising it cannot be named anything
+# else, and no plan of these names exists here to point at.
+
 import contextlib
 import importlib.util
 import io
@@ -90,16 +95,12 @@ class CheckerTestCase(unittest.TestCase):
         self.assertIn('docs/orphan: holds markdown but has no order.yml', err)
 
     def test_phase_plan_need_not_be_listed_but_a_master_plan_must_be(self):
-        # The PLAN- names below are fixture content written into the
-        # temporary tree, not pointers: the checker recognises a plan by
-        # that prefix, so a fixture exercising it cannot be named anything
-        # else, and no plan of these names exists here to point at.
-        self.write('docs/sub/PLAN-x-phase-01-pin.md', '')  # audit-ok: plan-reference
+        self.write('docs/sub/PLAN-x-phase-01-pin.md', '')
         self.assertEqual(self.run_checker(), (0, ''))
-        self.write('docs/sub/PLAN-x.md', '')  # audit-ok: plan-reference
+        self.write('docs/sub/PLAN-x.md', '')
         code, err = self.run_checker()
         self.assertEqual(code, 1)
-        self.assertIn('PLAN-x.md is not listed', err)  # audit-ok: plan-reference
+        self.assertIn('PLAN-x.md is not listed', err)
 
     def test_directory_without_markdown_needs_no_order_yml(self):
         self.write('docs/assets/pic.png', '')
