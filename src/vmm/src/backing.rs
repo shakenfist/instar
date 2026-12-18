@@ -1221,16 +1221,13 @@ impl BackingStore {
 
     /// Cut the one local file this store writes through back to `len`.
     ///
-    /// Through the descriptor the store holds rather than a reopen of
-    /// the path, for the reason `device_capacity` classifies from its
-    /// own descriptor: between the write and a reopen the path can be
-    /// something else, and then the file shortened is not the file
-    /// written. The descriptor also already holds the write lock, which
-    /// a second one on the same path would conflict with.
+    /// Through the held descriptor, not a reopen of the path, which could
+    /// by then be a different file and would conflict with the write
+    /// lock. The cached `capacity` and `current_size` are left alone, so
+    /// this is only for a store no longer being read.
     ///
     /// Refused for a store that is not one local file: a concatenated
-    /// store's length is its members' and a remote source has none, so
-    /// there is nothing a single `len` could mean.
+    /// store's length is its members' and a remote source has none.
     pub fn set_len(&self, len: u64) -> io::Result<()> {
         let Storage::Single(file) = &self.storage else {
             return Err(io::Error::new(

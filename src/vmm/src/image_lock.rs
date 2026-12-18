@@ -30,6 +30,7 @@
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 
 /// The first words of the refusal, which are qemu-img's own.
@@ -87,7 +88,17 @@ pub fn refusal_message(err: &(dyn std::error::Error + 'static)) -> Option<String
 /// state of every instar release before this lock existed, so it is
 /// said at `warn!`: an operator who relies on the documented refusal
 /// has no other way to learn it is not in force.
+///
+/// A character device or FIFO is not locked: there is no image in it to
+/// protect, and a record lock is per inode, so every writer of
+/// `/dev/null` would refuse every other. Regular files and block
+/// devices are locked.
 pub fn lock_for_write(file: &File, path: &Path) -> io::Result<()> {
+    let file_type = file.metadata()?.file_type();
+    if file_type.is_char_device() || file_type.is_fifo() {
+        return Ok(());
+    }
+
     // SAFETY: `flock` is plain data and all-zero is a valid value of it.
     let mut request: libc::flock = unsafe { std::mem::zeroed() };
     request.l_type = libc::F_WRLCK as _;
@@ -299,8 +310,16 @@ mod tests {
     }
 
     #[test]
-    fn a_device_is_locked_without_being_truncated() {
+    fn a_device_is_not_truncated() {
         let file = OpenOptions::new().write(true).open("/dev/null").unwrap();
         lock_and_truncate(&file, Path::new("/dev/null")).expect("a device is not truncated");
+    }
+
+    #[test]
+    fn a_character_device_is_not_locked_so_two_writers_coexist() {
+        let first = OpenOptions::new().write(true).open("/dev/null").unwrap();
+        let second = OpenOptions::new().write(true).open("/dev/null").unwrap();
+        lock_for_write(&first, Path::new("/dev/null")).expect("first writer");
+        lock_for_write(&second, Path::new("/dev/null")).expect("second writer is not refused");
     }
 }

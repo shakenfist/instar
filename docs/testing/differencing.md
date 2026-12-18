@@ -986,10 +986,10 @@ own.
 write lock: how a refusal reaches the user, what a refused multi-file
 output leaves behind, the enumeration of lock sites both security pages
 derive their subcommand list from, and the LUKS structured-target
-refusal marker. Three of its cases exist because a review round found
-the thing they now check -- the refusal arriving as a Rust
-`Custom { .. }` dump while a test matching the message's first words
-passed, and a documented set of four lock sites that had become five.
+refusal marker. Some of its cases exist because a weaker check passes
+against the broken tree: a test matching the message's first words
+passes against a Rust `Custom { .. }` dump, and a documented count of
+lock sites goes stale without any test noticing.
 It shares `tools/mutate/backups.sh` with the other three and has the
 same `--check-patterns`, which pre-commit and CI run.
 

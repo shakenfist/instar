@@ -7,9 +7,9 @@
 # and requires a named test to fail. A test that still passes against a
 # deliberately broken tree is not guarding what its name says it
 # guards, and reading the guard cannot tell "this holds" from "this
-# cannot fail". Three of these cases exist because the first round of
-# review found exactly that: the refusal reached the user as a Rust
-# `Custom { .. }` dump while a test matching its first few words passed.
+# cannot fail". A test matching only a message's first words passes
+# against a Rust `Custom { .. }` dump, so the refusal cases assert the
+# whole line.
 #
 # Not covered, and deliberately: the `warn!` on a filesystem that
 # cannot lock has no case, because reaching it needs a mount whose
@@ -243,8 +243,8 @@ LOCK_SUITE='test_image_lock'
 
 # `main` printing the boxed error with `{:?}` again, which for an
 # `io::Error` is the `Custom { kind: WouldBlock, .. }` struct and not
-# the sentence inside it. This is the defect the first review round
-# found, and it survived a test that matched the message's first words.
+# the sentence inside it. A test that matched only the message's first
+# words would survive this.
 case_ 'refusal-reaches-main-as-a-debug-dump' "${VMM_MAIN}" \
     '                match image_lock::refusal_message(err.as_ref()) {
                     Some(refusal) => eprintln!("Error: {refusal:?}"),
@@ -300,8 +300,8 @@ case_ 'extendability-probed-after-the-later-members-exist' "${BACKING}" \
 # --- #1006: the enumeration the audit record rests on ------------------
 
 # The count put back to what it was before `run_resize_raw` joined the
-# list, which is the state the second review round found: both security
-# pages asserting a property of a set of four that had become five.
+# list: both security pages would assert a property of a set that no
+# longer has that size.
 case_ 'documented-lock-site-count-is-stale' "${SECURITY_DOC}" \
     'reach one of the five
 places the lock is taken' \
