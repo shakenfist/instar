@@ -4674,15 +4674,31 @@ fn execute_info_operation_on(
     // order these lines happen to be written in -- is what makes taking the
     // store back sound: until the join returns, the I/O thread may be inside
     // a read through this very store, and no `Arc` count proves otherwise
-    // because it holds one of the clones. Reclaiming above that line would
-    // race a live reader. The device set holds the other clone and is
-    // dropped here; it is read above, on the path that has no result, which
-    // is why the reclaim comes second rather than first.
+    // because it holds one of the clones.
+    //
+    // The device set holds the other clone, and what it knows is read before
+    // it goes: a probe whose read failed cannot serve the operation even
+    // though it parsed, because a fetch client ends on its first failed
+    // exchange, so handing its store on would hand over a finished
+    // connection.
+    let io_error = device_set.io_error_for(true);
     drop(device_set);
+    if let Some(reason) = io_error {
+        return Err(input_read_failure_error(
+            "info",
+            "the input image",
+            input_name,
+            &reason,
+            "the operation was not run",
+        )
+        .into());
+    }
     let device = Arc::try_unwrap(input_device)
-        .map_err(|_| "the input device outlived the guest that was reading it")?
+        .map_err(|_| {
+            format!("the input device for {input_name} outlived the guest that was reading it")
+        })?
         .into_inner()
-        .map_err(|_| "the input device's lock was poisoned by a failed read")?;
+        .map_err(|_| format!("the input device for {input_name} was poisoned by a failed read"))?;
 
     Ok(DescribedInput {
         result,

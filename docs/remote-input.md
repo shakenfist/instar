@@ -105,13 +105,13 @@ followed.
 
 A remote run costs more requests than the same run on a local file, because a
 format reader goes back to metadata that a local read would have taken from
-the page cache. It does not cost a second connection: each remote input is opened once
-and the parse that reads its header in the sandbox hands the same open input
-on to the operation's own sandbox. That is what makes an operation's answer
-about one object -- a source pins the version it is serving when it opens, so
-two opens of one URL can be two different objects with nothing comparing them.
-`compare` over two URLs runs two fetchers at once, one per input, which is two
-objects by definition.
+the page cache. It does not cost a second open: the parse that reads an
+input's header in the sandbox hands that same open input on to the operation's
+own sandbox, rather than opening the URL again. That is what makes an
+operation's answer about one object -- a source pins the version it is serving
+when it opens, so two opens of one URL can be two different objects with
+nothing comparing them. `compare` over two URLs runs two fetchers at once, one
+per input, which is two objects by definition.
 
 ## What you see while it runs
 
