@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Write the README that the .deb and .rpm install, with absolute links.
 
-README.md links into this repository with relative paths, so that a tag's
-README on GitHub reaches that tag's pages. Installed as
-/usr/share/doc/instar/README there is no repository beside it, so each
-relative link would be dead. This rewrites every relative link to
+README.md links into this repository absolutely, at the develop branch,
+so that it resolves wherever it is rendered away from the repository
+landing page. A release ships a copy of it, and develop is the wrong
+branch for that copy: it describes code the release does not have. This
+rewrites each such link, and any relative link left, to
 https://github.com/shakenfist/instar/blob/v<version>/<path> (tree/ for a
-directory), pinned to the tag of the release being packaged. A link to
-this repository's develop branch is pinned the same way, since it would
-otherwise describe code the release does not have. Anchors, other
-external URLs, code spans and fenced code are left alone.
+directory), pinned to the tag being packaged. Anchors, other external
+URLs, code spans and fenced code are left alone.
 
 The version is src/vmm/Cargo.toml's, read as tools/ci/check-install-versions.py
 reads it. Link and fence parsing is tools/ci/check-doc-links.py's.

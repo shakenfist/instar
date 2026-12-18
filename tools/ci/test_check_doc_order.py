@@ -6,6 +6,11 @@ checker over it, so a test that expects a failure proves the checker can
 fail, not just that today's tree is clean.
 """
 
+# audit-ok: plan-reference-file -- every PLAN-*.md name in this file is
+# fixture content written into a temporary tree: the checker recognises a
+# plan by that prefix, so a fixture exercising it cannot be named anything
+# else, and no plan of these names exists here to point at.
+
 import contextlib
 import importlib.util
 import io

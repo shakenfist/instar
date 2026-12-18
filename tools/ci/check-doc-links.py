@@ -10,11 +10,11 @@ The sources are every markdown page under docs/, plans included, the
 skills under .claude/, and the root pages in ROOT_FILES: the same set the
 docs-line-references hook covers, for the same reason. A link is checked
 when it is relative, an anchor-only `#name`, or an absolute URL into this
-repository's develop branch (as many docs/ pages link), which is resolved
-against the working tree. Every other URL is left alone; nothing here
-touches the network. README.md links relatively, so a tag's README reaches
-that tag's pages; tools/package-readme.py pins its links to the tag for
-the copy a release ships.
+repository's develop branch (as many docs/ pages link, and as README.md
+links throughout so that it resolves off the repository landing page),
+which is resolved against the working tree. Every other URL is left
+alone; nothing here touches the network. tools/package-readme.py pins
+README.md's links to the tag for the copy a release ships.
 
 These pages have two renderers, and the two name a heading's anchor
 differently, so `github_slug` and `mkdocs_slug` implement one rule each

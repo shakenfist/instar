@@ -173,7 +173,7 @@ jobs:
           cp src/target/release/instar-fetch staging/
           cp src/target/release/*.bin staging/
           cp LICENSE staging/
-          # README.md's links are relative, and dead beside the binaries.
+          # README.md's links point at develop, not at this tag.
           python3 -I tools/package-readme.py --output staging/README.md
           tar -czf "${ARCHIVE}" -C staging .
           echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
