@@ -285,6 +285,17 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-vcpu-cpuid.sh
 
+      # The sibling rule, for the same reason: a run loop that went back
+      # to vcpu.run() reaches the merge queue green and shows up as a
+      # hang in someone's hands.
+      - name: Check every run loop enters the guest through run_guest
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: python3 -I tools/ci/check-run-guest.py
+
+      - name: Test the run_guest guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/test-check-run-guest.sh
+
       # Steps of this job rather than a job of their own: together they
       # take under two seconds, and a separate job would claim a second
       # runner slot and repeat the checkout and the apt refresh to run
