@@ -867,6 +867,10 @@ new module is added here in the same change.
   `tests/helpers/vhdx_structure.py` against qemu-img, never against instar
 - `tests/test_vmdk_split.py` - Unit tests for the split-flat VMDK generator
   in `tests/helpers/vmdk_split.py`, which needs a pinned qemu-img build
+- `tests/test_vmdk_descriptor_refusal.py` - `map` and `measure` refuse a
+  descriptor-driven VMDK source host-side and point at `qemu-img`, against the
+  stored qemu-img-written split fixtures; pins what
+  `TestMapBaselineSource` discards under its non-zero-exit skip
 - `tests/test_vmdk_structure.py` - Checks the structural VMDK parser in
   `tests/helpers/vmdk_structure.py` against qemu-img, never against instar,
   and `check_consistency`, which reports where one image disagrees with

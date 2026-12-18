@@ -425,6 +425,18 @@ test_create_vmdk_split_sparse     30 s
   [`:1389`](PLAN-multi-extent-vmdk.md)) and
   [#1110](https://github.com/shakenfist/instar/issues/1110) owns
   measure.
+* The split create and convert suites enforce a refusal vocabulary,
+  `FORBIDDEN_IN_REFUSALS` at
+  `tests/test_create_vmdk_split_flat.py:71`, which bans `\byet\b`
+  among other things, on the reasoning that a refusal should say what
+  is so rather than promise a roadmap. Both messages this phase pins
+  say "not yet supported", so the convention and the shipped `map` and
+  `measure` refusals disagree. The messages are out of this phase's
+  scope -- lifting either refusal is a feature, and
+  [#1110](https://github.com/shakenfist/instar/issues/1110) will
+  rewrite the `measure` one when it lands -- so the disagreement is
+  recorded rather than resolved, and the refusal tests assert substance
+  instead of applying the tuple.
 * Whether a failing comparison on a multi-gigabyte split image can
   produce a subunit attachment over 4 MiB is unmeasured. The tests
   here are written to avoid it rather than to find out.
