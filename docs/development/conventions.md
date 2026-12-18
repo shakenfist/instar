@@ -78,7 +78,9 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   `README.md` links into this repository absolutely, at `develop`,
   throughout; a `docs/` page links relatively to another published page,
   and absolutely at `develop` to anything the site does not publish --
-  `src/`, `tests/`, `.github/` and the root pages. The README is the one
+  `src/`, `tests/`, `.github/` and the root pages. The other root pages
+  (`AGENTS.md`, `ARCHITECTURE.md`, `SECURITY.md` and the rest) keep
+  relative links. The README is the one
   page rendered away from the repository landing page -- a package index
   and a README mirror -- and a relative target resolves against the
   wrong base in each of those and 404s without anything reporting it.

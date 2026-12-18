@@ -25,8 +25,7 @@ include `info`, `check`, `compare`, `convert`, `dd`, `measure`,
 `create`, `resize`, `rebase`, `commit`, `map`, `snapshot`, `amend`,
 `bitmap`, and `bench`, plus instar's own `copy` and `config`. Supported
 formats include qcow2, raw, vmdk, vpc (VHD), vhdx, and LUKS containers,
-with read-only input support for vdi, parallels, qcow (v1), and dmg —
-see
+with read-only input support for vdi, parallels, qcow (v1), and dmg — see
 [docs/format-coverage.md](https://github.com/shakenfist/instar/blob/develop/docs/format-coverage.md)
 for the full op × format matrix.
 

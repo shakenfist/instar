@@ -418,8 +418,8 @@ counts as -- see
 [Fork pull requests](../development/ci.md#fork-pull-requests) for what
 that policy is for and what it covers. Measured on the
 `rust-nightly-bump` pull requests #584, #604, #627 and #656, which are
-opened the same way: every `pull_request` workflow run *is* created within seconds, and attempt 1 of each ends
-`action_required`, waiting for an approval that never arrives on its
+opened the same way: every `pull_request` workflow run *is* created
+within seconds, and attempt 1 of each ends `action_required`, waiting for an approval that never arrives on its
 own — on all four a maintainer approved them hours later, attempt 2 ran
 green, and the pull request merged through the queue normally. So the
 commonly repeated version of this, that a `GITHUB_TOKEN`-created pull

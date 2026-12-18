@@ -158,8 +158,8 @@ listed in `.github/actionlint.yaml` or actionlint rejects the workflow.
 maintainer releases it.** That is the boundary, and it is one setting
 rather than a property of the workflows: this repository's Actions
 contributor-approval policy is `all_external_contributors`, not the
-default that covers first-time contributors only. Two jobs also carry a
-guard of their own, for reasons the gate does not remove:
+default that covers first-time contributors only. Two `pull_request` jobs
+also carry a guard of their own, for reasons the gate does not remove:
 [`codeql-analysis.yml`](https://github.com/shakenfist/instar/blob/develop/.github/workflows/codeql-analysis.yml)
 because a fork's read-only token cannot upload SARIF, and a red check
 teaches contributors to ignore red checks; and
@@ -196,7 +196,11 @@ has been got wrong here before:
   `pr-re-review.yml`, `pr-retest.yml` and `pr-fix-tests.yml`, which run
   on the base ref with write scopes; `shakenfist/actions/pr-bot-trigger`
   refusing fork pull requests and unauthorised commenters is what
-  stands in for the gate there.
+  stands in for the gate there. `pr-re-review.yml` and `pr-retest.yml`
+  also gate their work job on `needs.<trigger>.outputs.same_repo` in the
+  file, deliberately repeating what `pr-bot-trigger` already folded into
+  `authorized`, so that a regression in the shared action cannot widen
+  what runs. Do not delete those as redundant either.
 
 The setting itself is not in any file here. It is read with
 
