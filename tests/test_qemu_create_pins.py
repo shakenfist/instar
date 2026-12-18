@@ -4,8 +4,8 @@
 instar-testdata writes for the commands in `helpers.qemu_pins.CASES`. These
 tests keep the pin honest: it must cover every build that is present, a
 spread of those builds and the host qemu-img must still produce what it
-says, every VHDX create case must have one answer across versions unless a
-test says otherwise, and every split-subformat VMDK case must have exactly
+says, every VHDX create case and every monolithicSparse case must have one
+answer across versions unless a test says otherwise, and every split-subformat VMDK case must have exactly
 the one known boundary, where qemu 6.2.0 starts adding a toolsVersion line
 to the descriptor.
 """
@@ -77,8 +77,8 @@ class TestQemuCreatePins(InstarTestBase):
     # first with ddb.toolsVersion in a monolithicFlat descriptor, the newest
     # and one between, so a writer change anywhere in the range shows up.
     # One test per version rather than one loop, so stestr can spread them
-    # across workers; each takes over 20 seconds (tests/stestr-timing.txt
-    # has the measured times).
+    # across workers; each takes ten to twenty-odd seconds
+    # (tests/stestr-timing.txt has the measured times).
     def test_pinned_6_0_0_reproduces(self):
         self._check_version('6.0.0')
 
@@ -125,6 +125,17 @@ class TestQemuCreatePins(InstarTestBase):
                     qemu_pins.expected(name, pin=pin)
                 except qemu_pins.PinError as e:
                     self.fail(f'{e}; a boundary in the VHDX writer needs handling before this can pass')
+
+    def test_vmdk_monolithic_cases_have_one_answer(self):
+        names = [case['name'] for case in qemu_pins.CASES if case['kind'] == qemu_pins.KIND_VMDK_MONOLITHIC]
+        self.assertTrue(names)
+        pin = qemu_pins.load_pin()
+        for name in names:
+            with self.subTest(case=name):
+                try:
+                    qemu_pins.expected(name, pin=pin)
+                except qemu_pins.PinError as e:
+                    self.fail(f'{e}; a boundary in the monolithicSparse writer needs handling before this can pass')
 
     def test_vmdk_multi_cases_have_one_known_boundary(self):
         names = [case['name'] for case in qemu_pins.CASES if case['kind'] == qemu_pins.KIND_VMDK_MULTI]

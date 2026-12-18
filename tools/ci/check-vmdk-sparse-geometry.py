@@ -32,12 +32,12 @@ a handful of distinct geometries, since the subformat caps an extent at 2 GiB,
 and each one must have a Rust literal stating exactly its numbers: a pinned
 geometry no literal asserts is a failure, and so is a literal that disagrees.
 
-What it cannot compare, stated rather than faked. The pin set holds no
-`monolithicSparse` structure, so the crate's two `monolithicSparse`
-geometries -- the only measured ones whose directory spans more than one
-sector -- have nothing here to check them against, and there is no grain but
-64 KiB in the pin set at all, because qemu-img exposes no grain or cluster
-size option for `vmdk`. Literals at those capacities and grains are counted
+What it cannot compare, stated rather than faked. The pin set holds
+`monolithicSparse` structures at 131072 and 10485760 sectors, but they sit
+outside `CASE_PREFIX`, so the crate's `monolithicSparse` geometries are not
+read against them; there is also no grain but 64 KiB in the pin set at all,
+because qemu-img exposes no grain or cluster size option for `vmdk`, and no
+pinned 1 TiB capacity. Literals at those capacities and grains are counted
 and named as unchecked in the summary rather than quietly passed over.
 
 usage: check-vmdk-sparse-geometry.py [--source PATH] [--pin PATH]
@@ -389,7 +389,8 @@ def main():
     print(f'check-vmdk-sparse-geometry: {len(extents)} pinned sparse extents in {EXPECTED_CASES} cases and '
           f'{EXPECTED_GROUPS} version groups hold {len(geometries)} distinct geometries; {checked} Rust '
           f'literals assert them and agree, and {len(unchecked)} more state geometries the pin set has none '
-          f'of (a non-default grain or a monolithicSparse capacity), which nothing here can check.')
+          f'of (a non-default grain, the 1 TiB capacity or a monolithicSparse geometry outside the case '
+          f'prefix this check covers), which nothing here can check.')
     return 0
 
 
