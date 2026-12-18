@@ -42,6 +42,26 @@ pub const DRAIN_REQUEST_LEN: usize = 16;
 /// Size of an encoded [`DrainReply`].
 pub const DRAIN_REPLY_LEN: usize = 32;
 
+/// The [`OpenRequest`] flag that says the source will be drained whole.
+///
+/// It changes what the fetcher asks the server for and what it will accept
+/// back. Without it the source is read a window at a time, so the opening
+/// request carries a range and the reply has to be a `206` offering something
+/// a later read can be pinned to; with it the opening request carries no
+/// range at all, the whole body is what comes back, and that body is poured
+/// into a file as it arrives.
+///
+/// So the two refusals a range-less source meets -- a server that answered
+/// `200` where a range was asked for, and a source with no entity tag or
+/// modification date -- are not exceptions this flag makes. They are answers
+/// to a question it stops the fetcher asking. A source read once needs
+/// nothing to pin it to, because the copy is what later reads read.
+///
+/// The bit lives in the field the message reserved for exactly this, so no
+/// version bump and no new message was needed to add it. The rest of that
+/// field is still reserved and still must be zero.
+pub const OPEN_FLAG_DRAIN: u32 = 1;
+
 /// Longest `Host` value an [`OpenRequest`] may carry.
 ///
 /// A DNS name is at most 255 octets in its presentation form, so a host
@@ -212,16 +232,20 @@ fn printable_ascii_field(field: &'static str, bytes: &[u8]) -> Result<String, Pr
 /// fields, because there is nothing to maintain beyond the field values. This
 /// one has invariants that span its fields -- each length is bounded, the
 /// host and target are printable ASCII and non-empty, the target begins with
-/// a slash -- so they are checked once in [`OpenRequest::new`] and in
-/// [`OpenRequest::decode`], and after that an `OpenRequest` that exists is
-/// one that is well formed. Encoding one cannot fail, which is the property
-/// public fields would cost.
+/// a slash, and the flags name no bit this build does not define -- so they
+/// are checked once, in the one path building and decoding share, and after
+/// that an `OpenRequest` that exists is one that is well formed. Encoding one
+/// cannot fail, which is the property public fields would cost.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenRequest {
     scheme: Scheme,
     host: String,
     target: String,
     trust_anchor: Vec<u8>,
+    /// [`OPEN_FLAG_DRAIN`], or nothing at all. Every other bit is reserved
+    /// and checked to be zero, so this field can only hold a combination this
+    /// build understands.
+    flags: u32,
 }
 
 impl OpenRequest {
@@ -233,7 +257,7 @@ impl OpenRequest {
     pub(super) const ANCHOR_LEN_OFF: usize = 16;
     pub(super) const FLAGS_OFF: usize = 20;
 
-    /// Build an open request, refusing anything that would not decode.
+    /// Build an open request for a source read a window at a time.
     ///
     /// `trust_anchor` is DER, and empty when there is no extra anchor. The
     /// checks are the decoder's own, so a request this side builds and a
@@ -249,6 +273,28 @@ impl OpenRequest {
             host.as_bytes(),
             target.as_bytes(),
             trust_anchor.to_vec(),
+            0,
+        )
+    }
+
+    /// Build an open request for a source that will be poured into a file
+    /// whole, which is the only way to read one that cannot serve ranges.
+    ///
+    /// A second constructor rather than an argument on the first, because
+    /// every other caller is asking for the windowed source and an argument
+    /// would make all of them say so.
+    pub fn new_to_drain(
+        scheme: Scheme,
+        host: &str,
+        target: &str,
+        trust_anchor: &[u8],
+    ) -> Result<Self, ProtocolError> {
+        Self::from_parts(
+            scheme,
+            host.as_bytes(),
+            target.as_bytes(),
+            trust_anchor.to_vec(),
+            OPEN_FLAG_DRAIN,
         )
     }
 
@@ -258,7 +304,13 @@ impl OpenRequest {
         host: &[u8],
         target: &[u8],
         trust_anchor: Vec<u8>,
+        flags: u32,
     ) -> Result<Self, ProtocolError> {
+        if flags & !OPEN_FLAG_DRAIN != 0 {
+            return Err(ProtocolError::ReservedNotZero {
+                field: "open request flags",
+            });
+        }
         check_field_len("open request host", host.len(), MAX_HOST_LEN)?;
         check_field_len("open request target", target.len(), MAX_REQUEST_TARGET_LEN)?;
         check_field_len(
@@ -276,6 +328,7 @@ impl OpenRequest {
             host,
             target,
             trust_anchor,
+            flags,
         })
     }
 
@@ -292,6 +345,12 @@ impl OpenRequest {
     /// The request target, in origin form, as the privileged side built it.
     pub fn target(&self) -> &str {
         &self.target
+    }
+
+    /// Whether this source is to be read once, whole, into a file rather than
+    /// a window at a time. See [`OPEN_FLAG_DRAIN`].
+    pub fn drains(&self) -> bool {
+        self.flags & OPEN_FLAG_DRAIN != 0
     }
 
     /// An extra TLS trust anchor as DER, or `None` when there is none.
@@ -326,7 +385,7 @@ impl OpenRequest {
             Self::ANCHOR_LEN_OFF,
             self.trust_anchor.len() as u32,
         );
-        put_u32(&mut out, Self::FLAGS_OFF, 0);
+        put_u32(&mut out, Self::FLAGS_OFF, self.flags);
         out.extend_from_slice(self.host.as_bytes());
         out.extend_from_slice(self.target.as_bytes());
         out.extend_from_slice(&self.trust_anchor);
@@ -361,11 +420,6 @@ impl OpenRequest {
             });
         }
         let flags = get_u32(datagram, Self::FLAGS_OFF);
-        if flags != 0 {
-            return Err(ProtocolError::ReservedNotZero {
-                field: "open request flags",
-            });
-        }
         let scheme = Scheme::from_u32(get_u32(datagram, Self::SCHEME_OFF))?;
         let host_len = usize::from(get_u16(datagram, Self::HOST_LEN_OFF));
         let target_len = usize::from(get_u16(datagram, Self::TARGET_LEN_OFF));
@@ -389,6 +443,7 @@ impl OpenRequest {
             &datagram[host_at..target_at],
             &datagram[target_at..anchor_at],
             datagram[anchor_at..].to_vec(),
+            flags,
         )
     }
 }
@@ -596,6 +651,19 @@ impl DrainRequest {
             flags: 0,
             id,
         }
+    }
+
+    /// The id of a drain request this side could not otherwise decode.
+    ///
+    /// The fetcher's own [`crate::wire::ReadRequest::peek_id`] cannot stand in
+    /// for this: it refuses a datagram shorter than a read request's header,
+    /// and a drain request is half that length, so every drain request would
+    /// come back unaddressable and be answered with silence.
+    pub fn peek_id(datagram: &[u8]) -> Option<u64> {
+        if datagram.len() < DRAIN_REQUEST_LEN {
+            return None;
+        }
+        Some(get_u64(datagram, Self::ID_OFF))
     }
 
     /// Encode to its datagram.

@@ -986,12 +986,51 @@ fn an_open_request_with_a_bad_scheme_magic_or_version_is_refused() {
         forge_open(&request, OpenRequest::MAGIC_OFF, 0xDEAD_BEEF, 4),
         Err(ProtocolError::BadMagic { found: 0xDEAD_BEEF })
     );
+    // Bit zero says the source will be drained; every other bit is reserved,
+    // including the one beside it and the one at the top of the word.
+    for flags in [
+        OPEN_FLAG_DRAIN << 1,
+        OPEN_FLAG_DRAIN | (OPEN_FLAG_DRAIN << 1),
+        1 << 31,
+        u32::MAX,
+    ] {
+        assert_eq!(
+            forge_open(&request, OpenRequest::FLAGS_OFF, flags, 4),
+            Err(ProtocolError::ReservedNotZero {
+                field: "open request flags"
+            })
+        );
+    }
+}
+
+/// The drain flag survives the wire, and is the only thing that tells the two
+/// kinds of open request apart.
+///
+/// Worth asserting on its own because the flag changes what the fetcher asks
+/// a server for: a request built to be drained and decoded as a windowed one
+/// would send a range to a server that cannot serve one, and the refusal
+/// would name the server rather than the bit that was lost.
+#[test]
+fn the_drain_flag_round_trips_and_nothing_else_sets_it() {
+    let windowed = OpenRequest::new(Scheme::Https, "example.org", "/disk.qcow2", &[]).unwrap();
+    let draining =
+        OpenRequest::new_to_drain(Scheme::Https, "example.org", "/disk.qcow2", &[]).unwrap();
+    assert!(!windowed.drains());
+    assert!(draining.drains());
+    assert_ne!(windowed, draining);
+
+    let decoded = OpenRequest::decode(&draining.encode()).expect("a draining open request decodes");
+    assert_eq!(decoded, draining);
+    assert!(decoded.drains());
     assert_eq!(
-        forge_open(&request, OpenRequest::FLAGS_OFF, 1, 4),
-        Err(ProtocolError::ReservedNotZero {
-            field: "open request flags"
-        })
+        get_u32(&draining.encode(), OpenRequest::FLAGS_OFF),
+        OPEN_FLAG_DRAIN
     );
+
+    let decoded = OpenRequest::decode(&windowed.encode()).expect("a windowed open request decodes");
+    assert_eq!(decoded, windowed);
+    assert!(!decoded.drains());
+    assert_eq!(get_u32(&windowed.encode(), OpenRequest::FLAGS_OFF), 0);
 }
 
 #[test]
@@ -1280,6 +1319,49 @@ fn a_malformed_drain_message_is_refused() {
             extra: 1
         })
     );
+}
+
+/// A serving loop reads the opcode before it reads anything else, so the
+/// opcode has to be readable from a datagram nothing has validated.
+#[test]
+fn an_opcode_is_readable_before_anything_is_decoded() {
+    assert_eq!(
+        peek_opcode(&ReadRequest::new(7, 0, 512).encode()),
+        Some(OPCODE_READ)
+    );
+    assert_eq!(
+        peek_opcode(&DrainRequest::new(7).encode()),
+        Some(OPCODE_DRAIN)
+    );
+    assert_eq!(
+        peek_opcode(&ReconnectRequest::new(7, 1).encode()),
+        Some(OPCODE_RECONNECT)
+    );
+    // An opcode nothing defines comes back as it was: deciding what to do
+    // with it is the decoder's, which is what puts the request's id in the
+    // refusal.
+    let mut bytes = ReadRequest::new(7, 0, 512).encode();
+    put_u32(&mut bytes, 0, 0xFFFF_FFFF);
+    assert_eq!(peek_opcode(&bytes), Some(0xFFFF_FFFF));
+    // Too short to hold one. A datagram like this is answered with silence,
+    // because there is no id in it to address a refusal to either.
+    for len in 0..size_of::<u32>() {
+        assert_eq!(peek_opcode(&bytes[..len]), None, "{len} bytes");
+    }
+}
+
+/// A drain request is half the length of a read request, so recovering its id
+/// needs its own bound.
+#[test]
+fn a_drain_requests_id_is_recoverable_from_a_datagram_that_does_not_decode() {
+    let mut bytes = DrainRequest::new(0xFEED_FACE).encode();
+    put_u32(&mut bytes, DrainRequest::FLAGS_OFF, 1 << 7);
+    assert!(DrainRequest::decode(&bytes).is_err());
+    assert_eq!(DrainRequest::peek_id(&bytes), Some(0xFEED_FACE));
+    // The read request's own peek refuses the same datagram for being short,
+    // which is why this one exists.
+    assert_eq!(ReadRequest::peek_id(&bytes), None);
+    assert_eq!(DrainRequest::peek_id(&bytes[..DRAIN_REQUEST_LEN - 1]), None);
 }
 
 #[test]

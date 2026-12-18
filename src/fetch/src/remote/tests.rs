@@ -478,6 +478,213 @@ fn a_whole_body_in_answer_to_the_opening_range_is_refused() {
     assert_eq!(failure.class, Class::RangeIgnored);
 }
 
+/// Open the same server as a source to be poured out rather than read in
+/// windows.
+fn open_to_drain(rig: &Rig) -> Result<HttpSource<'_>, Failure> {
+    let request = OpenRequest::new_to_drain(Scheme::Http, &rig.server.host(), TARGET, &[])
+        .expect("well formed");
+    rig.open_as(&request)
+}
+
+/// A file to pour into, and what ended up in it.
+fn poured(source: &mut HttpSource<'_>, block: usize) -> (Drained, Vec<u8>) {
+    let mut file = tempfile::tempfile().expect("a temporary file");
+    let drained = source.drain_to(file.as_fd(), block);
+    let mut written = Vec::new();
+    std::io::Seek::rewind(&mut file).expect("rewind");
+    file.read_to_end(&mut written).expect("read back");
+    (drained, written)
+}
+
+/// A server that answers every request with the whole body and no range at
+/// all, which is the server this whole path exists for.
+fn range_less(_request: &Seen, _before: usize) -> Act {
+    Act::Reply(response("200 OK", &[], &image()))
+}
+
+/// The one request a drained source makes carries no range and no condition,
+/// and the body it answers with reaches the file byte for byte.
+#[test]
+fn a_range_less_source_is_poured_into_the_file_that_was_passed() {
+    let rig = Rig::new(0, range_less);
+    let mut source = open_to_drain(&rig).expect("a range-less source opens to be drained");
+    // Sized from `Content-Length`, which is the figure the privileged side
+    // measures its file against.
+    assert_eq!(source.capacity(), IMAGE_LEN as u64);
+    assert_eq!(source.identity(), Identity::WholeBody);
+
+    let (drained, written) = poured(&mut source, 1024);
+    assert!(drained.outcome.is_ok(), "{:?}", drained.outcome);
+    assert_eq!(drained.written, IMAGE_LEN as u64);
+    assert_eq!(written, image());
+
+    // One request, on one connection: the body that was poured is the body of
+    // the reply that opened the source, so nothing asked twice.
+    let requests = rig.server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].header("range"), None);
+    assert_eq!(requests[0].header("if-range"), None);
+    assert_eq!(rig.server.connections(), 1);
+}
+
+/// The same source, in one piece and in pieces smaller than the body, lands
+/// the same bytes: the block size is how much is in flight and not a boundary
+/// in the copy.
+#[test]
+fn the_piece_size_does_not_change_what_reaches_the_file() {
+    for block in [1, 7, 512, IMAGE_LEN, IMAGE_LEN * 4] {
+        let rig = Rig::new(0, range_less);
+        let mut source = open_to_drain(&rig).expect("opens");
+        let (drained, written) = poured(&mut source, block);
+        assert!(drained.outcome.is_ok(), "block {block}");
+        assert_eq!(drained.written, IMAGE_LEN as u64, "block {block}");
+        assert_eq!(written, image(), "block {block}");
+    }
+}
+
+/// A source that will not say how long its body is cannot be copied, because
+/// a copy that stopped early would look exactly like one that finished.
+#[test]
+fn a_source_with_no_declared_length_is_refused_and_nothing_is_written() {
+    // Chunked rather than merely silent, because a reply with neither a
+    // length nor a coding is one the connection's end delimits, which is the
+    // shape a real server with no length produces.
+    let rig = Rig::new(0, |_, _| {
+        let mut out = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        out.extend_from_slice(format!("{:x}\r\n", IMAGE_LEN).as_bytes());
+        out.extend_from_slice(&image());
+        out.extend_from_slice(b"\r\n0\r\n\r\n");
+        Act::ReplyAndClose(out)
+    });
+    let mut source =
+        open_to_drain(&rig).expect("the source opens; the length is the copy's problem");
+    let (drained, written) = poured(&mut source, 1024);
+    let failure = drained.outcome.err().expect("refused");
+    assert_eq!(failure.status, Status::NoContentLength);
+    assert_eq!(failure.class, Class::NoLength);
+    assert_eq!(drained.written, 0);
+    assert!(written.is_empty(), "nothing is written to the file");
+}
+
+/// A body that ends before the length it declared is a short copy, and a short
+/// copy is never a success with a smaller number: an image parsed from one
+/// would be corrupt in a way nothing downstream could see.
+#[test]
+fn a_body_that_stops_short_of_its_declared_length_is_not_a_success() {
+    let rig = Rig::new(0, |_, _| {
+        let mut out =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {IMAGE_LEN}\r\n\r\n").into_bytes();
+        out.extend_from_slice(&image()[..IMAGE_LEN / 2]);
+        Act::ReplyAndClose(out)
+    });
+    let mut source = open_to_drain(&rig).expect("opens");
+    let (drained, written) = poured(&mut source, 1024);
+    let failure = drained.outcome.err().expect("refused");
+    // A body cut off before the length it declared reaches this process as a
+    // connection that ended, which is what it is, and one that nothing can
+    // resume: picking up where it stopped would need a range.
+    assert_eq!(failure.status, Status::Network);
+    assert_eq!(failure.class, Class::DrainInterrupted);
+    // The count is what reached the file, because the privileged side
+    // measures the file against it.
+    assert_eq!(drained.written, written.len() as u64);
+    assert!(drained.written < IMAGE_LEN as u64);
+    assert_eq!(written, image()[..written.len()]);
+}
+
+/// There is no second copy of a body that cannot be asked for again, and a
+/// second request for one is answered rather than quietly producing an empty
+/// file.
+#[test]
+fn a_body_is_poured_once_and_a_second_request_for_it_is_refused() {
+    let rig = Rig::new(0, range_less);
+    let mut source = open_to_drain(&rig).expect("opens");
+    let (first, written) = poured(&mut source, 1024);
+    assert!(first.outcome.is_ok());
+    assert_eq!(written, image());
+
+    let (second, written) = poured(&mut source, 1024);
+    let failure = second.outcome.err().expect("refused");
+    assert_eq!(failure.status, Status::BadRequest);
+    assert_eq!(failure.class, Class::AlreadyDrained);
+    assert_eq!(second.written, 0);
+    assert!(written.is_empty());
+    // And no second request went to the server to try to find one.
+    assert_eq!(rig.server.requests().len(), 1);
+}
+
+/// The two kinds of source answer only their own kind of request. A poured
+/// source serves no read, and a windowed one has nothing to pour.
+#[test]
+fn each_kind_of_source_refuses_the_other_kinds_request() {
+    let rig = Rig::new(0, range_less);
+    let mut poured_source = open_to_drain(&rig).expect("opens");
+    let mut buf = [0u8; 16];
+    let failure = poured_source
+        .read_at(&mut buf, 0)
+        .err()
+        .expect("a poured source serves no read");
+    assert_eq!(failure.status, Status::RangeUnsupported);
+
+    let windowed = Rig::new(0, honest);
+    let mut windowed_source = windowed.open().expect("opens");
+    let (drained, written) = poured(&mut windowed_source, 1024);
+    let failure = drained.outcome.err().expect("refused");
+    assert_eq!(failure.status, Status::BadRequest);
+    assert_eq!(failure.class, Class::NotDrainable);
+    assert_eq!(drained.written, 0);
+    assert!(written.is_empty());
+}
+
+/// A finished copy is the object only if it is as long as the source said the
+/// object was. The usual way a body stops early is a connection that ends, but
+/// the lengths are compared rather than trusted to disagree that loudly.
+#[test]
+fn a_copy_that_is_not_the_declared_length_is_a_disagreement() {
+    assert!(disagreement(0, 0).is_none());
+    assert!(disagreement(IMAGE_LEN as u64, IMAGE_LEN as u64).is_none());
+    let short = disagreement(IMAGE_LEN as u64 - 1, IMAGE_LEN as u64).expect("short is refused");
+    assert_eq!(short.status, Status::ShortRead);
+    let long = disagreement(IMAGE_LEN as u64 + 1, IMAGE_LEN as u64).expect("long is refused");
+    assert_eq!(long.status, Status::IoError);
+    assert_eq!(long.class, Class::UnusableReply);
+}
+
+/// A server that answers a request with no range with a `206` is answering
+/// something nobody asked, and its reply is not the range it claims to be.
+#[test]
+fn a_partial_reply_to_a_request_with_no_range_is_refused() {
+    let rig = Rig::new(0, |_, _| {
+        Act::Reply(response(
+            "206 Partial Content",
+            &[("Content-Range", &format!("bytes 0-0/{IMAGE_LEN}"))],
+            &image()[..1],
+        ))
+    });
+    let failure = open_to_drain(&rig).err().expect("refused");
+    assert_eq!(failure.status, Status::IoError);
+}
+
+/// Every status a windowed open refuses is refused the same way here, and a
+/// `200` is the one difference: it is the answer rather than a refusal.
+#[test]
+fn a_poured_source_is_refused_by_the_same_statuses_as_a_windowed_one() {
+    for (code, status) in [
+        (404, Status::NotFound),
+        (403, Status::Forbidden),
+        (302, Status::Redirected),
+        (503, Status::Overloaded),
+    ] {
+        let rig = Rig::new(0, move |_, _| Act::Reply(planted(code)));
+        let failure = open_to_drain(&rig).err().expect("refused");
+        assert_eq!(failure.status, status, "HTTP {code}");
+        assert!(
+            !everything_said_about(&failure).contains(MARKER),
+            "HTTP {code}"
+        );
+    }
+}
+
 /// Each status a server can refuse the opening request with, and the one
 /// number the privileged side is told for it. The reply plants a marker in
 /// its reason phrase, its headers and its body, and none of that is in

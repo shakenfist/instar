@@ -75,12 +75,16 @@
 //! do not have come from. The layout table above covers all of them, since a
 //! reader wanting the format wants one table.
 //!
-//! Every `flags` field is reserved and must be zero. It exists so that a
-//! later flag bit does not need a new message or a version bump; a peer that
-//! sets a bit this build does not know is refused rather than guessed at.
+//! A `flags` field exists so that a later flag bit needs neither a new
+//! message nor a version bump, and a peer that sets a bit this build does not
+//! know is refused rather than guessed at. One bit has since been spent:
+//! [`OPEN_FLAG_DRAIN`] on an open request says the source will be poured into
+//! a file whole. Every other bit of every `flags` field is reserved and must
+//! be zero.
 
 use std::fmt;
 use std::io;
+use std::mem::size_of;
 
 mod remote;
 
@@ -88,8 +92,8 @@ pub use remote::{
     expect_fd_count, DrainReply, DrainRequest, OpenRequest, ReconnectReply, ReconnectRequest,
     Scheme, DRAIN_REPLY_FD_COUNT, DRAIN_REPLY_LEN, DRAIN_REQUEST_FD_COUNT, DRAIN_REQUEST_LEN,
     MAX_HOST_LEN, MAX_OPEN_REQUEST_LEN, MAX_REQUEST_TARGET_LEN, MAX_TRUST_ANCHOR_LEN, OPCODE_DRAIN,
-    OPCODE_RECONNECT, OPEN_REQUEST_FD_COUNT, OPEN_REQUEST_HEADER_LEN, RECONNECT_REPLY_FD_COUNT,
-    RECONNECT_REPLY_LEN, RECONNECT_REQUEST_LEN,
+    OPCODE_RECONNECT, OPEN_FLAG_DRAIN, OPEN_REQUEST_FD_COUNT, OPEN_REQUEST_HEADER_LEN,
+    RECONNECT_REPLY_FD_COUNT, RECONNECT_REPLY_LEN, RECONNECT_REQUEST_LEN,
 };
 
 /// Magic at the head of both init messages.
@@ -115,6 +119,27 @@ pub const VERSION: u32 = 2;
 /// refused today, which is what lets a fetcher answer with
 /// [`Status::Unsupported`] rather than guessing.
 pub const OPCODE_READ: u32 = 1;
+
+/// The opcode of a datagram that has not been decoded yet, or `None` if it is
+/// too short to carry one.
+///
+/// Every message of this protocol begins with its opcode, which is what lets a
+/// serving loop route a datagram to the decoder that can read it. Routing on
+/// the opcode is not a convenience: the messages differ in length and in what
+/// they carry, so decoding a datagram as the wrong one refuses it for the
+/// wrong reason -- a drain request read as a read request is a request with an
+/// unknown opcode, and a peer told that would be told this build does not
+/// speak a message it speaks.
+///
+/// It says nothing about whether the opcode is one this build defines. That
+/// is the decoder's answer, and a value nothing defines still has to reach a
+/// decoder so that the refusal carries the request's id.
+pub fn peek_opcode(datagram: &[u8]) -> Option<u32> {
+    if datagram.len() < size_of::<u32>() {
+        return None;
+    }
+    Some(get_u32(datagram, 0))
+}
 
 /// Block size both ends can carry without asking the kernel for a larger
 /// socket buffer, and the size the guest's own reads actually are.

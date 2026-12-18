@@ -381,6 +381,53 @@ planning with `[Undermining Oversight]`, and ran to exit 0 here on the
 same tree and the same command. The denial is contextual rather than a
 standing rule against the command.
 
+**12b reached into the protocol crate, which its row did not foresee, and
+the management session sanctioned it before the step ran.** Two things
+the fetcher could not be taught without it:
+
+- The serving loop could not see a descriptor at all. It received with a
+  call that supplies no control buffer, so the kernel closed and
+  discarded any `SCM_RIGHTS` as it delivered the datagram; a drain
+  request would have arrived having lost its file and been answered
+  `Unsupported`. The existing descriptor-aware receive was no
+  substitute, because it ends on an oversized datagram where the loop
+  must report one and refuse it by id. A fetcher exiting unexpectedly is
+  read as a policy violation here, so that was not an acceptable trade.
+  The crate now has one `recvmsg` behind both calls, differing only in
+  what they do with an oversized datagram.
+- A range-less source is refused when it is opened, so the fetcher never
+  reached a drainable source and had no way to know a drain was coming.
+  An open request now carries a bit saying so, in the field the message
+  reserved for exactly this, and that one bit lifts both the range
+  refusal and the no-validator refusal.
+
+**A file-backed fetcher keeps the plain receive, and that is the
+confinement deciding rather than an oversight.** Its measured syscall
+list has no `recvmsg`, only `recvfrom`, because no message it can be
+sent carries anything but a header. A uniform loop broke two end-to-end
+tests under seccomp. The syscall was not added: `serve` picks the
+receive from the backend. A descriptor sent to a file fetcher is closed
+by the kernel on delivery and could not be used if it survived, which is
+a narrower outcome than any check in the loop could produce.
+
+**`tools/source-size-baseline` is raised for
+`src/fetch/src/remote/tests.rs`, 1628 to 1835.** The ratchet only
+lowers, so a raise is deliberate. The 207 lines are nine drain cases
+sharing the windowed tests' server rig; the clean alternative is
+extracting that rig into a module of its own, which is a 330-line move
+that would bury the step's actual change. Left as future tidying rather
+than done here. The figure was checked against `wc -l`, not predicted.
+
+**Three things 12b settled that 12c depends on.** The drain pours the
+body of the *opening* request, so there is exactly one request on one
+connection. A source that states no length opens with a capacity of
+zero and the drain answers `NoContentLength`, writing nothing. And --
+the one that changes 12c's work -- **the privileged side's 60-second
+reply timeout does not fit a drain.** `DEFAULT_REPLY_TIMEOUT` is set as
+`SO_RCVTIMEO` on the client socket, and a multi-gigabyte body cannot be
+poured inside it, so the drain exchange needs a deadline of its own
+rather than the one every other reply gets.
+
 **The phase 11 follow-up defect listed under *Future work* has moved.**
 It is no longer waiting: it is pull request #1129, which carries the
 fix, a reproducer for the parse-then-fail conjunction, and a restructure

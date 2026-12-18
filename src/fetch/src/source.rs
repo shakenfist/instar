@@ -18,7 +18,7 @@
 use std::fmt;
 use std::fs::File;
 use std::io;
-use std::os::fd::{OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 
 use fetch_protocol::Status;
@@ -67,6 +67,69 @@ pub trait Source {
     /// this does nothing by default: a file is read in one call and a read of
     /// it cannot time out.
     fn answered(&mut self) {}
+
+    /// Write the whole source to `file`, in pieces of at most `block` bytes,
+    /// and say how many bytes reached it.
+    ///
+    /// For the one source that cannot be read a window at a time: a server
+    /// that serves no ranges can still be read once, from the first byte to
+    /// the last, and the copy is then what everything downstream reads. The
+    /// descriptor is the privileged side's -- it created the file, named it
+    /// and bounded its size -- so this writes forward from wherever it starts
+    /// and does nothing else to it. There is no seek, no truncate and no way
+    /// to learn what the file is called, because the process has no call that
+    /// could do any of those.
+    ///
+    /// Every other source refuses, which is the default: a file is already
+    /// local, and a source that serves ranges is read through
+    /// [`Source::read_at`] without a copy. A refusal here is a statement
+    /// about the privileged side's request rather than about the source.
+    fn drain_to(&mut self, file: BorrowedFd<'_>, block: usize) -> Drained {
+        let _ = (file, block);
+        Drained::refused(Failure::new(Status::BadRequest, Class::NotDrainable))
+    }
+}
+
+/// What a drain wrote, and whether the whole body got there.
+///
+/// The two are separate because a drain that failed part-way still wrote the
+/// bytes it wrote, and the privileged side is owed that count: it measures the
+/// file it owns, and a count that disagrees with the measurement is a
+/// disagreement worth a sentence. A refusal carrying a count is never a
+/// partial success -- nothing here ever reports one -- and what to do with a
+/// file that is short is the decision of the side that made it.
+#[derive(Debug)]
+pub struct Drained {
+    /// Bytes written to the descriptor, finished or not.
+    pub written: u64,
+    /// `Err` unless the whole body reached the file.
+    pub outcome: Result<(), Failure>,
+}
+
+impl Drained {
+    /// A drain that wrote `written` bytes and nothing was wrong with it.
+    pub fn whole(written: u64) -> Self {
+        Self {
+            written,
+            outcome: Ok(()),
+        }
+    }
+
+    /// A drain that wrote nothing, because it was never going to.
+    pub fn refused(failure: Failure) -> Self {
+        Self {
+            written: 0,
+            outcome: Err(failure),
+        }
+    }
+
+    /// A drain that wrote `written` bytes and then stopped short.
+    pub fn broke_off(written: u64, failure: Failure) -> Self {
+        Self {
+            written,
+            outcome: Err(failure),
+        }
+    }
 }
 
 /// What pins a source, so that the bytes read first and the bytes read last
@@ -86,6 +149,11 @@ pub enum Identity {
     /// A modification date the source issued, used when it offered no entity
     /// tag that a conditional read can carry.
     LastModified,
+    /// The copy made of the whole body. A source read once has nothing to
+    /// compare between reads because there is no second read of it: what the
+    /// guest goes on to read is the file the body was poured into, and the
+    /// kernel holds that for as long as its descriptor is open.
+    WholeBody,
 }
 
 impl fmt::Display for Identity {
@@ -94,6 +162,7 @@ impl fmt::Display for Identity {
             Self::Descriptor => "an open descriptor",
             Self::EntityTag => "the source's entity tag",
             Self::LastModified => "the source's modification date",
+            Self::WholeBody => "the copy taken of its whole body",
         })
     }
 }
@@ -157,6 +226,95 @@ impl Failure {
             status,
             class,
             detail,
+        }
+    }
+}
+
+/// Append `bytes` to `file`, returning how many got there.
+///
+/// `write` and nothing else. The descriptor arrived over the socket, so the
+/// process does not know what it refers to, cannot seek it, cannot reopen it
+/// and cannot shorten it -- it has no call for any of that -- and the offset a
+/// write lands at is wherever the privileged side left the file. A short write
+/// is written again from where it stopped, which is what a signal during a
+/// large write produces.
+///
+/// Two failures are deliberately not handled. A write past the size limit the
+/// privileged side set on this process fails with `EFBIG` and raises
+/// `SIGXFSZ`, which by default ends the process: that limit working is not
+/// something to catch, recover from or report as a smaller success. The count
+/// returned is therefore always the count that reached the file, and the
+/// caller compares it with the length the source declared rather than assuming
+/// the two agree.
+fn append(file: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<usize> {
+    let mut written = 0;
+    while written < bytes.len() {
+        // SAFETY: the pointer and length describe the unwritten tail of
+        // `bytes`, which outlives the call, and the descriptor is borrowed for
+        // the duration of it. The return value is checked before it is used
+        // as a length.
+        let ret = unsafe {
+            libc::write(
+                file.as_raw_fd(),
+                bytes[written..].as_ptr().cast(),
+                bytes.len() - written,
+            )
+        };
+        if ret < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        let piece = usize::try_from(ret).unwrap_or(0);
+        if piece == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "the file accepted none of a piece of the body",
+            ));
+        }
+        written += piece;
+    }
+    Ok(written)
+}
+
+/// Pour `body` into `file` in pieces of at most `block` bytes, until it ends.
+///
+/// The reader is the source's and the descriptor is the privileged side's, so
+/// this is the seam between the two and the only place in the process that
+/// writes anything but a diagnostic. It counts what reached the file and stops
+/// at the first failure of either half.
+///
+/// A failure of the file is this module's to describe, because writing is what
+/// it does. A failure of the reader is not -- what a stalled body or a lost
+/// connection means belongs to whatever the body came from -- so `on_read`
+/// is how the caller says. Whether a body that ended is a *complete* body is
+/// the caller's as well, for the same reason: nothing here knows how long it
+/// was supposed to be.
+pub fn pour(
+    body: &mut dyn io::Read,
+    file: BorrowedFd<'_>,
+    block: usize,
+    on_read: &dyn Fn(io::Error) -> Failure,
+) -> Drained {
+    let mut buffer = vec![0u8; block.max(1)];
+    let mut written: u64 = 0;
+    loop {
+        let read = match body.read(&mut buffer) {
+            Ok(0) => return Drained::whole(written),
+            Ok(read) => read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Drained::broke_off(written, on_read(err)),
+        };
+        match append(file, &buffer[..read]) {
+            Ok(piece) => written += piece as u64,
+            Err(err) => {
+                return Drained::broke_off(
+                    written,
+                    Failure::with(Status::IoError, Class::DrainWrite, Detail::Os(err)),
+                )
+            }
         }
     }
 }

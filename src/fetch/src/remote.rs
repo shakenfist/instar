@@ -28,6 +28,30 @@
 //! opened. So does a `206` whose total or validator differs from what was
 //! pinned.
 //!
+//! # The source that is read once instead
+//!
+//! A server that serves no ranges cannot be read that way at all, and the
+//! privileged side says so in its open request: the request then carries no
+//! range, the whole body is what comes back, and it is written to a file the
+//! privileged side created and passed as a descriptor. Everything downstream
+//! reads that file, so the source is a remote one for exactly one request.
+//!
+//! Neither refusal above applies to it, and neither is being waived. A `200`
+//! is the answer to the question that was asked rather than a server ignoring
+//! a range, and a validator exists to tell a later read it is reading the
+//! same object -- of which there is no later read, because the copy is what
+//! gets read. What is required instead is `Content-Length`: without it there
+//! is no figure for the copy to be measured against, so a body that stopped
+//! early could not be told from one that finished. Such a source is refused
+//! by name when the pouring is asked for, which is before anything has been
+//! written to the file and is where the privileged side learns of it.
+//!
+//! The file is written with `write` and nothing else. This process cannot
+//! name a file, seek one, shorten one or discover that any other exists, so
+//! what it can do with the descriptor is put bytes at the end of it; how
+//! large the file may grow is a limit the privileged side set on this process
+//! before it started, enforced by the kernel rather than by arithmetic here.
+//!
 //! # What crosses the socket, and what does not
 //!
 //! A number. The status vocabulary is closed and the privileged side writes
@@ -64,7 +88,7 @@
 //! ended; see [`ReadBudget`].
 
 use std::io::{self, Read};
-use std::os::fd::OwnedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -79,11 +103,11 @@ use ureq::http::header::{CONTENT_RANGE, HOST, IF_RANGE, RANGE};
 use ureq::http::Uri;
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 use ureq::unversioned::transport::{Connector, RustlsConnector};
-use ureq::Agent;
+use ureq::{Agent, Body};
 
 use crate::confine::Confined;
 use crate::report::{say, Class, Reporter};
-use crate::source::{Detail, Failure, Identity, Source};
+use crate::source::{pour, Detail, Drained, Failure, Identity, Source};
 
 mod headers;
 mod link;
@@ -185,6 +209,26 @@ const REQUEST_BUFFER: usize = 16 * 1024;
 /// request fails, and that is when it is replaced.
 const KEEP_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// What one request asks the source for.
+///
+/// The two are not variations on a range. A windowed request names the bytes
+/// it wants and is made conditional on what the open pinned; a whole-body
+/// request names no range at all, because the only source that needs one is
+/// the source that would answer a range with everything anyway. What they
+/// share is the connection, the deadline and the retrying, which is what puts
+/// them in one type and one [`Wire::exchange`].
+enum Ask<'b> {
+    /// `buf.len()` bytes starting at `first`, made conditional on `pinned`
+    /// once the source has been opened.
+    Window {
+        first: u64,
+        buf: &'b mut [u8],
+        pinned: Option<&'b Validator>,
+    },
+    /// The whole body, once.
+    Whole,
+}
+
 /// What one request ended as, when it ended with a reply at all.
 enum Reply {
     /// A `206` carrying exactly the range that was asked for.
@@ -195,6 +239,18 @@ enum Reply {
         validator: Option<Validator>,
         /// Whether this reply's validator headers disagree with `pinned`.
         contradicts_pin: bool,
+    },
+    /// A `200` to a request that asked for no range: the whole body, unread.
+    ///
+    /// The body is carried rather than read here because reading it is
+    /// writing it: it goes straight to the descriptor the privileged side
+    /// passes with its drain request, which has not arrived yet when the
+    /// source is opened.
+    Whole {
+        /// What `Content-Length` said, or `None` when the server did not say.
+        declared: Option<u64>,
+        /// The reply's body, waiting for somewhere to be poured.
+        body: Body,
     },
     /// Any other status, which the caller decides the meaning of.
     Other(u16),
@@ -320,6 +376,26 @@ fn refusal_after_open(status: u16) -> Failure {
         Class::SourceChanged,
         Detail::HttpStatus(status),
     )
+}
+
+/// Whether a copy that ran to the end of the body is as long as the source
+/// said the body was.
+///
+/// The copy is only the object if these two numbers agree, so they are
+/// compared rather than assumed to: a body that stopped early usually reaches
+/// this process as a connection that ended, and this is what catches the case
+/// where it does not. A copy that is short and then parsed as a whole image is
+/// a corrupt image wearing a network's clothes, and the privileged side's own
+/// measurement of the file is the third figure that has to agree as well.
+fn disagreement(written: u64, declared: u64) -> Option<Failure> {
+    match written.cmp(&declared) {
+        std::cmp::Ordering::Equal => None,
+        // The body ended before the length it declared.
+        std::cmp::Ordering::Less => Some(Failure::new(Status::ShortRead, Class::ShortRead)),
+        // More bytes than it said it had: a reply that is not what it claimed
+        // to be, which is the judgement a window past its range gets.
+        std::cmp::Ordering::Greater => Some(Failure::new(Status::IoError, Class::UnusableReply)),
+    }
 }
 
 /// What the request being answered has spent of the two bounds it is under.
@@ -451,23 +527,20 @@ impl<'a> Wire<'a> {
         })
     }
 
-    /// Read `buf.len()` bytes starting at `first`, retrying over replacement
-    /// connections while the limits allow.
-    ///
-    /// `pinned` is the validator the request is made conditional on, and is
-    /// `None` only for the request that opens the source.
+    /// Make what `ask` asks for, retrying over replacement connections while
+    /// the limits allow.
     ///
     /// The time and the attempts this spends come out of the read's budget
     /// and not out of a fresh one, so a caller that calls twice to answer one
     /// read -- the block cache narrowing a window -- gets the remainder of
     /// the first call's bounds rather than a second helping of them. The
     /// budget is cleared when a read is answered, by [`Self::answered`].
-    fn exchange(
-        &mut self,
-        first: u64,
-        buf: &mut [u8],
-        pinned: Option<&Validator>,
-    ) -> Result<Reply, Failure> {
+    ///
+    /// A whole-body ask is retried on the same terms, which it can be because
+    /// what comes back from it is a body nothing has read yet: the bytes go to
+    /// the descriptor later, so a connection that failed before this returned
+    /// cost nothing that a replacement cannot make again.
+    fn exchange(&mut self, ask: &mut Ask<'_>) -> Result<Reply, Failure> {
         let deadline = self.deadline();
         loop {
             if !self.link.has_connection() {
@@ -479,7 +552,7 @@ impl<'a> Wire<'a> {
             }
             let cut_short = left < self.limits.attempt;
             let failures = self.failures();
-            match self.attempt(first, buf, pinned, left.min(self.limits.attempt)) {
+            match self.attempt(ask, left.min(self.limits.attempt)) {
                 Ok(reply) => return Ok(reply),
                 // An attempt that ran out of time because earlier failures
                 // had already used the time up did not find a stalled
@@ -559,7 +632,15 @@ impl<'a> Wire<'a> {
     }
 
     /// Make one request and read its reply, without retrying anything.
-    fn attempt(
+    fn attempt(&self, ask: &mut Ask<'_>, timeout: Duration) -> Result<Reply, Attempt> {
+        match ask {
+            Ask::Window { first, buf, pinned } => self.window(*first, buf, *pinned, timeout),
+            Ask::Whole => self.whole(timeout),
+        }
+    }
+
+    /// Ask for one window of the source and read all of it.
+    fn window(
         &self,
         first: u64,
         buf: &mut [u8],
@@ -641,6 +722,60 @@ impl<'a> Wire<'a> {
         })
     }
 
+    /// Ask for the whole source and read none of it.
+    ///
+    /// No `Range` and no `If-Range`, so a server that serves ranges and one
+    /// that does not answer the same way: a `200` carrying everything. The
+    /// body comes back unread because the file it is destined for arrives
+    /// later, on the request that asks for the pouring.
+    ///
+    /// `timeout` is spent differently here than on a window, and that is the
+    /// point of the two being separate requests. A window is bounded
+    /// end-to-end, because a window has a size this process chose and a reply
+    /// that takes longer than an attempt is a server that has stalled. A body
+    /// is as large as the object, which nobody here chose, so an end-to-end
+    /// bound on it would refuse large objects for being large. What is bounded
+    /// instead is the wait for the headers and the wait for each piece of the
+    /// body: a server that stops sending is still an answer rather than a
+    /// process waiting for ever, and a server that keeps sending may take as
+    /// long as its object takes.
+    fn whole(&self, timeout: Duration) -> Result<Reply, Attempt> {
+        let unusable = || Attempt::Final(Failure::new(Status::IoError, Class::UnusableReply));
+        let response = self
+            .agent
+            .get(&self.url)
+            .config()
+            .timeout_send_request(Some(timeout))
+            .timeout_recv_response(Some(timeout))
+            .timeout_per_read(Some(timeout))
+            .build()
+            .header(HOST, &self.host)
+            .call()
+            .map_err(classify)?;
+
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Ok(Reply::Other(status));
+        }
+        // A coding applied to the body would make the copy a copy of
+        // something else, exactly as it would make a range a range of
+        // something else.
+        if is_content_encoded(response.headers()) {
+            return Err(unusable());
+        }
+        let declared = response.body().content_length();
+        // A length no object can have is a malformed answer rather than a
+        // large object, which is the reasoning the same bound carries where a
+        // `Content-Range` states a total.
+        if declared.is_some_and(|length| length > MAX_SOURCE_CAPACITY) {
+            return Err(unusable());
+        }
+        Ok(Reply::Whole {
+            declared,
+            body: response.into_body(),
+        })
+    }
+
     /// Ask the privileged side for a new connection, and wait for it.
     ///
     /// The request names no address, because this process knows none: the
@@ -683,7 +818,28 @@ impl<'a> Wire<'a> {
 pub struct HttpSource<'a> {
     wire: Wire<'a>,
     capacity: u64,
-    validator: Validator,
+    reach: Reach,
+}
+
+/// How the bytes of an open source are got at.
+///
+/// The privileged side decided which of these it is before the source was
+/// opened, and the fetcher cannot move between them: a source opened to be
+/// read a window at a time has no body put aside, and one opened to be poured
+/// out was never asked for a range or pinned to anything.
+enum Reach {
+    /// A window at a time, each request made conditional on this validator.
+    Windows(Validator),
+    /// Once, whole: the body of the reply that opened the source, waiting for
+    /// a file to be written to.
+    Whole {
+        /// What `Content-Length` said, or `None` when the server did not say.
+        /// Without it a copy cannot be measured, so there is nothing to pour.
+        declared: Option<u64>,
+        /// Taken by the drain that writes it out, so that a second request to
+        /// pour the same body finds nothing rather than a body already read.
+        body: Option<Body>,
+    },
 }
 
 impl<'a> HttpSource<'a> {
@@ -702,8 +858,15 @@ impl<'a> HttpSource<'a> {
         limits: Limits,
     ) -> Result<Self, Failure> {
         let mut wire = Wire::new(control, request, stream, reporter, limits)?;
+        if request.drains() {
+            return Self::opened_whole(wire);
+        }
         let mut first_byte = [0u8; 1];
-        let opened = wire.exchange(0, &mut first_byte, None)?;
+        let opened = wire.exchange(&mut Ask::Window {
+            first: 0,
+            buf: &mut first_byte,
+            pinned: None,
+        })?;
         // Whatever the open spent is the open's. The first read is a read of
         // its own and starts with the whole of what a read is given.
         wire.answered();
@@ -714,7 +877,7 @@ impl<'a> HttpSource<'a> {
                 Some(validator) => Ok(Self {
                     wire,
                     capacity: total,
-                    validator,
+                    reach: Reach::Windows(validator),
                 }),
                 // Its own status, and not the one a redirect gets: the
                 // privileged side writes one sentence per status, and this
@@ -722,6 +885,42 @@ impl<'a> HttpSource<'a> {
                 None => Err(Failure::new(Status::NotPinnable, Class::NoValidator)),
             },
             Reply::Other(status) => Err(refusal_at_open(status)),
+            // A reply of a shape the request cannot produce. The arm exists
+            // because the type of a reply spans both kinds of request.
+            Reply::Whole { .. } => Err(Failure::new(Status::IoError, Class::UnusableReply)),
+        }
+    }
+
+    /// Open a source that is to be poured into a file: one request for all of
+    /// it, and the body put aside until there is somewhere to put it.
+    ///
+    /// Neither of the refusals the windowed open makes is waived here, and
+    /// that distinction is worth the words. A `200` is not a server ignoring a
+    /// range, because no range was sent; a missing validator pins nothing
+    /// against a later read, because the later reads are reads of the copy.
+    /// What is required in their place is a declared length, and a source
+    /// without one is still refused -- not here, but by the pouring, which is
+    /// where the privileged side learns it and where nothing has been written.
+    fn opened_whole(mut wire: Wire<'a>) -> Result<Self, Failure> {
+        let opened = wire.exchange(&mut Ask::Whole)?;
+        wire.answered();
+        match opened {
+            Reply::Whole { declared, body } => Ok(Self {
+                wire,
+                // Nothing downstream sizes a device from this: the privileged
+                // side measures the file it made. It is carried so that the
+                // length the source declared is one of the figures that
+                // measurement can be compared with.
+                capacity: declared.unwrap_or(0),
+                reach: Reach::Whole {
+                    declared,
+                    body: Some(body),
+                },
+            }),
+            // Including a `206`, which is a server answering a question that
+            // was not asked and so cannot be read as the range it claims.
+            Reply::Other(status) => Err(refusal_at_open(status)),
+            Reply::Partial { .. } => Err(Failure::new(Status::IoError, Class::UnusableReply)),
         }
     }
 }
@@ -740,10 +939,20 @@ impl Source for HttpSource<'_> {
     }
 
     fn identity(&self) -> Identity {
-        self.validator.identity()
+        match &self.reach {
+            Reach::Windows(validator) => validator.identity(),
+            Reach::Whole { .. } => Identity::WholeBody,
+        }
     }
 
     fn read_at(&mut self, buf: &mut [u8], offset: u64) -> Result<usize, Failure> {
+        // A source opened to be poured out serves no read at all. It cannot:
+        // its server answers no range, which is why it was poured, and what
+        // the bytes are read from afterwards is the file rather than this
+        // process.
+        let Reach::Windows(validator) = &self.reach else {
+            return Err(Failure::new(Status::RangeUnsupported, Class::RangeIgnored));
+        };
         // All of what is asked for inside the capacity, or a failure: a
         // reply shorter than its range is a connection that broke, never a
         // short read to hand on.
@@ -754,10 +963,11 @@ impl Source for HttpSource<'_> {
         if want == 0 {
             return Ok(0);
         }
-        match self
-            .wire
-            .exchange(offset, &mut buf[..want], Some(&self.validator))?
-        {
+        match self.wire.exchange(&mut Ask::Window {
+            first: offset,
+            buf: &mut buf[..want],
+            pinned: Some(validator),
+        })? {
             Reply::Partial {
                 total,
                 contradicts_pin,
@@ -769,6 +979,46 @@ impl Source for HttpSource<'_> {
                 Ok(want)
             }
             Reply::Other(status) => Err(refusal_after_open(status)),
+            Reply::Whole { .. } => Err(Failure::new(Status::IoError, Class::UnusableReply)),
+        }
+    }
+
+    /// Pour the body this source was opened with into `file`.
+    ///
+    /// Three things have to agree before the privileged side can treat the
+    /// copy as the object: the length the source declared, the count returned
+    /// here, and the size of the file, which only the privileged side can
+    /// measure. This checks the first two against each other, because a body
+    /// that ended early is the failure this side can name -- and names as a
+    /// short read rather than as a success with a smaller number, since a
+    /// short copy parsed as a whole image is a corrupt image wearing a
+    /// network's clothes.
+    fn drain_to(&mut self, file: BorrowedFd<'_>, block: usize) -> Drained {
+        let Reach::Whole { declared, body } = &mut self.reach else {
+            return Drained::refused(Failure::new(Status::BadRequest, Class::NotDrainable));
+        };
+        let Some(declared) = *declared else {
+            return Drained::refused(Failure::new(Status::NoContentLength, Class::NoLength));
+        };
+        let Some(body) = body.take() else {
+            return Drained::refused(Failure::new(Status::BadRequest, Class::AlreadyDrained));
+        };
+
+        let drained = pour(&mut body.into_reader(), file, block, &|err| {
+            match classify(ureq::Error::from(err)) {
+                Attempt::Final(failure) => failure,
+                // A connection that failed part-way cannot be picked up where
+                // it stopped: resuming needs a range, and a source that served
+                // one would never have been poured out.
+                Attempt::ConnectionLost(kind) => {
+                    Failure::with(Status::Network, Class::DrainInterrupted, Detail::Kind(kind))
+                }
+            }
+        });
+        match (drained.outcome, disagreement(drained.written, declared)) {
+            (Ok(()), None) => Drained::whole(drained.written),
+            (Ok(()), Some(failure)) => Drained::broke_off(drained.written, failure),
+            (Err(failure), _) => Drained::broke_off(drained.written, failure),
         }
     }
 }
