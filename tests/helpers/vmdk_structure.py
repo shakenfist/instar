@@ -28,14 +28,22 @@ Not compared, deliberately:
 * The `ddb.*` block. It is deterministic, but it is text, and the committed
   `qemu-img` pin already stores the whole descriptor as normalised text, so
   recording it here would be a second, weaker copy of the same oracle.
-* `num_gtes_per_gt` and `compressAlgorithm`, and everything a sparse extent
-  holds past its header: the grain directory, the grain tables and the
-  grain contents. Content parity between two images is established by
+* `compressAlgorithm`, and everything a sparse extent holds past its header
+  (`num_gtes_per_gt`, the grain directories, the grain tables and the grain
+  contents). That is true of `parse_vmdk`, `summarise` and `structural_diff`,
+  because the committed pins store exactly the fields they return;
+  `check_consistency` reads `num_gtes_per_gt` and the directories itself and
+  records them nowhere. Content parity between two images is established by
   flattening both to raw and comparing that; this module is about the
   container.
 * The standalone descriptor file's own length. The `CID` is printed in hex
   without padding, so one create in sixteen writes a descriptor a byte
   shorter than the last, and the length is not a property of the command.
+
+`check_consistency` asks a different question of one image: whether it
+agrees with itself, which `structural_diff` cannot say because it only
+relates two images. It reports findings rather than raising, so a missing
+extent or an extent that is not a VMDK is a finding about the image.
 
 Malformed input raises `VmdkParseError`, never `IndexError`,
 `struct.error`, `UnicodeDecodeError` or `OSError`: the differential fuzzer
@@ -195,9 +203,10 @@ class Extent:
 
     `filename` is the name as the descriptor spells it, not the path it
     resolved to, so two images built by the same command in different
-    directories compare equal. `flat_offset_sectors` is the start offset a
-    `FLAT` line carries and is None for every other kind; `file_length` and
-    `header` are None for a kind that names no file.
+    directories compare equal. `flat_offset_sectors` is whatever start offset
+    the line carries after its filename, whatever the kind, and None when it
+    carries none; `file_length` and `header` are None for a kind that names
+    no file, and `header` is also None for any kind but `SPARSE`.
     """
 
     index: int
@@ -588,3 +597,190 @@ def structural_diff(a: Union[VmdkStructure, dict], b: Union[VmdkStructure, dict]
         else:
             differences.append(f'{key}: {value_a!r} != {value_b!r}')
     return differences
+
+
+# Where the header keeps the number of entries in one grain table, which
+# `SparseHeader` does not record. Every writer measured, qemu's and VMware's,
+# states 512.
+HEADER_NUM_GTES_PER_GT = 44
+NUM_GTES_PER_GT = 512
+GRAIN_ENTRY_BYTES = 4
+GRAIN_TABLE_SECTORS = NUM_GTES_PER_GT * GRAIN_ENTRY_BYTES // SECTOR_SIZE
+
+# `valid_new_line | use_rgd`: the flags of a sparse extent whose redundant
+# grain directory is there to be used. Anything else, a streamOptimized
+# extent's `0x30003` for one, is laid out differently and is not checked.
+LAYOUT_FLAGS = 0x3
+
+# Directories are read this much at a time, so a header claiming an enormous
+# capacity costs a bounded read and not the file's whole length.
+_DIRECTORY_CHUNK_ENTRIES = 1 << 18
+
+
+@dataclass(frozen=True)
+class ConsistencyReport:
+    """What `check_consistency` found, and what it could not look at.
+
+    `findings` is empty for an image that agrees with itself. `unchecked`
+    names each extent whose grain layout was skipped and why, so a caller can
+    tell "checked and consistent" from "not checked".
+    """
+
+    findings: Tuple[str, ...]
+    unchecked: Tuple[str, ...]
+
+    @property
+    def consistent(self) -> bool:
+        return not self.findings
+
+
+def _directory_findings(index: int, reader: _Reader, name: str, offset_sectors: int, capacity: int,
+                        grain: int) -> List[str]:
+    """Hold one grain directory to its own entries.
+
+    The first entry says where this copy's first grain table is, and every
+    later one up to the extent's last table has to follow it at one table's
+    stride, whichever sector the writer put it at: qemu puts the tables right
+    after the directory and VMware does not. The last table has to lie inside
+    the file. Entries past the last table are not looked at: qemu zeroes
+    them and VMware addresses a further table with the next one.
+    """
+    tables = -(-(-(-capacity // grain)) // NUM_GTES_PER_GT)
+    size = tables * GRAIN_ENTRY_BYTES
+    label = f'extent {index} {name} grain directory'
+    start = offset_sectors * SECTOR_SIZE
+    try:
+        reader.check(start, size, label)
+    except VmdkParseError as e:
+        return [str(e)]
+    first = None
+    done = 0
+    while done < tables:
+        count = min(_DIRECTORY_CHUNK_ENTRIES, tables - done)
+        try:
+            raw = reader.read(start + done * GRAIN_ENTRY_BYTES, count * GRAIN_ENTRY_BYTES, label)
+        except VmdkParseError as e:
+            return [str(e)]
+        for position, value in enumerate(struct.unpack(f'<{count}I', raw), start=done):
+            if position == 0:
+                first = value
+                if first == 0:
+                    return [f'{label}: the first entry is 0, so it addresses no grain table']
+            want = first + position * GRAIN_TABLE_SECTORS
+            if value != want:
+                return [f'{label}: entry {position} is sector {value}, where entry 0 (sector {first}) and a '
+                        f'stride of {GRAIN_TABLE_SECTORS} sectors put it at {want}']
+        done += count
+    if tables:
+        end = (first + tables * GRAIN_TABLE_SECTORS) * SECTOR_SIZE
+        if end > reader.length:
+            return [f'{label}: the last grain table ends at byte {end}, past the {reader.length}-byte file']
+    return []
+
+
+def _sparse_findings(index: int, declared: dict, reader: _Reader, unchecked: List[str]) -> List[str]:
+    try:
+        header = _parse_sparse_header(reader)
+    except VmdkParseError as e:
+        return [str(e)]
+    findings = []
+    if declared['sectors'] != header.capacity_sectors:
+        findings.append(f'extent {index} capacity: the descriptor declares {declared["sectors"]} sectors and the '
+                        f'header {header.capacity_sectors}')
+    if header.flags != LAYOUT_FLAGS:
+        unchecked.append(f'extent {index}: flags {header.flags:#x} ({describe_flags(header.flags)}) are not '
+                         f'{describe_flags(LAYOUT_FLAGS)}, so the entries per grain table and the grain '
+                         f'directories were not checked')
+        return findings
+    try:
+        per_table = struct.unpack('<I', reader.read(HEADER_NUM_GTES_PER_GT, GRAIN_ENTRY_BYTES,
+                                                    'entries per grain table'))[0]
+    except VmdkParseError as e:
+        return findings + [str(e)]
+    if per_table != NUM_GTES_PER_GT:
+        # Every directory length below is a function of this number, so a
+        # header stating another one is reported and not read through.
+        return findings + [f'extent {index} entries per grain table: the header states {per_table}, not '
+                           f'{NUM_GTES_PER_GT}']
+    for name, offset in (('redundant', header.rgd_offset_sectors), ('primary', header.gd_offset_sectors)):
+        findings.extend(_directory_findings(index, reader, name, offset, header.capacity_sectors,
+                                            header.grain_size_sectors))
+    return findings
+
+
+def _extent_findings(index: int, declared: dict, directory: str, unchecked: List[str]) -> List[str]:
+    kind, filename, offset, sectors = (declared['kind'], declared['filename'], declared['flat_offset_sectors'],
+                                       declared['sectors'])
+    findings = []
+    if sectors <= 0:
+        findings.append(f'extent {index} declares {sectors} sectors')
+    if filename is None:
+        if kind != KIND_ZERO:
+            findings.append(f'extent {index} is a {kind} extent with no filename')
+        return findings
+    if kind == KIND_ZERO:
+        # Not opened: there is no data for a name to point at, and qemu drops
+        # such a line, so the two readers would count different extents.
+        return findings + [f'extent {index} is a ZERO extent that names {filename!r}, which holds no data']
+    if kind == KIND_FLAT and offset is None:
+        findings.append(f'extent {index} is a FLAT extent with no start offset')
+    if offset is not None and kind != KIND_FLAT:
+        findings.append(f'extent {index} is a {kind} extent that carries a start offset of {offset}, which only '
+                        f'a FLAT extent has')
+    what = f'extent {index} ({filename})'
+    try:
+        handle, reader = _open_reader(resolve_extent_path(filename, directory, what), what)
+    except VmdkParseError as e:
+        return findings + [str(e)]
+    with handle:
+        if kind == KIND_FLAT and offset is not None:
+            if offset * SECTOR_SIZE >= reader.length:
+                findings.append(f'extent {index} start offset: sector {offset} is at or past the end of the '
+                                f'{reader.length}-byte file')
+            if (offset + sectors) * SECTOR_SIZE > reader.length:
+                findings.append(f'extent {index} span: {sectors} sectors from sector {offset} need '
+                                f'{(offset + sectors) * SECTOR_SIZE} bytes and the file is {reader.length}')
+        elif kind == KIND_SPARSE:
+            findings.extend(_sparse_findings(index, declared, reader, unchecked))
+    return findings
+
+
+def check_consistency(path) -> ConsistencyReport:
+    """Check the image at `path` against itself, reporting rather than raising.
+
+    The descriptor and every extent it names are read here and not through
+    `parse_vmdk`, so an extent that is missing, outside the directory or
+    unreadable is a finding and the rules after it still run. These rules
+    relate things one image says about itself, and none depends on which
+    writer made it:
+
+    * a `FLAT` extent's span, from its start offset for its declared sectors,
+      lies inside its file, and its start offset is inside the file;
+    * a start offset belongs to a `FLAT` extent only, and a `ZERO` extent
+      names no file;
+    * a sparse extent's header capacity is the sector count its descriptor
+      line declares;
+    * a sparse extent's header states 512 entries per grain table; and
+    * each of its two grain directories addresses consecutive tables from
+      its own first entry, and the last one ends inside the file.
+
+    The last two are skipped for an extent whose flags are not
+    `valid_new_line | use_rgd`, which is a different layout, and named in
+    `unchecked` instead. A longer flat file than its extent needs is not a
+    finding. Where the grain directories and the overhead sit is a writer's
+    choice and is not checked here, nor is what a directory holds past its
+    last table.
+    """
+    try:
+        text, _ = read_descriptor(path)
+        declared = descriptor_extents(text)
+    except VmdkParseError as e:
+        return ConsistencyReport((f'descriptor: {e}',), ())
+    if not declared:
+        return ConsistencyReport((f'{path}: the descriptor declares no extents',), ())
+    directory = os.path.dirname(os.path.abspath(os.fspath(path)))
+    findings: List[str] = []
+    unchecked: List[str] = []
+    for index, one in enumerate(declared):
+        findings.extend(_extent_findings(index, one, directory, unchecked))
+    return ConsistencyReport(tuple(findings), tuple(unchecked))

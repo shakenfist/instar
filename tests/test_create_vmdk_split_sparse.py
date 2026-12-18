@@ -51,8 +51,8 @@ from typing import NamedTuple
 
 from base import InstarTestBase
 from helpers import qemu_pins
-from helpers.vmdk_structure import (KIND_SPARSE, describe_flags, descriptor_extents, parse_vmdk,
-                                    read_descriptor, structural_diff)
+from helpers.vmdk_structure import (KIND_SPARSE, check_consistency, describe_flags, descriptor_extents,
+                                    parse_vmdk, read_descriptor, structural_diff)
 # The split size, the extent-count ceiling and the refusal vocabulary belong
 # to both split subformats, so they are read from the sibling module rather
 # than written out twice and left to drift.
@@ -240,6 +240,18 @@ class _SplitSparseBase(InstarTestBase):
         """Each extent file, in descriptor order."""
         directory = Path(descriptor).parent
         return [directory / one['filename'] for one in self.declared_extents(descriptor)]
+
+    def assert_internally_consistent(self, descriptor):
+        """The image agrees with itself, and every extent's layout was checked.
+
+        `check_consistency` skips a sparse extent whose flags are not
+        `valid_new_line | use_rgd`, and says so rather than finding fault; a
+        writer that began emitting other flags must fail here and not pass
+        unchecked.
+        """
+        report = check_consistency(descriptor)
+        self.assertEqual([], list(report.findings), f'{descriptor} disagrees with itself')
+        self.assertEqual([], list(report.unchecked), f'{descriptor} has extents whose layout was not checked')
 
     def geometry_of(self, extent):
         """The geometry of a parsed extent, checked against the header it carries.
@@ -566,6 +578,7 @@ class TestCreateVmdkSplitSparseAgainstQemuImg(_SplitSparseBase):
         with tempfile.TemporaryDirectory() as workdir:
             descriptor = Path(workdir) / 'out.vmdk'
             self.create_split_sparse(descriptor, '5G', '-o', f'grain_size={MIN_GRAIN_SIZE}')
+            self.assert_internally_consistent(descriptor)
             structure = parse_vmdk(descriptor)
             grain_sectors = MIN_GRAIN_SIZE // SECTOR
             self.assertEqual([grain_sectors] * 3,
@@ -618,6 +631,7 @@ class TestCreateVmdkSplitSparseExtentBytes(_SplitSparseBase):
         with tempfile.TemporaryDirectory() as workdir:
             descriptor = Path(workdir) / 'out.vmdk'
             self.create_split_sparse(descriptor, '5G')
+            self.assert_internally_consistent(descriptor)
             structure = parse_vmdk(descriptor)
             paths = self.extent_paths(descriptor)
             self.assertEqual(3, len(paths))

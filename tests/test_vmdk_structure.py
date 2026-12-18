@@ -20,14 +20,17 @@ import shutil
 import struct
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 from base import InstarTestBase
+from helpers import vmdk_structure
 from helpers.vmdk_structure import (
     MAX_DESCRIPTOR_BYTES,
     SECTOR_SIZE,
     VMDK3_MAGIC,
     VMDK4_MAGIC,
     VmdkParseError,
+    check_consistency,
     describe_flags,
     descriptor_extents,
     parse_vmdk,
@@ -422,3 +425,248 @@ class TestVmdkHeaderDiff(_VmdkTestCase):
 
         self.assertEqual(1, len(differences), differences)
         self.assertIn('grain_size_sectors', differences[0])
+
+
+class TestVmdkConsistency(_VmdkTestCase):
+    """`check_consistency` reports what an image says about itself, and each rule has a test that fires it.
+
+    Each inconsistent image is a qemu-written one with one thing changed
+    afterwards, by editing the descriptor, truncating an extent or patching
+    a header or directory word, so a test names the one rule it breaks and
+    asserts that finding is the only one.
+    """
+
+    def extent(self, name):
+        return self.workdir / name
+
+    def edit_descriptor(self, descriptor, old, new):
+        text = descriptor.read_text(encoding='utf-8')
+        self.assertIn(old, text)
+        descriptor.write_text(text.replace(old, new, 1), encoding='utf-8')
+
+    def patch(self, path, offset, fmt, value):
+        with open(path, 'r+b') as handle:
+            handle.seek(offset)
+            handle.write(struct.pack(fmt, value))
+
+    def read(self, path, offset, fmt):
+        with open(path, 'rb') as handle:
+            handle.seek(offset)
+            return struct.unpack(fmt, handle.read(struct.calcsize(fmt)))[0]
+
+    def only_finding(self, descriptor, fragment):
+        report = check_consistency(descriptor)
+        self.assertEqual((), report.unchecked)
+        self.assertEqual(1, len(report.findings), report.findings)
+        self.assertIn(fragment, report.findings[0])
+        return report
+
+    def split_sparse(self):
+        return self.qemu_create('twoGbMaxExtentSparse', 5 * GiB)
+
+    def split_flat(self):
+        return self.qemu_create('twoGbMaxExtentFlat', 5 * GiB)
+
+    def test_images_qemu_wrote_are_consistent(self):
+        for subformat, size in (('monolithicSparse', 64 * MiB), ('monolithicFlat', 64 * MiB),
+                                ('twoGbMaxExtentSparse', 5 * GiB), ('twoGbMaxExtentFlat', 5 * GiB)):
+            with self.subTest(subformat=subformat):
+                report = check_consistency(self.qemu_create(subformat, size, directory=subformat))
+                self.assertEqual(((), ()), (report.findings, report.unchecked))
+                self.assertTrue(report.consistent)
+
+    def test_a_descriptor_and_header_that_disagree_about_the_span(self):
+        descriptor = self.split_sparse()
+        self.edit_descriptor(descriptor, 'RW 2097152 SPARSE', 'RW 2097024 SPARSE')
+
+        self.only_finding(descriptor, 'extent 2 capacity: the descriptor declares 2097024 sectors and the header '
+                                      '2097152')
+
+    def test_entries_per_grain_table_other_than_512(self):
+        descriptor = self.split_sparse()
+        self.patch(self.extent('image-s001.vmdk'), 44, '<I', 256)
+
+        self.only_finding(descriptor, 'extent 0 entries per grain table: the header states 256, not 512')
+
+    def test_a_directory_entry_out_of_stride_in_either_copy(self):
+        for which in ('primary', 'redundant'):
+            with self.subTest(which=which):
+                descriptor = self.qemu_create('twoGbMaxExtentSparse', 5 * GiB, directory=which)
+                path = descriptor.parent / 'image-s001.vmdk'
+                header = parse_vmdk(descriptor).extents[0].header
+                sectors = header.gd_offset_sectors if which == 'primary' else header.rgd_offset_sectors
+                entry = sectors * SECTOR_SIZE + 2 * 4
+                self.patch(path, entry, '<I', self.read(path, entry, '<I') + 1)
+
+                self.only_finding(descriptor, f'extent 0 {which} grain directory: entry 2 is sector')
+
+    def test_a_directory_whose_first_entry_is_zero(self):
+        descriptor = self.split_sparse()
+        path = self.extent('image-s001.vmdk')
+        self.patch(path, parse_vmdk(descriptor).extents[0].header.gd_offset_sectors * SECTOR_SIZE, '<I', 0)
+
+        self.only_finding(descriptor, 'extent 0 primary grain directory: the first entry is 0')
+
+    def test_a_last_grain_table_past_the_end_of_the_file(self):
+        descriptor = self.split_sparse()
+        header = parse_vmdk(descriptor).extents[0].header
+        # Through the primary directory and short of the tables it addresses.
+        os.truncate(self.extent('image-s001.vmdk'), (header.gd_offset_sectors + 1) * SECTOR_SIZE)
+
+        self.only_finding(descriptor, 'extent 0 primary grain directory: the last grain table ends at byte')
+
+    def test_a_directory_outside_the_file_is_a_finding(self):
+        descriptor = self.split_sparse()
+        os.truncate(self.extent('image-s001.vmdk'), 100 * SECTOR_SIZE)
+
+        report = check_consistency(descriptor)
+        self.assertEqual(1, len(report.findings), report.findings)
+        self.assertIn('lies outside', report.findings[0])
+
+    def test_a_directory_read_in_pieces_names_the_same_entry(self):
+        descriptor = self.split_sparse()
+        path = self.extent('image-s001.vmdk')
+        header = parse_vmdk(descriptor).extents[0].header
+        entry = header.gd_offset_sectors * SECTOR_SIZE + 40 * 4
+        self.patch(path, entry, '<I', self.read(path, entry, '<I') + 1)
+
+        with mock.patch.object(vmdk_structure, '_DIRECTORY_CHUNK_ENTRIES', 16):
+            self.only_finding(descriptor, 'extent 0 primary grain directory: entry 40 is sector')
+
+    def test_a_capacity_whose_directory_cannot_fit_in_the_file_is_a_finding(self):
+        # The directory's length comes from the header's own capacity, so a
+        # large one asks for far more than the file holds and is not read.
+        descriptor = self.split_sparse()
+        self.patch(self.extent('image-s001.vmdk'), 12, '<Q', 1 << 40)
+
+        report = check_consistency(descriptor)
+        outside = [one for one in report.findings if 'grain directory at offset' in one and 'lies outside' in one]
+        self.assertEqual(2, len(outside), report.findings)
+        self.assertIn('extent 0 redundant', outside[0])
+        self.assertIn('extent 0 primary', outside[1])
+
+    def test_what_a_directory_holds_past_its_last_table_is_not_looked_at(self):
+        # qemu zeroes it and VMware addresses a further table with it.
+        descriptor = self.split_sparse()
+        path = self.extent('image-s001.vmdk')
+        header = parse_vmdk(descriptor).extents[0].header
+        self.patch(path, header.gd_offset_sectors * SECTOR_SIZE + 64 * 4, '<I', 7)
+
+        self.assertTrue(check_consistency(descriptor).consistent)
+
+    def test_other_flags_are_named_as_unchecked_and_not_reported(self):
+        descriptor = self.split_sparse()
+        first = self.extent('image-s001.vmdk')
+        self.patch(first, 8, '<I', 0x30003)
+        # Everything the skipped rules would catch, in the same extent.
+        self.patch(first, 44, '<I', 256)
+        self.patch(first, parse_vmdk(descriptor).extents[0].header.gd_offset_sectors * SECTOR_SIZE, '<I', 0)
+
+        report = check_consistency(descriptor)
+        self.assertEqual((), report.findings)
+        self.assertTrue(report.consistent)
+        self.assertEqual(1, len(report.unchecked), report.unchecked)
+        self.assertIn('extent 0: flags 0x30003', report.unchecked[0])
+
+        # Extent 1 keeps its flags, so it is still checked.
+        self.patch(self.extent('image-s002.vmdk'), 44, '<I', 256)
+        report = check_consistency(descriptor)
+        self.assertEqual(1, len(report.findings), report.findings)
+        self.assertIn('extent 1 entries per grain table', report.findings[0])
+        self.assertEqual(1, len(report.unchecked))
+
+    def test_the_capacity_is_checked_when_the_layout_is_not(self):
+        descriptor = self.split_sparse()
+        self.patch(self.extent('image-s001.vmdk'), 8, '<I', 0x30003)
+        self.edit_descriptor(descriptor, 'RW 4194304 SPARSE "image-s001.vmdk"', 'RW 4194176 SPARSE "image-s001.vmdk"')
+
+        report = check_consistency(descriptor)
+        self.assertEqual(1, len(report.findings), report.findings)
+        self.assertIn('extent 0 capacity', report.findings[0])
+        self.assertEqual(1, len(report.unchecked))
+
+    def test_a_flat_extent_claiming_more_than_its_file_holds(self):
+        descriptor = self.split_flat()
+        os.truncate(self.extent('image-f001.vmdk'), 1 * MiB)
+
+        self.only_finding(descriptor, 'extent 0 span: 4194304 sectors from sector 0 need 2147483648 bytes and the '
+                                      'file is 1048576')
+
+    def test_a_flat_file_longer_than_its_extent_needs_is_not_a_finding(self):
+        descriptor = self.split_flat()
+        path = self.extent('image-f001.vmdk')
+        os.truncate(path, path.stat().st_size + SECTOR_SIZE)
+
+        self.assertTrue(check_consistency(descriptor).consistent)
+
+    def test_a_flat_start_offset_at_or_past_the_end_of_the_file(self):
+        descriptor = self.split_flat()
+        self.edit_descriptor(descriptor, '"image-f001.vmdk" 0', '"image-f001.vmdk" 4194304')
+
+        report = check_consistency(descriptor)
+        self.assertEqual(2, len(report.findings), report.findings)
+        self.assertIn('extent 0 start offset: sector 4194304 is at or past the end of the 2147483648-byte file',
+                      report.findings[0])
+        self.assertIn('extent 0 span', report.findings[1])
+
+    def test_a_flat_start_offset_the_file_has_room_for_is_not_a_finding(self):
+        descriptor = self.split_flat()
+        path = self.extent('image-f001.vmdk')
+        os.truncate(path, path.stat().st_size + 8 * SECTOR_SIZE)
+        self.edit_descriptor(descriptor, '"image-f001.vmdk" 0', '"image-f001.vmdk" 8')
+
+        self.assertTrue(check_consistency(descriptor).consistent)
+
+    def test_a_start_offset_on_a_sparse_extent(self):
+        descriptor = self.split_sparse()
+        self.edit_descriptor(descriptor, '"image-s001.vmdk"', '"image-s001.vmdk" 0')
+
+        self.only_finding(descriptor, 'extent 0 is a SPARSE extent that carries a start offset of 0')
+
+    def test_a_start_offset_on_an_extent_with_no_file_is_still_reported(self):
+        descriptor = self.split_sparse()
+        self.edit_descriptor(descriptor, '"image-s001.vmdk"', '"image-s001.vmdk" 0')
+        os.remove(self.extent('image-s001.vmdk'))
+
+        report = check_consistency(descriptor)
+        self.assertEqual(2, len(report.findings), report.findings)
+        self.assertIn('carries a start offset', report.findings[0])
+        self.assertIn('cannot open', report.findings[1])
+
+    def test_a_zero_extent_that_names_a_file(self):
+        descriptor = self.split_sparse()
+        self.edit_descriptor(descriptor, 'RW ', 'RW 128 ZERO "image-s001.vmdk"\nRW ')
+
+        self.only_finding(descriptor, "extent 0 is a ZERO extent that names 'image-s001.vmdk'")
+
+    def test_a_zero_extent_is_never_opened(self):
+        descriptor = self.split_sparse()
+        self.edit_descriptor(descriptor, 'RW ', 'RW 128 ZERO "nowhere.vmdk"\nRW ')
+
+        report = self.only_finding(descriptor, "extent 0 is a ZERO extent that names 'nowhere.vmdk'")
+        self.assertNotIn('cannot open', report.findings[0])
+
+    def test_a_zero_extent_with_no_file_is_not_a_finding(self):
+        descriptor = self.split_sparse()
+        self.edit_descriptor(descriptor, 'RW ', 'RW 128 ZERO\nRW ')
+
+        self.assertTrue(check_consistency(descriptor).consistent)
+
+    def test_a_missing_extent_is_a_finding_and_the_rest_are_still_checked(self):
+        descriptor = self.split_sparse()
+        os.remove(self.extent('image-s002.vmdk'))
+        self.patch(self.extent('image-s003.vmdk'), 44, '<I', 256)
+
+        report = check_consistency(descriptor)
+        self.assertEqual(2, len(report.findings), report.findings)
+        self.assertIn('extent 1 (image-s002.vmdk): cannot open', report.findings[0])
+        self.assertIn('extent 2 entries per grain table', report.findings[1])
+
+    def test_a_file_that_is_not_a_vmdk_is_a_finding_and_not_an_exception(self):
+        junk = self.workdir / 'junk.vmdk'
+        junk.write_bytes(os.urandom(4096))
+
+        report = check_consistency(junk)
+        self.assertEqual(1, len(report.findings), report.findings)
+        self.assertTrue(report.findings[0].startswith('descriptor: '))
+        self.assertFalse(report.consistent)

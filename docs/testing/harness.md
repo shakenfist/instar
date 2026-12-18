@@ -868,7 +868,9 @@ new module is added here in the same change.
 - `tests/test_vmdk_split.py` - Unit tests for the split-flat VMDK generator
   in `tests/helpers/vmdk_split.py`, which needs a pinned qemu-img build
 - `tests/test_vmdk_structure.py` - Checks the structural VMDK parser in
-  `tests/helpers/vmdk_structure.py` against qemu-img, never against instar
+  `tests/helpers/vmdk_structure.py` against qemu-img, never against instar,
+  and `check_consistency`, which reports where one image disagrees with
+  itself, one test per rule
 
 Supporting files:
 

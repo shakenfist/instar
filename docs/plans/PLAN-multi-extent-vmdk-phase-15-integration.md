@@ -313,7 +313,7 @@ It does not eliminate the risk.
 
 | Step | Effort | Model | Isolation | Brief for sub-agent |
 |---|---|---|---|---|
-| 15a. Hoist self-consistency into the parser | High | Opus 5 | Shared worktree | Add an opt-in internal-consistency check to `tests/helpers/vmdk_structure.py`. **Do not change `parse_vmdk`'s behaviour or signature**: three test modules and `tests/helpers/qemu_pins.py` depend on it, and `qemu_pins` builds every sparse pin's `structure` through it, so a parser that started refusing images would break the 80-build sweep. Add a separate function returning a list of human-readable findings, empty when consistent, in the shape `structural_diff` already uses (`:570`). The rules to implement are the ones phases 10 and 11 already wrote test-locally -- read both and take the union, do not invent a third definition: `geometry_of` in `tests/test_create_vmdk_split_sparse.py:244` (rgd, gd and overhead against the arithmetic from capacity and grain) and `assert_the_geometry_is_the_header_it_wrote` in `tests/test_convert_vmdk_split_sparse.py:312` (`extent.sectors == header.capacity_sectors` at `:335`, flags, entries per table, directory-to-table addressing). Add the two rules the Future work entry names and neither suite has: a flat extent's declared sectors against its actual `file_length`, and `flat_offset_sectors` against the file. Add the two neighbours that entry also covers, both rules about malformed input that no writer produces: a start offset carried on an extent kind other than `FLAT`, and a `ZERO` extent that carries a filename, which the parser opens and measures today as though it held data. Then re-point both test-local helpers at the new function so the rules live in one place, keeping any assertion that is genuinely local to its suite. Unit tests in `tests/test_vmdk_structure.py` (424 lines, 6 classes -- follow its shape) must cover each rule firing and not firing, constructing inconsistent images by editing a descriptor or truncating an extent in a scratch directory rather than by hand-writing headers. Stdlib only, no import from `tests/base.py` -- the module must stay importable the way `scripts/differential-fuzz.py:41-47` imports helpers, because phase 16 will. Single quotes, 120 columns, trailing whitespace trimmed. Commit subject: `Check a VMDK image against itself.` |
+| 15a. Hoist self-consistency into the parser | High | Opus 5 | Shared worktree | Add an opt-in internal-consistency check to `tests/helpers/vmdk_structure.py`. **Do not change `parse_vmdk`'s behaviour or signature**: three test modules and `tests/helpers/qemu_pins.py` depend on it, and `qemu_pins` builds every sparse pin's `structure` through it, so a parser that started refusing images would break the 80-build sweep. Add a separate function returning a list of human-readable findings, empty when consistent, in the shape `structural_diff` already uses (`:570`). The rules to implement are drawn from the ones phases 10 and 11 already wrote test-locally -- read both, and do not invent a third definition -- but the union is not the answer, because it mixes two kinds of rule. Gate 1 established that the grain directory arithmetic (`rgd` at sector 21, and `gd` and overhead from capacity and grain) is parity with what qemu-img and instar write, not a property of a valid VMDK: the 26-extent VMware fixture has flags 3 and `sectors == capacity_sectors` but puts `rgd` at 1, `gd` at 510 and overhead at 1024, because qemu reserves sectors 1 to 20 for the embedded descriptor and VMware does not. Hoisting it would report false findings against an image this phase points `compare` at, so the arithmetic stays in the create suite and `geometry_of` and `sparse_geometry` keep their names and their home. Hoist only what holds for any writer: `geometry_of` in `tests/test_create_vmdk_split_sparse.py:244` (rgd, gd and overhead against the arithmetic from capacity and grain) and `assert_the_geometry_is_the_header_it_wrote` in `tests/test_convert_vmdk_split_sparse.py:312` (`extent.sectors == header.capacity_sectors` at `:335`, flags, entries per table, directory-to-table addressing). Add the two rules the Future work entry names and neither suite has: a flat extent's declared sectors against its actual `file_length`, and `flat_offset_sectors` against the file. Add the two neighbours that entry also covers, both rules about malformed input that no writer produces: a start offset carried on an extent kind other than `FLAT`, and a `ZERO` extent that carries a filename, which the parser opens and measures today as though it held data. Then re-point both test-local helpers at the new function so the rules live in one place, keeping any assertion that is genuinely local to its suite. Unit tests in `tests/test_vmdk_structure.py` (424 lines, 6 classes -- follow its shape) must cover each rule firing and not firing, constructing inconsistent images by editing a descriptor or truncating an extent in a scratch directory rather than by hand-writing headers. Stdlib only, no import from `tests/base.py` -- the module must stay importable the way `scripts/differential-fuzz.py:41-47` imports helpers, because phase 16 will. Single quotes, 120 columns, trailing whitespace trimmed. Commit subject: `Check a VMDK image against itself.` |
 | 15b. The compare and large-flat-read gaps | Medium | Opus 5 | Shared worktree | Two gaps, both in Python integration tests. (1) Widen `TestCompareSplitSparse` (`tests/test_convert_split_sparse.py:159`) past its single `5g-boundary` fixture to the other stored split-sparse fixtures, and add a `compare` case for `vmdk-multi-flat`, which has none at all -- this closes phase 14's Future work entry that has no issue number. Follow the class's existing shape and its `_SplitSparseBase` setup. (2) Add a read of a multi-gigabyte split-flat image as a *source*, which nothing does today: the only existing-image flat read is `tests/test_convert.py:2478`, three extents totalling 1.5 MiB. Generate it with `tests/helpers/vmdk_split.py:32`, `split_flat_image(qemu_img, size, workdir)`, which runs a pinned `qemu-img create` and cleans up after itself, and **do not add a stored fixture** -- `scripts/create-vmdk-split-testdata.sh`'s header records that git-LFS stores a flat extent's holes as bytes. Size it so it crosses the 2 GiB extent boundary at least twice. Assert what instar reads back against `qemu-img`, not against a hand-computed expectation. Keep failure messages small: compare hashes and field lists, never multi-megabyte byte strings (`test_convert.py:2501` documents why). Record each new test's runtime from the stestr output in the report. Commit subject: `Compare and read split VMDK images.` |
 | 15c. Pin the map and measure refusals | Medium | Opus 5 | Shared worktree | Assert the host-side refusals that nothing tests. `instar map` and `instar measure` refuse a descriptor-driven source (`monolithicFlat` or either `twoGbMaxExtent` subformat) in `peek_is_vmdk_descriptor` before the guest launches; it is documented at `docs/map.md:366-380` and is policy, not inability. Add tests asserting, for both commands and for at least one flat and one sparse split fixture, that the exit is non-zero and that the rendered message names the descriptor and points at `qemu-img` -- read `docs/map.md` for what the message promises and assert against that, not against a string you invent. **Do not touch `TestMapBaselineSource`'s skip category 4** (`tests/test_map.py:314`): it exists so an unsupported format does not read as a regression, and removing it would turn every feature gap in the suite into a failure; the point of this step is that the behaviour is pinned somewhere else instead. Name [#1110](https://github.com/shakenfist/instar/issues/1110) in the measure test's docstring, because that issue will lift the measure refusal and whoever lands it must find this assertion. Then register any new test module in `docs/testing/harness.md` (see its entry for `tests/test_vmdk_structure.py` at `:866` for the form) and confirm `tools/ci/check-test-partition.py` still passes, since it asserts every test is claimed by a job. Commit subject: `Pin the split VMDK map and measure refusals.` |
 
@@ -432,6 +432,71 @@ test_create_vmdk_split_sparse     30 s
 ## Execution notes
 
 To be filled in during execution.
+
+**The back brief, 2026-12-18 (AEDT).** All four questions answered in
+one pass.
+
+1. *Decision 3, the hoist.* Step 15a runs as planned. The alternative
+   offered was to drop it and leave the rules to phase 16, honouring
+   the Future work entry's own list; Michael chose to take it here.
+2. *Step 15a's model.* Opus 5 at high effort, as the step table says,
+   rather than the Fable 5.2 alternative that was offered.
+3. *Gate 2, the split-flat image size.* Over 4 GiB, crossing the 2 GiB
+   extent boundary twice, so there are three extents and the last is
+   partial. The cheaper two-extent option and an 8 GiB option were both
+   declined.
+4. *Pushing.* This session may push the branch and open the pull
+   request once the steps are committed and the definition of done has
+   been run.
+
+**Gate 1 reshaped step 15a, 2026-12-18 (AEDT).** The step was briefed
+to hoist the union of the two test-local rule sets. Gate 1 found the
+union unsafe, and the plan is corrected at source above. Measuring the
+26-extent VMware fixture `osboxes-vmdk-split-sparse` through the
+shipped parser gave flags 3, `sectors == capacity_sectors` and 512
+entries per grain table on every extent -- all writer-agnostic -- but
+`rgd_offset_sectors` 1, `gd_offset_sectors` 510 and
+`overhead_sectors` 1024, against qemu's 21 and its computed pair,
+because qemu reserves sectors 1 to 20 for the embedded descriptor and
+VMware does not. So the directory arithmetic is writer parity and
+stays in the create suite, where phase 10 put it; the directory
+addressing rule was reframed to check that each directory's entries
+ascend contiguously from its own first entry rather than from qemu's
+formula; the flags check became a precondition that skips the
+sparse-layout rules on a streamOptimized image rather than a rule that
+fails on one; and the flat-span rule became a bound, a finding only
+when the file is shorter than the extent claims, because equality is
+writer parity that `tests/test_vmdk_structure.py` already asserts.
+Without the gate this would have landed as false findings against a
+fixture step 15b reads.
+
+A third ruling of mine did not survive the data either, and the step was
+right to overturn it. I had kept "entries past the last table are zero"
+in the hoisted directory rule; it fails on every one of the VMware
+fixture's 26 extents. Each directory needs 127 tables and has 128
+slots, and the padding slot continues the stride rather than being
+zeroed -- 510 in the redundant copy, which is 2 + 127 * 4, and 1019 in
+the primary, which is 511 + 127 * 4 -- so VMware addresses one table
+more than the capacity needs. qemu zeroes it, which makes zeroed
+padding writer parity like the arithmetic, and it stays in the create
+suite's local `assert_directory_addresses_its_tables`. The stride check
+itself is writer-agnostic and was kept, together with two additions the
+step made beyond the ruling: a directory's first entry must be non-zero,
+and its last table must end inside the file.
+
+Two parser defects surfaced at the same gate and are reported by the
+new rules rather than fixed in the parser, whose behaviour this step
+must not change: `_parse_extent` passes a start offset through for
+every extent kind, so the `Extent` docstring's "is None for every
+other kind" was false and is corrected, and a `ZERO` extent carrying a
+filename is opened and measured as though it held data.
+
+**Step order and the build, 2026-12-18 (AEDT).** The three steps run in
+sequence as planned, and the `instar` binary is built before 15b rather
+than before 15a: 15a's tests exercise the structural parser against
+`qemu-img`-written images and need no instar binary, while 15b and 15c
+drive instar itself. The build shares `target/` with `pre-commit`'s
+clippy hook, so the two are never run at the same time.
 
 **Phase 14 closed out, 2026-12-18.** Merged as `3d74551a`
 (PR [#1120](https://github.com/shakenfist/instar/pull/1120)). Three
