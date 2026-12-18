@@ -396,7 +396,64 @@ which two concurrent steps would trip over. 15a runs first because
 
 ## Measurements
 
-To be filled in during execution. The baseline, from
+Measured during execution on 2026-12-18 (AEDT), on this host.
+
+**What the phase added.** The three new or widened cases cost about 28
+seconds, all of it on `integration-core`:
+
+```
+TestCompareMultiFlat                      0.3 s
+TestCompareSplitSparse (3 images)        17.0 s   was one image at ~6 s
+TestReadGeneratedSplitFlat               16.9 s
+TestMapRefusesVmdkDescriptor (3 tests)  }
+TestMeasureRefusesVmdkDescriptor (2)    }  0.015 s together
+```
+
+The refusal module is effectively free because it refuses before the
+guest launches, which is the behaviour it exists to pin. The 33 GiB
+image was measured into the compare class and left out: it cost 44 s of
+the class's 61 s, against 17 s for the other three together.
+
+**Runs, each classified with `tools/ci/check-stestr-run.sh` rather than
+the totals block.** Every one reported "no worker lost" and exit 0:
+
+```
+test_vmdk_structure + test_create_vmdk_split_sparse
+  + test_qemu_create_pins                78 of 78 executed, 0 skipped
+test_convert_vmdk_split_sparse           10 of 10 executed, 0 skipped
+test_convert_split_sparse                 7 of 7  executed, 0 skipped
+test_vmdk_descriptor_refusal              5 of 5  executed, 0 skipped
+```
+
+Nothing skipped anywhere, which also means the fixture-missing skip the
+refusal module inherits from the split suites did not fire.
+
+**The pin is unaffected.** `tools/sweep-qemu-create.py --check` over the
+whole matrix: `80 versions x 57 cases match` in 64.5 s at `--jobs 4`,
+exit 0. That is the check that matters for the hoist, because
+`summarise` serialises `Extent.as_dict()` straight into the pin, so a
+field added or a refusal introduced in the parser would have shifted
+every pinned sparse structure across eighty builds.
+
+**Mutation check of the hoisted rules.** 29 mutants, 28 killed and one
+survivor expected and recorded as equivalent: the bounds check before a
+directory read, which only avoids a large read, because the read
+bounds-checks as well. Each mutant ran under `timeout`, was restored
+from a copy rather than with `git checkout`, and the file was confirmed
+byte-identical afterwards. The script is `mutate.py` under this
+session's scratch directory, with its output in `run2.txt`, so the
+durable record is here rather than in the path. Two results are worth
+naming: "directory first entry zero disabled" and "last table inside the
+file disabled" are each killed by exactly the test written for them, and
+"padding is looked at" is killed too, so a later change that
+reintroduced the zeroed-padding rule the VMware fixture disproves would
+fail rather than pass.
+
+**`make test-rust`:** 3,865 passed, 0 failed, across 85 `ok` blocks --
+the same count as phases 13 and 14, as expected for a phase that
+changes no Rust.
+
+The baseline, from
 `tests/stestr-timing.txt` on `origin/develop` at `3d74551a`:
 
 ```
@@ -502,6 +559,23 @@ must not change: `_parse_extent` passes a start offset through for
 every extent kind, so the `Extent` docstring's "is None for every
 other kind" was false and is corrected, and a `ZERO` extent carrying a
 filename is opened and measured as though it held data.
+
+**Step 15c was sent back once, 2026-12-18 (AEDT).** Its first draft
+built the test sources with `instar create` rather than from the stored
+fixtures, and said in its module docstring that `create` "writes a split
+image entirely on the host". `docs/create.md:17` says the opposite for
+the sparse subformat: twoGbMaxExtentSparse is the one create where the
+host and the guest each write part of the same image. So a host-side
+pre-check, which refuses before any guest launches, was being handed an
+input that needed a guest to exist, and a regression in `create` would
+have failed a module named for descriptor refusals. The step's stated
+reason -- avoiding a testdata dependency -- bought nothing, because the
+Makefile's core target excludes only `test_convert.`, `test_compare.`
+and `test_info_malicious`, so the module lands on `integration-core`,
+which is the job that has the testdata clone. It now reads the stored
+`vmdk-multi-flat` and `vmdk-split-sparse-5g` fixtures, which is also the
+more honest test: a foreign descriptor is what a user points these
+commands at.
 
 **Step order and the build, 2026-12-18 (AEDT).** The three steps run in
 sequence as planned, and the `instar` binary is built before 15b rather
