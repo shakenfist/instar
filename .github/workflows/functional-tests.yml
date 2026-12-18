@@ -486,6 +486,15 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-workflow-shell.sh
 
+      # test-drift-fix.yml runs the collector only against a pull
+      # request that has already failed CI, so nothing else executes it.
+      # The test stubs the GitHub API and drives each of the three
+      # states, including the one the inline version reported as an
+      # all-clear.
+      - name: Test the prior CI failure collector
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/test-collect-prior-ci-failures.sh
+
       # Five operations compose a differencing image, so anything in
       # the tree saying instar cannot read or compose one is false.
       # This lint was written for that sweep, documented in
