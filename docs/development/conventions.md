@@ -75,13 +75,14 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   only, because GitHub has no `attr_list` and prints the braces, so do
   not link to one from a page read through a GitHub blob link.
 
-  `README.md` links into this repository absolutely, at `develop`, and
-  every other page links relatively. The README is the one page rendered
-  away from the repository landing page -- a package index, a README
-  mirror, and `/usr/share/doc/instar/README` as the packages install it
-  -- and a relative target resolves against the wrong base in each of
-  those and 404s without anything reporting it. So write a README link
-  as `https://github.com/shakenfist/instar/blob/develop/<path>`, or
+  `README.md` links into this repository absolutely, at `develop`,
+  throughout; a `docs/` page links relatively to another published page,
+  and absolutely at `develop` to anything the site does not publish --
+  `src/`, `tests/`, `.github/` and the root pages. The README is the one
+  page rendered away from the repository landing page -- a package index
+  and a README mirror -- and a relative target resolves against the
+  wrong base in each of those and 404s without anything reporting it.
+  So write a README link as `https://github.com/shakenfist/instar/blob/develop/<path>`, or
   `tree` for a directory, and keep the URL on a line of its own: it
   cannot be wrapped, and the `readme-absolute-links` consistency audit
   reads the whole fleet for the relative form. The checker resolves that

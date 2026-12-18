@@ -165,7 +165,8 @@ because a fork's read-only token cannot upload SARIF, and a red check
 teaches contributors to ignore red checks; and
 [`mermaid-lint.yml`](https://github.com/shakenfist/instar/blob/develop/.github/workflows/mermaid-lint.yml)
 as defence in depth for a lane a pull request can itself edit. Do not
-delete either as redundant.
+delete either as redundant. `automated_reviewer`'s fork restriction is a
+third, but it lives in the shared reusable workflow rather than here.
 
 The gate is what makes the runner pool above safe to point at a
 contributor's code. Almost every job here runs on the self-hosted pool,
