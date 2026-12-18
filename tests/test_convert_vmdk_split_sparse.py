@@ -77,8 +77,8 @@ from helpers.vmdk_structure import KIND_SPARSE, parse_vmdk, read_descriptor
 # so none of them is written out a second time here.
 from test_convert_vmdk_split_flat import COMPARE_DIFFERS, COMPARE_IDENTICAL, CONVERT_TIMEOUT
 from test_create_vmdk_split_flat import CEILING_BYTES, EXTENT_BYTES, GIB, MAX_EXTENTS, SECTOR
-from test_create_vmdk_split_sparse import (DEFAULT_GRAIN_SECTORS, DIRECTORY_ENTRY_LEN, MIN_GRAIN_SIZE,
-                                           NUM_GTES_PER_GT, _SplitSparseBase)
+from test_create_vmdk_split_sparse import (DEFAULT_GRAIN_SECTORS, DIRECTORY_ENTRY_LEN, EXPECTED_FLAGS,
+                                           MIN_GRAIN_SIZE, NUM_GTES_PER_GT, _SplitSparseBase)
 
 SPLIT_SPARSE = ('-O', 'vmdk', '--subformat', 'twoGbMaxExtentSparse')
 
@@ -318,6 +318,7 @@ class _SplitSparseConvertBase(_SplitSparseBase):
         for extent, path in zip(structure.extents, self.extent_paths(descriptor)):
             with self.subTest(extent=path.name):
                 self.assertEqual(KIND_SPARSE, extent.kind)
+                self.assertEqual(EXPECTED_FLAGS, extent.header.flags)
                 geometry = self.geometry_of(extent)
                 self.assert_directory_addresses_its_tables(path, 'redundant', geometry.rgd_offset_sectors,
                                                            geometry)

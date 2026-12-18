@@ -1,4 +1,4 @@
-"""`map` and `measure` refuse a descriptor-driven VMDK source, and say so.
+r"""`map` and `measure` refuse a descriptor-driven VMDK source, and say so.
 
 `qemu-img map` reads a VMDK descriptor and walks its extents. instar's `map`
 and `measure` do not: a host-side pre-check, `peek_is_vmdk_descriptor`, refuses
@@ -61,7 +61,7 @@ class _RefusalBase(InstarTestBase):
 
         self.assertNotEqual(0, rc, f'{self.command} of {image_id} must be refused, got: {stdout}')
         self.assertEqual('', stdout.strip(), f'a refused {self.command} must not print a result')
-        self.assertRegex(stderr, rf'\b{self.command}\b', 'the refusal must name the command')
+        self.assertRegex(stderr, rf'(?m)^(?:Error:\s*)?"?{self.command}:', 'the refusal must name the command')
         self.assertRegex(stderr, re.compile(r'VMDK\s+descriptor', re.IGNORECASE),
                          f'the refusal must name the VMDK descriptor: {stderr}')
         self.assertRegex(stderr, r'qemu-img', f'the refusal must point the user at qemu-img: {stderr}')

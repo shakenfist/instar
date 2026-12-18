@@ -51,8 +51,8 @@ from typing import NamedTuple
 
 from base import InstarTestBase
 from helpers import qemu_pins
-from helpers.vmdk_structure import (KIND_SPARSE, check_consistency, describe_flags, descriptor_extents,
-                                    parse_vmdk, read_descriptor, structural_diff)
+from helpers.vmdk_structure import (KIND_SPARSE, NUM_GTES_PER_GT, check_consistency, describe_flags,
+                                    descriptor_extents, parse_vmdk, read_descriptor, structural_diff)
 # The split size, the extent-count ceiling and the refusal vocabulary belong
 # to both split subformats, so they are read from the sibling module rather
 # than written out twice and left to drift.
@@ -93,9 +93,8 @@ DESCRIPTOR_SECTORS = 20
 # offsets, so a sector holds 128 of either.
 DIRECTORY_ENTRY_LEN = 4
 ENTRIES_PER_SECTOR = SECTOR // DIRECTORY_ENTRY_LEN
-# The entries in one grain table, and the grain, that qemu-img writes --
-# the only ones it can write, since it exposes no grain option for vmdk.
-NUM_GTES_PER_GT = 512
+# The grain that qemu-img writes -- the only one it can write, since it
+# exposes no grain option for vmdk.
 DEFAULT_GRAIN_SECTORS = 128
 # The grain floor instar accepts as an extension of its own, in bytes.
 MIN_GRAIN_SIZE = 4096

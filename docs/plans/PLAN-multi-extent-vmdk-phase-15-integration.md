@@ -492,7 +492,7 @@ test_create_vmdk_split_sparse     30 s
   scope -- lifting either refusal is a feature, and
   [#1110](https://github.com/shakenfist/instar/issues/1110) will
   rewrite the `measure` one when it lands -- so the disagreement is
-  recorded rather than resolved, and the refusal tests assert substance
+  recorded rather than resolved ([#1125](https://github.com/shakenfist/instar/issues/1125)), and the refusal tests assert substance
   instead of applying the tuple.
 * Whether a failing comparison on a multi-gigabyte split image can
   produce a subunit attachment over 4 MiB is unmeasured. The tests

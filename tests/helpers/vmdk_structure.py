@@ -652,7 +652,9 @@ def _directory_findings(index: int, reader: _Reader, name: str, offset_sectors: 
     stride, whichever sector the writer put it at: qemu puts the tables right
     after the directory and VMware does not. The last table has to lie inside
     the file. Entries past the last table are not looked at: qemu zeroes
-    them and VMware addresses a further table with the next one.
+    them and VMware addresses a further table with the next one. The first
+    entry out of stride ends the check for this copy, as the stride means
+    nothing after it, so a single finding is not a single fault.
     """
     grains = -(-capacity // grain)
     tables = -(-grains // NUM_GTES_PER_GT)
@@ -758,6 +760,9 @@ def _extent_findings(index: int, declared: dict, directory: str, unchecked: List
                                 f'{(offset + sectors) * SECTOR_SIZE} bytes and the file is {reader.length}')
         elif kind == KIND_SPARSE:
             findings.extend(_sparse_findings(index, declared, reader, unchecked))
+        elif kind != KIND_FLAT:
+            unchecked.append(f'extent {index}: a {kind} extent has no rules here, so nothing about its contents '
+                             f'was checked')
     return findings
 
 
@@ -783,10 +788,11 @@ def check_consistency(path) -> ConsistencyReport:
       its own first entry, and the last one ends inside the file.
 
     The last two are skipped for an extent whose flags are not a `use_rgd`
-    layout without compression, and named in `unchecked` instead. A longer flat file than its extent needs is not a
-    finding. Where the grain directories and the overhead sit is a writer's
-    choice and is not checked here, nor is what a directory holds past its
-    last table.
+    layout without compression, and named in `unchecked` instead, as is any
+    extent of a kind with no rules here. A longer flat file than its extent
+    needs is not a finding. Where the grain directories and the overhead sit
+    is a writer's choice and is not checked here, nor is what a directory
+    holds past its last table.
     """
     try:
         text, _ = read_descriptor(path)

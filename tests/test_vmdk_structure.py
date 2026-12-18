@@ -492,6 +492,41 @@ class TestVmdkConsistency(_VmdkTestCase):
         self.only_finding(descriptor, 'extent 2 capacity: the descriptor declares 2097024 sectors and the header '
                                       '2097152')
 
+    def test_an_extent_that_declares_no_sectors(self):
+        descriptor = self.split_sparse()
+        self.edit_descriptor(descriptor, 'RW 4194304 SPARSE "image-s001.vmdk"', 'RW 0 SPARSE "image-s001.vmdk"')
+
+        report = check_consistency(descriptor)
+
+        # The header still says what it says, so the capacity rule fires too.
+        self.assertEqual(2, len(report.findings), report.findings)
+        self.assertIn('extent 0 declares 0 sectors', report.findings[0])
+
+    def test_an_extent_kind_with_no_rules_is_unchecked_not_clean(self):
+        descriptor = self.split_sparse()
+        self.edit_descriptor(descriptor, 'RW 4194304 SPARSE "image-s001.vmdk"',
+                             'RW 4194304 VMFS "image-s001.vmdk"')
+
+        report = check_consistency(descriptor)
+
+        self.assertEqual((), report.findings)
+        self.assertEqual(1, len(report.unchecked), report.unchecked)
+        self.assertIn('extent 0: a VMFS extent has no rules here', report.unchecked[0])
+
+    def test_a_sparse_extent_with_no_filename(self):
+        descriptor = self.split_sparse()
+        self.edit_descriptor(descriptor, 'RW 4194304 SPARSE "image-s001.vmdk"', 'RW 4194304 SPARSE')
+
+        self.only_finding(descriptor, 'extent 0 is a SPARSE extent with no filename')
+
+    def test_a_flat_extent_with_no_start_offset(self):
+        descriptor = self.split_flat()
+        text = descriptor.read_text(encoding='utf-8')
+        line = next(one for one in text.splitlines() if one.startswith('RW ') and ' FLAT ' in one)
+        self.edit_descriptor(descriptor, line, line.rsplit(' ', 1)[0])
+
+        self.only_finding(descriptor, 'extent 0 is a FLAT extent with no start offset')
+
     def test_entries_per_grain_table_other_than_512(self):
         descriptor = self.split_sparse()
         self.patch(self.extent('image-s001.vmdk'), 44, '<I', 256)
