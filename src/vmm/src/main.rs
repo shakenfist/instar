@@ -8823,8 +8823,8 @@ mod chain_config_writer_tests {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let path = dir.path().join("image");
         std::fs::write(&path, vec![0u8; 4096]).expect("write image");
-        let opened =
-            fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
+        let opened = fetch::open_info_input(&fetch::InputSource::Path(path), false, None)
+            .expect("open the image");
         (
             dir,
             ImageInput::Standalone(Box::new(StandaloneImage {
@@ -9413,6 +9413,12 @@ struct MapArgs {
     /// is deferred. Documented in docs/map.md.
     #[arg(long = "image-opts")]
     image_opts: bool,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 /// Arguments for `instar snapshot`. Mirrors `qemu-img snapshot`'s
@@ -9488,6 +9494,12 @@ struct SnapshotArgs {
     /// `snapshot -l`'s column layout changed in qemu-img 9.0.
     #[arg(long, value_name = "VERSION")]
     qemu_version: Option<String>,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 /// Host-side holder for the harvested `CommitResultMessage`.
@@ -9567,6 +9579,12 @@ struct InfoArgs {
     /// Without this flag, LUKS2 metadata is reported but decryption is skipped.
     #[arg(long, value_name = "SIZE")]
     max_guest_memory: Option<String>,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 #[derive(Args, Debug)]
@@ -9613,6 +9631,12 @@ struct CopyArgs {
     /// Number of sectors to copy (default: 0 = all)
     #[arg(long, default_value = "0")]
     sector_count: u64,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 /// Repair tier selected by `--repair[=MODE]`.
@@ -9673,6 +9697,12 @@ struct CheckArgs {
     /// images before using it.
     #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "leaks")]
     repair: Option<RepairMode>,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 #[derive(Args, Debug)]
@@ -9714,6 +9744,12 @@ struct CompareArgs {
     /// Read LUKS passphrase from file (for QCOW2 crypt_method=2)
     #[arg(long, value_name = "PATH", conflicts_with = "luks_passphrase")]
     luks_passphrase_file: Option<String>,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 #[derive(Args, Debug)]
@@ -9832,6 +9868,12 @@ struct ConvertArgs {
     /// Must be a power of 2. Only valid with -O vpc or -O vhdx.
     #[arg(long, default_value = "0")]
     block_size: u32,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 #[derive(Args, Debug)]
@@ -9849,6 +9891,12 @@ struct DdArgs {
     /// When absent, the dd operand parser defaults to "raw".
     #[arg(short = 'O', long = "output-format")]
     output_format: Option<String>,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 /// Arguments for `instar bench`. Mirrors `qemu-img bench`'s surface.
@@ -9977,6 +10025,12 @@ struct BenchArgs {
     /// Output format.
     #[arg(long, default_value = "human", value_parser = ["human", "json"])]
     output: String,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 /// The validated result of parsing `BenchArgs`, ready for
@@ -10492,13 +10546,14 @@ fn describe_standalone_image(
     name: &str,
     sector_size: u32,
     verbose: bool,
+    spool: Option<&Path>,
 ) -> Result<StandaloneImage, Box<dyn std::error::Error>> {
     let fetch::OpenedInput {
         backing: mut probe_backing,
         device_size: probe_length,
         apparent_size,
         disk_size,
-    } = fetch::open_info_input(source, verbose)?;
+    } = fetch::open_info_input(source, verbose, spool)?;
     // A VMDK descriptor names its extents as siblings of itself, so it is the
     // same case as an external data file and is refused for the same reason:
     // the extent is a second object, named relative to a descriptor that has
@@ -10691,6 +10746,7 @@ fn resolve_image_input(
     name: &str,
     sector_size: u32,
     verbose: bool,
+    spool: Option<&Path>,
     chain_error: impl FnOnce(&ChainError) -> String,
 ) -> Result<ImageInput, Box<dyn std::error::Error>> {
     match source {
@@ -10712,6 +10768,7 @@ fn resolve_image_input(
                 name,
                 sector_size,
                 verbose,
+                spool,
             )?)))
         }
     }
@@ -10885,8 +10942,8 @@ mod image_input_tests {
         let dir = TempDir::new().expect("temp dir");
         let path = dir.path().join("image");
         std::fs::write(&path, vec![0u8; 4096]).expect("write image");
-        let opened =
-            fetch::open_info_input(&fetch::InputSource::Path(path), false).expect("open the image");
+        let opened = fetch::open_info_input(&fetch::InputSource::Path(path), false, None)
+            .expect("open the image");
         (
             dir,
             ImageInput::Standalone(Box::new(StandaloneImage {
@@ -10977,6 +11034,7 @@ mod image_input_tests {
             "https://host/flat.vmdk",
             MAX_SECTOR_SIZE,
             false,
+            None,
         );
         let message = match described {
             Ok(_) => panic!("a descriptor was described as a standalone image"),
@@ -11090,9 +11148,14 @@ fn run_bench(args: &BenchArgs, verbose: bool) -> Result<(), Box<dyn std::error::
     // the sandboxed info op per image and auto-detects each format, and an
     // input with no path is read as the one image it is or refused. An
     // open/discovery failure propagates.
-    let bench_input = resolve_image_input(&input_source, &input_name, sector_size, verbose, |e| {
-        format!("error discovering backing chain for {input_name}: {e}")
-    })?;
+    let bench_input = resolve_image_input(
+        &input_source,
+        &input_name,
+        sector_size,
+        verbose,
+        args.spool.directory(),
+        |e| format!("error discovering backing chain for {input_name}: {e}"),
+    )?;
 
     if let ImageInput::Chain(chain) = &bench_input {
         // Refuse an over-deep chain before run_bench_guest ever opens KVM.
@@ -11682,6 +11745,7 @@ mod bench_validate_tests {
             cache: None,
             format: None,
             output: "human".to_string(),
+            spool: fetch::SpoolArgs::default(),
         }
     }
 
@@ -12777,6 +12841,12 @@ struct MeasureArgs {
     #[arg(short = 'o', long = "options", action = clap::ArgAction::Append,
           value_name = "KEY=VALUE,...")]
     option: Vec<String>,
+
+    /// Where to copy a URL input that cannot be read a window at a time.
+    /// Defined once, in the fetch module, because every subcommand that may
+    /// be given a URL carries the same flag with the same meaning.
+    #[command(flatten)]
+    spool: fetch::SpoolArgs,
 }
 
 #[derive(Args, Debug)]
@@ -17317,7 +17387,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // than a local file can report. The allocation is `st_blocks` of a file
     // on this machine, so an input that is not one has none, and the column
     // says so rather than being given a zero.
-    let mut input = fetch::open_info_input(&input_source, verbose)?;
+    let mut input = fetch::open_info_input(&input_source, verbose, args.spool.directory())?;
     let input_size = input.apparent_size;
 
     // VMDK monolithicFlat descriptor pre-flight validation, which is also
@@ -17784,7 +17854,7 @@ fn run_copy(args: CopyArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     // is reported at and the capacity its device advertises, so the two
     // cannot disagree -- and it is the only length an input that is not a
     // file on this machine has.
-    let input = fetch::open_info_input(&input_source, verbose)?;
+    let input = fetch::open_info_input(&input_source, verbose, args.spool.directory())?;
     let input_size = input.device_size;
     debug!(
         "Input file: {} ({} bytes, {} sectors @ {} bytes/sector)",
@@ -18225,6 +18295,7 @@ fn open_check_input(
     name: &str,
     repair: bool,
     verbose: bool,
+    spool: Option<&Path>,
 ) -> Result<CheckInput, Box<dyn std::error::Error>> {
     if repair {
         let fetch::InputSource::Path(path) = source else {
@@ -18248,7 +18319,7 @@ fn open_check_input(
         });
     }
 
-    let mut opened = fetch::open_info_input(source, verbose)?;
+    let mut opened = fetch::open_info_input(source, verbose, spool)?;
     // A VMDK monolithicFlat descriptor names its extents as siblings of
     // itself, and a path-shaped input reaches the chain path above for
     // exactly that reason. An input with no path cannot: nobody can resolve
@@ -18296,7 +18367,7 @@ mod check_input_tests {
             // Matched rather than unwrapped: the success value owns an open
             // store and is not printable, and a repair that opened one is
             // the failure this asserts against.
-            let message = match open_check_input(&source, arg, true, false) {
+            let message = match open_check_input(&source, arg, true, false, None) {
                 Ok(_) => panic!("a repair opened an input it cannot write to: {arg}"),
                 Err(err) => err.to_string(),
             };
@@ -18319,8 +18390,14 @@ mod check_input_tests {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let path = dir.path().join("image.qcow2");
         std::fs::write(&path, vec![0u8; 8192]).expect("write image");
-        let input = open_check_input(&fetch::InputSource::Path(path), "image.qcow2", true, false)
-            .expect("a repair of a file");
+        let input = open_check_input(
+            &fetch::InputSource::Path(path),
+            "image.qcow2",
+            true,
+            false,
+            None,
+        )
+        .expect("a repair of a file");
         assert!(input.repair, "a repair must be marked as one");
         assert_eq!(input.size, 8192);
     }
@@ -18332,8 +18409,14 @@ mod check_input_tests {
         let dir = tempfile::TempDir::new().expect("temp dir");
         let path = dir.path().join("image.qcow2");
         std::fs::write(&path, vec![0u8; 4096]).expect("write image");
-        let input = open_check_input(&fetch::InputSource::Path(path), "image.qcow2", false, false)
-            .expect("a read of a file");
+        let input = open_check_input(
+            &fetch::InputSource::Path(path),
+            "image.qcow2",
+            false,
+            false,
+            None,
+        )
+        .expect("a read of a file");
         assert!(!input.repair);
         assert_eq!(input.size, 4096);
     }
@@ -18517,6 +18600,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
             &input_name,
             args.repair.is_some(),
             verbose,
+            args.spool.directory(),
         )?)
     };
     if let Some(ref input) = single_input {
@@ -19337,14 +19421,29 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     // descriptor table as it is at that moment. Each fetcher is owned by the
     // store it serves, and each store by the device it feeds, so both are
     // reaped as those devices drop, on every way out of this function.
-    let input1 = resolve_image_input(&source1, &name1, args.sector_size, verbose, |e| match e {
-        ChainError::UnsupportedInputFormat(_) => format!("compare: {e}"),
-        _ => format!("error discovering backing chain for {name1}: {e}"),
-    })?;
-    let input2 = resolve_image_input(&source2, &name2, args.sector_size, verbose, |e| match e {
-        ChainError::UnsupportedInputFormat(_) => format!("compare: {e}"),
-        _ => format!("error discovering backing chain for {name2}: {e}"),
-    })?;
+    let spool = args.spool.directory();
+    let input1 = resolve_image_input(
+        &source1,
+        &name1,
+        args.sector_size,
+        verbose,
+        spool,
+        |e| match e {
+            ChainError::UnsupportedInputFormat(_) => format!("compare: {e}"),
+            _ => format!("error discovering backing chain for {name1}: {e}"),
+        },
+    )?;
+    let input2 = resolve_image_input(
+        &source2,
+        &name2,
+        args.sector_size,
+        verbose,
+        spool,
+        |e| match e {
+            ChainError::UnsupportedInputFormat(_) => format!("compare: {e}"),
+            _ => format!("error discovering backing chain for {name2}: {e}"),
+        },
+    )?;
 
     if verbose {
         // An input with no path has no chain to print, and says so where it
@@ -20383,17 +20482,17 @@ fn run_convert(args: ConvertArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // and one resolve for both subcommands is one fetcher for a URL.
     let input_source = fetch::classify_input(&args.input)?;
     let input_name = fetch::input_display(&input_source);
-    let images =
-        resolve_image_input(
-            &input_source,
-            &input_name,
-            args.sector_size,
-            verbose,
-            |e| match e {
-                ChainError::UnsupportedInputFormat(_) => format!("convert: {e}"),
-                _ => format!("error discovering backing chain for {input_name}: {e}"),
-            },
-        )?;
+    let images = resolve_image_input(
+        &input_source,
+        &input_name,
+        args.sector_size,
+        verbose,
+        args.spool.directory(),
+        |e| match e {
+            ChainError::UnsupportedInputFormat(_) => format!("convert: {e}"),
+            _ => format!("error discovering backing chain for {input_name}: {e}"),
+        },
+    )?;
 
     let exec = ConvertExecution {
         images,
@@ -22884,6 +22983,7 @@ fn run_dd(args: DdArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error>>
         &input_name,
         sector_size,
         verbose,
+        args.spool.directory(),
         |e| match e {
             ChainError::UnsupportedInputFormat(_) => format!("dd: {e}"),
             _ => format!("error discovering backing chain for {input_name}: {e}"),
@@ -23280,7 +23380,7 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         // capacity the device advertises cannot disagree. A device node
         // carries no length in its stat, and a source with no path has only
         // the capacity the fetcher's probe measured; `device_size` is both.
-        let mut opened = fetch::open_info_input(source, verbose)?;
+        let mut opened = fetch::open_info_input(source, verbose, args.spool.directory())?;
         source_length = opened.device_size;
         // The descriptor question put to the bytes, for a source with no
         // path to put it to; the path-based peek above has already answered
@@ -23823,7 +23923,7 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // Before `/dev/kvm` is opened, because a URL is served by a fetcher
     // started here and a child cannot inherit a descriptor its parent has
     // not opened yet.
-    let mut input = fetch::open_info_input(&input_source, verbose)?;
+    let mut input = fetch::open_info_input(&input_source, verbose, args.spool.directory())?;
     let input_size = input.device_size;
 
     // The descriptor question put to the bytes, for an input that has no
@@ -24634,7 +24734,7 @@ fn run_snapshot_list(
     // opened yet, so none of the VM's descriptors can cross the `exec`. The
     // size is the one the protocol reports for every input a fetcher serves,
     // which for a local file is its own length.
-    let input = fetch::open_info_input(&input_source, verbose)?;
+    let input = fetch::open_info_input(&input_source, verbose, args.spool.directory())?;
     let input_size = input.device_size;
 
     // --- KVM / VM / guest memory setup ----------------------------------
@@ -31242,6 +31342,7 @@ Offset          Length          Mapped to       File
             output: "human".to_string(),
             sector_size: 65536,
             qemu_version: None,
+            spool: fetch::SpoolArgs::default(),
         }
     }
 

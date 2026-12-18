@@ -374,6 +374,8 @@ pub fn check_url_scope(command: &Commands) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+    use std::collections::BTreeMap;
 
     /// The command line as clap resolves it, which is what the gate sees.
     ///
@@ -382,7 +384,6 @@ mod tests {
     /// operands and `snapshot`'s mode flags only mean what they mean after
     /// clap has run.
     fn command(argv: &[String]) -> Commands {
-        use clap::Parser;
         crate::Cli::try_parse_from(argv)
             .unwrap_or_else(|e| panic!("the test argv {argv:?} does not parse: {e}"))
             .command
@@ -535,6 +536,70 @@ mod tests {
                 "Copy", "Create", "Dd", "Info", "Map", "Measure", "Rebase", "Resize", "Snapshot",
             ]
         );
+    }
+
+    /// `--spool` exists on exactly the subcommands that may be given a URL
+    /// to read, and on no others.
+    ///
+    /// The set is taken from this table rather than written out again,
+    /// because a flag whose availability is maintained by hand beside a
+    /// policy that is maintained by a match would drift from it: a
+    /// subcommand that gains a readable image argument would gain the right
+    /// to be handed a URL and lose the flag that makes a range-less one
+    /// readable, with nothing failing.
+    ///
+    /// Which *argument* of a subcommand accepts a URL is finer than clap can
+    /// express, so a mode that refuses one -- `check --repair`, `bench -w`,
+    /// `snapshot --create` -- still carries the flag. That is deliberate and
+    /// costs nothing: the URL is refused before the flag could act on it.
+    #[test]
+    fn the_spool_flag_is_on_every_subcommand_that_may_read_a_url() {
+        let dir = tempfile::tempdir().expect("a spool directory");
+        let spool = dir.path().to_str().expect("a UTF-8 path");
+
+        let mut reads_a_url: BTreeMap<String, bool> = BTreeMap::new();
+        for template in EVERY_ARGUMENT {
+            let command = command(&argv(template, "image.qcow2"));
+            let accepts = verdicts(&command)
+                .iter()
+                .any(|(_, verdict)| *verdict == Verdict::Accept);
+            *reads_a_url
+                .entry(subcommand_name(&command))
+                .or_insert(false) |= accepts;
+        }
+
+        for template in EVERY_ARGUMENT {
+            let plain = argv(template, "image.qcow2");
+            let name = subcommand_name(&command(&plain));
+            let mut with_spool = plain.clone();
+            with_spool.push("--spool".to_string());
+            with_spool.push(spool.to_string());
+            let parsed = crate::Cli::try_parse_from(&with_spool).is_ok();
+            assert_eq!(
+                parsed, reads_a_url[&name],
+                "{with_spool:?} parses as {parsed} but {name} reading a URL is \
+                 {}",
+                reads_a_url[&name]
+            );
+        }
+    }
+
+    /// The flag's argument is checked where it is typed, so a directory that
+    /// cannot be written is refused before a name is resolved.
+    #[test]
+    fn a_spool_directory_that_cannot_be_used_is_refused_by_the_parse() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let absent = dir.path().join("not-here");
+        let err = crate::Cli::try_parse_from([
+            "instar",
+            "info",
+            "--spool",
+            absent.to_str().expect("a UTF-8 path"),
+            "https://example.org/disk.qcow2",
+        ])
+        .expect_err("a directory that is not there is not a spool directory")
+        .to_string();
+        assert!(err.contains("not-here"), "{err}");
     }
 
     /// The agreed table, argument by argument: which arguments each

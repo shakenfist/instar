@@ -202,9 +202,18 @@ pub struct OpenedInput {
 /// owned by the store from here on, and the store by the device, so whichever
 /// way the caller returns -- an error out of the middle of it, or a panic in
 /// the vCPU loop -- the child is waited for as the device is dropped.
+///
+/// `spool` is the directory `--spool` named, and it changes only what an
+/// `http` or `https` input does: the whole object is read into a file there
+/// before anything else happens, and what comes back is a store over that
+/// file. A path and a `file://` URL ignore it, because both are already a
+/// local file and copying one would be a slower way to read it. So a script
+/// that passes the flag for whatever input it is given is not refused for the
+/// inputs that do not need it.
 pub fn open_info_input(
     source: &InputSource,
     verbose: bool,
+    spool: Option<&std::path::Path>,
 ) -> Result<OpenedInput, Box<dyn std::error::Error>> {
     match source {
         InputSource::Path(path) => {
@@ -239,7 +248,18 @@ pub fn open_info_input(
             if let Some(notice) = notice {
                 eprintln!("{notice}");
             }
-            let fetcher = connect::spawn_remote_fetcher(target, allowance, &anchor, verbose)?;
+            if let Some(dir) = spool {
+                return Ok(super::spool::open_spooled_input(
+                    target, allowance, &anchor, verbose, dir,
+                )?);
+            }
+            let fetcher = connect::spawn_remote_fetcher(
+                target,
+                allowance,
+                &anchor,
+                verbose,
+                connect::Reading::Windowed,
+            )?;
             let capacity = fetcher.capacity();
             Ok(OpenedInput {
                 backing: BackingStore::open_remote(fetcher),

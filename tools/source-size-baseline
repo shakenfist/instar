@@ -15,6 +15,7 @@
 3119 src/crates/create/src/lib.rs
 3308 src/crates/create/tests/round_trip.rs
 1503 src/crates/dmg/src/tests.rs
+1694 src/crates/fetch-protocol/src/client.rs
 4114 src/crates/measure/src/lib.rs
 1938 src/crates/qcow2-write-exec/src/lib.rs
 4426 src/crates/qcow2-write/src/lib.rs
@@ -36,9 +37,10 @@
 2137 src/operations/rebase/src/main.rs
 2213 src/operations/snapshot/src/main.rs
 11455 src/shared/src/lib.rs
-2731 src/vmm/src/backing.rs
+2779 src/vmm/src/backing.rs
 3372 src/vmm/src/chain.rs
-31786 src/vmm/src/main.rs
+1523 src/vmm/src/fetch/connect.rs
+31887 src/vmm/src/main.rs
 1919 src/vmm/src/vmdk_create.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
