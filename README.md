@@ -9,7 +9,7 @@ numbers, a VMDK descriptor and its extents' headers to find the extent
 files and refuse one shorter than the metadata it declares, and the
 header fields the in-place operations (`resize`, `rebase`, `amend` and
 `bitmap`) size their work from.
-[ARCHITECTURE.md](ARCHITECTURE.md#instars-approach) lists each one.
+[ARCHITECTURE.md](https://github.com/shakenfist/instar/blob/develop/ARCHITECTURE.md#instars-approach) lists each one.
 Any vulnerability in the guest's format parsing is contained within the
 sandbox. It will mostly be of interest to cloud and virtualization
 platforms (OpenStack, oVirt, Proxmox and similar) that process disk
@@ -17,21 +17,22 @@ images uploaded by users.
 
 Instar is a drop-in replacement for qemu-img: by default its output
 matches qemu-img's byte for byte, apart from deliberate differences that
-[docs/quirks.md](docs/quirks.md) documents, such as not reporting an
-arbitrary file as a raw image; `--ignore-quirks` also drops qemu-img's
-size rounding. Operations include `info`, `check`, `compare`,
-`convert`, `dd`, `measure`, `create`, `resize`, `rebase`, `commit`,
-`map`, `snapshot`, `amend`, `bitmap`, and `bench`, plus instar's own
-`copy` and `config`. Supported formats include qcow2, raw, vmdk, vpc
-(VHD), vhdx, and LUKS containers, with read-only input support for vdi,
-parallels, qcow (v1), and dmg — see
-[docs/format-coverage.md](docs/format-coverage.md) for the full op ×
-format matrix.
+[docs/quirks.md](https://github.com/shakenfist/instar/blob/develop/docs/quirks.md)
+documents, such as not reporting an arbitrary file as a raw image;
+`--ignore-quirks` also drops qemu-img's size rounding. Operations
+include `info`, `check`, `compare`, `convert`, `dd`, `measure`,
+`create`, `resize`, `rebase`, `commit`, `map`, `snapshot`, `amend`,
+`bitmap`, and `bench`, plus instar's own `copy` and `config`. Supported
+formats include qcow2, raw, vmdk, vpc (VHD), vhdx, and LUKS containers,
+with read-only input support for vdi, parallels, qcow (v1), and dmg —
+see
+[docs/format-coverage.md](https://github.com/shakenfist/instar/blob/develop/docs/format-coverage.md)
+for the full op × format matrix.
 
 Confused about how instar does these things? Perhaps read the
-[technology primer](docs/technology-primer.md).
+[technology primer](https://github.com/shakenfist/instar/blob/develop/docs/technology-primer.md).
 If you want a guided tour of the source code, the
-[Lions-style commentary](docs/commentary/index.md)
+[Lions-style commentary](https://github.com/shakenfist/instar/blob/develop/docs/commentary/index.md)
 provides a reading order and annotated walkthrough of the codebase.
 
 ## Installation
@@ -44,7 +45,7 @@ sudo apt install "./instar_${VERSION}-1_amd64.deb"
 
 RPM and tarball artifacts are also published; you need Linux with KVM
 access (`/dev/kvm`) and glibc 2.31 or newer. See
-[docs/installation.md](docs/installation.md)
+[docs/installation.md](https://github.com/shakenfist/instar/blob/develop/docs/installation.md)
 for all package formats, system requirements, and building from source.
 
 ## Usage
@@ -58,29 +59,29 @@ instar snapshot -l disk.qcow2              # internal snapshots
 ```
 
 Each qemu-img-compatible subcommand has a full reference under docs/:
-[info](docs/info.md),
-[check](docs/check.md),
-[compare](docs/compare.md),
-[convert](docs/convert.md),
-[dd](docs/dd.md),
-[measure](docs/measure.md),
-[create](docs/create.md),
-[resize](docs/resize.md),
-[rebase](docs/rebase.md),
-[commit](docs/commit.md),
-[map](docs/map.md),
-[snapshot](docs/snapshot.md),
-[amend](docs/amend.md),
-[bitmap](docs/bitmap.md), and
-[bench](docs/bench.md).
+[info](https://github.com/shakenfist/instar/blob/develop/docs/info.md),
+[check](https://github.com/shakenfist/instar/blob/develop/docs/check.md),
+[compare](https://github.com/shakenfist/instar/blob/develop/docs/compare.md),
+[convert](https://github.com/shakenfist/instar/blob/develop/docs/convert.md),
+[dd](https://github.com/shakenfist/instar/blob/develop/docs/dd.md),
+[measure](https://github.com/shakenfist/instar/blob/develop/docs/measure.md),
+[create](https://github.com/shakenfist/instar/blob/develop/docs/create.md),
+[resize](https://github.com/shakenfist/instar/blob/develop/docs/resize.md),
+[rebase](https://github.com/shakenfist/instar/blob/develop/docs/rebase.md),
+[commit](https://github.com/shakenfist/instar/blob/develop/docs/commit.md),
+[map](https://github.com/shakenfist/instar/blob/develop/docs/map.md),
+[snapshot](https://github.com/shakenfist/instar/blob/develop/docs/snapshot.md),
+[amend](https://github.com/shakenfist/instar/blob/develop/docs/amend.md),
+[bitmap](https://github.com/shakenfist/instar/blob/develop/docs/bitmap.md), and
+[bench](https://github.com/shakenfist/instar/blob/develop/docs/bench.md).
 `instar config` is covered by
-[docs/configuration.md](docs/configuration.md), and `instar copy --help`
-is the reference for `copy`.
+[docs/configuration.md](https://github.com/shakenfist/instar/blob/develop/docs/configuration.md),
+and `instar copy --help` is the reference for `copy`.
 
 ## Security
 
 Security is the point of this project. Beyond the KVM sandbox, and the
-[confined fetcher process](docs/security.md#the-hostfetcher-partition)
+[confined fetcher process](https://github.com/shakenfist/instar/blob/develop/docs/security.md#the-hostfetcher-partition)
 that keeps network and TLS code out of the process holding `/dev/kvm`
 when the input is a URL, instar tightens qemu-img's riskiest behaviours
 (for example, a backing-file
@@ -89,33 +90,43 @@ anything is opened — the defence against several backing-file disclosure
 CVEs), and the codebase undergoes
 periodic security audits covering unsafe code review, adversarial
 images, CVE reproduction, and the VMM boundary. See
-[docs/security.md](docs/security.md),
-[docs/quirks.md](docs/quirks.md),
-[docs/security-audits.md](docs/security-audits.md),
-and
-[SECURITY.md](SECURITY.md)
+[docs/security.md](https://github.com/shakenfist/instar/blob/develop/docs/security.md),
+[docs/quirks.md](https://github.com/shakenfist/instar/blob/develop/docs/quirks.md),
+[docs/security-audits.md](https://github.com/shakenfist/instar/blob/develop/docs/security-audits.md),
+and [SECURITY.md](https://github.com/shakenfist/instar/blob/develop/SECURITY.md)
 for vulnerability reporting.
 
 ## Documentation
 
-In the [docs/](docs/index.md)
+In the [docs/](https://github.com/shakenfist/instar/blob/develop/docs/index.md)
 directory:
 
-- [Documentation Index](docs/index.md) - The full index, arranged for users, operators and developers
-- [Installation](docs/installation.md) - Packages, system requirements, and building from source
-- [Technology Primer](docs/technology-primer.md) - How the KVM sandbox works
-- [Configuration Guide](docs/configuration.md) - Command-line flags, config files, quirk control
-- [Format Coverage](docs/format-coverage.md) - The op × format parity matrix against qemu-img
-- [Development](docs/development.md) - Building, Makefile targets, tests, fuzzing, releases, and GitHub automation
-- [Integration Testing](docs/testing.md) - The differential test suite against qemu-img
+- [Documentation Index](https://github.com/shakenfist/instar/blob/develop/docs/index.md) -
+  The full index, arranged for users, operators and developers
+- [Installation](https://github.com/shakenfist/instar/blob/develop/docs/installation.md) -
+  Packages, system requirements, and building from source
+- [Technology Primer](https://github.com/shakenfist/instar/blob/develop/docs/technology-primer.md) -
+  How the KVM sandbox works
+- [Configuration Guide](https://github.com/shakenfist/instar/blob/develop/docs/configuration.md) -
+  Command-line flags, config files, quirk control
+- [Format Coverage](https://github.com/shakenfist/instar/blob/develop/docs/format-coverage.md) -
+  The op × format parity matrix against qemu-img
+- [Development](https://github.com/shakenfist/instar/blob/develop/docs/development.md) -
+  Building, Makefile targets, tests, fuzzing, releases, and GitHub
+  automation
+- [Integration Testing](https://github.com/shakenfist/instar/blob/develop/docs/testing.md) -
+  The differential test suite against qemu-img
 
 Project reference files:
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) - Design goals, the security model, and format support internals
-- [AGENTS.md](AGENTS.md) - Guide for AI coding assistants, including the project's Claude Code skills
+- [ARCHITECTURE.md](https://github.com/shakenfist/instar/blob/develop/ARCHITECTURE.md) -
+  Design goals, the security model, and format support internals
+- [AGENTS.md](https://github.com/shakenfist/instar/blob/develop/AGENTS.md) -
+  Guide for AI coding assistants, including the project's Claude Code
+  skills
 
 This project includes twelve Claude Code skills in
-[.claude/skills/](.claude/skills)
+[.claude/skills/](https://github.com/shakenfist/instar/tree/develop/.claude/skills)
 for common development tasks — scaffolding operations, format
 references, debugging, test images, and the project's own conventions
 for error handling, testing and documentation.
