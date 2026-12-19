@@ -513,7 +513,8 @@ pub fn fill_grain_directory(
                 .map_err(|_| GrainDirectoryFillError::TableUnaddressable)
         })?;
 
-    for (slot, index) in out.chunks_exact_mut(ENTRY_LEN).zip(first_entry..end) {
+    let (slots, _) = out.as_chunks_mut::<ENTRY_LEN>();
+    for (slot, index) in slots.iter_mut().zip(first_entry..end) {
         let entry: u32 = if index >= geometry.grain_table_count {
             // Padding: a slot the region has room for and the extent
             // has no table for.
@@ -525,7 +526,7 @@ pub fn fill_grain_directory(
                 .ok_or(GrainDirectoryFillError::Overflow)?;
             u32::try_from(sectors).map_err(|_| GrainDirectoryFillError::TableUnaddressable)?
         };
-        slot.copy_from_slice(&entry.to_le_bytes());
+        *slot = entry.to_le_bytes();
     }
     Ok(())
 }

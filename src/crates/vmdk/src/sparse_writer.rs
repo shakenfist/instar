@@ -297,7 +297,8 @@ impl<'a> GrainPlacement<'a> {
         // grain 0.
         let mut next_grain = u64::MAX;
         let mut rank = 0u64;
-        for (sector_bytes, sector) in out.chunks_exact_mut(SECTOR_LEN).zip(first_sector..end) {
+        let (sectors, _) = out.as_chunks_mut::<SECTOR_LEN>();
+        for (sector_bytes, sector) in sectors.iter_mut().zip(first_sector..end) {
             sector_bytes.fill(0);
             let (copy, directory, tables) = if sector < geometry.gd_offset_sectors {
                 (
@@ -344,13 +345,14 @@ impl<'a> GrainPlacement<'a> {
                     next_grain = first_grain;
                     rank = self.allocated_before(first_grain);
                 }
-                for entry in sector_bytes.chunks_exact_mut(ENTRY_LEN) {
+                let (entries, _) = sector_bytes.as_chunks_mut::<ENTRY_LEN>();
+                for entry in entries {
                     if self.is_allocated(next_grain) {
                         let grain_sector =
                             geometry.overhead_sectors + rank * geometry.grain_size_sectors;
                         let grain_sector = u32::try_from(grain_sector)
                             .map_err(|_| SparseWriteError::GrainUnaddressable)?;
-                        entry.copy_from_slice(&grain_sector.to_le_bytes());
+                        *entry = grain_sector.to_le_bytes();
                         rank += 1;
                     }
                     next_grain += 1;
