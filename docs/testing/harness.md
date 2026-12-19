@@ -710,6 +710,9 @@ new module is added here in the same change.
   QCOW2 snapshot detection, TestExtendedL2Subclusters for
   partial subcluster allocation with Normal/Zero/Unallocated
   states)
+- `tests/test_check_report.py` - `check`'s report against `qemu-img check`'s:
+  the allocation figures of images generated with qemu-img, compared figure
+  by figure with qemu's JSON
 - `tests/test_check_vmdk_split.py` - `check` and `resize` against a damaged
   `twoGbMaxExtent` VMDK, one extent at a time: damage `qemu-img` refuses at
   open exits 1 before the guest runs, damage found by the grain walk exits 2,

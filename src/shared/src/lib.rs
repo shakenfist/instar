@@ -2379,8 +2379,11 @@ pub struct CheckResult {
     /// Total allocated clusters
     pub clusters_allocated: u64,
 
-    /// Fragmentation percentage (0-100)
-    pub fragmentation: u32,
+    /// qemu's `fragmented_clusters`: see "The report" in docs/check.md
+    pub clusters_fragmented: u64,
+
+    /// Allocated clusters that are compressed
+    pub clusters_compressed: u64,
 
     /// Status flags
     pub flags: u32,
@@ -2457,7 +2460,8 @@ impl CheckResult {
             image_end_offset: 0,
             clusters_checked: 0,
             clusters_allocated: 0,
-            fragmentation: 0,
+            clusters_fragmented: 0,
+            clusters_compressed: 0,
             flags: 0,
             repaired_leaks: 0,
             repaired_refcounts: 0,

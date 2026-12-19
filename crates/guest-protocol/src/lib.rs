@@ -502,7 +502,8 @@ pub fn info_result_message_with_luks(
 /// * `image_end_offset` - Highest byte offset in use
 /// * `clusters_checked` - Total clusters checked
 /// * `clusters_allocated` - Total allocated clusters
-/// * `fragmentation` - Fragmentation percentage (0-100)
+/// * `clusters_fragmented` - Allocated clusters not contiguous with the previous one
+/// * `clusters_compressed` - Allocated clusters that are compressed
 /// * `flags` - Status flags bitfield
 /// * `chain_errors` - Number of backing chain validation errors
 /// * `subcluster_errors` - Number of subcluster bitmap validation errors
@@ -516,7 +517,8 @@ pub fn check_result_message(
     image_end_offset: u64,
     clusters_checked: u64,
     clusters_allocated: u64,
-    fragmentation: u32,
+    clusters_fragmented: u64,
+    clusters_compressed: u64,
     flags: u32,
     chain_errors: u32,
     subcluster_errors: u32,
@@ -536,7 +538,8 @@ pub fn check_result_message(
     result.image_end_offset = image_end_offset;
     result.clusters_checked = clusters_checked;
     result.clusters_allocated = clusters_allocated;
-    result.fragmentation = fragmentation;
+    result.clusters_fragmented = clusters_fragmented;
+    result.clusters_compressed = clusters_compressed;
     result.flags = flags;
     result.chain_errors = chain_errors;
     result.subcluster_errors = subcluster_errors;

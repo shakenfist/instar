@@ -97,6 +97,30 @@ Exit 1 is the ordinary failure code and is distinct from 2: a refused
 image is not a corrupt one. The differencing refusal below is the case
 where that distinction is easiest to trip over.
 
+## The report
+
+A clean qcow2 check ends with qemu-img's allocation line and image end
+offset:
+
+```
+No errors were found on the image.
+354/1792 = 19.75% allocated, 51.98% fragmented, 41.53% compressed clusters
+Image end offset: 21692416
+```
+
+The JSON form carries the same figures as `total-clusters`,
+`allocated-clusters`, `fragmented-clusters` and `compressed-clusters`.
+Each is a count of clusters, counted as qemu counts them:
+
+- **Fragmented** clusters are allocated clusters whose host offset does
+  not follow on from the previous allocated cluster *of the same L2
+  table*. The first cluster of each table starts a new run. Every
+  compressed cluster counts as fragmented, because neighbouring
+  compressed clusters still share host sectors.
+- **Compressed** clusters are allocated clusters stored compressed.
+- In the human line, both are shares of the *allocated* clusters, not
+  of the total.
+
 ## VMDK validation
 
 For VMDK images (monolithicSparse, streamOptimized, and

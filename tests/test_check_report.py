@@ -1,0 +1,94 @@
+"""`check`'s report held to `qemu-img check`'s.
+
+`qemu-img check` closes its report with an allocation line and an image end
+offset, and its JSON carries the same figures. These tests generate images
+whose figures are known to differ in ways a careless count gets wrong, run
+both tools over each, and compare figure by figure. A figure qemu leaves out
+of its JSON is zero, which is how it prints one.
+"""
+
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from base import InstarTestBase
+
+# The figures `qemu-img check --output=json` reports, compared below.
+FIGURES = (
+    'fragmented-clusters',
+    'compressed-clusters',
+)
+
+
+def _run(cmd):
+    """Run a qemu-img or qemu-io command, failing loudly if it fails."""
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise AssertionError(f'{cmd} failed: {r.stderr}')
+
+
+def _compressed_image(workdir):
+    """A qcow2 whose data clusters are all compressed, built by qemu-img."""
+    raw = workdir / 'source.raw'
+    _run(['qemu-img', 'create', '-q', '-f', 'raw', str(raw), '8M'])
+    for offset in ('0', '1M', '3M', '5M'):
+        _run(['qemu-io', '-f', 'raw', '-c',
+              f'write -P 0x5a {offset} 192k', str(raw)])
+    image = workdir / 'compressed.qcow2'
+    _run(['qemu-img', 'convert', '-q', '-c', '-f', 'raw', '-O', 'qcow2',
+          str(raw), str(image)])
+    return image
+
+
+def _out_of_order_image(workdir):
+    """A qcow2 whose data clusters were allocated out of guest order.
+
+    Each write allocates the next host cluster, so writing guest clusters
+    in the order 3, 1, 2, 0 leaves them fragmented in the host file. A
+    1 GiB image with 64 KiB clusters needs two L2 tables, and the writes at
+    512 MiB and beyond land in the second, where qemu starts its
+    contiguity count again.
+    """
+    image = workdir / 'out-of-order.qcow2'
+    _run(['qemu-img', 'create', '-q', '-f', 'qcow2', str(image), '1G'])
+    for offset in ('192k', '64k', '128k', '0', '512M', '600M', '576k'):
+        _run(['qemu-io', '-f', 'qcow2', '-c',
+              f'write -P 0xa5 {offset} 64k', str(image)])
+    return image
+
+
+class TestCheckFiguresMatchQemuImg(InstarTestBase):
+    """The JSON figures of `instar check` equal `qemu-img check`'s."""
+
+    def setUp(self):
+        super().setUp()
+        if shutil.which('qemu-img') is None or shutil.which('qemu-io') is None:
+            self.skipTest('qemu-img and qemu-io are needed to build the images')
+        self._workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._workdir.cleanup)
+        self.workdir = Path(self._workdir.name)
+
+    def _figures(self, stdout):
+        data = json.loads(stdout)
+        return {key: data.get(key, 0) for key in FIGURES}
+
+    def _assert_figures_match(self, image):
+        qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_check(
+            image, output_format='json')
+        self.assertEqual(0, qemu_rc, qemu_stderr)
+        stdout, stderr, rc = self.run_instar_check(
+            image, output_format='json')
+        self.assertEqual(0, rc, stderr)
+        self.assertEqual(
+            self._figures(qemu_stdout), self._figures(stdout),
+            f'qemu-img said {qemu_stdout}')
+
+    def test_compressed_clusters(self):
+        """Every compressed cluster is counted, and counted as fragmented."""
+        self._assert_figures_match(_compressed_image(self.workdir))
+
+    def test_out_of_order_clusters(self):
+        """A cluster is fragmented when it does not follow its predecessor."""
+        self._assert_figures_match(_out_of_order_image(self.workdir))

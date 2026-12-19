@@ -21,6 +21,7 @@
 
 mod backing;
 mod chain;
+mod check_report;
 mod config;
 mod created_files;
 mod error;
@@ -19280,17 +19281,7 @@ fn print_check_result(
 
         // Show statistics
         if result.clusters_checked > 0 || result.clusters_allocated > 0 {
-            println!(
-                "{}/{} = {:.2}% allocated, {:.2}% fragmented",
-                result.clusters_allocated,
-                result.clusters_checked,
-                if result.clusters_checked > 0 {
-                    (result.clusters_allocated as f64 / result.clusters_checked as f64) * 100.0
-                } else {
-                    0.0
-                },
-                result.fragmentation as f64
-            );
+            println!("{}", check_report::allocation_line(result));
         }
 
         // Show image end offset
@@ -19331,7 +19322,14 @@ fn print_check_result_json(
     println!("    \"image-end-offset\": {},", result.image_end_offset);
     println!("    \"total-clusters\": {},", result.clusters_checked);
     println!("    \"allocated-clusters\": {},", result.clusters_allocated);
-    println!("    \"fragmented-clusters\": {},", result.fragmentation);
+    println!(
+        "    \"fragmented-clusters\": {},",
+        result.clusters_fragmented
+    );
+    println!(
+        "    \"compressed-clusters\": {},",
+        result.clusters_compressed
+    );
     // QCOW2-specific flags (dirty bit = unclean shutdown, corrupt bit = known corruption)
     println!("    \"dirty\": {is_dirty},");
     println!("    \"corrupt\": {is_corrupt},");
