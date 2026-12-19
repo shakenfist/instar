@@ -830,3 +830,22 @@ fn grow_rejects_zero_luks_header_pointer() {
         );
     }
 }
+
+#[test]
+fn grow_refuses_an_l1_slice_shorter_than_the_entry_count() {
+    // The grow arms copy only what the L1 slice holds into the
+    // rebuilt table, so a short slice would have written zeros over
+    // the live entries it was missing. 1 GiB has 2 L1 entries at the
+    // default cluster, and 16 GiB needs an L1 grow.
+    let (bytes, header) = build_starting_image(1 << 30, 65536);
+    let full = opts_from_image(&bytes, &header, 16 << 30, Preallocation::Off, false);
+    let opts = Qcow2ResizeOpts {
+        existing_l1_bytes: &full.existing_l1_bytes[..8],
+        ..full
+    };
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    assert!(matches!(
+        plan_resize_qcow2(&opts, &mut scratch),
+        Err(ResizeError::HeaderMismatch)
+    ));
+}
