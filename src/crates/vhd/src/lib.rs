@@ -2260,8 +2260,8 @@ impl VhdState {
             // placement checked as the reader checks it: measure
             // must not count the bytes of a block the reader refuses
             // to read (issue #662).
-            for c in meaningful.chunks_exact(4) {
-                let entry = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+            for c in meaningful.as_chunks::<4>().0 {
+                let entry = u32::from_be_bytes(*c);
                 if entry == BAT_UNALLOCATED {
                     continue;
                 }
