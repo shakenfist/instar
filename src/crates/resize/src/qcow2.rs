@@ -609,8 +609,9 @@ fn plan_l1_grow<'a>(
     {
         let l1_buf = &mut scratch[l1_off..l1_end];
         l1_buf.fill(0);
-        let old_l1_actual = opts.existing_l1_bytes.len().min(old_l1_size_bytes as usize);
-        l1_buf[..old_l1_actual].copy_from_slice(&opts.existing_l1_bytes[..old_l1_actual]);
+        // `plan_resize_qcow2` checked the length; a clamp would zero live entries.
+        let old_l1 = &opts.existing_l1_bytes[..old_l1_size_bytes as usize];
+        l1_buf[..old_l1.len()].copy_from_slice(old_l1);
     }
 
     // Stage every distinct refcount block we need to touch.
@@ -1053,8 +1054,8 @@ fn plan_l1_and_refcount_grow<'a>(
         let l1_buf = &mut scratch[l1_off..l1_end];
         l1_buf.fill(0);
         let old_l1_size_bytes = (opts.current_l1_entries as u64) * 8;
-        let copy_len = opts.existing_l1_bytes.len().min(old_l1_size_bytes as usize);
-        l1_buf[..copy_len].copy_from_slice(&opts.existing_l1_bytes[..copy_len]);
+        let old_l1 = &opts.existing_l1_bytes[..old_l1_size_bytes as usize];
+        l1_buf[..old_l1.len()].copy_from_slice(old_l1);
     }
 
     // Build the RT region — used by either the relocated Append
@@ -1383,6 +1384,12 @@ fn plan_shrink<'a>(
     let l2_entry_size: u64 = if opts.extended_l2 { 16 } else { 8 };
     let entries_per_l2: u64 = cluster_size / l2_entry_size;
     let l2_coverage: u64 = cluster_size * entries_per_l2;
+    // The straddle index below comes from the requested size, so only an
+    // L1 that covers the current size keeps it inside the table; qemu
+    // refuses to open an image whose L1 is smaller ("L1 table is too small").
+    if opts.current_virtual_size.div_ceil(l2_coverage) > u64::from(opts.current_l1_entries) {
+        return Err(ResizeError::HeaderMismatch);
+    }
     let entries_per_refblock: u64 = (cluster_size * 8) / opts.refcount_bits as u64;
 
     // L1 entries fully above the new size.
@@ -1423,8 +1430,8 @@ fn plan_shrink<'a>(
     {
         let l1_buf = &mut scratch[l1_off..l1_end];
         l1_buf.fill(0);
-        let copy_len = opts.existing_l1_bytes.len().min(old_l1_size_bytes as usize);
-        l1_buf[..copy_len].copy_from_slice(&opts.existing_l1_bytes[..copy_len]);
+        let old_l1 = &opts.existing_l1_bytes[..old_l1_size_bytes as usize];
+        l1_buf[..old_l1.len()].copy_from_slice(old_l1);
     }
 
     // Track existing refcount blocks we need to patch (decrement

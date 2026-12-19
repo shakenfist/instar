@@ -73,6 +73,9 @@ pub enum ResizeError {
     ///   pathological image);
     /// * a qcow2 `existing_l1_bytes` shorter than
     ///   `current_l1_entries * 8` (a staging bug);
+    /// * a qcow2 shrink of an image whose L1 table is too small
+    ///   to cover its own virtual size (a crafted image qemu
+    ///   refuses to open);
     /// * vhd / vhdx / vmdk header or footer fields that disagree
     ///   with what the host pre-probed.
     ///
