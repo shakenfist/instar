@@ -862,6 +862,31 @@ fn ranges_overlap(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> bool {
     a_start < b_end && b_start < a_end
 }
 
+/// The platform data range each sound, populated locator entry
+/// declares, for [`VhdState::block_overlaps_a_declared_region`].
+///
+/// The range is the entry's *space*, the room the image set aside,
+/// rather than its length: a block laid over the slack between them is
+/// still laid over a region the image claims. An end past `u64::MAX`
+/// is clamped there, so a region that cannot be computed still covers
+/// everything from its offset up.
+fn declared_locator_regions(
+    table: &VhdParentLocatorTable,
+) -> [Option<(u64, u64)>; PARENT_LOCATOR_COUNT] {
+    let mut regions = [None; PARENT_LOCATOR_COUNT];
+    for (region, entry) in regions.iter_mut().zip(table.entries.iter()) {
+        if entry.is_unused() || entry.defect.is_some() {
+            continue;
+        }
+        let start = entry.platform_data_offset;
+        *region = Some((
+            start,
+            start.saturating_add(u64::from(entry.platform_data_space)),
+        ));
+    }
+    regions
+}
+
 /// Truncate at the first `0x0000` UTF-16 code unit, if there is one.
 fn trim_at_nul_code_unit(bytes: &[u8]) -> &[u8] {
     let mut i = 0usize;
@@ -1552,6 +1577,14 @@ pub struct VhdState {
     /// image itself declares; see
     /// [`Self::block_overlaps_a_declared_region`].
     pub header_offset: u64,
+    /// The platform data range `[offset, offset + space)` of each
+    /// parent locator entry a differencing VHD declares, for the same
+    /// guard. `None` for an unused slot, for an entry the locator parse
+    /// marked defective -- nothing reads such an entry's bytes as a
+    /// locator, so there is no structure there to serve -- and for
+    /// every slot of a dynamic or fixed VHD, whose locator fields are
+    /// not parent locators at all.
+    pub locator_regions: [Option<(u64, u64)>; PARENT_LOCATOR_COUNT],
     /// The image's virtual size, as [`VhdFooter::resolved_virtual_size`]
     /// resolves it: the footer's `current_size` for most images, the CHS
     /// product for a `vpc ` or `qemu` one. Named for what it is rather
@@ -1793,6 +1826,19 @@ impl VhdState {
         let sectors_per_block = dyn_header.block_size / 512;
         let bitmap_bytes = (sectors_per_block.div_ceil(8) + 511) & !511;
 
+        let locator_regions = if footer.disk_type == DISK_TYPE_DIFFERENCING {
+            let bounds = VhdImageBounds {
+                image_len: actual_size,
+                header_offset: footer.data_offset,
+            };
+            // `VhdDynamicHeader::parse` above has already accepted the
+            // buffer's length and cookie, which is all this parse can
+            // refuse, so the `?` is never taken.
+            declared_locator_regions(&VhdParentInfo::parse(&dyn_header_bytes, &bounds)?.locators)
+        } else {
+            [None; PARENT_LOCATOR_COUNT]
+        };
+
         Some(VhdState {
             device_idx,
             disk_type: footer.disk_type,
@@ -1801,6 +1847,7 @@ impl VhdState {
             max_table_entries: dyn_header.max_table_entries,
             table_offset: dyn_header.table_offset,
             header_offset: footer.data_offset,
+            locator_regions,
             virtual_size: footer.resolved_virtual_size(),
             block_table_malformed: false,
             bat_cached_sector: u64::MAX,
@@ -1833,6 +1880,7 @@ impl VhdState {
             // block with, so it declares none of the regions the guard
             // protects.
             header_offset: 0,
+            locator_regions: [None; PARENT_LOCATOR_COUNT],
             virtual_size: footer.resolved_virtual_size(),
             block_table_malformed: false,
             bat_cached_sector: u64::MAX,
@@ -1849,8 +1897,11 @@ impl VhdState {
 
     /// Whether a block's byte range `[offset, offset + len)` overlaps a
     /// region this image declares for its own metadata: the footer copy
-    /// at offset 0, the dynamic header the footer locates, or the BAT
-    /// the dynamic header locates.
+    /// at offset 0, the dynamic header the footer locates, the BAT the
+    /// dynamic header locates, or -- for a differencing VHD -- the
+    /// platform data of a parent locator the dynamic header declares.
+    /// A block laid over a locator served the parent's path to the guest
+    /// as payload (issue #910).
     ///
     /// Nothing checked a BAT entry's placement, so a dynamic VHD whose
     /// first BAT entry was 0 had its block's bitmap land on the footer
@@ -1907,7 +1958,14 @@ impl VhdState {
         let Some(bat_end) = self.table_offset.checked_add(bat_bytes) else {
             return true;
         };
-        ranges_overlap(offset, end, self.table_offset, bat_end)
+        if ranges_overlap(offset, end, self.table_offset, bat_end) {
+            return true;
+        }
+
+        self.locator_regions
+            .iter()
+            .flatten()
+            .any(|&(start, region_end)| ranges_overlap(offset, end, start, region_end))
     }
 
     /// The byte range a block occupies: its 512-byte sector bitmap, if
@@ -5261,6 +5319,7 @@ mod tests {
             // The layout every VHD writer uses: footer copy at 0,
             // dynamic header at 512, BAT at 1536.
             header_offset: 512,
+            locator_regions: [None; PARENT_LOCATOR_COUNT],
             virtual_size: 4 * block_size as u64,
             block_table_malformed: false,
             bat_cached_sector: u64::MAX,
@@ -5309,6 +5368,56 @@ mod tests {
         assert!(!state.block_overlaps_a_declared_region(4 * 512, 512 + 4096));
         // Abutting the BAT's last byte is not overlapping it.
         assert!(!state.block_overlaps_a_declared_region(1552, 512 + 4096));
+    }
+
+    #[test]
+    fn a_block_on_a_parent_locator_overlaps_a_declared_region() {
+        // A block clear of the footer copy, the dynamic header and the
+        // BAT, so a locator is the only region it can touch (#910).
+        let mut state = arithmetic_only_state(4096);
+        state.disk_type = DISK_TYPE_DIFFERENCING;
+        let (start, len) = (0x10_0000, 512 + 4096);
+        assert!(!state.block_overlaps_a_declared_region(start, len));
+
+        // A locator in the last slot, under the block's last byte.
+        state.locator_regions[PARENT_LOCATOR_COUNT - 1] =
+            Some((start + len - 1, start + len + 511));
+        assert!(state.block_overlaps_a_declared_region(start, len));
+
+        // Abutting the block's end is not overlapping it.
+        state.locator_regions[PARENT_LOCATOR_COUNT - 1] = Some((start + len, start + len + 512));
+        assert!(!state.block_overlaps_a_declared_region(start, len));
+    }
+
+    #[test]
+    fn only_a_sound_populated_locator_declares_a_region() {
+        let mut header = [0u8; DYNAMIC_HEADER_SIZE];
+        build_parent_locator_entry(&mut header, 0, b"W2ru", 512, 24, WIN_BASE).unwrap();
+        let mut table = VhdParentLocatorTable::parse(
+            &header[DYN_PARENT_LOCATORS_OFFSET
+                ..DYN_PARENT_LOCATORS_OFFSET + PARENT_LOCATOR_TABLE_SIZE],
+            &TEST_BOUNDS,
+        )
+        .unwrap();
+        // A defective entry is never read as a locator, so it guards
+        // nothing; one whose space runs past `u64::MAX` covers
+        // everything from its offset up.
+        table.entries[1] = VhdParentLocator {
+            defect: Some(VhdLocatorDefect::LengthExceedsSpace),
+            ..table.entries[0]
+        };
+        table.entries[2] = VhdParentLocator {
+            platform_data_offset: u64::MAX - 10,
+            ..table.entries[0]
+        };
+
+        let regions = declared_locator_regions(&table);
+
+        // The region is the entry's space, not its 24-byte length.
+        assert_eq!(regions[0], Some((WIN_BASE, WIN_BASE + 512)));
+        assert_eq!(regions[1], None);
+        assert_eq!(regions[2], Some((u64::MAX - 10, u64::MAX)));
+        assert!(regions[3..].iter().all(Option::is_none), "unused slots");
     }
 
     #[test]

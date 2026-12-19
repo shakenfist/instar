@@ -1326,6 +1326,74 @@ class TestMapVhdBlockPlacement(TestMapSmoke):
                 f'convert still reports the refusal as a read failure; '
                 f'stderr={r.stderr!r}')
 
+    def _child_with_a_block_on_its_locator(self, tmpdir):
+        """A differencing VHD whose only block's payload is its locator.
+
+        instar's emitter puts the locator just before the BAT, where a
+        block reaching it reaches the BAT too, so the locator is moved
+        past the BAT onto the payload's first sector. An all-ones bitmap
+        reads every sector from the payload rather than the parent.
+        """
+        import struct
+
+        tmpdir = Path(tmpdir)
+        parent = tmpdir / 'parent.vhd'
+        child = tmpdir / 'child.vhd'
+        subprocess.run(
+            ['qemu-img', 'create', '-q', '-f', 'vpc', str(parent), '4M'],
+            capture_output=True, check=True, timeout=60)
+        subprocess.run(
+            [str(self.get_instar_binary()), 'create', '-f', 'vpc',
+             '-b', 'parent.vhd', '-F', 'vpc', str(child)],
+            capture_output=True, check=True, timeout=60, cwd=tmpdir)
+
+        d = bytearray(child.read_bytes())
+        header = struct.unpack_from('>Q', d, 16)[0]
+        bat = struct.unpack_from('>Q', d, header + 16)[0]
+        block_size = struct.unpack_from('>I', d, header + 32)[0]
+        entry = header + 576
+        _, length, _, old_offset = struct.unpack_from('>IIIQ', d, entry + 4)
+        path_bytes = bytes(d[old_offset:old_offset + length])
+        footer = bytes(d[-512:])
+
+        body = d[:-512]
+        self.assertLessEqual(len(body), 2560, 'the emitter layout changed')
+        body += b'\0' * (2560 - len(body))
+        body += b'\xff' * 512
+        locator = len(body)
+        body += path_bytes.ljust(512, b'\0')
+        body += b'\0' * (block_size - 512)
+        struct.pack_into('>Q', body, entry + 16, locator)
+        struct.pack_into('>I', body, header + 36, 0)
+        struct.pack_into('>I', body, header + 36,
+                         ~sum(body[header:header + 1024]) & 0xffffffff)
+        struct.pack_into('>I', body, bat, 2560 // 512)
+        child.write_bytes(bytes(body) + footer)
+        return child, path_bytes
+
+    def test_convert_refuses_a_block_on_a_parent_locator(self):
+        """A block laid over a locator does not serve the parent's path (#910).
+
+        qemu-img 10.0.13 serves the locator's UTF-16 path as sector 0.
+        """
+        self._require_qemu_tools()
+        with tempfile.TemporaryDirectory() as td:
+            child, path_bytes = self._child_with_a_block_on_its_locator(td)
+            out = Path(td) / 'out.raw'
+            instar = self.get_instar_binary()
+            r = subprocess.run(
+                [str(instar), 'convert', '-O', 'raw', str(child), str(out)],
+                capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(
+                r.returncode, 0, 'convert read a block laid over a parent locator')
+            self.assertIn(
+                'block table names a block inside the image\'s own structure',
+                r.stderr, f'convert did not say why it refused: {r.stderr!r}')
+            if out.exists():
+                self.assertNotIn(
+                    path_bytes, out.read_bytes(),
+                    'the locator\'s path reached the output as disk data')
+
     def test_a_sound_dynamic_vhd_still_maps(self):
         """The control: an untouched image from the same builder maps.
 
