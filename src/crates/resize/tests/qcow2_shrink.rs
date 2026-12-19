@@ -980,3 +980,25 @@ fn shrink_preserves_luks_header() {
     assert_eq!(exts.luks_header_offset, luks_ptr.0);
     assert_eq!(exts.luks_header_len, luks_ptr.1);
 }
+
+#[test]
+fn shrink_refuses_an_l1_slice_shorter_than_the_entry_count() {
+    // Issues #911 and #1049: the shrink walk indexed the L1 slice by
+    // entry number and panicked past its end. 4 GiB has 8 L1 entries
+    // at the default cluster, and the walk visits every one above
+    // 1 GiB, so dropping only the last entry is enough to reach it.
+    let (bytes, header) = build_starting_image(4u64 << 30, 65536);
+    let full = opts_from_image(&bytes, &header, 1u64 << 30, true, &[]);
+    let l1_len = full.existing_l1_bytes.len();
+    for short in [&full.existing_l1_bytes[..l1_len - 8], &[][..]] {
+        let opts = Qcow2ResizeOpts {
+            existing_l1_bytes: short,
+            ..full
+        };
+        let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+        assert!(matches!(
+            plan_resize_qcow2(&opts, &mut scratch),
+            Err(ResizeError::HeaderMismatch)
+        ));
+    }
+}
