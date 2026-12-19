@@ -16,7 +16,6 @@
 17 17 .github/workflows/coverage-fuzz.yml
 22 22 .github/workflows/differential-fuzz.yml
 271 54 .github/workflows/functional-tests.yml
-72 38 .github/workflows/mermaid-lint.yml
 163 53 .github/workflows/nightly-matrix.yml
 110 54 .github/workflows/pr-re-review.yml
 18 18 .github/workflows/pr-retest.yml
@@ -143,7 +142,6 @@
 23 23 tools/ci/test-seed-stestr-timing.sh
 44 44 tools/ci/test-testdata-changed-files.sh
 21 21 tools/fuzz-coverage.sh
-29 29 tools/mermaid-lint.sh
 306 74 tools/mutate-differencing.sh
 41 41 tools/mutate/address-policy.sh
 18 18 tools/mutate/backups.sh
@@ -152,11 +150,9 @@
 22 22 tools/probe-qemu-versions.sh
 26 26 tools/propose-release.sh
 25 25 tools/release-version.sh
-24 24 tools/sign-release-tag.sh
 26 26 tools/snapshot-apply-matrix.sh
 24 24 tools/snapshot-cli-parity.sh
 19 19 tools/snapshot-delete-matrix.sh
-27 27 tools/tag-release.sh
 115 80 tools/test-package-functional.sh
 32 32 tools/test-package-install.sh
 56 40 tools/validate-published-release.sh
