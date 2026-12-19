@@ -226,7 +226,7 @@ impl Drop for Handed {
         // claims a connection forever.
         self.link
             .live
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
                 Some(live.saturating_sub(1))
             })
             .ok();
