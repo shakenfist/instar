@@ -58,13 +58,19 @@ use crate::backing::BackingStore;
 /// an operator who has one fetches it themselves and passes the file.
 pub const SPOOL_CEILING: u64 = 16 * 1024 * 1024 * 1024;
 
-/// The least free space a spool directory must have.
+/// The smallest cap a pour is given.
 ///
 /// The cap is also the fetcher's `RLIMIT_FSIZE`, and a limit much smaller
 /// than this would kill the fetcher on a line of its own redirected stderr.
-/// A directory with less free is refused rather than given a larger limit, so
-/// that the figure quoted in a message is always the figure enforced.
+/// A directory that cannot give this much, after [`SPOOL_RESERVE`], is
+/// refused rather than given a larger limit, so that the figure quoted in a
+/// message is always the figure enforced.
 const SPOOL_FLOOR: u64 = 8 * 1024 * 1024;
+
+/// Free space a pour leaves alone, so that a successful pour does not leave
+/// the filesystem at zero for whatever is written next to the copy (an output
+/// image on the same filesystem, or another writer).
+const SPOOL_RESERVE: u64 = 8 * 1024 * 1024;
 
 /// The slowest transfer a pour waits out, in bytes a second.
 ///
@@ -216,7 +222,8 @@ fn cap_for(dir: &Path) -> io::Result<Cap> {
 
 /// [`cap_for`] with the free space already measured.
 fn cap_from_free(dir: &Path, free: u64) -> io::Result<Cap> {
-    if free < SPOOL_FLOOR {
+    let least = SPOOL_FLOOR + SPOOL_RESERVE;
+    if free < least {
         return Err(io::Error::new(
             io::ErrorKind::StorageFull,
             format!(
@@ -224,14 +231,15 @@ fn cap_from_free(dir: &Path, free: u64) -> io::Result<Cap> {
                 dir.display(),
                 free,
                 crate::format_size_human(free, false),
-                SPOOL_FLOOR,
-                crate::format_size_human(SPOOL_FLOOR, false),
+                least,
+                crate::format_size_human(least, false),
             ),
         ));
     }
-    Ok(if free < SPOOL_CEILING {
+    let usable = free - SPOOL_RESERVE;
+    Ok(if usable < SPOOL_CEILING {
         Cap {
-            bytes: free,
+            bytes: usable,
             bound: Bound::FreeSpace,
         }
     } else {
@@ -464,6 +472,12 @@ fn pour_into(
     verbose: bool,
 ) -> Result<OpenedInput, String> {
     let declared = source.capacity();
+    if verbose {
+        eprintln!(
+            "instar: reading {name} ({declared} bytes) into {}; no progress is drawn meanwhile",
+            spool.path().display()
+        );
+    }
     source
         .client_mut()
         .set_reply_timeout(pour_deadline(cap.bytes))
@@ -482,6 +496,9 @@ fn pour_into(
     // Nothing more will be asked of the fetcher: the body it was serving has
     // been written, and the copy is what is read from here on. Dropping it
     // closes the socket, which is how it is told to exit, and waits for it.
+    // This must happen before the measurement: a live fetcher could still
+    // alter the file (it may hold a shared mapping) between the `fstat` and
+    // the guest's reads.
     drop(source);
 
     let measured = spool
@@ -490,8 +507,7 @@ fn pour_into(
     agree(name, declared, written, measured)?;
     if verbose {
         eprintln!(
-            "instar: read {name} into {} ({measured} bytes); it is removed when this run ends",
-            spool.path().display()
+            "instar: read {name} ({measured} bytes); the copy is removed when this run ends"
         );
     }
 
@@ -575,10 +591,12 @@ fn pour_failed(
 /// warning on stderr would be read past.
 ///
 /// The measurement is the authority, and the other two are compared against
-/// it rather than against each other. The declared length is the server's and
-/// the count is the fetcher's; the measurement is this side's own `fstat` of
-/// a descriptor it has held since before the fetcher existed, and it is the
-/// only one of the three that describes what the guest is about to read.
+/// it rather than against each other. The declared length and the count both
+/// reach this side through the fetcher (the first as its report of what the
+/// source said); the measurement is this side's own `fstat` of a descriptor
+/// it has held since before the fetcher existed, the only figure that does
+/// not pass through the fetcher, and the one that describes what the guest is
+/// about to read.
 fn agree(name: &str, declared: u64, written: u64, measured: u64) -> Result<(), String> {
     if declared == measured && written == measured {
         return Ok(());
@@ -842,6 +860,34 @@ mod tests {
         );
     }
 
+    /// The free-space arms of the cap, with the free figure injected.
+    #[test]
+    fn the_cap_arms_are_each_reached() {
+        let dir = Path::new("/spool");
+        let least = SPOOL_FLOOR + SPOOL_RESERVE;
+
+        let err = cap_from_free(dir, least - 1).expect_err("below the least is refused");
+        assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+        let said = err.to_string();
+        assert!(said.contains(&(least - 1).to_string()), "{said}");
+        assert!(said.contains(&least.to_string()), "{said}");
+
+        let cap = cap_from_free(dir, least).expect("exactly the least is accepted");
+        assert_eq!(cap.bytes, SPOOL_FLOOR);
+        assert!(matches!(cap.bound, Bound::FreeSpace));
+
+        let free = SPOOL_CEILING / 2;
+        let cap = cap_from_free(dir, free).expect("between floor and ceiling");
+        assert_eq!(cap.bytes, free - SPOOL_RESERVE, "a reserve is left unspent");
+        assert!(matches!(cap.bound, Bound::FreeSpace));
+
+        for free in [SPOOL_CEILING + SPOOL_RESERVE, SPOOL_CEILING * 4] {
+            let cap = cap_from_free(dir, free).expect("at or above the ceiling");
+            assert_eq!(cap.bytes, SPOOL_CEILING);
+            assert!(matches!(cap.bound, Bound::Ceiling));
+        }
+    }
+
     /// The cap is the smaller of the two bounds, and says which one it is.
     ///
     /// A temporary directory is on a filesystem of unknown size, so the
@@ -852,10 +898,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let cap = cap_for(dir.path()).expect("a measurable filesystem");
         let free = free_space(dir.path()).expect("free space");
-        assert_eq!(cap.bytes, free.min(SPOOL_CEILING));
+        assert_eq!(cap.bytes, free.saturating_sub(SPOOL_RESERVE).min(SPOOL_CEILING));
         assert_eq!(
             cap.bound,
-            if free < SPOOL_CEILING {
+            if free.saturating_sub(SPOOL_RESERVE) < SPOOL_CEILING {
                 Bound::FreeSpace
             } else {
                 Bound::Ceiling

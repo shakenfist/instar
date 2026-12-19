@@ -76,7 +76,8 @@ pub trait Source {
     /// the last, and the copy is then what everything downstream reads. The
     /// descriptor is the privileged side's -- it created the file, named it
     /// and bounded its size -- so this writes forward from wherever it starts
-    /// and does nothing else to it. There is no seek, no truncate and no way
+    /// and appends only. (A shared mapping could still rewrite bytes already
+    /// written, which gains the process nothing.) There is no seek, no truncate and no way
     /// to learn what the file is called, because the process has no call that
     /// could do any of those.
     ///

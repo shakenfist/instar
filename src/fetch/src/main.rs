@@ -147,6 +147,11 @@ missing list means no confinement rather than a quiet default.";
 /// rather than silent.
 const REQUEST_BUFFER: usize = 1024;
 
+/// The smallest buffer a drain copies with. The body goes from the network to
+/// a passed file and never crosses the control socket, so the negotiated
+/// datagram block that sizes the windowed path has no bearing here.
+const DRAIN_BUFFER: usize = 1 << 20;
+
 /// Where the bytes to serve come from, as far as the command line says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backing {
@@ -795,7 +800,7 @@ fn drain(
         return answer_drain(socket, request.id, Status::BadRequest, 0);
     };
 
-    let drained = source.drain_to(file.as_fd(), block_size as usize);
+    let drained = source.drain_to(file.as_fd(), DRAIN_BUFFER.max(block_size as usize));
     let status = match drained.outcome {
         Ok(()) => Status::Ok,
         // The status is all the peer is told; what else is known about the

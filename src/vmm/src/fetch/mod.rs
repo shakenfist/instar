@@ -343,7 +343,7 @@ impl RemoteSource {
     pub fn client_mut(&mut self) -> &mut FetchClient {
         self.client
             .as_mut()
-            .expect("the client is taken only while the source is being dropped")
+            .expect("the client is taken only when the source is settled or dropped, and nothing reads it after")
     }
 
     /// The byte counter, for the read path to tell what it served.
@@ -361,7 +361,7 @@ impl RemoteSource {
     pub fn capacity(&self) -> u64 {
         self.client
             .as_ref()
-            .expect("the client is taken only while the source is being dropped")
+            .expect("the client is taken only when the source is settled or dropped, and nothing reads it after")
             .capacity()
     }
 
