@@ -1153,7 +1153,7 @@ _VHDX_PIN = None
 # the summary key is better stable than appearing and disappearing.
 KNOWN_DEFECT_SKIPS = {}
 
-# What became of each structural comparison, by operation and outcome.
+# What became of each structural comparison, by arm and outcome.
 # The same reasoning as KNOWN_DEFECT_SKIPS, applied to the other ways a
 # comparison does not happen: an iteration that parsed its output and
 # then found no pinned case to judge it against returns no divergence,
@@ -1164,13 +1164,15 @@ KNOWN_DEFECT_SKIPS = {}
 STRUCTURAL_OUTCOMES = {}
 
 
-def _count_structural_outcome(operation, outcome):
-    key = f'{operation}:{outcome}'
+def _count_structural_outcome(arm, outcome):
+    # An arm, not an operation: create has two (`create` for VHDX,
+    # `create_vmdk_split`), counted apart so neither vouches for the other.
+    key = f'{arm}:{outcome}'
     STRUCTURAL_OUTCOMES[key] = STRUCTURAL_OUTCOMES.get(key, 0) + 1
 
 
 def structural_oracle_problems(outcomes):
-    """Operations whose structural comparison ran and compared nothing.
+    """Arms whose structural comparison ran and compared nothing.
 
     `STRUCTURAL_OUTCOMES` was written, logged and put in the run
     summary, and nothing read it. A nightly in which every comparison
@@ -1179,7 +1181,7 @@ def structural_oracle_problems(outcomes):
     names as the risk -- logged one INFO line and exited 0, with the
     structural oracle comparing nothing (#892).
 
-    The rule is "this operation compared nothing" rather than a minimum
+    The rule is "this arm compared nothing" rather than a minimum
     ratio, for the reason tools/ci/check-stestr-run.sh gives for its
     skip floor: there is no legitimate ratio to compare against. How
     many iterations land on a pinned geometry depends on the seed and
@@ -1188,30 +1190,30 @@ def structural_oracle_problems(outcomes):
     realistic cause takes -- a pin that stopped matching, a probe that
     stopped answering, a comparator wired to the wrong operation.
 
-    An operation with no outcomes at all is not reported: the run did
+    An arm with no outcomes at all is not reported: the run did
     not reach its structural comparison, which a short run or one that
     generated no vhdx target legitimately does not. That is the limit
     of what the counters can say by themselves; what they do catch is
     the comparison running throughout a run and refereeing none of it.
 
-    Returns a list of human-readable problems, empty when every
-    operation that recorded an outcome compared at least once.
+    Returns a list of human-readable problems, empty when every arm
+    that recorded an outcome compared at least once.
     """
-    by_operation = {}
+    by_arm = {}
     for key, count in outcomes.items():
-        operation, _, outcome = key.partition(':')
-        by_operation.setdefault(operation, {})[outcome] = count
+        arm, _, outcome = key.partition(':')
+        by_arm.setdefault(arm, {})[outcome] = count
 
     problems = []
-    for operation in sorted(by_operation):
-        counts = by_operation[operation]
+    for arm in sorted(by_arm):
+        counts = by_arm[arm]
         if counts.get('compared'):
             continue
         reasons = ', '.join(
             f'{name} x{count}' for name, count in sorted(counts.items())
         )
         problems.append(
-            f'{operation}: {sum(counts.values())} structural outcome(s), '
+            f'{arm}: {sum(counts.values())} structural outcome(s), '
             f'none compared ({reasons})'
         )
     return problems
@@ -1253,7 +1255,7 @@ def report_structural_problems(problems, log_dir, divergence_count,
         print(f'  {problem}', file=stream)
     print(
         f'\n{REQUIRE_STRUCTURAL_ENV} is set, which declares the pin able to '
-        f'referee\nthe geometries this run produces. An operation that '
+        f'referee\nthe geometries this run produces. An arm that '
         f'reached the\nstructural comparison throughout a run and compared '
         f'none of it is a\ndegraded oracle, and a degraded oracle reports the '
         f'same clean pass as\na working one. The usual cause is a pin set '
@@ -1593,10 +1595,11 @@ def _vmdk_split_want(result):
     The compared set is the extent count, each extent's name as a naming
     scheme, each extent's length, and -- only where the pin recorded a
     sparse extent's header -- the header fields it recorded. The
-    descriptor text is excluded deliberately: its `ddb.*` lines are a
-    known divergence that would fire on every iteration, and at these
-    sizes the descriptor follows from the geometry, which the pin tests
-    already compare across every pinned build.
+    descriptor text is excluded deliberately: its `ddb.*` lines are #964,
+    which would fire on every iteration, and the pinned builds differ on
+    them among themselves; at these sizes the descriptor follows from the
+    geometry, which the pin tests already compare. Compare the text once
+    #964 is fixed, taking the `ddb.*` block per pinned build.
 
     A flat layout has no sparse extent, so the pin records no structure
     for it. That is "no header to compare", not "no pin": its extent

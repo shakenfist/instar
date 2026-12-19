@@ -66,7 +66,10 @@ ALL_TOOLS = tuple(sorted(set(df.LIBYAL_TOOLS.values())))
 SPLIT_VMDK_SUBFORMATS = ('twoGbMaxExtentFlat', 'twoGbMaxExtentSparse')
 MIB = 1024 * 1024
 # The pinned split create sizes the arm draws. 21 GiB is pinned too but is
-# deliberately not drawn: it is eleven extent files per iteration.
+# deliberately not drawn: it is eleven extent files per iteration. A new
+# pinned size at or under the arm's cap is drawn without any change to the
+# fuzzer, and is expected to fail SplitVmdkDrawTest until it is added here:
+# that edit is the record that the wider draw was meant.
 SPLIT_VMDK_DRAWN_SIZES = frozenset(
     {1 * MIB, 2048 * MIB, 2049 * MIB, 4096 * MIB, 5120 * MIB})
 SPLIT_VMDK_UNDRAWN_SIZE = 21 * 1024 * MIB
@@ -549,6 +552,252 @@ class CreateReachesTheComparatorTest(unittest.TestCase):
                 random.Random(1),
             )
         self.assertEqual(div['type'], 'create_vhdx_structure_divergence')
+
+
+class CreateReachesTheSplitVmdkComparatorTest(unittest.TestCase):
+    """A split VMDK draw reaches `compare_vmdk_structure`, from its own directory.
+
+    The VHDX test above is #893's guard; this is the same guard for the
+    second arm, whose branch in `op_create` the picker tests cannot see: a
+    shape can be drawn correctly and never reach the comparator.
+    """
+
+    SHAPE = {'subformat': 'twoGbMaxExtentSparse', 'virtual_size': 2049 * MIB}
+
+    def setUp(self):
+        self.compared = []
+        self.leftovers = []
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _run(self, shape, compare_result=None):
+        def fake_instar(_bin, _argv, args, timeout=None):
+            # What the split directory held when instar was asked to write
+            # into it: an earlier draw's extents must already be gone.
+            out_dir = pathlib.Path(args[-2]).parent
+            self.leftovers.append(sorted(p.name for p in out_dir.iterdir()))
+            return '', '', 0
+
+        def fake_qemu(argv, _args, timeout=None):
+            return ('{"virtual-size": 1}', '', 0) if 'info' in argv else ('', '', 0)
+
+        def fake_compare(image, subformat, virtual_size, operation, context):
+            self.compared.append({
+                'image': image, 'subformat': subformat,
+                'virtual_size': virtual_size, 'operation': operation,
+                'context': context,
+            })
+            return compare_result
+
+        options = ['subformat=twoGbMaxExtentSparse']
+        with mock.patch.object(df, '_create_option_picker',
+                               lambda rng: ('vmdk', '2049M', options, shape)), \
+                mock.patch.object(df, 'run_instar', fake_instar), \
+                mock.patch.object(df, 'run_qemu_img', fake_qemu), \
+                mock.patch.object(df, 'normalise_info_json',
+                                  lambda j, t, p: {'format': t}), \
+                mock.patch.object(df, 'compare_vmdk_structure', fake_compare), \
+                mock.patch.object(df, 'compare_vhdx_structure',
+                                  lambda *_a, **_k: self.fail('the VHDX comparator was called')):
+            return df.op_create('instar', self.tmp / 'i.img', self.tmp / 'q.img',
+                                'vmdk', 30, random.Random(1))
+
+    def test_a_split_draw_reaches_the_comparator(self):
+        self.assertIsNone(self._run(self.SHAPE))
+        self.assertEqual(len(self.compared), 1)
+        call = self.compared[0]
+        self.assertEqual(call['subformat'], 'twoGbMaxExtentSparse')
+        self.assertEqual(call['virtual_size'], 2049 * MIB)
+        # The comparator derives the counter key from this, so 'create'
+        # here is what files it under `create_vmdk_split`.
+        self.assertEqual(call['operation'], 'create')
+        # instar's own output, in the per-draw directory, not qemu's.
+        image = pathlib.Path(call['image'])
+        self.assertEqual(image.name, 'create-instar.vmdk')
+        self.assertEqual(image.parent, self.tmp / 'create-split')
+
+    def test_an_earlier_draws_extents_are_cleared_first(self):
+        split_dir = self.tmp / 'create-split'
+        split_dir.mkdir()
+        (split_dir / 'create-instar-s001.vmdk').write_bytes(b'stale')
+        self._run(self.SHAPE)
+        self.assertEqual(self.leftovers, [[]])
+
+    def test_a_single_file_vmdk_draw_stays_in_the_iteration_directory(self):
+        self.assertIsNone(self._run(None))
+        self.assertEqual(self.compared, [])
+        self.assertFalse((self.tmp / 'create-split').exists())
+
+    def test_a_split_divergence_is_returned(self):
+        div = {'type': 'create_vmdk_split_structure_divergence'}
+        self.assertEqual(self._run(self.SHAPE, compare_result=div), div)
+
+
+def _pinned_result(names, lengths, structure=None):
+    return {'rc': 0, 'extent_names': names, 'extent_lengths': lengths,
+            'structure': structure}
+
+
+class SplitVmdkWantTest(unittest.TestCase):
+    """What `_vmdk_split_want` takes out of one pinned result.
+
+    A None is "this result pins no image", which drops the case from the
+    draw table; anything else is the expectation an image is held to. So
+    a result that should be None and is not referees images against
+    nothing in particular, and one wrongly None silently narrows the arm.
+    """
+
+    HEADER = {'capacity_sectors': 2048, 'grain_size_sectors': 128}
+
+    def _sparse_structure(self, count):
+        return {'extents': [{'header': dict(self.HEADER, n=i)} for i in range(count)]}
+
+    def test_a_failed_create_pins_nothing(self):
+        result = _pinned_result(['$STEM-f001.vmdk'], [MIB])
+        result['rc'] = 1
+        self.assertIsNone(df._vmdk_split_want(result))
+
+    def test_names_and_lengths_of_different_lengths_pin_nothing(self):
+        result = _pinned_result(['$STEM-f001.vmdk', '$STEM-f002.vmdk'], [MIB])
+        self.assertIsNone(df._vmdk_split_want(result))
+
+    def test_no_extents_pins_nothing(self):
+        self.assertIsNone(df._vmdk_split_want(_pinned_result([], [])))
+
+    def test_a_structure_that_failed_to_parse_pins_nothing(self):
+        # With an extent list that would otherwise pass, so it is the
+        # parse_error the result is refused for and not the count.
+        structure = dict(self._sparse_structure(1), parse_error='bad magic')
+        result = _pinned_result(['$STEM-s001.vmdk'], [65536], structure)
+        self.assertIsNone(df._vmdk_split_want(result))
+
+    def test_a_structure_with_another_extent_count_pins_nothing(self):
+        result = _pinned_result(['$STEM-s001.vmdk'], [65536], self._sparse_structure(2))
+        self.assertIsNone(df._vmdk_split_want(result))
+
+    def test_a_flat_result_compares_no_header(self):
+        # The pin records no structure for a flat layout: no header to
+        # compare, which is not the same as no pin.
+        want = df._vmdk_split_want(
+            _pinned_result(['$STEM-f001.vmdk', '$STEM-f002.vmdk'], [2048 * MIB, MIB]))
+        self.assertEqual(want, {'extent_count': 2, 'extents': [
+            {'filename': '$STEM-f001.vmdk', 'file_length': 2048 * MIB},
+            {'filename': '$STEM-f002.vmdk', 'file_length': MIB},
+        ]})
+
+    def test_a_sparse_result_compares_each_extents_header(self):
+        want = df._vmdk_split_want(_pinned_result(
+            ['$STEM-s001.vmdk', '$STEM-s002.vmdk'], [327680, 65536],
+            self._sparse_structure(2)))
+        self.assertEqual(want['extent_count'], 2)
+        self.assertEqual([e['header']['n'] for e in want['extents']], [0, 1])
+        self.assertEqual([e['file_length'] for e in want['extents']], [327680, 65536])
+
+
+class SplitVmdkGotTest(unittest.TestCase):
+    """`_vmdk_split_got` reduces instar's names to the pin's scheme, and only those."""
+
+    def _summary(self, *names):
+        return {'extent_count': len(names), 'extents': [
+            {'filename': name, 'file_length': 10 * i, 'header': {'n': i}}
+            for i, name in enumerate(names)]}
+
+    def test_names_built_from_the_stem_are_reduced(self):
+        got = df._vmdk_split_got(
+            self._summary('create-instar-s001.vmdk', 'create-instar-s002.vmdk'),
+            '/work/create-split/create-instar.vmdk', True)
+        self.assertEqual([e['filename'] for e in got['extents']],
+                         ['$STEM-s001.vmdk', '$STEM-s002.vmdk'])
+        self.assertEqual([e['header'] for e in got['extents']], [{'n': 0}, {'n': 1}])
+
+    def test_a_name_not_built_from_the_stem_is_kept_verbatim(self):
+        # That difference is the finding: reducing it would hide it.
+        got = df._vmdk_split_got(
+            self._summary('create-instar-s001.vmdk', 'elsewhere-s002.vmdk'),
+            '/work/create-instar.vmdk', True)
+        self.assertEqual(got['extents'][1]['filename'], 'elsewhere-s002.vmdk')
+
+    def test_headers_are_left_out_when_the_pin_has_none(self):
+        got = df._vmdk_split_got(self._summary('create-instar-f001.vmdk'),
+                                 '/work/create-instar.vmdk', False)
+        self.assertEqual(got, {'extent_count': 1, 'extents': [
+            {'filename': '$STEM-f001.vmdk', 'file_length': 0}]})
+
+    def test_the_round_trip_against_the_pin_is_clean(self):
+        # A got reduced from the pin's own names equals the want built
+        # from them, so an image matching qemu compares clean.
+        want = df._vmdk_split_want(
+            _pinned_result(['$STEM-f001.vmdk'], [MIB]))
+        got = df._vmdk_split_got(
+            {'extent_count': 1, 'extents': [
+                {'filename': 'out-f001.vmdk', 'file_length': MIB}]},
+            '/work/out.vmdk', False)
+        self.assertEqual(df.vmdk_structural_diff(got, want), [])
+
+
+class CompareVmdkStructureTest(unittest.TestCase):
+    """The split comparator's verdicts and the counters each one files.
+
+    The helpers that read an image are stubbed: what is under test is
+    which outcome each answer becomes, and that it is filed under
+    `create_vmdk_split` rather than the VHDX arm's `create`.
+    """
+
+    WANT = {'extent_count': 1, 'extents': [
+        {'filename': '$STEM-f001.vmdk', 'file_length': MIB}]}
+    IMAGE = '/work/create-split/create-instar.vmdk'
+
+    def setUp(self):
+        self.addCleanup(df.reset_run_counters)
+        df.reset_run_counters()
+
+    def _compare(self, findings=(), summary=None, raises=None, pinned=True):
+        report = types.SimpleNamespace(findings=tuple(findings), unchecked=())
+
+        def fake_parse(_image):
+            if raises is not None:
+                raise raises
+            return 'parsed'
+
+        summary = summary or {'extent_count': 1, 'extents': [
+            {'filename': 'create-instar-f001.vmdk', 'file_length': MIB}]}
+        geometries = {'twoGbMaxExtentFlat': {MIB: {
+            'case': 'vmdk-multi-flat-1M', 'size': '1M', 'want': self.WANT}}} if pinned else {}
+        with mock.patch.object(df, 'check_consistency', lambda _i: report), \
+                mock.patch.object(df, 'parse_vmdk', fake_parse), \
+                mock.patch.object(df, 'vmdk_summarise', lambda _p: summary), \
+                mock.patch.object(df, '_vmdk_split_pin_geometries', lambda: geometries):
+            return df.compare_vmdk_structure(self.IMAGE, 'twoGbMaxExtentFlat', MIB,
+                                             'create', {'size': '1M'})
+
+    def test_an_image_matching_the_pin_compares_clean(self):
+        self.assertIsNone(self._compare())
+        self.assertEqual(df.STRUCTURAL_OUTCOMES, {'create_vmdk_split:compared': 1})
+
+    def test_a_pin_mismatch_is_a_structure_divergence(self):
+        div = self._compare(summary={'extent_count': 1, 'extents': [
+            {'filename': 'create-instar-f001.vmdk', 'file_length': MIB - 512}]})
+        self.assertEqual(div['type'], 'create_vmdk_split_structure_divergence')
+        self.assertEqual(div['pin_case'], 'vmdk-multi-flat-1M')
+        self.assertEqual(div['size'], '1M')
+        self.assertTrue(div['differences'])
+        self.assertEqual(df.STRUCTURAL_OUTCOMES, {'create_vmdk_split:compared': 1})
+
+    def test_an_inconsistent_image_is_reported_as_that_first(self):
+        div = self._compare(findings=['extent 1 is short'])
+        self.assertEqual(div['type'], 'create_vmdk_split_inconsistent')
+        self.assertEqual(div['findings'], ['extent 1 is short'])
+        self.assertEqual(df.STRUCTURAL_OUTCOMES, {'create_vmdk_split:inconsistent': 1})
+
+    def test_an_unpinned_geometry_is_counted_not_diverged(self):
+        self.assertIsNone(self._compare(pinned=False))
+        self.assertEqual(df.STRUCTURAL_OUTCOMES,
+                         {'create_vmdk_split:no_pin_for_geometry': 1})
+
+    def test_an_unparseable_image_is_a_parse_failure(self):
+        div = self._compare(raises=df.VmdkParseError('truncated'))
+        self.assertEqual(div['type'], 'create_vmdk_split_parse_failure')
+        self.assertEqual(df.STRUCTURAL_OUTCOMES, {'create_vmdk_split:parse_failure': 1})
 
 
 class CreatePinnedGeometryTest(unittest.TestCase):

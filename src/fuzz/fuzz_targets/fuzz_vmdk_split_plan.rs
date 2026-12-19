@@ -67,6 +67,10 @@ const EXTENT_ENVELOPE: u64 = 70;
 /// The largest virtual size drawn, in bytes.
 const MAX_VIRTUAL_SIZE: u64 = EXTENT_ENVELOPE * SPLIT_EXTENT_SECTORS * SECTOR;
 
+/// What the half-sized buffer is filled with before the emitter writes
+/// into it. Not ASCII, so never a byte of a descriptor.
+const SENTINEL: u8 = 0xaa;
+
 /// Longest extent-name prefix drawn.
 const MAX_NAME_BYTES: usize = 24;
 
@@ -119,17 +123,6 @@ fuzz_target!(|data: &[u8]| {
 
     let needed = vmdk::build_split_descriptor(&mut [], offset, &layout, &prefix, postfix);
 
-    // The emitter has snprintf semantics: the length it reports is the
-    // full length whatever buffer it was given, so a short buffer must
-    // report the same as an empty one and must not write past its end.
-    let mut truncated = vec![0xaau8; offset + needed / 2];
-    let short_report =
-        vmdk::build_split_descriptor(&mut truncated, offset, &layout, &prefix, postfix);
-    assert_eq!(
-        short_report, needed,
-        "a half-sized buffer reported {short_report} bytes, an empty one {needed}",
-    );
-
     let mut buf = vec![0u8; offset + needed];
     let written = vmdk::build_split_descriptor(&mut buf, offset, &layout, &prefix, postfix);
     assert_eq!(
@@ -137,9 +130,32 @@ fuzz_target!(|data: &[u8]| {
         "the measuring pass sized {needed} bytes and the writing pass wrote {written}",
     );
 
+    // The emitter has snprintf semantics: the length it reports is the
+    // full length whatever buffer it was given, so a short buffer must
+    // report the same as an empty one. It is not a prefix of the full
+    // emit, because a field that would cross the end is skipped whole
+    // rather than cut. What does hold is that every byte it wrote is
+    // the full emit's byte at that index, and nothing before `offset`
+    // is touched. The sentinel cannot be mistaken for a written byte:
+    // every part of the descriptor is ASCII.
+    let mut truncated = vec![SENTINEL; offset + needed / 2];
+    let short_report =
+        vmdk::build_split_descriptor(&mut truncated, offset, &layout, &prefix, postfix);
+    assert_eq!(
+        short_report, needed,
+        "a half-sized buffer reported {short_report} bytes, an empty one {needed}",
+    );
+    for (index, byte) in truncated.iter().enumerate() {
+        let allowed = *byte == SENTINEL || (index >= offset && *byte == buf[index]);
+        assert!(
+            allowed,
+            "the half-sized emit wrote {byte:#04x} at {index}, which the full emit did not",
+        );
+    }
+
     let text = std::str::from_utf8(&buf[offset..offset + written])
         .expect("the emitter built a descriptor that is not UTF-8 from UTF-8 parts");
-    check_round_trip(text, &layout);
+    check_round_trip(text, &layout, &prefix, postfix);
 });
 
 /// Build an extent-name prefix of up to `MAX_NAME_BYTES` from the
@@ -173,6 +189,12 @@ fn check_layout(layout: &SplitLayout, virtual_size_bytes: u64) {
         "the last extent holds {} sectors, more than a full extent ({SPLIT_EXTENT_SECTORS})",
         layout.last_extent_sectors,
     );
+    // Emitted as `ddb.geometry.cylinders`, and deliberately unclamped.
+    assert_eq!(
+        layout.cylinders,
+        layout.total_sectors / (SPLIT_HEADS as u64 * SPLIT_SECTORS_PER_TRACK as u64),
+        "cylinders is not the truncated sectors-per-cylinder quotient",
+    );
     assert_eq!(
         layout.sectors_of_extent(layout.extent_count),
         0,
@@ -198,11 +220,14 @@ fn check_layout(layout: &SplitLayout, virtual_size_bytes: u64) {
 /// The round trip: what the parser reads back must be the layout that
 /// was written, or the documented refusal for a layout that cannot be
 /// read back at all.
-fn check_round_trip(text: &str, layout: &SplitLayout) {
-    let expected_kind = match layout.kind {
-        SplitKind::Sparse => ExtentKind::Sparse,
-        SplitKind::Flat => ExtentKind::Flat,
+fn check_round_trip(text: &str, layout: &SplitLayout, prefix: &[u8], postfix: &[u8]) {
+    let (expected_kind, tag) = match layout.kind {
+        SplitKind::Sparse => (ExtentKind::Sparse, "s"),
+        SplitKind::Flat => (ExtentKind::Flat, "f"),
     };
+    // Both come from the safe alphabet and the fixed postfixes.
+    let prefix = std::str::from_utf8(prefix).expect("a drawn prefix is ASCII");
+    let postfix = std::str::from_utf8(postfix).expect("a postfix is ASCII");
 
     match vmdk::parse_descriptor_extents(text) {
         Ok(parsed) => {
@@ -228,7 +253,14 @@ fn check_round_trip(text: &str, layout: &SplitLayout) {
                 );
                 assert_eq!(extent.kind, expected_kind, "extent {index}: wrong storage kind");
                 assert_eq!(extent.access, ExtentAccess::Rw, "extent {index}: wrong access mode");
-                assert!(!extent.filename.is_empty(), "extent {index}: no backing file named");
+                // One-based and padded to at least three digits, so the
+                // thousandth extent is `-s1000`: the rule the differential
+                // fuzzer's info normaliser matches extent names by.
+                let expected_name = format!("{prefix}-{tag}{:03}{postfix}", index + 1);
+                assert_eq!(
+                    extent.filename, expected_name,
+                    "extent {index} reads back under the wrong name",
+                );
                 assert_eq!(
                     extent.offset_sectors, 0,
                     "extent {index} starts {} sectors into its own file",

@@ -86,11 +86,12 @@ The `create` picker draws, beyond the qcow2 and raw shapes: VHDX
 `subformat` (unset, `dynamic` or `fixed`) and both `block_state_zero`
 values; VMDK `monolithicFlat`, `twoGbMaxExtentSparse` and
 `twoGbMaxExtentFlat`; and `preallocation=falloc` and `full` on VMDK and
-VHDX (not on the split subformats, see below). For `monolithicFlat` the two tools name the flat extent
-after their own output file, so the info normaliser rewrites the
-side-specific name before comparing. The fuzzer imports that normaliser
-from `tests/helpers/info_json.py` rather than keeping a copy, so the
-integration suite and the fuzzer cannot drift apart.
+VHDX (not on the split subformats, see below). For `monolithicFlat` the
+two tools name the flat extent after their own output file, so the info
+normaliser rewrites the side-specific name before comparing. The fuzzer
+imports that normaliser from `tests/helpers/info_json.py` rather than
+keeping a copy, so the integration suite and the fuzzer cannot drift
+apart.
 
 #### The split VMDK arm
 
@@ -119,8 +120,13 @@ The arm has two oracles, and the second is what makes it worth having:
    the pin and not against live qemu-img, because re-running qemu-img
    every iteration would rediscover every open VMDK divergence nightly.
    The descriptor text is deliberately not compared: its `ddb.*` lines
-   are a known, filed divergence that would fire on every iteration, and
-   at these sizes the descriptor follows from the geometry. Only a size
+   are [#964](https://github.com/shakenfist/instar/issues/964), which
+   would fire on every iteration, and the pinned builds disagree on them
+   among themselves (`ddb.toolsVersion` appears from qemu 6.2.0). At
+   these sizes the descriptor follows from the geometry, which the pin
+   tests already compare. The text can come back into the compared set
+   once #964 is fixed and the comparison takes the `ddb.*` block per
+   pinned build rather than from one. Only a size
    whose pinned builds all agree on the compared fields is drawn.
 2. **The consistency check.** `check_consistency` in
    `tests/helpers/vmdk_structure.py` needs no reference image: it holds
@@ -208,13 +214,12 @@ outcomes `compared`, `no_pin_for_geometry`, `parse_failure` and
 `inconsistent` (the consistency check found the image disagreeing with
 itself). Both arms run under create, and a run where one compared
 everything and the other compared nothing must not read as a working
-oracle. Only `compared` is coverage. The counts are
-logged once at the end of a run as well, because an iteration that
-parsed its output and then found no pinned case to judge it against
-returns no divergence, which otherwise reads exactly like a clean
-comparison -- so a pin set that stopped matching, or a probe that
-stopped answering, could zero this arm with the summary still saying
-nothing was wrong.
+oracle. Only `compared` is coverage. The counts are logged once at the
+end of a run as well, because an iteration that parsed its output and
+then found no pinned case to judge it against returns no divergence,
+which otherwise reads exactly like a clean comparison -- so a pin set
+that stopped matching, or a probe that stopped answering, could zero
+this arm with the summary still saying nothing was wrong.
 
 A short mixed-operation run can easily compare nothing at all, and the
 numbers below say how little. Both were measured on this tree, with
@@ -360,10 +365,11 @@ is indistinguishable from a clean one. The outcomes are counted per arm
 -- `compared`, `no_pin_for_geometry`, `no_virtual_size`,
 `parse_failure`, `truncated_inside_region`, and for the split VMDK arm
 `inconsistent` -- and a run in which an arm reached its comparison and
-compared *none* of it has a degraded oracle. `INSTAR_REQUIRE_STRUCTURAL`, which the
-nightly workflow sets, makes that a failure naming the arm and
-its outcomes; without it the run logs the problem and carries on, since
-a short local run legitimately lands on no pinned geometry. The verdict
+compared *none* of it has a degraded oracle.
+`INSTAR_REQUIRE_STRUCTURAL`, which the nightly workflow sets, makes that
+a failure naming the arm and its outcomes; without it the run logs the
+problem and carries on, since a short local run legitimately lands on no
+pinned geometry. The verdict
 is recorded as `structural_problems` in `summary-<seed>.json` beside the
 raw `structural_outcomes`, so a reader of the summary need not
 re-derive it. The rule is "compared nothing" rather than a minimum

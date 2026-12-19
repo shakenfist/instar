@@ -5,14 +5,10 @@
 //! or `parse_extent_line`, which are the read side of every
 //! multi-extent descriptor instar opens and had inline unit tests only.
 //!
-//! The same text is fed twice: once as `String::from_utf8_lossy`, so
-//! arbitrary bytes reach the parser with their invalid sequences
-//! replaced, and once through `str::from_utf8` so that an input which
-//! is already valid UTF-8 is parsed as the exact bytes libFuzzer chose
-//! rather than as a replaced copy. The two differ wherever the input
-//! holds a multi-byte sequence: lossy substitution changes the byte
-//! length of a filename slice, which is what the quoted-field scan
-//! measures.
+//! The input goes through `String::from_utf8_lossy`, which borrows a
+//! valid UTF-8 input unchanged and replaces only invalid sequences, so
+//! one parse covers both the exact bytes libFuzzer chose and arbitrary
+//! bytes. A second, `str::from_utf8` parse would see the same text.
 //!
 //! Three properties are asserted on top of the absence of a panic:
 //!
@@ -41,12 +37,7 @@ use libfuzzer_sys::fuzz_target;
 use vmdk::{ExtentKind, ParsedExtents, MAX_EXTENTS};
 
 fuzz_target!(|data: &[u8]| {
-    let lossy = String::from_utf8_lossy(data);
-    exercise(&lossy);
-
-    if let Ok(text) = std::str::from_utf8(data) {
-        exercise(text);
-    }
+    exercise(&String::from_utf8_lossy(data));
 });
 
 /// Parse `text` through both entry points and check the three

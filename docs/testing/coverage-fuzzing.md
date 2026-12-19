@@ -240,13 +240,10 @@ header and the older key=value descriptor walk, while
 `parse_descriptor_extents`, `parse_extent_line`, `split_layout` and
 `build_split_descriptor` had inline unit tests only.
 
-`fuzz_vmdk_extents` feeds the same input to the parser twice, once as
-`String::from_utf8_lossy` so arbitrary bytes get there at all, and once
-through `str::from_utf8` so an input that is already valid UTF-8 is
-parsed as the bytes libFuzzer chose — the two differ wherever a
-multi-byte sequence changes the byte length of a filename slice, which
-is what the quoted-field scan measures. Beyond the absence of a panic
-it asserts that a successful parse holds at most `MAX_EXTENTS` extents
+`fuzz_vmdk_extents` hands the parser `String::from_utf8_lossy` of its
+input, which leaves valid UTF-8 untouched and replaces only invalid
+sequences, so one parse reaches both the bytes libFuzzer chose and
+arbitrary bytes. Beyond the absence of a panic it asserts that a successful parse holds at most `MAX_EXTENTS` extents
 with every index below `len()` populated, that the whole-descriptor
 walk and the single-line entry point agree field for field on every
 extent line, and that an empty filename only ever belongs to a `ZERO`
@@ -262,10 +259,15 @@ create writes several files from a host-plus-guest path rather than one
 and require the extent count and every per-extent sector count to agree
 with the `SplitLayout` that produced them. That needs no qemu, no
 pinned baseline and no file on disk, and it is the check neither side's
-unit tests can make. It also asserts the emitter's snprintf semantics —
-a half-sized buffer reports the same length as an empty one — and the
-layout's own arithmetic, that the extents tile the disk exactly with no
-short extent in the middle and no zero-length extent on the end. Both
+unit tests can make. Each extent must read back under the name the
+emitter's naming rule gives it, the one the differential fuzzer's info
+normaliser relies on. It also asserts the emitter's snprintf semantics
+— a half-sized buffer reports the same length as an empty one, and
+holds only bytes the full emit wrote at the same place, since the
+emitter skips a field that does not fit rather than writing part of it
+— and the layout's own arithmetic: the CHS cylinder count, and that the
+extents tile the disk exactly with no short extent in the middle and no
+zero-length extent on the end. Both
 documented refusals are outcomes rather than failures, each asserted
 against the layout that must produce it: `NoExtents` for a zero-extent
 layout, `TooManyExtents` past `MAX_EXTENTS`.
