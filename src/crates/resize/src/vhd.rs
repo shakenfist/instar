@@ -123,7 +123,7 @@ fn compute_new_max_entries(new_virtual_size: u64, block_size: u32) -> u32 {
 /// block's host byte offset. None if every entry is unallocated.
 fn first_allocated_block_offset(bat_bytes: &[u8], block_size: u32) -> Option<u64> {
     let mut min: Option<u64> = None;
-    for chunk in bat_bytes.chunks_exact(4) {
+    for chunk in bat_bytes.as_chunks::<4>().0 {
         let entry = be_u32(chunk, 0);
         if entry == BAT_UNALLOCATED {
             continue;
