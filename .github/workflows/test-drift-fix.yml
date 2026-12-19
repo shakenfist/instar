@@ -114,7 +114,7 @@ jobs:
           # the first step, ahead of the Claude step's own `if:` gate,
           # so the cleanup happens whether or not that step runs.
           rm -f "${{ github.workspace }}/claude-stream.jsonl" \
-                ${{ github.workspace }}/claude-stderr.txt
+                "${{ github.workspace }}/claude-stderr.txt"
 
       - name: Set environment variables
         run: |
@@ -264,6 +264,7 @@ jobs:
       - name: Report that the prior CI state could not be read
         if: |
           steps.initial_test.outputs.tests_passed == 'true' &&
+          steps.prior_failures.outputs.has_prior_failures != 'true' &&
           steps.prior_failures.outputs.prior_failures_unknown == 'true'
         env:
           GH_TOKEN: ${{ github.token }}

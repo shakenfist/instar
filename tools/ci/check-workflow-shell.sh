@@ -69,7 +69,7 @@ fi
 # rather than one spelling of it. The repository has no other use for
 # `paths:`.
 PATHS_KEY="$(grep -nE '^[[:space:]]*paths[[:space:]]*:' "${CONFIG}" || true)"
-SUPPRESSED="$(grep -oE "'?SC[0-9]+" "${CONFIG}" | tr -d "'" | sort -u || true)"
+SUPPRESSED="$(grep -vE '^[[:space:]]*#' "${CONFIG}" | grep -oE "'?SC[0-9]+" | tr -d "'" | sort -u || true)"
 if [ -n "${PATHS_KEY}" ] || [ -n "${SUPPRESSED}" ]; then
     printf '%s suppresses findings for the workflows:\n' "${CONFIG}" >&2
     [ -z "${PATHS_KEY}" ] || printf '%s\n' "${PATHS_KEY}" | sed 's/^/  paths: line /' >&2

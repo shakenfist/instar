@@ -158,7 +158,7 @@ if ! python3 -I - "${SOURCE}" "${WORK}/no-loops.rs" <<'PYEOF'
 import re
 import sys
 src = open(sys.argv[1], encoding='utf-8').read()
-open(sys.argv[2], 'w', encoding='utf-8').write(re.sub(r'run_guest\(', 'other_fn(', src).replace('fn other_fn<', 'fn run_guest<', 1))
+open(sys.argv[2], 'w', encoding='utf-8').write(re.sub(r'run_guest\(', 'other_fn(', src))
 PYEOF
 then
     fail 'the mutation did not apply: its literal has drifted from the source'

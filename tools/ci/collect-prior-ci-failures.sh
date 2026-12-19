@@ -54,10 +54,12 @@ emit() {
 HEAD_SHA="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha')"
 printf 'Pull request #%s head is %s\n' "${PR_NUMBER}" "${HEAD_SHA}"
 
+# Only GitHub Actions jobs have a log at actions/jobs/ID/logs; a failed
+# check run from another app would 404 and read as an unreadable log.
 # Paginated: a head has more check runs than one page of 30, and a
 # failure on a later page that is never fetched reads as no failure.
 FAILED_RUNS="$(gh api --paginate "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" \
-    --jq '.check_runs[] | select(.conclusion == "failure") | {name, id}' \
+    --jq '.check_runs[] | select(.conclusion == "failure" and .app.slug == "github-actions") | {name, id}' \
     | jq -s '.')"
 
 RUN_IDS="$(printf '%s' "${FAILED_RUNS}" | jq -r '.[].id')"
