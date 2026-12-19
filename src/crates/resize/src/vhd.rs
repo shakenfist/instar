@@ -206,11 +206,8 @@ fn build_bat_extension(
     if buf.len() < bytes {
         return Err(ResizeError::ScratchTooSmall);
     }
-    for chunk in buf[..bytes].chunks_exact_mut(4) {
-        chunk[0] = 0xFF;
-        chunk[1] = 0xFF;
-        chunk[2] = 0xFF;
-        chunk[3] = 0xFF;
+    for chunk in buf[..bytes].as_chunks_mut::<4>().0 {
+        *chunk = [0xFF; 4];
     }
     Ok(bytes)
 }
@@ -370,11 +367,8 @@ fn plan_dynamic_grow_relocate<'a>(
             .min(old_bat_bytes)
             .min(bat_buf.len());
         bat_buf[..copy_len].copy_from_slice(&opts.existing_bat[..copy_len]);
-        for chunk in bat_buf[copy_len..].chunks_exact_mut(4) {
-            chunk[0] = 0xFF;
-            chunk[1] = 0xFF;
-            chunk[2] = 0xFF;
-            chunk[3] = 0xFF;
+        for chunk in bat_buf[copy_len..].as_chunks_mut::<4>().0 {
+            *chunk = [0xFF; 4];
         }
     }
 
