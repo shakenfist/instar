@@ -137,8 +137,11 @@ path. It is accepted by every operation that reads a URL -- `info`,
 `snapshot --list` and `copy` -- and by none of the others, where a URL is
 refused outright. A path or a `file://` URL given alongside it is read as it
 would have been without it, since both are already a local file and copying
-one would be a slower way to read it. The flag changes nothing about those
-inputs, so a script can pass it for whatever input it is handed.
+one would be a slower way to read it. The flag changes nothing about reading those
+inputs, so a script can pass it for whatever input it is handed. The
+directory is still checked whenever the flag is given, so a bad one is
+refused whatever the input turns out to be. For `dd` the flag goes before
+the operands: after them it is taken as an operand and refused.
 
 A URL, though, is copied whatever its server can do. The flag says to read
 the object once rather than asking instar to decide, so a server that serves

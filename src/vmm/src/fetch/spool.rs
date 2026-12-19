@@ -429,8 +429,8 @@ pub fn open_spooled_input(
     verbose: bool,
     dir: &Path,
 ) -> Result<OpenedInput, String> {
-    let spool = SpoolFile::create(dir).map_err(|err| err.to_string())?;
     let cap = cap_for(dir).map_err(|err| err.to_string())?;
+    let spool = SpoolFile::create(dir).map_err(|err| err.to_string())?;
     let name = target.redacted_url();
 
     let source = connect::spawn_remote_fetcher(
@@ -687,7 +687,9 @@ mod tests {
             &target,
             PinnedEndpoint::new(server.addr),
             &[],
-            true,
+            // Not verbose: a diagnostic line written to a regular-file stderr
+            // under a small RLIMIT_FSIZE would kill the fetcher before the drain.
+            false,
             Reading::Whole { cap },
         )
     }
