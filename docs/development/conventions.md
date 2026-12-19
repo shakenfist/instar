@@ -213,7 +213,8 @@ outgrowing its entry; that asks for a raised entry and a reason, not a
 shorter comment. `tools/comment-block-exclude` is the comment pass's
 own exclude file, in the same format as `tools/source-size-exclude`
 below. It holds `prototypes/`, for the same reason the length pass
-skips it, and the byte-identical copies of shakenfist/development templates, whose comments can only change in the template.
+skips it, and the byte-identical copies of shakenfist/development
+templates, whose comments can only change in the template.
 
 There is no cap and nothing is ever forced to split. Every tracked
 source file over 1,500 lines is listed in `tools/source-size-baseline`
