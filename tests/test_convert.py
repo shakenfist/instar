@@ -8026,6 +8026,47 @@ class TestConvertNoCreate(InstarTestBase):
             self.assert_bytes_identical(target.read_bytes(), b'\xcd' * self.SMALLER_TARGET,
                                         'a refused run wrote to the target')
 
+    def assert_structured_target_refused(self, create_format, size, out_format, message):
+        """A `-n` target qemu-img refuses is refused too, and left untouched (#995).
+
+        instar writes a fresh image over a structured target, so it used
+        to read nothing of it and convert into any file at all.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            target = Path(td) / 'tgt.img'
+            subprocess.run(
+                ['qemu-img', 'create', '-q', '-f', create_format, str(target), str(size)],
+                capture_output=True, check=True, timeout=QEMU_TOOL_TIMEOUT)
+            before = target.read_bytes()
+            oracle = Path(td) / 'oracle.img'
+            oracle.write_bytes(before)
+            q = subprocess.run(
+                ['qemu-img', 'convert', '-n', '-O', out_format, str(source), str(oracle)],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertNotEqual(q.returncode, 0, 'the oracle accepts this target')
+
+            cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', out_format,
+                   str(source), str(target)]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            self.assertNotEqual(r.returncode, 0, f'converted into the target: {r.stdout!r}')
+            self.assertIn(message, r.stderr)
+            self.assert_bytes_identical(target.read_bytes(), before,
+                                        'a refused run wrote to the target')
+
+    def test_no_create_refuses_a_qcow2_target_declaring_less_than_the_source(self):
+        self.assert_structured_target_refused(
+            'qcow2', self.SMALLER_TARGET, 'qcow2', 'declares a virtual size of')
+
+    def test_no_create_refuses_a_vpc_target_declaring_less_than_the_source(self):
+        self.assert_structured_target_refused(
+            'vpc', self.SMALLER_TARGET, 'vpc', 'declares a virtual size of')
+
+    def test_no_create_refuses_a_target_not_in_the_output_format(self):
+        self.assert_structured_target_refused(
+            'raw', self.LARGER_TARGET, 'qcow2', 'is not a qcow2 image')
+
     def test_no_create_matches_qemu_on_a_source_with_interior_zeros(self):
         """A source with zero ranges leaves the target as qemu-img leaves it.
 

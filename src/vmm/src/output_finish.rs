@@ -27,6 +27,7 @@
 
 use std::path::Path;
 
+use crate::escape::terminal_safe;
 use crate::sector_rounding::sector_rounded;
 use crate::{IMAGE_FORMAT_QCOW2, IMAGE_FORMAT_VHD, IMAGE_FORMAT_VHDX, IMAGE_FORMAT_VMDK4};
 
@@ -338,6 +339,136 @@ pub(crate) fn padding_window(
     // At most `sector_size - 1` bytes, so the cast cannot lose any: a
     // sector size is validated as a power of two no larger than 64 KiB.
     Some((out_vsize, (end - out_vsize) as usize))
+}
+
+/// Why a structured `--no-create` target cannot take this conversion,
+/// or `None` when it can.
+///
+/// `qemu-img convert -n` opens the target as an image of the `-O`
+/// format, so it refuses a file that is not one ("Image is not in qcow2
+/// format") and a target whose declared virtual size is smaller than
+/// the source's ("output file is smaller than input file"); measured on
+/// qemu-img 10.0.13 for qcow2, vpc, vhdx and vmdk. instar writes a fresh
+/// image over the target from offset zero, so it would otherwise do
+/// neither check: it converted into a raw file named with `-O qcow2`,
+/// and into a qcow2 declaring half the source's size (issue #995).
+///
+/// The comparison is against the *declared* virtual size, not the
+/// file's length, which is what a raw target is held to: a structured
+/// image's file is routinely much smaller than the disk it declares.
+/// `probed_format` and `probed_virtual_size` are the sandboxed `info`
+/// operation's report on the target -- the host does not parse the
+/// target itself -- so the format string is untrusted when printed.
+pub(crate) fn structured_no_create_refusal(
+    output: &str,
+    target_format: &str,
+    probed_format: &str,
+    probed_virtual_size: u64,
+    needed: u64,
+) -> Option<String> {
+    if probed_format != target_format {
+        return Some(format!(
+            "convert: --no-create target {} is not a {target_format} image (it reads as {}); \
+             convert without --no-create to replace it, or name its own format with -O",
+            terminal_safe(output),
+            terminal_safe(probed_format)
+        ));
+    }
+    if probed_virtual_size < needed {
+        return Some(format!(
+            "convert: the output image, {}, declares a virtual size of {probed_virtual_size} \
+             bytes, smaller than the {needed} bytes this conversion needs; --no-create will \
+             not grow it",
+            terminal_safe(output)
+        ));
+    }
+    None
+}
+
+/// Refuse a structured `--no-create` target that
+/// [`structured_no_create_refusal`] refuses, reading it through the
+/// sandboxed `info` operation as chain discovery reads an input.
+///
+/// Only a regular file is read. A device's length is measured by
+/// `stat` there, which says 0 for one (#1045), so a device is written
+/// into unchecked; and a missing target is left to the open that
+/// follows, which names it.
+pub(crate) fn check_structured_no_create_target(
+    output: &str,
+    target_format: &str,
+    sector_size: u32,
+    needed: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = Path::new(output);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let probed = crate::execute_info_operation(path, sector_size, false).map_err(|e| {
+        format!(
+            "convert: reading the --no-create target {}: {e}",
+            terminal_safe(output)
+        )
+    })?;
+    match structured_no_create_refusal(
+        output,
+        target_format,
+        &probed.format,
+        probed.virtual_size,
+        needed,
+    ) {
+        Some(refusal) => Err(refusal.into()),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod no_create_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_structured_target_of_the_named_format_and_size_is_written_into() {
+        let needed = 1024 * 1024;
+        assert_eq!(
+            structured_no_create_refusal("t", "qcow2", "qcow2", needed, needed),
+            None
+        );
+        assert_eq!(
+            structured_no_create_refusal("t", "vpc", "vpc", 2 * needed, needed),
+            None
+        );
+    }
+
+    #[test]
+    fn a_structured_target_declaring_less_than_the_source_is_refused() {
+        let needed = 1024 * 1024;
+        let refusal =
+            structured_no_create_refusal("t.qcow2", "qcow2", "qcow2", needed - 512, needed)
+                .expect("a target one sector short is refused");
+        assert!(
+            refusal.contains(&format!("{} bytes", needed - 512)),
+            "{refusal}"
+        );
+        assert!(refusal.contains(&format!("{needed} bytes")), "{refusal}");
+    }
+
+    #[test]
+    fn a_target_in_another_format_is_refused_whatever_its_size() {
+        let needed = 1024 * 1024;
+        for probed in ["raw", "vpc", "unknown"] {
+            let refusal = structured_no_create_refusal("t", "qcow2", probed, 4 * needed, needed)
+                .unwrap_or_else(|| panic!("a {probed} target named qcow2 was written into"));
+            assert!(refusal.contains("is not a qcow2 image"), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn the_probed_format_is_escaped_when_printed() {
+        // The format string is the guest's report on a file the user
+        // named, so it is untrusted.
+        let refusal =
+            structured_no_create_refusal("t", "qcow2", "\x1b[2Jraw", 0, 1).expect("refused");
+        assert!(!refusal.contains('\x1b'), "{refusal:?}");
+    }
 }
 
 /// What a `--no-create` run has to give back to the target it was given,

@@ -216,6 +216,8 @@ resized: its length is the user's, not the conversion's.
 | exactly the source's size | written into, length unchanged | the same |
 | a raw file smaller than the source | refused, target untouched | refused ("output file is smaller than input file") |
 | a structured image whose own file is small | written into, and the file grows | the same |
+| a structured image declaring a smaller virtual size than the source | refused, target untouched | refused ("output file is smaller than input file") |
+| a file that is not an image of the `-O` format | refused, target untouched | refused ("Image is not in qcow2 format") |
 | a symlink to a target large enough | followed, written through, link kept | the same |
 | a block or character device | written into; measured by its capacity, refused if too small | the same |
 | a `monolithicFlat` VMDK | refused | written into, through the extent its own descriptor names |
@@ -340,16 +342,25 @@ A structured target is a different matter: its file is usually much
 smaller than its virtual size -- a freshly created 1 MiB qcow2 is a
 couple of hundred kilobytes -- so the file has to be allowed to grow,
 and the comparison qemu-img makes is against the target's *declared*
-virtual size rather than its length.
+virtual size rather than its length. instar makes the same comparison,
+and refuses a target that is not an image of the `-O` format at all, as
+qemu-img does: both are read by the sandboxed `info` operation before
+the target is opened, the way chain discovery reads an input, so the
+host parses nothing of the target itself. A target whose format is
+wrong, or whose declared size is smaller than the source's, is left
+exactly as it was.
 
-> **Divergence.** instar does not read a structured `-n` target's
-> declared virtual size, so it does not make that comparison: it writes
-> a fresh image over the target from offset zero, which rewrites the
-> header the size would have been read from. A target whose virtual size
-> is smaller than the source's is therefore converted where qemu-img
-> refuses it. The result is a well-formed image of the source, not a
-> damaged one, which is why this is recorded rather than refused.
-> Tracked as [#995](https://github.com/shakenfist/instar/issues/995).
+Only a regular file is read this way. A structured image written onto a
+block device is not, because the probe measures its input with `stat`,
+which reports 0 for a device node
+([#1045](https://github.com/shakenfist/instar/issues/1045)); such a
+target is written into unchecked, as every structured `-n` target was
+before.
+
+Converting into a target in the right format that declares *more* than
+the source still differs from qemu-img: qemu writes through the target's
+own metadata and keeps its declared size, where instar writes a fresh
+image of the source's size over it.
 
 > **Divergence.** A structured `-n` target longer than the image this
 > run writes keeps its trailing bytes, which are the previous image's.

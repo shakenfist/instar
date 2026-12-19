@@ -68,8 +68,8 @@ use escape::{json_escape, terminal_safe, terminal_safe_path};
 use io_thread::{DeviceRole, IoDevice};
 use ioevent::IoEvent;
 use output_finish::{
-    flush_error, flush_one_output, open_finished_output, output_paths_to_flush,
-    structured_convert_target, FinishedOutput, NoCreateFinish,
+    check_structured_no_create_target, flush_error, flush_one_output, open_finished_output,
+    output_paths_to_flush, structured_convert_target, FinishedOutput, NoCreateFinish,
 };
 use sector_rounding::{sector_rounded, sector_rounded_length, unroundable};
 use stats::VmmStats;
@@ -21067,6 +21067,16 @@ fn execute_convert(
     };
 
     let is_structured_output = structured_convert_target(target_format, is_vmdk_flat_output);
+    // A structured `--no-create` target is held to its format and its
+    // declared virtual size, as qemu-img holds it.
+    if exec.no_create && is_structured_output {
+        check_structured_no_create_target(
+            &exec.output,
+            image_format_name(target_format),
+            exec.sector_size,
+            out_vsize,
+        )?;
+    }
     // The guest VHD writer declares a CHS-rounded virtual size for a
     // windowed dd copy (it stamps `chs_rounded_size(out_vsize)`, matching
     // qemu-img dd; see convert/main.rs ImageFormat::Vhd). That rounding can
@@ -21151,8 +21161,8 @@ fn execute_convert(
         // extending it past the size they set is the same class of
         // surprise as truncating it. For a raw target the file's length
         // is its virtual size, so the comparison can be made here; a
-        // structured target's declared virtual size is not read, which
-        // is recorded in docs/convert.md.
+        // structured target was held to its declared virtual size
+        // above.
         //
         // Three things the length of a path is not:
         //
