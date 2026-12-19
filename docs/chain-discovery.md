@@ -261,6 +261,7 @@ What instar's `--chain` does differently:
 | `Circular reference detected` | Chain loops back to itself | Fix the image chain |
 | `Info operation failed` | Image parsing error | Check if image is corrupted |
 | `records a reference in Windows convention` | The image names its backing, its external data file or a VMDK parent in Windows convention (`C:\images\base.qcow2`, `C:/images/base.qcow2`, `C:base.qcow2`, `\\server\share\base.qcow2`) | Rewrite the reference as a POSIX path, with `instar rebase -u -b`. The same name is also a legal POSIX file name, so instar refuses it rather than opening whatever sits beside the image under that name; `qemu-img` refuses it too, as an unknown protocol. `create -b` and `rebase -b` refuse to *write* one of these for the same reason, so the remediation cannot hand back the same image |
+| `file length of N bytes cannot be rounded up to a whole 512-byte sector` | A source, typically a remote one, advertises a length within 511 bytes of `u64::MAX`, so rounding it up to a sector would wrap to zero | None: the length is impossible. `info` and `convert` refuse the same value, naming what was being rounded |
 
 ## Operations Using Chain Discovery
 

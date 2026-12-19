@@ -17,9 +17,12 @@
 //! length, and `main.rs` is already over the size the ratchet in
 //! `tools/source-size-baseline` wants justified. The split was asked for
 //! in review on #997, which had raised that entry three rounds running.
-//! `no_create_short_target_error` stays in `main.rs`, beside the other
-//! convert and create message builders, because it refuses a target
-//! before the guest runs rather than finishing one afterwards.
+//! The one exception is [`check_structured_no_create_target`], which
+//! refuses a `--no-create` target before the guest runs and so reads it
+//! through the sandboxed `info` operation. It lives here beside its pure
+//! rule, `structured_no_create_refusal`; the length-only
+//! `no_create_short_target_error` stays in `main.rs` with the other
+//! convert and create message builders.
 //!
 //! What is *not* here is the decision to run each pass, which stays with
 //! `execute_convert`: these are the rules, and the caller is the one
@@ -393,6 +396,10 @@ pub(crate) fn structured_no_create_refusal(
 /// `stat` there, which says 0 for one (#1045), so a device is written
 /// into unchecked; and a missing target is left to the open that
 /// follows, which names it.
+///
+/// The probe always reads in secure mode, as chain discovery does, so
+/// `unknown` in the refusal means "no recognised header": a raw file with
+/// no partition table reads that way even under `--unsafe-quirks`.
 pub(crate) fn check_structured_no_create_target(
     output: &str,
     target_format: &str,

@@ -175,7 +175,10 @@ own file length rounded up to a 512-byte sector, which is what
 `qemu-img info` reports for one and what `instar info` prints: a
 1536-byte raw file converts to a 1536-byte raw image, and to a qcow2
 whose virtual size is 1536. A file shorter than one sector rounds up,
-so a 100-byte source converts to 512 bytes.
+so a 100-byte source converts to 512 bytes. A length within 511 bytes of
+`u64::MAX` cannot be rounded without wrapping to zero, so it is refused
+with "cannot be rounded up to a whole 512-byte sector" rather than
+converted; `instar info` refuses it the same way.
 
 `dd` is the exception, because its `count`, `skip` and `seek` operands
 describe a window of the source rather than the whole of it; see

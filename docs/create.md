@@ -493,9 +493,10 @@ the parent.
 A reference written in Windows convention is refused rather than
 recorded, before any output file is opened: `C:\images\base.qcow2`,
 `C:/images/base.qcow2`, the drive-relative `C:base.qcow2` and
-`\\server\share\base.qcow2` all name no file on a POSIX host, and chain discovery refuses such a reference
-when it reads one back, so recording one would author an image whose
-chain neither instar nor `qemu-img` can walk. `qemu-img create`
+`\\server\share\base.qcow2` all name no file on a POSIX host, and
+chain discovery refuses such a reference when it reads one back, so
+recording one would author an image whose chain neither instar nor
+`qemu-img` can walk. `qemu-img create`
 writes it and leaves the failure to whoever opens the image next;
 instar is deliberately the stricter of the two here, as `rebase -b`
 is. This is about the reference the *operator* types: the Windows-

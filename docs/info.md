@@ -340,6 +340,11 @@ child's `file length`. `--ignore-quirks` does not change the column: it asks
 for the true filesystem size in place of the computed one, and there is no
 filesystem.
 
+The file length and virtual size are rounded up to a 512-byte sector before
+they are printed. A length within 511 bytes of `u64::MAX` cannot be rounded
+without wrapping to zero, and `info` refuses it with "cannot be rounded up to
+a whole 512-byte sector" rather than print a wrong figure.
+
 ### `--chain`
 
 Refused over a URL, as it is over `file://`, with
