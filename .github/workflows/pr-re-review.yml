@@ -240,7 +240,7 @@ jobs:
               ;;
           esac
           echo "Pull request head is ${head_sha}"
-          echo "head_sha=${head_sha}" >> $GITHUB_OUTPUT
+          echo "head_sha=${head_sha}" >> "$GITHUB_OUTPUT"
 
           # gh api writes the error body to *stdout* on a 404 and exits
           # non-zero, so the exit status is the only thing which says
@@ -281,13 +281,17 @@ jobs:
           done
 
           if [ "${merged}" = "true" ]; then
-            echo "ref=refs/pull/${PR_NUMBER}/merge" >> $GITHUB_OUTPUT
-            echo "merged=true" >> $GITHUB_OUTPUT
+            {
+              echo "ref=refs/pull/${PR_NUMBER}/merge"
+              echo "merged=true"
+            } >> "$GITHUB_OUTPUT"
             echo "Reviewing the merge of ${head_sha} into the base"
           else
-            echo "ref=refs/pull/${PR_NUMBER}/head" >> $GITHUB_OUTPUT
-            echo "merged=false" >> $GITHUB_OUTPUT
-            echo "reason=${reason}" >> $GITHUB_OUTPUT
+            {
+              echo "ref=refs/pull/${PR_NUMBER}/head"
+              echo "merged=false"
+              echo "reason=${reason}"
+            } >> "$GITHUB_OUTPUT"
             echo "Falling back to the pull request head ${head_sha}"
           fi
 

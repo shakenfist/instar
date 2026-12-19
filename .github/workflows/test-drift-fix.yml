@@ -113,15 +113,15 @@ jobs:
           # artifact name, misleading anyone who opens it. Placed as
           # the first step, ahead of the Claude step's own `if:` gate,
           # so the cleanup happens whether or not that step runs.
-          rm -f ${{ github.workspace }}/claude-stream.jsonl \
-                ${{ github.workspace }}/claude-stderr.txt
+          rm -f "${{ github.workspace }}/claude-stream.jsonl" \
+                "${{ github.workspace }}/claude-stderr.txt"
 
       - name: Set environment variables
         run: |
           {
             echo "DATESTAMP=$(date '+%Y%m%d')"
             echo "DATEPRETTY=$(date '+%-d %B %Y')"
-          } >> $GITHUB_ENV
+          } >> "$GITHUB_ENV"
 
       - name: Checkout instar
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -133,7 +133,8 @@ jobs:
       - name: Prepare instar-testdata
         env:
           TESTDATA_TOKEN: ${{ secrets.GITLAB_TESTDATA_TOKEN }}
-        run: ${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh
+        run: |
+          "${GITHUB_WORKSPACE}/instar/tools/ci/prepare-testdata.sh"
 
       # Git operations fill the images' sparse holes with real zeros,
       # which changes the allocated size qemu-img reports and so the
@@ -155,51 +156,25 @@ jobs:
       # anyway.
       - name: Resparsify test images
         run: >-
-          ${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-testdata.sh
+          "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-testdata.sh"
           "${TESTDATA_PATH}"
 
+      # The collector keeps the fetch and the filter apart so that a log
+      # that could not be read is distinguishable from a log with nothing
+      # in it. It emits prior_failures_unknown when no failure was found
+      # and some log could not be read, which the steps below must not
+      # treat as an all-clear. Its tests run in ci-tooling.
       - name: Fetch prior CI failure logs from PR
         id: prior_failures
         if: env.IS_PR_RUN == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "Fetching failure details from PR #${PR_NUMBER}..."
-
-          # Get the head SHA of the PR
-          HEAD_SHA=$(gh api "repos/${{ github.repository }}/pulls/${PR_NUMBER}" \
-            --jq '.head.sha')
-          echo "PR head SHA: ${HEAD_SHA}"
-
-          # Find failed check runs on that commit
-          FAILED_RUNS=$(gh api "repos/${{ github.repository }}/commits/${HEAD_SHA}/check-runs" \
-            --jq '[.check_runs[] | select(.conclusion == "failure") | {name, id}]')
-          echo "Failed check runs: ${FAILED_RUNS}"
-
-          FAILURE_FILE="${GITHUB_WORKSPACE}/prior-ci-failures.txt"
-          echo "" > "${FAILURE_FILE}"
-
-          # For each failed check run, fetch logs and extract failure lines
-          for RUN_ID in $(echo "${FAILED_RUNS}" | jq -r '.[].id'); do
-            RUN_NAME=$(echo "${FAILED_RUNS}" | jq -r ".[] | select(.id == ${RUN_ID}) | .name")
-            echo "=== Failures from check run: ${RUN_NAME} (${RUN_ID}) ===" >> "${FAILURE_FILE}"
-
-            # Fetch job logs and extract FAILED tests with tracebacks
-            gh api "repos/${{ github.repository }}/actions/jobs/${RUN_ID}/logs" 2>/dev/null | \
-              grep -E "FAILED|Traceback|MismatchError|AssertionError|Error:|Failed [0-9]+ test|Passed:|make:.*Error" \
-              >> "${FAILURE_FILE}" 2>/dev/null || true
-
-            echo "" >> "${FAILURE_FILE}"
-          done
-
-          if [ -s "${FAILURE_FILE}" ] && grep -q "FAILED\|Error" "${FAILURE_FILE}"; then
-            echo "has_prior_failures=true" >> $GITHUB_OUTPUT
-            echo "Prior CI failures found:"
-            cat "${FAILURE_FILE}"
-          else
-            echo "has_prior_failures=false" >> $GITHUB_OUTPUT
-            echo "No prior CI failures found on this PR."
-          fi
+          "${GITHUB_WORKSPACE}/instar/tools/ci/collect-prior-ci-failures.sh" \
+            "${{ github.repository }}" \
+            "${PR_NUMBER}" \
+            "${GITHUB_WORKSPACE}/prior-ci-failures.txt" \
+            "$GITHUB_OUTPUT"
 
       - name: Configure git
         run: |
@@ -209,10 +184,10 @@ jobs:
       - name: Create working branch
         if: env.IS_PR_RUN != 'true'
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           # Delete local branch if it exists from previous run
-          git branch -D test-drift-fix-${DATESTAMP} 2>/dev/null || true
-          git checkout -b test-drift-fix-${DATESTAMP}
+          git branch -D "test-drift-fix-${DATESTAMP}" 2>/dev/null || true
+          git checkout -b "test-drift-fix-${DATESTAMP}"
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -222,14 +197,14 @@ jobs:
         env:
           DOCKER_BUILDKIT: 1
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
           set +e
-          make instar 2>&1 | tee ${GITHUB_WORKSPACE}/build-log.txt
+          make instar 2>&1 | tee "${GITHUB_WORKSPACE}/build-log.txt"
           build_exit_code=${PIPESTATUS[0]}
           set -e
-          if [ ${build_exit_code} -ne 0 ]; then
+          if [ "${build_exit_code}" -ne 0 ]; then
             echo "Build failed with exit code ${build_exit_code}"
-            exit ${build_exit_code}
+            exit "${build_exit_code}"
           fi
 
       - name: Run initial tests
@@ -243,35 +218,79 @@ jobs:
           # skipped could green-light a change the oracle would reject.
           INSTAR_REQUIRE_LIBVHDI: '1'
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
 
           set +e
           # Run tests inside container for consistent environment
           # Container mounts testdata at /testdata for path consistency
-          make test-container TESTDATA_PATH=${TESTDATA_PATH} 2>&1 | tee ${GITHUB_WORKSPACE}/test-output.txt
+          make test-container TESTDATA_PATH="${TESTDATA_PATH}" 2>&1 | tee "${GITHUB_WORKSPACE}/test-output.txt"
           test_exit_code=${PIPESTATUS[0]}
           set -e
 
-          if [ ${test_exit_code} -eq 0 ]; then
-            echo "tests_passed=true" >> $GITHUB_OUTPUT
+          if [ "${test_exit_code}" -eq 0 ]; then
+            echo "tests_passed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "tests_passed=false" >> $GITHUB_OUTPUT
+            echo "tests_passed=false" >> "$GITHUB_OUTPUT"
           fi
 
-          exit ${test_exit_code}
+          exit "${test_exit_code}"
 
+      # prior_failures_unknown excludes the one case this comment must
+      # not be posted in: the pull request's own CI did fail, and not
+      # one of those logs could be read, so there is no basis for
+      # saying no fixes are needed. The step below answers that case.
       - name: Exit early if nothing to do
         if: |
           steps.initial_test.outputs.tests_passed == 'true' &&
-          steps.prior_failures.outputs.has_prior_failures != 'true'
+          steps.prior_failures.outputs.has_prior_failures != 'true' &&
+          steps.prior_failures.outputs.prior_failures_unknown != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "All tests pass and no new images found. Nothing to do."
           if [ "${IS_PR_RUN}" == "true" ]; then
-            gh pr comment ${PR_NUMBER} \
-              --repo ${{ github.repository }} \
+            gh pr comment "${PR_NUMBER}" \
+              --repo "${{ github.repository }}" \
               --body "✅ All tests pass! No fixes needed."
+          fi
+          exit 0
+
+      # Says what is not known, rather than reporting it as nothing to
+      # do. There is no failure text to hand Claude here -- that is the
+      # whole problem -- so the run ends with the counts on the pull
+      # request instead of guessing.
+      - name: Report that the prior CI state could not be read
+        if: |
+          steps.initial_test.outputs.tests_passed == 'true' &&
+          steps.prior_failures.outputs.has_prior_failures != 'true' &&
+          steps.prior_failures.outputs.prior_failures_unknown == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED_CHECK_RUNS: ${{ steps.prior_failures.outputs.failed_check_runs }}
+          LOG_FETCH_FAILURES: ${{ steps.prior_failures.outputs.log_fetch_failures }}
+        run: |
+          echo "Tests pass here, but the prior CI logs could not be read."
+          cat > "${GITHUB_WORKSPACE}/unknown-prior-state.md" <<EOF
+          <!-- prior-ci-state-unknown -->
+          ⚠️ All tests pass when re-run here, but this pull request has
+          ${FAILED_CHECK_RUNS} failed check run(s) whose logs could not be
+          read (${LOG_FETCH_FAILURES} fetch failure(s)), so whether those
+          failures still need fixing is unknown. Re-run this workflow once
+          the logs are available.
+          EOF
+          # One comment, found by its marker and edited in place on re-runs.
+          if [ "${IS_PR_RUN}" == "true" ]; then
+            EXISTING="$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+              --jq '.[] | select(.body | contains("<!-- prior-ci-state-unknown -->")) | .id' || true)"
+            EXISTING="${EXISTING%%$'\n'*}"
+            if [ -n "${EXISTING}" ]; then
+              gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${EXISTING}" \
+                -F "body=@${GITHUB_WORKSPACE}/unknown-prior-state.md"
+            else
+              gh pr comment "${PR_NUMBER}" \
+                --repo "${{ github.repository }}" \
+                --body-file "${GITHUB_WORKSPACE}/unknown-prior-state.md"
+            fi
           fi
           exit 0
 
@@ -280,7 +299,7 @@ jobs:
           steps.initial_test.outputs.tests_passed == 'false' ||
           steps.prior_failures.outputs.has_prior_failures == 'true'
         run: |
-          cat > ${GITHUB_WORKSPACE}/claude-prompt.txt << 'PROMPT_EOF'
+          cat > "${GITHUB_WORKSPACE}/claude-prompt.txt" << 'PROMPT_EOF'
           The instar integration test suite needs attention. Please analyze and
           fix any issues.
 
@@ -299,7 +318,7 @@ jobs:
 
           # Add prior CI failure context if available (from the PR's failed check runs)
           if [ "${{ steps.prior_failures.outputs.has_prior_failures }}" == "true" ]; then
-            cat >> ${GITHUB_WORKSPACE}/claude-prompt.txt << 'PROMPT_EOF'
+            cat >> "${GITHUB_WORKSPACE}/claude-prompt.txt" << 'PROMPT_EOF'
 
           ## Prior CI Failures (from the PR's most recent CI run)
 
@@ -310,12 +329,12 @@ jobs:
           timeouts, resource-dependent) and fix the root cause.
 
           PROMPT_EOF
-            cat ${GITHUB_WORKSPACE}/prior-ci-failures.txt >> ${GITHUB_WORKSPACE}/claude-prompt.txt
+            cat "${GITHUB_WORKSPACE}/prior-ci-failures.txt" >> "${GITHUB_WORKSPACE}/claude-prompt.txt"
           fi
 
           # Add local test failure context if tests failed on this run
           if [ "${{ steps.initial_test.outputs.tests_passed }}" == "false" ]; then
-            cat >> ${GITHUB_WORKSPACE}/claude-prompt.txt << 'PROMPT_EOF'
+            cat >> "${GITHUB_WORKSPACE}/claude-prompt.txt" << 'PROMPT_EOF'
 
           ## Local Test Failures (from re-running tests on this runner)
 
@@ -323,10 +342,10 @@ jobs:
           differences and fix them:
 
           PROMPT_EOF
-            cat ${GITHUB_WORKSPACE}/test-output.txt >> ${GITHUB_WORKSPACE}/claude-prompt.txt
+            cat "${GITHUB_WORKSPACE}/test-output.txt" >> "${GITHUB_WORKSPACE}/claude-prompt.txt"
 
           elif [ "${{ steps.prior_failures.outputs.has_prior_failures }}" == "true" ]; then
-            cat >> ${GITHUB_WORKSPACE}/claude-prompt.txt << 'PROMPT_EOF'
+            cat >> "${GITHUB_WORKSPACE}/claude-prompt.txt" << 'PROMPT_EOF'
 
           ## Local Test Results
 
@@ -339,7 +358,7 @@ jobs:
           PROMPT_EOF
           fi
 
-          cat >> ${GITHUB_WORKSPACE}/claude-prompt.txt << 'PROMPT_EOF'
+          cat >> "${GITHUB_WORKSPACE}/claude-prompt.txt" << 'PROMPT_EOF'
 
           ## Your Task
 
@@ -452,7 +471,7 @@ jobs:
           PROMPT_EOF
 
           echo "Prompt prepared:"
-          cat ${GITHUB_WORKSPACE}/claude-prompt.txt
+          cat "${GITHUB_WORKSPACE}/claude-prompt.txt"
 
       - name: Run Claude Code to fix issues
         id: claude_fix
@@ -463,15 +482,15 @@ jobs:
         env:
           INSTAR_TESTDATA_PATH: ${{ env.TESTDATA_PATH }}
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
 
           if ! command -v claude &> /dev/null; then
-            echo "claude_available=false" >> $GITHUB_OUTPUT
+            echo "claude_available=false" >> "$GITHUB_OUTPUT"
             echo "Error: Claude Code CLI not found"
             exit 1
           fi
 
-          echo "claude_available=true" >> $GITHUB_OUTPUT
+          echo "claude_available=true" >> "$GITHUB_OUTPUT"
 
           # Record start time to find conversation logs created during this run
           start_time=$(date +%s)
@@ -494,13 +513,13 @@ jobs:
           # `claude`'s. Nothing here reads it (the step is
           # continue-on-error and ends `|| true`), so there is
           # deliberately no `pipefail`.
-          claude -p "$(cat ${GITHUB_WORKSPACE}/claude-prompt.txt)" \
+          claude -p "$(cat "${GITHUB_WORKSPACE}/claude-prompt.txt")" \
             --dangerously-skip-permissions \
             --max-turns ${{ inputs.max_turns || '50' }} \
             --output-format stream-json \
             --verbose \
-            2> ${GITHUB_WORKSPACE}/claude-stderr.txt \
-            | tee ${GITHUB_WORKSPACE}/claude-stream.jsonl || true
+            2> "${GITHUB_WORKSPACE}/claude-stderr.txt" \
+            | tee "${GITHUB_WORKSPACE}/claude-stream.jsonl" || true
 
           # Reduce the stream back to the text file everything
           # downstream reads -- `Extract commit summary` greps it for
@@ -513,51 +532,53 @@ jobs:
           # pre-flight CLI refusal writes only to stderr, and losing it
           # would leave the failure with no explanation anywhere.
           tools/ci/claude-result.sh \
-            --text ${GITHUB_WORKSPACE}/claude-stream.jsonl \
-            --raw-fallback ${GITHUB_WORKSPACE}/claude-stderr.txt \
-            > ${GITHUB_WORKSPACE}/claude-output.txt
-          cat ${GITHUB_WORKSPACE}/claude-output.txt
+            --text "${GITHUB_WORKSPACE}/claude-stream.jsonl" \
+            --raw-fallback "${GITHUB_WORKSPACE}/claude-stderr.txt" \
+            > "${GITHUB_WORKSPACE}/claude-output.txt"
+          cat "${GITHUB_WORKSPACE}/claude-output.txt"
 
           # Collect Claude Code conversation logs for artifacts
-          mkdir -p ${GITHUB_WORKSPACE}/claude-logs
+          mkdir -p "${GITHUB_WORKSPACE}/claude-logs"
           find ~/.claude/projects -name "*.jsonl" -newermt "@${start_time}" \
-            -exec cp {} ${GITHUB_WORKSPACE}/claude-logs/ \; 2>/dev/null || true
+            -exec cp {} "${GITHUB_WORKSPACE}/claude-logs/" \; 2>/dev/null || true
 
           # Capture git state for debugging failed attempts
-          echo "=== Git Status ===" > ${GITHUB_WORKSPACE}/claude-changes.txt
-          git status >> ${GITHUB_WORKSPACE}/claude-changes.txt 2>&1
-          echo "" >> ${GITHUB_WORKSPACE}/claude-changes.txt
-          echo "=== Staged Changes (git diff --cached) ===" >> ${GITHUB_WORKSPACE}/claude-changes.txt
-          git diff --cached >> ${GITHUB_WORKSPACE}/claude-changes.txt 2>&1
-          echo "" >> ${GITHUB_WORKSPACE}/claude-changes.txt
-          echo "=== Unstaged Changes (git diff) ===" >> ${GITHUB_WORKSPACE}/claude-changes.txt
-          git diff >> ${GITHUB_WORKSPACE}/claude-changes.txt 2>&1
+          {
+            echo "=== Git Status ==="
+            git status
+            echo ""
+            echo "=== Staged Changes (git diff --cached) ==="
+            git diff --cached
+            echo ""
+            echo "=== Unstaged Changes (git diff) ==="
+            git diff
+          } > "${GITHUB_WORKSPACE}/claude-changes.txt" 2>&1
 
       - name: Extract commit summary
         id: extract_summary
         if: steps.claude_fix.outputs.claude_available == 'true'
         run: |
           # Extract Claude's commit summary from output
-          if grep -q "COMMIT_SUMMARY_START" ${GITHUB_WORKSPACE}/claude-output.txt; then
+          if grep -q "COMMIT_SUMMARY_START" "${GITHUB_WORKSPACE}/claude-output.txt"; then
             # Extract text between markers, removing the markers themselves
             sed -n '/COMMIT_SUMMARY_START/,/COMMIT_SUMMARY_END/p' \
-              ${GITHUB_WORKSPACE}/claude-output.txt | \
+              "${GITHUB_WORKSPACE}/claude-output.txt" | \
               grep -v "COMMIT_SUMMARY_START" | \
               grep -v "COMMIT_SUMMARY_END" | \
               sed 's/^```$//' | \
-              sed '/^$/N;/^\n$/d' > ${GITHUB_WORKSPACE}/commit-summary.txt
+              sed '/^$/N;/^\n$/d' > "${GITHUB_WORKSPACE}/commit-summary.txt"
 
             # Check if we got meaningful content
-            if [ -s ${GITHUB_WORKSPACE}/commit-summary.txt ]; then
-              echo "summary_found=true" >> $GITHUB_OUTPUT
+            if [ -s "${GITHUB_WORKSPACE}/commit-summary.txt" ]; then
+              echo "summary_found=true" >> "$GITHUB_OUTPUT"
               echo "Extracted commit summary:"
-              cat ${GITHUB_WORKSPACE}/commit-summary.txt
+              cat "${GITHUB_WORKSPACE}/commit-summary.txt"
             else
-              echo "summary_found=false" >> $GITHUB_OUTPUT
+              echo "summary_found=false" >> "$GITHUB_OUTPUT"
               echo "Warning: COMMIT_SUMMARY markers found but content was empty"
             fi
           else
-            echo "summary_found=false" >> $GITHUB_OUTPUT
+            echo "summary_found=false" >> "$GITHUB_OUTPUT"
             echo "Warning: No COMMIT_SUMMARY markers found in Claude output"
           fi
 
@@ -574,7 +595,7 @@ jobs:
           # skipped could green-light a change the oracle would reject.
           INSTAR_REQUIRE_LIBVHDI: '1'
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
 
           # Rebuild if code changed (test-container depends on instar target)
           if git diff --cached --name-only | grep -q "\.rs$"; then
@@ -584,24 +605,24 @@ jobs:
 
           set +e
           # Run tests inside container for consistent environment
-          make test-container TESTDATA_PATH=${TESTDATA_PATH} 2>&1 | tee ${GITHUB_WORKSPACE}/verify-output.txt
+          make test-container TESTDATA_PATH="${TESTDATA_PATH}" 2>&1 | tee "${GITHUB_WORKSPACE}/verify-output.txt"
           verify_exit_code=${PIPESTATUS[0]}
           set -e
 
-          if [ ${verify_exit_code} -eq 0 ]; then
-            echo "fix_succeeded=true" >> $GITHUB_OUTPUT
+          if [ "${verify_exit_code}" -eq 0 ]; then
+            echo "fix_succeeded=true" >> "$GITHUB_OUTPUT"
           else
-            echo "fix_succeeded=false" >> $GITHUB_OUTPUT
+            echo "fix_succeeded=false" >> "$GITHUB_OUTPUT"
           fi
 
-          exit ${verify_exit_code}
+          exit "${verify_exit_code}"
 
       - name: Commit changes
         if: |
           steps.verify.outputs.fix_succeeded == 'true' &&
           inputs.dry_run != true
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
 
           if [ -n "$(git status --porcelain)" ]; then
             git add -A
@@ -620,16 +641,16 @@ jobs:
 
             # Use Claude's commit summary if available, otherwise use fallback
             if [ "${{ steps.extract_summary.outputs.summary_found }}" == "true" ] && \
-               [ -s ${GITHUB_WORKSPACE}/commit-summary.txt ]; then
+               [ -s "${GITHUB_WORKSPACE}/commit-summary.txt" ]; then
               # Append attribution to Claude's summary
               {
-                cat ${GITHUB_WORKSPACE}/commit-summary.txt
+                cat "${GITHUB_WORKSPACE}/commit-summary.txt"
                 echo ""
                 if [ "${IS_PR_RUN}" == "true" ]; then
                   echo "Triggered-By: @shakenfist-bot please attempt to fix on PR #${PR_NUMBER}"
                 fi
                 tools/ci/claude-result.sh --trailer "${STREAM}"
-              } > ${GITHUB_WORKSPACE}/commit-message.txt
+              } > "${GITHUB_WORKSPACE}/commit-message.txt"
             else
               # Fallback to generic message if no summary found
               if [ "${IS_PR_RUN}" == "true" ]; then
@@ -640,7 +661,7 @@ jobs:
                   echo ""
                   echo "Triggered-By: @shakenfist-bot please attempt to fix on PR #${PR_NUMBER}"
                   tools/ci/claude-result.sh --trailer "${STREAM}"
-                } > ${GITHUB_WORKSPACE}/commit-message.txt
+                } > "${GITHUB_WORKSPACE}/commit-message.txt"
               else
                 {
                   echo "Fix test suite drift for ${DATESTAMP}."
@@ -649,11 +670,11 @@ jobs:
                   echo "test images to the integration test suite."
                   echo ""
                   tools/ci/claude-result.sh --trailer "${STREAM}"
-                } > ${GITHUB_WORKSPACE}/commit-message.txt
+                } > "${GITHUB_WORKSPACE}/commit-message.txt"
               fi
             fi
 
-            git commit -F ${GITHUB_WORKSPACE}/commit-message.txt
+            git commit -F "${GITHUB_WORKSPACE}/commit-message.txt"
           fi
 
       - name: Push changes (PR mode)
@@ -663,11 +684,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
-          git push origin ${PR_REF}
+          cd "${GITHUB_WORKSPACE}/instar"
+          git push origin "${PR_REF}"
 
-          gh pr comment ${PR_NUMBER} \
-            --repo ${{ github.repository }} \
+          gh pr comment "${PR_NUMBER}" \
+            --repo "${{ github.repository }}" \
             --body "✅ Claude Code fixed the test failures and pushed the changes.
 
           Please review the new commits."
@@ -680,18 +701,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd ${GITHUB_WORKSPACE}/instar
+          cd "${GITHUB_WORKSPACE}/instar"
 
-          git push -f origin test-drift-fix-${DATESTAMP}
+          git push -f origin "test-drift-fix-${DATESTAMP}"
           sleep 5
 
           # Determine PR title - use commit summary first line if available
           if [ "${{ steps.extract_summary.outputs.summary_found }}" == "true" ] && \
-             [ -s ${GITHUB_WORKSPACE}/commit-summary.txt ]; then
+             [ -s "${GITHUB_WORKSPACE}/commit-summary.txt" ]; then
             # Extract first line (commit title) and remove trailing period for PR title
-            PR_TITLE=$(head -1 ${GITHUB_WORKSPACE}/commit-summary.txt | sed 's/\.$//')
+            PR_TITLE=$(head -1 "${GITHUB_WORKSPACE}/commit-summary.txt" | sed 's/\.$//')
             # Get the rest of the commit message for the body
-            COMMIT_BODY=$(tail -n +3 ${GITHUB_WORKSPACE}/commit-summary.txt)
+            COMMIT_BODY=$(tail -n +3 "${GITHUB_WORKSPACE}/commit-summary.txt")
           else
             PR_TITLE="Fix test suite drift (${DATESTAMP})"
             COMMIT_BODY="Claude Code automatically fixed test failures and/or added new test images to the integration test suite."
@@ -718,7 +739,7 @@ jobs:
           🤖 Generated with [Claude Code](https://claude.com/claude-code)
           EOF
           )" \
-            --head $(git branch --show-current)
+            --head "$(git branch --show-current)"
 
       - name: Report failure (PR mode)
         if: |
@@ -730,10 +751,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TEST_OUTPUT=$(tail -c 2000 ${GITHUB_WORKSPACE}/test-output.txt 2>/dev/null || echo "See workflow logs for details.")
+          TEST_OUTPUT=$(tail -c 2000 "${GITHUB_WORKSPACE}/test-output.txt" 2>/dev/null || echo "See workflow logs for details.")
 
-          gh pr comment ${PR_NUMBER} \
-            --repo ${{ github.repository }} \
+          gh pr comment "${PR_NUMBER}" \
+            --repo "${{ github.repository }}" \
             --body "❌ Claude Code was unable to fix the test failures automatically.
 
           [View workflow run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
