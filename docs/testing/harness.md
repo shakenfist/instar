@@ -713,7 +713,11 @@ new module is added here in the same change.
 - `tests/test_check_report.py` - `check`'s report against `qemu-img check`'s:
   the allocation figures and line of images generated with qemu-img,
   compared figure by figure with qemu's, and which lines and keys a
-  report carries for qcow2, VMDK and VHDX
+  report carries for qcow2, VMDK and VHDX. `TestCheckBaselineSource`
+  holds every image to its stored `check-human` and `check-json`
+  baseline from instar-testdata; `KNOWN_CHECK_DIVERGENCES` names the
+  images a tracked issue excludes, and an entry should go when its issue
+  closes
 - `tests/test_check_vmdk_split.py` - `check` and `resize` against a damaged
   `twoGbMaxExtent` VMDK, one extent at a time: damage `qemu-img` refuses at
   open exits 1 before the guest runs, damage found by the grain walk exits 2,

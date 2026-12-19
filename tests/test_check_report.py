@@ -8,6 +8,7 @@ of its JSON is zero, which is how it prints one.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -250,3 +251,103 @@ class TestCheckReportShapeMatchesQemuImg(InstarTestBase):
     def test_unsafe_quirks_json_leaves_out_zeros(self):
         """With nothing allocated qemu leaves the zero figures out."""
         self._assert_unsafe_quirks_json_matches(self._image('qcow2', write=False))
+
+
+# Images whose stored `qemu-img check` baseline instar does not yet match,
+# each with the issue that tracks it. An entry hides its image entirely, so
+# remove it when the issue closes or the fix goes untested.
+KNOWN_CHECK_DIVERGENCES = {
+    'ova-vmdk-vyos-streamoptimized':
+        '#1141: a footer in a partial last sector is refused',
+    'vmdk-v3': '#1141: a footer in a partial last sector is refused',
+    'qcow2-corrupt': '#1140: the corrupt bit is counted as an error',
+    'qcow2-overlay-chain': '#1142: an unopenable backing file passes',
+    'vdi-bmap-past-eof': '#1003: check refuses VDI',
+    'vdi-data-dynamic': '#1003: check refuses VDI',
+    'vdi-odd-size': '#1003: check refuses VDI',
+    'vdi-simple': '#1003: check refuses VDI',
+    'vdi-static-data': '#1003: check refuses VDI',
+}
+
+
+def _manifest_images():
+    """Every image entry in tests/manifest.json."""
+    with (Path(__file__).parent / 'manifest.json').open() as f:
+        return json.load(f).get('images', [])
+
+
+class TestCheckBaselineSource(InstarTestBase):
+    """`instar check` against the stored `qemu-img check` baselines.
+
+    instar-testdata holds a check-human and a check-json baseline for each
+    image it generated them for. The human report must match byte for
+    byte. The default JSON carries keys qemu-img leaves out (see "Check
+    JSON Schema Consistency" in docs/quirks/output.md), so every key
+    qemu-img printed must be present with the same value, and the rest
+    are instar's. Where qemu-img exits 63 only the exit code is compared,
+    because qemu-img writes its "does not support checks" message to
+    stderr and instar names the format on stdout.
+
+    An image with no baseline, or absent from a partial checkout, is
+    skipped; so is one listed in KNOWN_CHECK_DIVERGENCES.
+    """
+
+    def _baseline(self, image_id, output_type):
+        """(stdout, exit code) of qemu-img check, or skip if there is none."""
+        profile = self.get_profile_for_installed_qemu(
+            output_type=output_type, command='check')
+        meta_path = (
+            self._testdata_root / 'expected-outputs' / f'check-{output_type}' /
+            'profiles' / profile / f'{image_id}.meta.json')
+        if not meta_path.exists():
+            self.skipTest(f'no check baseline for {image_id}')
+        meta = json.loads(meta_path.read_text())
+        expected = self.get_expected_output(
+            image_id, profile, output_type=output_type, command='check')
+        return expected, meta['return_code']
+
+    def _check(self, image, output_type):
+        if image.get('id') in KNOWN_CHECK_DIVERGENCES:
+            self.skipTest(
+                f'known check divergence: {KNOWN_CHECK_DIVERGENCES[image["id"]]}')
+        path = self._testdata_root / image['path']
+        if not path.exists():
+            self.skipTest(f'image not found: {path}')
+        expected, expected_rc = self._baseline(image['id'], output_type)
+        stdout, stderr, rc = self.run_instar_check(
+            path, timeout=600,
+            output_format='json' if output_type == 'json' else None)
+        self.assertEqual(expected_rc, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        return expected, expected_rc, stdout
+
+    def _test_human(self, image):
+        expected, expected_rc, stdout = self._check(image, 'human')
+        if expected_rc != 63:
+            self.assertEqual(expected, stdout)
+
+    def _test_json(self, image):
+        expected, expected_rc, stdout = self._check(image, 'json')
+        if expected_rc == 63:
+            return
+        qemu = json.loads(expected)
+        ours = json.loads(stdout)
+        self.assertEqual(
+            os.path.realpath(qemu.pop('filename')),
+            os.path.realpath(ours.pop('filename')))
+        self.assertEqual(
+            qemu, {key: ours.get(key) for key in qemu}, f'instar said {stdout}')
+
+
+def _make_baseline_test(image, output_type):
+    def test(self):
+        getattr(self, f'_test_{output_type}')(image)
+
+    test.__name__ = f'test_{image["id"].replace("-", "_")}_{output_type}'
+    test.__doc__ = f'instar check {image["id"]} matches the qemu-img check {output_type} baseline.'
+    return test
+
+
+for _image in _manifest_images():
+    for _output_type in ('human', 'json'):
+        _test = _make_baseline_test(_image, _output_type)
+        setattr(TestCheckBaselineSource, _test.__name__, _test)
