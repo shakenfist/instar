@@ -1151,3 +1151,19 @@ class TestWindowsConventionForwardSlashReference(TestWindowsConventionBackingRef
     """
 
     REFERENCE = 'C:/images/base.qcow2'
+
+
+class TestWindowsConventionDriveRelativeReference(TestWindowsConventionBackingReference):
+    """The same hazard, spelled drive-relative: no separator after the colon.
+
+    qemu-img refuses `C:base.qcow2` as `Unknown protocol 'C'`, exactly as
+    it refuses the two spellings above, whether or not a file of that
+    name exists. instar's classifier required a separator after the
+    colon, so this spelling was classified relative, joined onto the
+    image's directory, and a planted `C:base.qcow2` beside the overlay
+    was opened as the backing file (#1046).
+
+    Every assertion is inherited; only the reference changes.
+    """
+
+    REFERENCE = 'C:base.qcow2'

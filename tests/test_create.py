@@ -449,6 +449,7 @@ class TestCreateSmoke(_CreateCommandHelpers, InstarTestBase):
             cases = [(reference, ('-b', reference, '-F', 'qcow2'))
                      for reference in (r'C:\images\base.qcow2',
                                        'C:/images/base.qcow2',
+                                       'C:base.qcow2',
                                        r'\\server\share\base.qcow2')]
             cases.append((
                 'via -o',

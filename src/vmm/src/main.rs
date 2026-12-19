@@ -59,7 +59,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
 use backing::BackingStore;
 use chain::{
-    check_chain_depth, check_circular_reference, is_windows_absolute_reference, peek_is_qcow2_v3,
+    check_chain_depth, check_circular_reference, is_windows_reference, peek_is_qcow2_v3,
     peek_is_vmdk_descriptor, reference_spells_path, resolve_vmdk_flat_descriptor,
     validate_backing_path, validate_backing_write_target, BackingChain, ChainError, ChainImage,
     ExternalDataFile, ImageFormat, InfoOperationResult,
@@ -2457,7 +2457,7 @@ mod differencing_parent_classification_tests {
     //! Tests for the classification helpers that decide how one hop of
     //! a walk treats a differencing VHD/VHDX parent, all of them
     //! exercised without opening a KVM guest: `classify_parent_walk`,
-    //! `is_windows_absolute_reference`, `resolve_reported_parent`, and
+    //! `is_windows_reference`, `resolve_reported_parent`, and
     //! the `UnresolvedParent` reasons they produce.
     //! `discover_backing_chain` itself runs the sandboxed info
     //! operation once per chain member, so what it does with each
@@ -2558,51 +2558,56 @@ mod differencing_parent_classification_tests {
         }
     }
 
-    // --- is_windows_absolute_reference ---------------------------------
+    // --- is_windows_reference ---------------------------------
 
     #[test]
-    fn windows_absolute_reference_true_cases() {
-        assert!(is_windows_absolute_reference(r"C:\images\parent.vhdx"));
-        assert!(is_windows_absolute_reference(r"z:\p.vhdx"));
-        assert!(is_windows_absolute_reference(
+    fn windows_reference_true_cases() {
+        assert!(is_windows_reference(r"C:\images\parent.vhdx"));
+        assert!(is_windows_reference(r"z:\p.vhdx"));
+        assert!(is_windows_reference(
             r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\p.vhdx"
         ));
-        assert!(is_windows_absolute_reference(r"\\server\share\p.vhdx"));
+        assert!(is_windows_reference(r"\\server\share\p.vhdx"));
         // Boundary: the shortest possible drive-letter root.
-        assert!(is_windows_absolute_reference(r"C:\"));
+        assert!(is_windows_reference(r"C:\"));
         // Either separator after the drive letter. This spelling used
         // to be classified relative, and so was joined onto the
         // image's directory -- the #899 hazard, reached by the form
         // qemu-img refuses for exactly the same reason it refuses the
         // backslash one.
-        assert!(is_windows_absolute_reference("C:/images/base.qcow2"));
-        assert!(is_windows_absolute_reference("z:/p.vhdx"));
-        assert!(is_windows_absolute_reference("C:/"));
+        assert!(is_windows_reference("C:/images/base.qcow2"));
+        assert!(is_windows_reference("z:/p.vhdx"));
+        assert!(is_windows_reference("C:/"));
+        // Drive-relative: nothing after the colon is a separator.
+        // qemu-img reads `C` as a protocol name for these exactly as it
+        // does for the two spellings above, so they name no file here
+        // either. They used to be classified relative and joined onto
+        // the image's directory (#1046).
+        assert!(is_windows_reference("C:base.qcow2"));
+        assert!(is_windows_reference("C:relative"));
+        assert!(is_windows_reference("C:"));
     }
 
     #[test]
-    fn windows_absolute_reference_false_cases() {
-        assert!(!is_windows_absolute_reference("parent.vhdx"));
-        assert!(!is_windows_absolute_reference("../sub/parent.vhdx"));
-        assert!(!is_windows_absolute_reference("/abs/parent.vhdx"));
-        assert!(!is_windows_absolute_reference(""));
-        assert!(!is_windows_absolute_reference("C:"));
-        // A colon alone is not enough: the third byte has to be a
-        // separator. `C:x` is a legal POSIX name and names a file
-        // relative to the image, which is what instar resolves it as.
-        assert!(!is_windows_absolute_reference("C:relative"));
-        // Shorter than three bytes: nothing at index 2 to check.
-        assert!(!is_windows_absolute_reference("C"));
-        assert!(!is_windows_absolute_reference("ab"));
+    fn windows_reference_false_cases() {
+        assert!(!is_windows_reference("parent.vhdx"));
+        assert!(!is_windows_reference("../sub/parent.vhdx"));
+        assert!(!is_windows_reference("/abs/parent.vhdx"));
+        assert!(!is_windows_reference(""));
+        // Shorter than a drive letter and its colon.
+        assert!(!is_windows_reference("C"));
+        assert!(!is_windows_reference("ab"));
+        // The colon has to be the second byte.
+        assert!(!is_windows_reference("base:C.qcow2"));
         // A digit is not a drive letter.
-        assert!(!is_windows_absolute_reference(r"1:\foo"));
+        assert!(!is_windows_reference(r"1:\foo"));
         // Two letters before the colon is not a single-letter drive.
-        assert!(!is_windows_absolute_reference(r"CC:\foo"));
+        assert!(!is_windows_reference(r"CC:\foo"));
         // A semicolon is not a colon.
-        assert!(!is_windows_absolute_reference(r"C;\foo"));
+        assert!(!is_windows_reference(r"C;\foo"));
         // The check is byte-based, not character-based: a non-ASCII
         // lead byte must not be mistaken for a drive letter.
-        assert!(!is_windows_absolute_reference("\u{e9}:\\foo"));
+        assert!(!is_windows_reference("\u{e9}:\\foo"));
     }
 
     #[test]
@@ -2619,7 +2624,10 @@ mod differencing_parent_classification_tests {
         assert!(backing_reference_is_absolute("C:/unix/style"));
         assert!(!backing_reference_is_absolute("parent.vhdx"));
         assert!(!backing_reference_is_absolute("../sub/parent.vhdx"));
-        assert!(!backing_reference_is_absolute("C:relative"));
+        // Drive-relative is not absolute in Windows terms, but it names
+        // no file here and qemu-img prints it with no resolved path, so
+        // `info` must not join it onto the image's directory either.
+        assert!(backing_reference_is_absolute("C:relative"));
     }
 
     #[test]
@@ -4946,9 +4954,11 @@ fn resolved_backing_filename(
 /// down the relative branch and printed a joined path such as
 /// `/images/C:\parent.vhdx`, a file that cannot exist (issue #658).
 /// Such a reference is absolute in its own convention, and like a POSIX
-/// absolute one it is reported only as the image records it.
+/// absolute one it is reported only as the image records it. A
+/// drive-relative `C:base.qcow2` is counted with them: it is no more a
+/// path on this host, and qemu-img prints it with no resolved path.
 fn backing_reference_is_absolute(reference: &str) -> bool {
-    Path::new(reference).is_absolute() || is_windows_absolute_reference(reference)
+    Path::new(reference).is_absolute() || is_windows_reference(reference)
 }
 
 /// The stderr line a reporting walk prints when it stops at a
@@ -4997,7 +5007,7 @@ fn resolve_reported_parent(
     depth_after_child: usize,
     seen_paths: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, UnresolvedParent> {
-    if is_windows_absolute_reference(reference) {
+    if is_windows_reference(reference) {
         return Err(UnresolvedParent::WindowsAbsolutePath);
     }
     if check_chain_depth(depth_after_child, security_config).is_err() {
@@ -27533,7 +27543,7 @@ fn refuse_windows_backing_argument(
     op: &str,
     reference: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if is_windows_absolute_reference(reference) {
+    if is_windows_reference(reference) {
         return Err(format!(
             "{op}: backing reference '{}' is written in Windows convention, which names \
              no file on this host; it would record a reference that instar and qemu-img \

@@ -572,8 +572,10 @@ nothing of the kind. Discovery now refuses such a reference, naming it,
 and the reading operations open nothing for it -- which is also what
 `qemu-img` does, for its own reason: it reads everything before the
 first colon as a protocol name and reports `Unknown protocol 'C'`.
-Both drive-letter spellings count, `C:\images\base.qcow2` and
-`C:/images/base.qcow2`, as does a `\\server\share` root.
+Every drive-letter spelling counts -- `C:\images\base.qcow2`,
+`C:/images/base.qcow2` and the drive-relative `C:base.qcow2`, which
+qemu-img refuses for the same reason whatever follows the colon -- as
+does a `\\server\share` root.
 
 Plain `info` still describes such an image and exits zero, printing the
 reference as recorded with no "actual path": it reports what the header
