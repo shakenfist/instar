@@ -111,9 +111,10 @@ socket the privileged side dialled after screening the address and pinning
 it. That connected socket, to one address, is the one capability the
 fetcher has that matters, with a single exception: under `--spool` it is
 also passed a second descriptor, to a file the privileged side created,
-named and will remove, in the directory the user named. The fetcher can only
-append to it, because it holds no `lseek`, and the kernel stops it at
-`RLIMIT_FSIZE`. The descriptors it is started with and the way
+named and will remove, in the directory the user named. The fetcher cannot name, reopen, shorten
+or grow it, and the kernel stops it writing past `RLIMIT_FSIZE`. It can
+rewrite bytes already in the copy, for instance through a shared mapping;
+that gains it nothing, since the bytes are its own remote body either way. The descriptors it is started with and the way
 they are placed are in the
 [Lifecycle section of fetch-protocol.md](crates/fetch-protocol.md#lifecycle).
 

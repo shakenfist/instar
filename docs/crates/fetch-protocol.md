@@ -325,7 +325,7 @@ last byte has been written, so the host gives this exchange a deadline of its
 own, described under "How the reply timeout is derived". A fetcher can be
 drained once: the body is consumed by the first, and a second is refused.
 
-**The file is the host's and the fetcher can only append to it.** The host
+**The file is the host's and the fetcher can only write forward into it.** The host
 creates, names, bounds and removes the file; the fetcher receives a
 descriptor to it. The fetcher has no call that could open a path, seek,
 shorten or grow a file cheaply, so the one thing it can do with the

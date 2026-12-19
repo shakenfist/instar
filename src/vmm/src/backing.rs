@@ -915,6 +915,19 @@ impl BackingStore {
         }
     }
 
+    /// A spooled input is read-only, as the remote store it replaced was; its
+    /// file is `O_APPEND`, so a write would land at the end whatever offset
+    /// was asked for.
+    fn refuse_if_spooled(&self) -> io::Result<()> {
+        match self.spool {
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a backing store holding a spooled copy of an input is read-only",
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Write data to the backing store at the given offset.
     ///
     /// The end of the write is computed inside each arm rather than
@@ -924,16 +937,8 @@ impl BackingStore {
     /// through the arm that records it, so the store stayed writable
     /// and a token could still be issued for it.
     pub fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        self.refuse_if_spooled()?;
         let file = match &mut self.storage {
-            // A spooled input's file is `O_APPEND`, so a write would land at
-            // the end whatever offset was asked for. Refuse it, as the
-            // remote store this one replaced did.
-            Storage::Single(_) if self.spool.is_some() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "a backing store holding a spooled copy of an input is read-only",
-                ));
-            }
             Storage::Single(file) => file,
             // A store spanning several files is writable only when it
             // was opened by the read-write constructor, has not been
@@ -1284,6 +1289,7 @@ impl BackingStore {
     /// Refused for a store that is not one local file: a concatenated
     /// store's length is its members' and a remote source has none.
     pub fn set_len(&mut self, len: u64) -> io::Result<()> {
+        self.refuse_if_spooled()?;
         let Storage::Single(file) = &self.storage else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
