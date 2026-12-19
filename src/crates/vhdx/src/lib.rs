@@ -4546,7 +4546,12 @@ pub fn fill_fixed_bat(
         .and_then(|bytes| bytes.checked_add(layout.fixed_data_start))
         .ok_or(BatFillError::Overflow)?;
 
-    for (slot, index) in out.as_chunks_mut::<ENTRY_LEN>().0.iter_mut().zip(first_entry..end) {
+    for (slot, index) in out
+        .as_chunks_mut::<ENTRY_LEN>()
+        .0
+        .iter_mut()
+        .zip(first_entry..end)
+    {
         let entry = if index >= bat_entries {
             // Padding: past the last entry the image needs.
             0
