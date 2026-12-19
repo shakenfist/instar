@@ -506,9 +506,7 @@ fn pour_into(
         .map_err(|err| format!("instar cannot measure {}: {err}", spool.path().display()))?;
     agree(name, declared, written, measured)?;
     if verbose {
-        eprintln!(
-            "instar: read {name} ({measured} bytes); the copy is removed when this run ends"
-        );
+        eprintln!("instar: read {name} ({measured} bytes); the copy is removed when this run ends");
     }
 
     Ok(OpenedInput {
@@ -898,7 +896,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let cap = cap_for(dir.path()).expect("a measurable filesystem");
         let free = free_space(dir.path()).expect("free space");
-        assert_eq!(cap.bytes, free.saturating_sub(SPOOL_RESERVE).min(SPOOL_CEILING));
+        assert_eq!(
+            cap.bytes,
+            free.saturating_sub(SPOOL_RESERVE).min(SPOOL_CEILING)
+        );
         assert_eq!(
             cap.bound,
             if free.saturating_sub(SPOOL_RESERVE) < SPOOL_CEILING {
