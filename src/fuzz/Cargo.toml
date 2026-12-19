@@ -58,6 +58,18 @@ doc = false
 test = false
 
 [[bin]]
+name = "fuzz_vmdk_extents"
+path = "fuzz_targets/fuzz_vmdk_extents.rs"
+doc = false
+test = false
+
+[[bin]]
+name = "fuzz_vmdk_split_plan"
+path = "fuzz_targets/fuzz_vmdk_split_plan.rs"
+doc = false
+test = false
+
+[[bin]]
 name = "fuzz_vhd_footer"
 path = "fuzz_targets/fuzz_vhd_footer.rs"
 doc = false
