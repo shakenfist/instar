@@ -7,12 +7,13 @@
 # and the guard is required to notice. Reading it cannot tell those two
 # apart either.
 #
-# Eight cases: the tree as it stands must pass, a re-added shellcheck
+# Nine cases: the tree as it stands must pass, a re-added shellcheck
 # suppression must be caught with and without --config-only, one that
 # names no rule id must be caught, an inline directive must be caught,
-# a workflows directory holding nothing must be refused, an absent
-# binary must be caught, and a shellcheck that reports nothing must not
-# be accepted in place of one that works. The last two assert the
+# a workflows directory holding nothing must be refused, --config-only
+# must run with no shellcheck at all, an absent binary must be caught,
+# and a shellcheck that reports nothing must not be accepted in place
+# of one that works. The last two assert the
 # guard's message, not just a non-zero exit: a PATH short of coreutils
 # makes it die for an unrelated reason, which a status check cannot tell
 # from a refusal.

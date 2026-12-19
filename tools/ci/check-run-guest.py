@@ -146,6 +146,9 @@ def main():
             'no run loop calls run_guest, so either the loops have left this file '
             'or the call pattern no longer matches them; point --source at where they went')
 
+    # Assumes one vCPU, hence one run loop, per operation. An operation that
+    # legitimately creates more, or retries create_vcpu, trips this and the
+    # guard needs amending; adding a run_guest call to quieten it defeats it.
     vcpus = sum(1 for line in lines if CREATE_VCPU.search(code(line)))
     if 0 < loops < vcpus:
         problems.append(

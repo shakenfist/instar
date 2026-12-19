@@ -82,7 +82,8 @@ cat > "${WORK}/runs-none.json" <<'JSON'
 JSON
 # One log with failures in it, one without. The clean log is a real
 # stestr totals block: it matches the wide prompt pattern ("Passed:")
-# and must still not read as a failure.
+# and must still not read as a failure, nor must the Actions epilogue
+# every failed job ends with.
 cat > "${WORK}/logs/111" <<'LOG'
 2026-12-18T00:00:00.0000000Z ======================================================================
 2026-12-18T00:00:00.0000000Z FAILED: tests.test_convert.TestConvert.test_qcow2_to_raw
@@ -92,6 +93,8 @@ cat > "${WORK}/logs/clean" <<'LOG'
 2026-12-18T00:00:00.0000000Z Ran: 1422 tests in 300.0000 sec.
 2026-12-18T00:00:00.0000000Z  - Passed: 1422
 2026-12-18T00:00:00.0000000Z  - Failed: 0
+2026-12-18T00:00:00.0000000Z ##[error]Process completed with exit code 1.
+2026-12-18T00:00:00.0000000Z Error: Process completed with exit code 1.
 LOG
 cp "${WORK}/logs/clean" "${WORK}/logs/222"
 

@@ -8,13 +8,17 @@
 # holds" from "this cannot fail": only mutation can, and nothing else in
 # the pull-request gate starts a guest to find out.
 #
-# Eight cases: the tree as it stands must pass, and the seven ways the rule
-# can be lost -- a run loop going back to vcpu.run(), that loop
-# commenting the run_guest call out beside it, run_guest no longer
-# entering the guest, run_guest no longer consulting the recorded
-# failure, the run loops leaving the file, and run_guest disappearing, and a loop whose vCPU is bound to a name the
-# receiver pattern does not recognise --
-# must each be caught. A mutation whose literal no longer matches the
+# Eight cases: the tree as it stands must pass, and each of seven ways
+# the rule can be lost must be caught:
+#   - a run loop going back to vcpu.run()
+#   - that loop commenting the run_guest call out beside it
+#   - run_guest no longer entering the guest
+#   - run_guest no longer consulting the recorded failure
+#   - the run loops leaving the file
+#   - run_guest disappearing
+#   - a loop whose vCPU is bound to a name the receiver pattern does
+#     not recognise
+# A mutation whose literal no longer matches the
 # source is one reported failure, not an abort of the cases after it.
 
 set -euo pipefail

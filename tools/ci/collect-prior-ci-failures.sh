@@ -44,9 +44,10 @@ OUTPUT_FILE="$4"
 # The wide list is what the prompt is given. Only the narrow one decides
 # whether a run counts as having failed: the totals block of a passing
 # stestr run says "Passed: N" and "Failed 0 test", which are context for
-# a failure and not evidence of one.
+# a failure and not evidence of one. A bare "Error:" is only in the wide list: every failed
+# Actions job ends "Error: Process completed with exit code 1", whatever failed.
 FAILURE_PATTERN='FAILED|Traceback|MismatchError|AssertionError|Error:|Failed [0-9]+ test|Passed:|make:.*Error'
-FAILURE_MARKER='FAILED|Traceback|MismatchError|AssertionError|Error:|make:.*Error'
+FAILURE_MARKER='FAILED|Traceback|MismatchError|AssertionError|make:.*Error'
 # Lines one check run may add to the prompt.
 MAX_LINES_PER_RUN=200
 
@@ -62,6 +63,8 @@ printf 'Pull request #%s head is %s\n' "${PR_NUMBER}" "${HEAD_SHA}"
 
 # Only GitHub Actions jobs have a log at actions/jobs/ID/logs; a failed
 # check run from another app would 404 and read as an unreadable log.
+# A failure that belongs to another app is therefore out of scope, not
+# unknown: it is not counted, and a PR whose only failure is one reads clean.
 # For a GitHub Actions check run the check-run id is the job id (the
 # trailing component of its details_url), so .id is what the log
 # endpoint wants.
@@ -108,13 +111,15 @@ while read -r RUN_ID; do
         continue
     fi
 
-    printf '=== Failures from check run: %s (%s) ===\n' \
-        "${RUN_NAME}" "${RUN_ID}" >> "${FAILURE_FILE}"
-    grep -E "${FAILURE_PATTERN}" "${LOG}" | head -n "${MAX_LINES_PER_RUN}" >> "${FAILURE_FILE}" || true
+    # Only a run that matched the narrow marker is written, so the prompt
+    # holds no section for a log that read clean.
     if grep -qE "${FAILURE_MARKER}" "${LOG}"; then
         MATCHED=$((MATCHED + 1))
+        printf '=== Failures from check run: %s (%s) ===\n' \
+            "${RUN_NAME}" "${RUN_ID}" >> "${FAILURE_FILE}"
+        grep -E "${FAILURE_PATTERN}" "${LOG}" | head -n "${MAX_LINES_PER_RUN}" >> "${FAILURE_FILE}" || true
+        printf '\n' >> "${FAILURE_FILE}"
     fi
-    printf '\n' >> "${FAILURE_FILE}"
     rm -f "${LOG}"
 done <<< "${RUN_IDS}"
 

@@ -186,8 +186,8 @@ jobs:
         run: |
           cd "${GITHUB_WORKSPACE}/instar"
           # Delete local branch if it exists from previous run
-          git branch -D test-drift-fix-"${DATESTAMP}" 2>/dev/null || true
-          git checkout -b test-drift-fix-"${DATESTAMP}"
+          git branch -D "test-drift-fix-${DATESTAMP}" 2>/dev/null || true
+          git checkout -b "test-drift-fix-${DATESTAMP}"
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -281,7 +281,8 @@ jobs:
           # One comment, found by its marker and edited in place on re-runs.
           if [ "${IS_PR_RUN}" == "true" ]; then
             EXISTING="$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
-              --jq '.[] | select(.body | contains("<!-- prior-ci-state-unknown -->")) | .id' | head -n 1)"
+              --jq '.[] | select(.body | contains("<!-- prior-ci-state-unknown -->")) | .id' || true)"
+            EXISTING="${EXISTING%%$'\n'*}"
             if [ -n "${EXISTING}" ]; then
               gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${EXISTING}" \
                 -F "body=@${GITHUB_WORKSPACE}/unknown-prior-state.md"
@@ -702,7 +703,7 @@ jobs:
         run: |
           cd "${GITHUB_WORKSPACE}/instar"
 
-          git push -f origin test-drift-fix-"${DATESTAMP}"
+          git push -f origin "test-drift-fix-${DATESTAMP}"
           sleep 5
 
           # Determine PR title - use commit summary first line if available
