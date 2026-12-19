@@ -58,6 +58,14 @@ use crate::backing::BackingStore;
 /// an operator who has one fetches it themselves and passes the file.
 pub const SPOOL_CEILING: u64 = 16 * 1024 * 1024 * 1024;
 
+/// The least free space a spool directory must have.
+///
+/// The cap is also the fetcher's `RLIMIT_FSIZE`, and a limit much smaller
+/// than this would kill the fetcher on a line of its own redirected stderr.
+/// A directory with less free is refused rather than given a larger limit, so
+/// that the figure quoted in a message is always the figure enforced.
+const SPOOL_FLOOR: u64 = 8 * 1024 * 1024;
+
 /// The slowest transfer a pour waits out, in bytes a second.
 ///
 /// A mebibyte a second: slower than a domestic connection of twenty years
@@ -203,7 +211,24 @@ struct Cap {
 /// exists underneath for a filesystem that fills from somewhere else while
 /// the pour is running.
 fn cap_for(dir: &Path) -> io::Result<Cap> {
-    let free = free_space(dir)?;
+    cap_from_free(dir, free_space(dir)?)
+}
+
+/// [`cap_for`] with the free space already measured.
+fn cap_from_free(dir: &Path, free: u64) -> io::Result<Cap> {
+    if free < SPOOL_FLOOR {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            format!(
+                "{} has {} bytes ({}) free, and instar will not spool into less than {} bytes ({})",
+                dir.display(),
+                free,
+                crate::format_size_human(free, false),
+                SPOOL_FLOOR,
+                crate::format_size_human(SPOOL_FLOOR, false),
+            ),
+        ));
+    }
     Ok(if free < SPOOL_CEILING {
         Cap {
             bytes: free,
@@ -303,7 +328,10 @@ impl SpoolFile {
             .read(true)
             .write(true)
             .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY)
+            // `O_APPEND` because the fetcher shares this open file
+            // description: every write it makes lands at the end, by
+            // construction and not only because it has no `lseek`.
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NOCTTY | libc::O_APPEND)
             // The copy is the object's bytes, and nothing but this run reads
             // it, so it is readable by nobody else.
             .mode(0o600)

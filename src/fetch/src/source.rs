@@ -230,7 +230,7 @@ impl Failure {
     }
 }
 
-/// Append `bytes` to `file`, returning how many got there.
+/// Append `bytes` to `file`, adding each piece that reaches it to `landed`.
 ///
 /// `write` and nothing else. The descriptor arrived over the socket, so the
 /// process does not know what it refers to, cannot seek it, cannot reopen it
@@ -242,11 +242,11 @@ impl Failure {
 /// Two failures are deliberately not handled. A write past the size limit the
 /// privileged side set on this process fails with `EFBIG` and raises
 /// `SIGXFSZ`, which by default ends the process: that limit working is not
-/// something to catch, recover from or report as a smaller success. The count
-/// returned is therefore always the count that reached the file, and the
-/// caller compares it with the length the source declared rather than assuming
-/// the two agree.
-fn append(file: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<usize> {
+/// something to catch, recover from or report as a smaller success. `landed`
+/// is advanced as each write succeeds, so after an error it still holds what
+/// reached the file; the caller compares it with the length the source
+/// declared rather than assuming the two agree.
+fn append(file: BorrowedFd<'_>, bytes: &[u8], landed: &mut u64) -> io::Result<()> {
     let mut written = 0;
     while written < bytes.len() {
         // SAFETY: the pointer and length describe the unwritten tail of
@@ -275,8 +275,9 @@ fn append(file: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<usize> {
             ));
         }
         written += piece;
+        *landed += piece as u64;
     }
-    Ok(written)
+    Ok(())
 }
 
 /// Pour `body` into `file` in pieces of at most `block` bytes, until it ends.
@@ -307,8 +308,8 @@ pub fn pour(
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return Drained::broke_off(written, on_read(err)),
         };
-        match append(file, &buffer[..read]) {
-            Ok(piece) => written += piece as u64,
+        match append(file, &buffer[..read], &mut written) {
+            Ok(()) => {}
             Err(err) => {
                 return Drained::broke_off(
                     written,
