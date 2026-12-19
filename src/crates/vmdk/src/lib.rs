@@ -770,10 +770,8 @@ pub enum GrainLookup {
 /// `gd_bytes` may have a trailing partial entry; incomplete u32
 /// entries at the tail are ignored.
 pub fn count_populated_gd_entries(gd_bytes: &[u8]) -> u64 {
-    gd_bytes
-        .chunks_exact(4)
-        .filter(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) != 0)
-        .count() as u64
+    let (gd, _) = gd_bytes.as_chunks::<4>();
+    gd.iter().filter(|c| u32::from_le_bytes(**c) != 0).count() as u64
 }
 
 /// Count allocated entries in a VMDK grain-table byte slice.
@@ -786,10 +784,10 @@ pub fn count_populated_gd_entries(gd_bytes: &[u8]) -> u64 {
 /// `gt_bytes` may have a trailing partial entry; incomplete u32
 /// entries at the tail are ignored.
 pub fn count_allocated_in_gt(gt_bytes: &[u8]) -> u64 {
-    gt_bytes
-        .chunks_exact(4)
+    let (gt, _) = gt_bytes.as_chunks::<4>();
+    gt.iter()
         .filter(|c| {
-            let v = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            let v = u32::from_le_bytes(**c);
             v != 0 && v != ZERO_GRAIN_MARKER
         })
         .count() as u64
