@@ -67,6 +67,12 @@ to mean anything, and `tools/ci/check-workflow-shell.sh` asserts both:
   half, beside the actionlint that needs it -- this repository does not
   run `pre-commit run --all-files` in CI, and no CI job runs actionlint.
 
+There is deliberately no allowlist: a construct that trips a rule is
+rewritten (an array for a deliberate word split) or the guard is
+amended in review. The lint covers the `run:` block itself, not shell
+nested in a quoted `bash -c "..."` argument, which no tool in this
+repository reads.
+
 So: install shellcheck (`apt-get install shellcheck` on Debian) before
 editing a workflow, or the lint on your edit is the one that passes
 whatever you write. `tools/ci/test-check-workflow-shell.sh`, in

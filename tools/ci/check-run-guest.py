@@ -16,7 +16,7 @@ instead: it needs no /dev/kvm, so it runs on a lightweight runner beside
 the other CI tooling guards, exactly as `check-vcpu-cpuid.py` does for
 the sibling rule about guest CPUID.
 
-Two properties are checked:
+Three properties are checked:
 
   1. Every `.run()` on a vCPU -- a receiver whose name mentions one --
      is inside `run_guest`. The run loops are the callers, so each one
@@ -25,8 +25,11 @@ Two properties are checked:
      I/O thread's recorded failure. Without the second it is a
      passthrough that satisfies property 1 while reporting nothing,
      which is the state this rule exists to prevent.
+  3. At least as many `run_guest(` calls as `create_vcpu(` calls, so a
+     loop that stopped calling run_guest is caught however it names its
+     vCPU, which property 1 cannot see.
 
-Both are read from code rather than from text: a commented-out call does
+All are read from code rather than from text: a commented-out call does
 not count, and property 2 looks only inside the function's own braces,
 so a `fatal_error` mention in a neighbour cannot vouch for a helper that
 no longer makes the call.
@@ -43,6 +46,7 @@ VCPU_RUN = re.compile(r'\b(\w*vcpu\w*)(?:\s*\[[^\]]*\])?\s*\.\s*run\s*\(\s*\)',
                       re.IGNORECASE)
 HELPER_DEF = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?fn run_guest\b')
 HELPER_CALL = re.compile(r'\brun_guest\s*\(')
+CREATE_VCPU = re.compile(r'\bcreate_vcpu\s*\(')
 FATAL_ERROR = re.compile(r'\bfatal_error\s*\(')
 LINE_COMMENT = re.compile(r'//.*$')
 
@@ -141,6 +145,12 @@ def main():
         problems.append(
             'no run loop calls run_guest, so either the loops have left this file '
             'or the call pattern no longer matches them; point --source at where they went')
+
+    vcpus = sum(1 for line in lines if CREATE_VCPU.search(code(line)))
+    if 0 < loops < vcpus:
+        problems.append(
+            f'{vcpus} vCPUs are created but only {loops} run_guest call(s) '
+            f'exist, so a run loop enters the guest some other way')
 
     if problems:
         print(f'{args.source}: the guest is entered outside run_guest, or '

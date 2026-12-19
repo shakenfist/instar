@@ -6,11 +6,10 @@
 # tests pass on this runner but failed in its own CI is an intermittent
 # failure worth fixing, and the logs are the only record of it.
 #
-# The point of the script is the distinction its caller could not make
-# inline. A log fetch that fails contributes no lines, which is
-# indistinguishable from a log with nothing to report -- and the caller
-# reads "no lines" as "no prior failures" and posts "All tests pass! No
-# fixes needed." on the pull request. Three states, not two:
+# The fetch and the filter are separate so that a log that could not be
+# read is distinguishable from a log with nothing in it: both would
+# otherwise contribute no lines, and "no lines" reads as "no prior
+# failures". Three states, not two:
 #
 #   has_prior_failures=true   failure lines were found
 #   has_prior_failures=false  the head has no failed check run, or every
@@ -42,7 +41,14 @@ OUTPUT_FILE="$4"
 
 # The patterns a test failure leaves in a job log. Kept here rather than
 # in the workflow so the tests below drive the same list CI does.
+# The wide list is what the prompt is given. Only the narrow one decides
+# whether a run counts as having failed: the totals block of a passing
+# stestr run says "Passed: N" and "Failed 0 test", which are context for
+# a failure and not evidence of one.
 FAILURE_PATTERN='FAILED|Traceback|MismatchError|AssertionError|Error:|Failed [0-9]+ test|Passed:|make:.*Error'
+FAILURE_MARKER='FAILED|Traceback|MismatchError|AssertionError|Error:|make:.*Error'
+# Lines one check run may add to the prompt.
+MAX_LINES_PER_RUN=200
 
 emit() {
     printf '%s\n' "$1" >> "${OUTPUT_FILE}"
@@ -56,6 +62,9 @@ printf 'Pull request #%s head is %s\n' "${PR_NUMBER}" "${HEAD_SHA}"
 
 # Only GitHub Actions jobs have a log at actions/jobs/ID/logs; a failed
 # check run from another app would 404 and read as an unreadable log.
+# For a GitHub Actions check run the check-run id is the job id (the
+# trailing component of its details_url), so .id is what the log
+# endpoint wants.
 # Paginated: a head has more check runs than one page of 30, and a
 # failure on a later page that is never fetched reads as no failure.
 FAILED_RUNS="$(gh api --paginate "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" \
@@ -91,7 +100,7 @@ while read -r RUN_ID; do
     # into the other is what hid the fetch's exit status, and with it
     # the difference this script exists to report.
     LOG="$(mktemp)"
-    if ! gh api "repos/${REPO}/actions/jobs/${RUN_ID}/logs" > "${LOG}" 2>/dev/null; then
+    if ! gh api "repos/${REPO}/actions/jobs/${RUN_ID}/logs" > "${LOG}" 2>/dev/null </dev/null; then
         FETCH_FAILURES=$((FETCH_FAILURES + 1))
         printf 'Could not read the log of check run %s (%s)\n' \
             "${RUN_NAME}" "${RUN_ID}"
@@ -101,7 +110,8 @@ while read -r RUN_ID; do
 
     printf '=== Failures from check run: %s (%s) ===\n' \
         "${RUN_NAME}" "${RUN_ID}" >> "${FAILURE_FILE}"
-    if grep -E "${FAILURE_PATTERN}" "${LOG}" >> "${FAILURE_FILE}"; then
+    grep -E "${FAILURE_PATTERN}" "${LOG}" | head -n "${MAX_LINES_PER_RUN}" >> "${FAILURE_FILE}" || true
+    if grep -qE "${FAILURE_MARKER}" "${LOG}"; then
         MATCHED=$((MATCHED + 1))
     fi
     printf '\n' >> "${FAILURE_FILE}"
@@ -111,9 +121,8 @@ done <<< "${RUN_IDS}"
 emit "failed_check_runs=${RUN_COUNT}"
 emit "log_fetch_failures=${FETCH_FAILURES}"
 
-# Nothing found while some log was unreadable is the state the old
-# inline version reported as an all-clear. It is not one: the unread
-# log may hold the failure.
+# Nothing found while some log was unreadable is not an all-clear: the
+# unread log may hold the failure.
 if [ "${FETCH_FAILURES}" -gt 0 ] && [ "${MATCHED}" -eq 0 ]; then
     emit 'prior_failures_unknown=true'
     emit 'has_prior_failures=false'

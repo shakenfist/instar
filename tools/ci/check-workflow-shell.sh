@@ -11,9 +11,8 @@
 # virtualenv rather than onto PATH, and it only reads scripts/ and
 # tools/ in any case.
 #
-# That silence is how 186 unquoted expansions accumulated while
-# .github/actionlint.yaml suppressed SC2086 repository-wide and two
-# SC2129 findings sat unreported under no suppression at all.
+# With the binary missing, or the rule suppressed, the lint reports
+# nothing whatever the workflows contain.
 #
 # Two properties, both of which have to hold for the lint to mean
 # anything:
@@ -74,9 +73,9 @@ if [ -n "${PATHS_KEY}" ] || [ -n "${SUPPRESSED}" ]; then
     printf '%s suppresses findings for the workflows:\n' "${CONFIG}" >&2
     [ -z "${PATHS_KEY}" ] || printf '%s\n' "${PATHS_KEY}" | sed 's/^/  paths: line /' >&2
     [ -z "${SUPPRESSED}" ] || printf '%s\n' "${SUPPRESSED}" | sed 's/^/  /' >&2
-    printf 'A suppressed rule is not checked. Fix the findings instead; a\n' >&2
-    printf 'rule that cannot hold for a workflow is argued in docs/development/ci.md,\n' >&2
-    printf 'not by naming it in this file.\n' >&2
+    printf 'A suppressed rule is not checked. Rewrite the construct instead (an\n' >&2
+    printf 'array for a deliberate word split); docs/development/ci.md says why\n' >&2
+    printf 'there is no allowlist.\n' >&2
     exit 1
 fi
 
@@ -96,7 +95,8 @@ INLINE="$(grep -nE 'shellcheck[[:space:]]+disable' "${FILES[@]}" || true)"
 if [ -n "${INLINE}" ]; then
     printf 'A workflow suppresses a shellcheck rule inline:\n' >&2
     printf '%s\n' "${INLINE}" | sed 's/^/  /' >&2
-    printf 'A suppressed rule is not checked. Fix the finding instead.\n' >&2
+    printf 'A suppressed rule is not checked. Rewrite the construct instead;\n' >&2
+    printf 'docs/development/ci.md says why there is no allowlist.\n' >&2
     exit 1
 fi
 printf '%s: no shellcheck rule is suppressed\n' "${CONFIG}"

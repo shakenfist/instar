@@ -159,13 +159,11 @@ jobs:
           "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-testdata.sh"
           "${TESTDATA_PATH}"
 
-      # The collector is a script because the distinction it draws was
-      # not makeable in a pipeline: `gh api ... | grep ... || true`
-      # swallowed the fetch's exit status, so a log that could not be
-      # read contributed nothing and was read back as a log with nothing
-      # to report. It emits prior_failures_unknown for the case where no
-      # log could be read at all, which the steps below must not treat
-      # as an all-clear. Its tests run in ci-tooling.
+      # The collector keeps the fetch and the filter apart so that a log
+      # that could not be read is distinguishable from a log with nothing
+      # in it. It emits prior_failures_unknown when no failure was found
+      # and some log could not be read, which the steps below must not
+      # treat as an all-clear. Its tests run in ci-tooling.
       - name: Fetch prior CI failure logs from PR
         id: prior_failures
         if: env.IS_PR_RUN == 'true'
@@ -273,16 +271,25 @@ jobs:
         run: |
           echo "Tests pass here, but the prior CI logs could not be read."
           cat > "${GITHUB_WORKSPACE}/unknown-prior-state.md" <<EOF
+          <!-- prior-ci-state-unknown -->
           ⚠️ All tests pass when re-run here, but this pull request has
           ${FAILED_CHECK_RUNS} failed check run(s) whose logs could not be
           read (${LOG_FETCH_FAILURES} fetch failure(s)), so whether those
           failures still need fixing is unknown. Re-run this workflow once
           the logs are available.
           EOF
+          # One comment, found by its marker and edited in place on re-runs.
           if [ "${IS_PR_RUN}" == "true" ]; then
-            gh pr comment "${PR_NUMBER}" \
-              --repo "${{ github.repository }}" \
-              --body-file "${GITHUB_WORKSPACE}/unknown-prior-state.md"
+            EXISTING="$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+              --jq '.[] | select(.body | contains("<!-- prior-ci-state-unknown -->")) | .id' | head -n 1)"
+            if [ -n "${EXISTING}" ]; then
+              gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${EXISTING}" \
+                -F "body=@${GITHUB_WORKSPACE}/unknown-prior-state.md"
+            else
+              gh pr comment "${PR_NUMBER}" \
+                --repo "${{ github.repository }}" \
+                --body-file "${GITHUB_WORKSPACE}/unknown-prior-state.md"
+            fi
           fi
           exit 0
 

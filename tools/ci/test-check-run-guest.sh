@@ -8,11 +8,12 @@
 # holds" from "this cannot fail": only mutation can, and nothing else in
 # the pull-request gate starts a guest to find out.
 #
-# Seven cases: the tree as it stands must pass, and the six ways the rule
+# Eight cases: the tree as it stands must pass, and the seven ways the rule
 # can be lost -- a run loop going back to vcpu.run(), that loop
 # commenting the run_guest call out beside it, run_guest no longer
 # entering the guest, run_guest no longer consulting the recorded
-# failure, the run loops leaving the file, and run_guest disappearing --
+# failure, the run loops leaving the file, and run_guest disappearing, and a loop whose vCPU is bound to a name the
+# receiver pattern does not recognise --
 # must each be caught. A mutation whose literal no longer matches the
 # source is one reported failure, not an abort of the cases after it.
 
@@ -190,6 +191,28 @@ else
         fail 'guard passed a source with no run_guest at all'
     elif printf '%s\n' "${OUTPUT}" | grep -q 'run_guest is not defined'; then
         ok 'guard caught the missing helper, and said so'
+    else
+        fail "guard rejected for another reason: ${OUTPUT}"
+    fi
+fi
+
+# A run loop whose vCPU has a name the receiver pattern does not match
+# enters the guest unseen by property 1; the call-site count catches it.
+start 'a run loop on a differently named vCPU is caught'
+if ! python3 -I - "${SOURCE}" "${WORK}/renamed.rs" <<'PYEOF'
+import sys
+src = open(sys.argv[1], encoding='utf-8').read()
+needle = '        match run_guest(&mut vcpu, &io_thread)? {\n'
+assert needle in src, 'the run loops no longer spell the call this way'
+open(sys.argv[2], 'w', encoding='utf-8').write(src.replace(needle, '        match fd.run()? {\n', 1))
+PYEOF
+then
+    fail 'the mutation did not apply: its literal has drifted from the source'
+else
+    if OUTPUT="$(python3 -I "${CHECK}" --source "${WORK}/renamed.rs" 2>&1)"; then
+        fail 'guard passed a run loop that enters the guest under another name'
+    elif printf '%s\n' "${OUTPUT}" | grep -q 'enters the guest some other way'; then
+        ok 'guard caught the unrecognised receiver'
     else
         fail "guard rejected for another reason: ${OUTPUT}"
     fi

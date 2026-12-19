@@ -148,6 +148,14 @@ else
     fail "guard refused, but not for the missing shellcheck: ${OUTPUT}"
 fi
 
+start '--config-only needs no shellcheck'
+if OUTPUT="$(env PATH="${WORK}/nosc" "${CHECK}" --config-only 2>&1)" \
+    && printf '%s' "${OUTPUT}" | grep -q 'no shellcheck rule is suppressed'; then
+    ok 'config-only passed on a PATH with no shellcheck'
+else
+    fail "config-only depends on shellcheck: ${OUTPUT}"
+fi
+
 start 'a shellcheck that reports nothing is caught'
 if OUTPUT="$(env PATH="${WORK}/silent:${WORK}/nosc" "${CHECK}" 2>&1)"; then
     fail 'guard accepted a shellcheck that finds no SC2086'

@@ -80,18 +80,20 @@ JSON
 cat > "${WORK}/runs-none.json" <<'JSON'
 []
 JSON
-# One log with failures in it, one without. The clean log holds the word
-# "passed" in lower case on purpose: the filter matches "Passed:", and a
-# log that only says the suite passed must not read as a failure.
+# One log with failures in it, one without. The clean log is a real
+# stestr totals block: it matches the wide prompt pattern ("Passed:")
+# and must still not read as a failure.
 cat > "${WORK}/logs/111" <<'LOG'
 2026-12-18T00:00:00.0000000Z ======================================================================
 2026-12-18T00:00:00.0000000Z FAILED: tests.test_convert.TestConvert.test_qcow2_to_raw
 2026-12-18T00:00:00.0000000Z MismatchError: !=
 LOG
-cat > "${WORK}/logs/222" <<'LOG'
+cat > "${WORK}/logs/clean" <<'LOG'
 2026-12-18T00:00:00.0000000Z Ran: 1422 tests in 300.0000 sec.
-2026-12-18T00:00:00.0000000Z  - everything passed
+2026-12-18T00:00:00.0000000Z  - Passed: 1422
+2026-12-18T00:00:00.0000000Z  - Failed: 0
 LOG
+cp "${WORK}/logs/clean" "${WORK}/logs/222"
 
 run_collector() {
     local output="$1"
@@ -131,7 +133,7 @@ else
 fi
 
 start 'clean logs are reported as no prior failures'
-cp "${WORK}/logs/222" "${WORK}/logs/111"
+cp "${WORK}/logs/clean" "${WORK}/logs/111"
 if run_collector "${WORK}/out-clean.txt" STUB_UNREADABLE= >/dev/null; then
     if [ "$(value "${WORK}/out-clean.txt" has_prior_failures)" = 'false' ] \
         && [ "$(value "${WORK}/out-clean.txt" prior_failures_unknown)" = 'false' ]; then
@@ -156,9 +158,7 @@ else
 fi
 
 start 'one unreadable log and one clean log is unknown'
-cat > "${WORK}/logs/222" <<'LOG'
-2026-12-18T00:00:00.0000000Z Ran: 1 tests - everything passed
-LOG
+cp "${WORK}/logs/clean" "${WORK}/logs/222"
 if run_collector "${WORK}/out-mixed.txt" STUB_UNREADABLE=111 >/dev/null 2>&1; then
     if [ "$(value "${WORK}/out-mixed.txt" prior_failures_unknown)" = 'true' ] \
         && [ "$(value "${WORK}/out-mixed.txt" has_prior_failures)" = 'false' ]; then

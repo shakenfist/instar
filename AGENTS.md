@@ -188,6 +188,12 @@ Per-format feature detail is in
   "A request the host cannot answer" in
   [docs/guest-architecture.md](docs/guest-architecture.md).
 
+- **Editing a workflow needs shellcheck on PATH.** The
+  `workflow-shell-lint` hook refuses the commit otherwise, and the
+  repository's own shellcheck hook does not provide one. See "Linting
+  the workflows' inline shell" in
+  [docs/development/ci.md](docs/development/ci.md).
+
 - **`automated_reviewer`'s `needs` list must name every job that can
   fail a PR**, including `ci-tooling`. Three jobs are deliberately
   outside it, each for a stated reason in the comment above the list:
