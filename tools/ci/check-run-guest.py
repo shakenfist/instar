@@ -137,6 +137,11 @@ def main():
                 if HELPER_CALL.search(code(line))
                 and not HELPER_DEF.match(line))
 
+    if loops == 0:
+        problems.append(
+            'no run loop calls run_guest, so either the loops have left this file '
+            'or the call pattern no longer matches them; point --source at where they went')
+
     if problems:
         print(f'{args.source}: the guest is entered outside run_guest, or '
               f'run_guest no longer reports what it is there to report:',

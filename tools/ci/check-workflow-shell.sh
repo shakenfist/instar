@@ -18,8 +18,8 @@
 # Two properties, both of which have to hold for the lint to mean
 # anything:
 #
-#   1. .github/actionlint.yaml suppresses no shellcheck rule for the
-#      workflows. A rule that is ignored is not checked, and the
+#   1. Neither .github/actionlint.yaml nor a run: block suppresses a
+#      rule of the linter for the workflows. A rule that is ignored is not checked, and the
 #      suppression is a one-line edit away from returning.
 #   2. A working shellcheck is on PATH -- working in the sense that it
 #      reports SC2086 on a script that has an unquoted expansion, so
@@ -34,17 +34,22 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONFIG="${REPO_ROOT}/.github/actionlint.yaml"
+WORKFLOWS="${REPO_ROOT}/.github/workflows"
 
 CONFIG_ONLY='no'
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --config-only) CONFIG_ONLY='yes' ;;
+        --workflows)
+            shift
+            WORKFLOWS="${1:?--workflows needs a path}"
+            ;;
         --config)
             shift
             CONFIG="${1:?--config needs a path}"
             ;;
         *)
-            printf 'usage: tools/ci/check-workflow-shell.sh [--config-only] [--config PATH]\n' >&2
+            printf 'usage: tools/ci/check-workflow-shell.sh [--config-only] [--config PATH] [--workflows DIR]\n' >&2
             exit 2
             ;;
     esac
@@ -64,8 +69,19 @@ SUPPRESSED="$(grep -oE "'?SC[0-9]+" "${CONFIG}" | tr -d "'" | sort -u || true)"
 if [ -n "${SUPPRESSED}" ]; then
     printf '%s suppresses shellcheck rules for the workflows:\n' "${CONFIG}" >&2
     printf '%s\n' "${SUPPRESSED}" | sed 's/^/  /' >&2
-    printf 'A suppressed rule is not checked. Fix the findings instead, or\n' >&2
-    printf 'record here why that rule cannot hold for a workflow.\n' >&2
+    printf 'A suppressed rule is not checked. Fix the findings instead; a\n' >&2
+    printf 'rule that cannot hold for a workflow is argued in docs/development/ci.md,\n' >&2
+    printf 'not by naming it in this file.\n' >&2
+    exit 1
+fi
+
+# actionlint also honours a directive inside a run: block, which never
+# appears in the configuration file.
+INLINE="$(grep -nE 'shellcheck[[:space:]]+disable' "${WORKFLOWS}"/*.y*ml 2>/dev/null || true)"
+if [ -n "${INLINE}" ]; then
+    printf 'A workflow suppresses a shellcheck rule inline:\n' >&2
+    printf '%s\n' "${INLINE}" | sed 's/^/  /' >&2
+    printf 'A suppressed rule is not checked. Fix the finding instead.\n' >&2
     exit 1
 fi
 printf '%s: no shellcheck rule is suppressed\n' "${CONFIG}"

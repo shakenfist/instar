@@ -133,6 +133,21 @@ else
     ok 'guard caught the passthrough'
 fi
 
+# The loops move to another file and run_guest stays: nothing is wrong
+# in what is left, and nothing is being guarded either.
+start 'a source with no run loops is caught'
+python3 -I - "${SOURCE}" "${WORK}/no-loops.rs" <<'PYEOF'
+import re
+import sys
+src = open(sys.argv[1], encoding='utf-8').read()
+open(sys.argv[2], 'w', encoding='utf-8').write(re.sub(r'run_guest\(', 'other_fn(', src).replace('fn other_fn<', 'fn run_guest<', 1))
+PYEOF
+if python3 -I "${CHECK}" --source "${WORK}/no-loops.rs" >/dev/null 2>&1; then
+    fail 'guard passed a source in which it found no run loops'
+else
+    ok 'guard caught the absence of run loops'
+fi
+
 # run_guest is gone entirely, body and all. Dropping the signature line
 # alone would leave the body's vcpu.run() outside every span, so the
 # guard would reject it as a stray call site and the missing-definition

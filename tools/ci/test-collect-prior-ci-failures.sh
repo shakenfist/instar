@@ -36,15 +36,22 @@ cat > "${WORK}/bin/gh" <<'STUB'
 # wrote. STUB_UNREADABLE lists the check-run ids whose log fetch fails,
 # or holds "all".
 set -euo pipefail
-case "$2" in
-    */pulls/*)
+args="$*"
+case "${args}" in
+    *pulls/*)
         printf 'deadbeefcafe\n'
         ;;
-    */check-runs)
-        cat "${STUB_RUNS}"
+    *check-runs*)
+        # Real gh applies --jq and, with --paginate, prints one object
+        # per line; the fixtures hold the array those objects came from.
+        case "${args}" in
+            *--paginate*) ;;
+            *) echo 'stub gh: check-runs read without --paginate' >&2; exit 65 ;;
+        esac
+        jq -c '.[]' "${STUB_RUNS}"
         ;;
-    */logs)
-        run_id="${2%/logs}"
+    *logs)
+        run_id="${args%/logs}"
         run_id="${run_id##*/}"
         if [ "${STUB_UNREADABLE:-}" = 'all' ]; then
             echo 'gh: HTTP 404' >&2
@@ -148,7 +155,22 @@ else
     fail 'collector exited non-zero rather than reporting unknown'
 fi
 
-start 'one unreadable log of two is not unknown'
+start 'one unreadable log and one clean log is unknown'
+cat > "${WORK}/logs/222" <<'LOG'
+2026-12-18T00:00:00.0000000Z Ran: 1 tests - everything passed
+LOG
+if run_collector "${WORK}/out-mixed.txt" STUB_UNREADABLE=111 >/dev/null 2>&1; then
+    if [ "$(value "${WORK}/out-mixed.txt" prior_failures_unknown)" = 'true' ] \
+        && [ "$(value "${WORK}/out-mixed.txt" has_prior_failures)" = 'false' ]; then
+        ok 'an unread log beside a clean one is not an all-clear'
+    else
+        fail "wrong state: $(tr '\n' ' ' < "${WORK}/out-mixed.txt")"
+    fi
+else
+    fail 'collector exited non-zero on a mixed read'
+fi
+
+start 'one unreadable log of two is not unknown when the other found failures'
 cat > "${WORK}/logs/222" <<'LOG'
 2026-12-18T00:00:00.0000000Z FAILED: tests.test_map.TestMap.test_vmdk_extents
 LOG

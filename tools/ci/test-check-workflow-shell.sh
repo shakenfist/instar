@@ -83,6 +83,22 @@ else
     ok '--config-only caught the suppression'
 fi
 
+start 'an inline shellcheck disable in a workflow is caught'
+mkdir -p "${WORK}/wf-inline"
+cat > "${WORK}/wf-inline/a.yml" <<'WF'
+jobs:
+  x:
+    steps:
+      - run: |
+          # shellcheck disable=SC2086
+          echo $X
+WF
+if "${CHECK}" --config-only --workflows "${WORK}/wf-inline" >/dev/null 2>&1; then
+    fail 'guard passed a workflow that suppresses a rule inline'
+else
+    ok 'guard caught the inline directive'
+fi
+
 # A PATH with every tool the guard needs and no shellcheck. Emptying
 # PATH instead would make the guard die for want of mktemp, which is a
 # non-zero exit for the wrong reason: these cases therefore assert the

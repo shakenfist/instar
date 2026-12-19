@@ -15,8 +15,9 @@
 #   has_prior_failures=true   failure lines were found
 #   has_prior_failures=false  the head has no failed check run, or every
 #                             log was read and held nothing
-#   prior_failures_unknown    the head has failed check runs and not one
-#                             of their logs could be read
+#   prior_failures_unknown    the head has failed check runs, no failure
+#                             line was found, and at least one log could
+#                             not be read
 #
 # The counts are written to the output file in GitHub Actions'
 # key=value form, and also printed, so the step log says which state it
@@ -53,8 +54,11 @@ emit() {
 HEAD_SHA="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha')"
 printf 'Pull request #%s head is %s\n' "${PR_NUMBER}" "${HEAD_SHA}"
 
-FAILED_RUNS="$(gh api "repos/${REPO}/commits/${HEAD_SHA}/check-runs" \
-    --jq '[.check_runs[] | select(.conclusion == "failure") | {name, id}]')"
+# Paginated: a head has more check runs than one page of 30, and a
+# failure on a later page that is never fetched reads as no failure.
+FAILED_RUNS="$(gh api --paginate "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" \
+    --jq '.check_runs[] | select(.conclusion == "failure") | {name, id}' \
+    | jq -s '.')"
 
 RUN_IDS="$(printf '%s' "${FAILED_RUNS}" | jq -r '.[].id')"
 RUN_COUNT=0
@@ -109,14 +113,16 @@ done <<< "${RUN_IDS}"
 emit "failed_check_runs=${RUN_COUNT}"
 emit "log_fetch_failures=${FETCH_FAILURES}"
 
-# Every log unreadable is the state the old inline version reported as
-# an all-clear. It is not one: nothing was read, so nothing is known.
-if [ "${FETCH_FAILURES}" -eq "${RUN_COUNT}" ]; then
+# Nothing found while some log was unreadable is the state the old
+# inline version reported as an all-clear. It is not one: the unread
+# log may hold the failure.
+if [ "${FETCH_FAILURES}" -gt 0 ] && [ "${MATCHED}" -eq 0 ]; then
     emit 'prior_failures_unknown=true'
     emit 'has_prior_failures=false'
-    printf 'None of the %s failed check runs could be read, so whether this\n' \
-        "${RUN_COUNT}" >&2
-    printf 'pull request has prior CI failures is unknown.\n' >&2
+    printf 'Found no failure lines, and %s of the %s failed check runs could\n' \
+        "${FETCH_FAILURES}" "${RUN_COUNT}" >&2
+    printf 'not be read, so whether this pull request has prior CI failures\n' >&2
+    printf 'is unknown.\n' >&2
     exit 0
 fi
 
