@@ -16,6 +16,7 @@ forms with a readable diff on failure.
 
 import copy
 import json
+import re
 from pathlib import PurePath
 
 
@@ -71,6 +72,16 @@ FILENAME_PLACEHOLDER = '$FILENAME'
 # (see `_placeholder_for`).
 SIBLING_NAME_SUFFIXES = ('-flat',)
 
+# The same, for the numbered extents a split subformat writes in place of a
+# single file: `-s001` onwards for twoGbMaxExtentSparse, `-f001` onwards for
+# twoGbMaxExtentFlat. A pattern rather than a literal because the number is
+# the extent's own, and the padding is a floor and not a width: numbering is
+# one-based and zero-padded to three digits, so a thousandth extent is
+# `-s1000` (`format_u64_padded` in `src/crates/vmdk/src/lib.rs` is the
+# writer's rule). Matching exactly three digits would leave that extent's
+# absolute path in the comparison.
+SPLIT_EXTENT_SUFFIX = re.compile(r'-[sf][0-9]{3,}')
+
 # Output name -> the extent qemu-img writes beside it, which instar's
 # writer matches (`block/vmdk.c`'s `filename_decompose` and its
 # "%s-flat%s" format). Lives here because it is the table the rule in
@@ -114,23 +125,45 @@ def _decompose_name(name):
     return base, dot + extension
 
 
+def _inserted_between(name, base, extension):
+    """What `name` carries between `base` and `extension`, or None.
+
+    None when `name` is not `base` and `extension` with something in the
+    middle at all, which includes a name too short to hold both.
+    """
+    if not name.startswith(base) or not name.endswith(extension):
+        return None
+    end = len(name) - len(extension)
+    if end < len(base):
+        return None
+    return name[len(base):end]
+
+
 def _placeholder_for(filename, tmp_path):
     """Return the placeholder for one `filename` value, or None.
 
     `tmp_path` itself becomes FILENAME_PLACEHOLDER. A file a create
-    subformat wrote beside it becomes the placeholder plus the suffix
-    its stem adds: vmdk's monolithicFlat subformat writes a flat extent
-    named after the descriptor's stem with `-flat` appended, and
-    `qemu-img info` reports that extent's absolute path in
-    `children[*].info.filename` and in
-    `format-specific.data.extents[*].filename`. So a flat extent reads
-    `$FILENAME-flat`, which is the same on every host and in every
-    temporary directory.
+    subformat wrote beside it becomes the placeholder plus what that
+    subformat inserts into the stem, and `qemu-img info` reports such a
+    file's absolute path in `children[*].info.filename` and in
+    `format-specific.data.extents[*].filename`. Two subformat families
+    write one:
 
-    instar-testdata's baseline generator produces the same token, from
-    `sibling_placeholder()` in `scripts/generate-baselines.py`, so the
-    two sides meet on `$FILENAME-flat`. The two rules are deliberately
-    not identical, and both differences matter:
+    * vmdk's monolithicFlat writes one flat extent, named after the
+      descriptor's stem with `-flat` appended, so it reads
+      `$FILENAME-flat`;
+    * vmdk's twoGbMaxExtent subformats write a numbered extent per 2 GiB
+      of virtual size, so a five-extent sparse image reads
+      `$FILENAME-s001` to `$FILENAME-s005`, and a flat one `-f001`
+      onwards.
+
+    Either way the token is the same on every host and in every temporary
+    directory, which is what lets two writers' output be compared at all.
+
+    instar-testdata's baseline generator produces the same token for the
+    flat extent, from `sibling_placeholder()` in
+    `scripts/generate-baselines.py`. The two rules are deliberately not
+    identical, and both differences matter:
 
     * The generator replaces the sibling's literal path string anywhere
       in the stdout and stderr it records. This rewrites only values
@@ -138,11 +171,14 @@ def _placeholder_for(filename, tmp_path):
       reference -- `backing-filename` -- must still compare as written.
     * The generator accepts any sibling whose stem extends the
       primary's, falling back to `$FILENAME(<name>)`. This accepts only
-      the names SIBLING_NAME_SUFFIXES can build, which is deliberately
-      the stricter side: an unrecognised neighbour keeps its absolute
-      path, so the comparison fails showing a path difference rather
-      than normalising a real difference away. A new multi-file
-      subformat therefore has to be taught to both repositories.
+      the names SIBLING_NAME_SUFFIXES and SPLIT_EXTENT_SUFFIX describe,
+      which is deliberately the stricter side: an unrecognised
+      neighbour keeps its absolute path, so the comparison fails showing
+      a path difference rather than normalising a real difference away.
+      A new multi-file subformat therefore has to be taught the rule
+      here, and taught the generator's too wherever a recorded baseline
+      has to carry its output; the split extents are known here only,
+      because the comparison that needs them is between two live runs.
 
     Any other filename is left alone (None).
     """
@@ -158,6 +194,10 @@ def _placeholder_for(filename, tmp_path):
     for suffix in SIBLING_NAME_SUFFIXES:
         if sibling.name == base + suffix + extension:
             return FILENAME_PLACEHOLDER + suffix
+
+    inserted = _inserted_between(sibling.name, base, extension)
+    if inserted is not None and SPLIT_EXTENT_SUFFIX.fullmatch(inserted):
+        return FILENAME_PLACEHOLDER + inserted
 
     return None
 
@@ -189,8 +229,9 @@ def normalise_info_json(obj, target, tmp_path=None):
     `tmp_path` substituted to `$FILENAME` in any `filename` field.
 
     A file a create subformat wrote beside `tmp_path` is substituted
-    too, keeping the suffix its name adds to the stem
-    (`$FILENAME-flat`).
+    too, keeping what its name inserts into the stem (`$FILENAME-flat`
+    for a monolithicFlat extent, `$FILENAME-s001` onwards for a split
+    one).
 
     Args:
         obj: parsed JSON dict.

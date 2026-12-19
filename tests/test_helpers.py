@@ -211,6 +211,42 @@ class TestNormaliseInfoJsonStripsDivergence(unittest.TestCase):
                 FILENAME_PLACEHOLDER + '-flat',
                 f'extent {extent} of {primary} was not recognised')
 
+    def test_split_extent_names_are_recognised(self):
+        """A twoGbMaxExtent image's numbered extents normalise, and near-misses do not.
+
+        The number is the extent's own, so the rule is a pattern and not a
+        table: the padding is a floor, which `-s1000` is what breaks a rule
+        that reads it as a width. The rejected names are the shapes a
+        pattern that reached too far would swallow -- a one-letter kind no
+        writer uses, a number too short to be padded, and the unnumbered
+        stem itself.
+        """
+        recognised = (
+            ('image.vmdk', 'image-s001.vmdk', '-s001'),
+            ('image.vmdk', 'image-s042.vmdk', '-s042'),
+            ('image.vmdk', 'image-s1000.vmdk', '-s1000'),
+            ('image.vmdk', 'image-f001.vmdk', '-f001'),
+            ('image.vmdk', 'image-f011.vmdk', '-f011'),
+            ('out', 'out-s001', '-s001'),
+            ('.hid', '-s001.hid', '-s001'),
+        )
+        for primary, extent, token in recognised:
+            obj = {'format': 'vmdk', 'filename': f'/tmp/abc/{primary}',
+                   'format-specific': {'type': 'vmdk',
+                                       'data': {'extents': [{'filename': f'/tmp/abc/{extent}'}]}}}
+            norm = normalise_info_json(obj, 'vmdk', tmp_path=f'/tmp/abc/{primary}')
+            self.assertEqual(FILENAME_PLACEHOLDER + token,
+                             norm['format-specific']['data']['extents'][0]['filename'],
+                             f'extent {extent} of {primary} was not recognised')
+
+        for neighbour in ('/tmp/abc/image-x001.vmdk', '/tmp/abc/image-s01.vmdk',
+                          '/tmp/abc/image-s.vmdk', '/tmp/abc/image-s001x.vmdk'):
+            obj = {'format': 'vmdk', 'filename': '/tmp/abc/image.vmdk',
+                   'children': [{'name': 'file', 'info': {'filename': neighbour}}]}
+            norm = normalise_info_json(obj, 'vmdk', tmp_path='/tmp/abc/image.vmdk')
+            self.assertEqual(neighbour, norm['children'][0]['info']['filename'],
+                             f'{neighbour} should not have been substituted')
+
     def test_sibling_substitution_boundaries(self):
         """Only a known writer-added suffix in the same directory matches.
 
