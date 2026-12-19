@@ -164,7 +164,9 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   guards" below.
 - `source-size-ratchet`, which fails when a source file over 1,500
   lines has grown past its entry in `tools/source-size-baseline`, or
-  has crossed 1,500 without one. See "Source file size" below.
+  has crossed 1,500 without one, or a comment block over fifteen lines
+  has grown past its file's entry in `tools/comment-block-baseline`.
+  See "Source file size" below.
 
 To auto-fix formatting issues:
 
@@ -205,10 +207,12 @@ length of its longest. Either rising past its entry fails, so
 lengthening a long comment, or adding a new one, is the same hand edit
 to the baseline as growing a long file, with the reason in the pull
 request description. The baseline was written from the tree as it
-stood on adoption -- 303 blocks in 148 files -- and is a starting
-point rather than an endorsement: rewriting one of those blocks to the
+stood on adoption (148 files; `--report` lists the current ones) and
+is a starting point rather than an endorsement: rewriting one of those blocks to the
 `comment-proportion` rule is welcome, and `--update` then tightens its
-entry. A block the rule would accept can still fail the hook by
+entry. Deleting or moving the code between two comment blocks merges
+them into one, measured as a single block, so the hook can fail with no
+comment line added. A block the rule would accept can still fail the hook by
 outgrowing its entry; that asks for a raised entry and a reason, not a
 shorter comment. `tools/comment-block-exclude` is the comment pass's
 own exclude file, in the same format as `tools/source-size-exclude`
