@@ -93,9 +93,11 @@ fn pour_deadline(cap: u64) -> Duration {
 /// explain than one that appears where it works.
 #[derive(Args, Debug, Clone, Default)]
 pub struct SpoolArgs {
-    /// Read a URL input whose server cannot serve byte ranges by copying the
-    /// whole object into this directory first. The directory must exist and
-    /// be writable; the copy is removed when the run ends.
+    /// Read a URL input by copying the whole object into this directory
+    /// first and working from the copy. This is the only way to read a
+    /// source whose server serves no byte ranges, and the copy is made
+    /// whatever the server can do. The directory must exist and be
+    /// writable; the copy is removed when the run ends.
     #[arg(long, value_name = "DIRECTORY", value_parser = writable_directory)]
     spool: Option<PathBuf>,
 }

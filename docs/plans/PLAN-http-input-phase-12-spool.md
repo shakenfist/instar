@@ -502,6 +502,30 @@ over-cap refusal, a truncated transfer and a missing length are never
 reported as a fetcher death -- which is the direction the risk actually
 runs.
 
+**`--spool` copies whatever the server can do, and Mikal confirmed that
+is the behaviour to keep.** 12e found the flag's help text promising
+something narrower -- "whose server cannot serve byte ranges" -- while
+`input.rs` spools every URL the flag is given with. The management
+session first judged the conditional reading to be impossible without a
+second connection, which was wrong: the bit could have meant permission
+rather than instruction, with the fetcher asking for a range, reading
+windows on a `206` and asking for the descriptor only on a `200`, all on
+one connection. Both are buildable, so it was a genuine fork and went to
+Mikal, who chose to keep the instruction semantics and fix the wording.
+The help text now says the copy is made whatever the server can do, and
+the documentation says to pass the flag for a source that needs it rather
+than for every source.
+
+**A spooled copy does not escape the other refusals, and the
+documentation now says so.** 12e left this unchecked. The refusals for a
+backing file, an external data file and a VMDK descriptor sit in the
+caller of `open_info_input`, so they read the copy's bytes exactly as
+they read a windowed source's. The reasoning in the message is now
+slightly loose for this one case -- the copy *has* a directory, where the
+URL had none -- but it is instar's own temporary one rather than the
+image's origin, so resolving a sibling against it would find the wrong
+object or nothing, and refusing stays right.
+
 **The phase 11 follow-up defect listed under *Future work* has moved.**
 It is no longer waiting: it is pull request #1129, which carries the
 fix, a reproducer for the parse-then-fail conjunction, and a restructure
@@ -511,6 +535,21 @@ that put the check where a test can guard it.
 
 - **A chunked-transfer decoder**, which would let a server with no
   `Content-Length` be spooled. Out of scope above; the refusal names it.
+- **A `--spool` that only copies when the server makes it necessary.**
+  The flag is an instruction today: it copies every URL it is given. The
+  alternative is permission -- ask for a range, read windows on a `206`,
+  and ask for the spool descriptor only on a `200` -- which costs a
+  protocol round trip and lazy creation of the spool file but no second
+  connection. Mikal chose the instruction semantics for this phase. If
+  this is built later it wants its own flag rather than a change of
+  meaning for this one.
+- **An end-to-end test for the `SIGXFSZ` backstop.** The classification
+  is unit-tested; the whole path needs a server that sends more than it
+  declared and a cap low enough to bind, which needs a filesystem small
+  enough to mount as root.
+- **Extracting the windowed tests' server rig** out of
+  `src/fetch/src/remote/tests.rs`, so that drain cases and window cases
+  do not share one file the ratchet has to be raised for.
 - **The phase 11 follow-up defect**, now pull request #1129 and no
   longer outstanding. `execute_info_operation_on` in
   `src/vmm/src/main.rs` did not consult `device_set.io_error_for(true)`
