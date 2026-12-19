@@ -97,16 +97,12 @@ while read -r RUN_ID; do
         continue
     fi
 
-    {
-        printf '=== Failures from check run: %s (%s) ===\n' \
-            "${RUN_NAME}" "${RUN_ID}"
-        grep -E "${FAILURE_PATTERN}" "${LOG}" || true
-        printf '\n'
-    } >> "${FAILURE_FILE}"
-
-    if grep -qE "${FAILURE_PATTERN}" "${LOG}"; then
+    printf '=== Failures from check run: %s (%s) ===\n' \
+        "${RUN_NAME}" "${RUN_ID}" >> "${FAILURE_FILE}"
+    if grep -E "${FAILURE_PATTERN}" "${LOG}" >> "${FAILURE_FILE}"; then
         MATCHED=$((MATCHED + 1))
     fi
+    printf '\n' >> "${FAILURE_FILE}"
     rm -f "${LOG}"
 done <<< "${RUN_IDS}"
 

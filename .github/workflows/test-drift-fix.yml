@@ -113,7 +113,7 @@ jobs:
           # artifact name, misleading anyone who opens it. Placed as
           # the first step, ahead of the Claude step's own `if:` gate,
           # so the cleanup happens whether or not that step runs.
-          rm -f ${{ github.workspace }}/claude-stream.jsonl \
+          rm -f "${{ github.workspace }}/claude-stream.jsonl" \
                 ${{ github.workspace }}/claude-stderr.txt
 
       - name: Set environment variables
@@ -259,7 +259,7 @@ jobs:
 
       # Says what is not known, rather than reporting it as nothing to
       # do. There is no failure text to hand Claude here -- that is the
-      # whole problem -- so the run stops with the counts on the pull
+      # whole problem -- so the run ends with the counts on the pull
       # request instead of guessing.
       - name: Report that the prior CI state could not be read
         if: |
@@ -278,9 +278,11 @@ jobs:
           failures still need fixing is unknown. Re-run this workflow once
           the logs are available.
           EOF
-          gh pr comment "${PR_NUMBER}" \
-            --repo "${{ github.repository }}" \
-            --body-file "${GITHUB_WORKSPACE}/unknown-prior-state.md"
+          if [ "${IS_PR_RUN}" == "true" ]; then
+            gh pr comment "${PR_NUMBER}" \
+              --repo "${{ github.repository }}" \
+              --body-file "${GITHUB_WORKSPACE}/unknown-prior-state.md"
+          fi
           exit 0
 
       - name: Prepare Claude prompt
@@ -677,7 +679,7 @@ jobs:
           git push origin "${PR_REF}"
 
           gh pr comment "${PR_NUMBER}" \
-            --repo ${{ github.repository }} \
+            --repo "${{ github.repository }}" \
             --body "✅ Claude Code fixed the test failures and pushed the changes.
 
           Please review the new commits."
@@ -743,7 +745,7 @@ jobs:
           TEST_OUTPUT=$(tail -c 2000 "${GITHUB_WORKSPACE}/test-output.txt" 2>/dev/null || echo "See workflow logs for details.")
 
           gh pr comment "${PR_NUMBER}" \
-            --repo ${{ github.repository }} \
+            --repo "${{ github.repository }}" \
             --body "❌ Claude Code was unable to fix the test failures automatically.
 
           [View workflow run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})

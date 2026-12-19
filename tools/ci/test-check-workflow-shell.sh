@@ -7,8 +7,10 @@
 # and the guard is required to notice. Reading it cannot tell those two
 # apart either.
 #
-# Five cases: the tree as it stands must pass, a re-added shellcheck
-# suppression must be caught with and without --config-only, an absent
+# Eight cases: the tree as it stands must pass, a re-added shellcheck
+# suppression must be caught with and without --config-only, one that
+# names no rule id must be caught, an inline directive must be caught,
+# a workflows directory holding nothing must be refused, an absent
 # binary must be caught, and a shellcheck that reports nothing must not
 # be accepted in place of one that works. The last two assert the
 # guard's message, not just a non-zero exit: a PATH short of coreutils
@@ -81,6 +83,33 @@ if "${CHECK}" --config-only --config "${WORK}/suppressed.yaml" >/dev/null 2>&1; 
     fail '--config-only passed a configuration that suppresses SC2086'
 else
     ok '--config-only caught the suppression'
+fi
+
+start 'a suppression that names no rule id is caught'
+{
+    cat "${CONFIG}"
+    cat <<'SUPPRESSION'
+
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - 'Double quote to prevent globbing'
+SUPPRESSION
+} > "${WORK}/by-message.yaml"
+if "${CHECK}" --config-only --config "${WORK}/by-message.yaml" >/dev/null 2>&1; then
+    fail 'guard passed a suppression that matches by message text'
+else
+    ok 'guard caught the suppression with no SCnnnn in it'
+fi
+
+start 'a workflows directory with no workflows is refused'
+mkdir -p "${WORK}/wf-empty"
+if OUTPUT="$("${CHECK}" --config-only --workflows "${WORK}/wf-empty" 2>&1)"; then
+    fail 'guard passed having read no workflow'
+elif printf '%s' "${OUTPUT}" | grep -q 'no workflow files'; then
+    ok 'guard refused an empty directory, and said so'
+else
+    fail "guard refused, but not for the empty directory: ${OUTPUT}"
 fi
 
 start 'an inline shellcheck disable in a workflow is caught'

@@ -19,8 +19,9 @@
 # anything:
 #
 #   1. Neither .github/actionlint.yaml nor a run: block suppresses a
-#      rule of the linter for the workflows. A rule that is ignored is not checked, and the
-#      suppression is a one-line edit away from returning.
+#      lint rule for the workflows. A rule that is ignored is not
+#      checked, and the suppression is a one-line edit away from
+#      returning.
 #   2. A working shellcheck is on PATH -- working in the sense that it
 #      reports SC2086 on a script that has an unquoted expansion, so
 #      that a stub of the right name cannot satisfy this guard.
@@ -61,14 +62,18 @@ if [ ! -f "${CONFIG}" ]; then
     exit 1
 fi
 
-# Property 1. actionlint spells a suppression as an `ignore:` list of
-# message patterns under `paths:`, and a shellcheck rule reaches that
-# list as its own identifier, so any SCnnnn in the file is a rule this
-# repository has turned off.
+# Property 1. actionlint suppresses findings through `paths:`, whose
+# `ignore:` entries are regexes over the error message. The rule id is
+# optional there ('Double quote to prevent globbing' suppresses SC2086
+# as well as 'SC2086:' does), so the mechanism is refused outright
+# rather than one spelling of it. The repository has no other use for
+# `paths:`.
+PATHS_KEY="$(grep -nE '^[[:space:]]*paths[[:space:]]*:' "${CONFIG}" || true)"
 SUPPRESSED="$(grep -oE "'?SC[0-9]+" "${CONFIG}" | tr -d "'" | sort -u || true)"
-if [ -n "${SUPPRESSED}" ]; then
-    printf '%s suppresses shellcheck rules for the workflows:\n' "${CONFIG}" >&2
-    printf '%s\n' "${SUPPRESSED}" | sed 's/^/  /' >&2
+if [ -n "${PATHS_KEY}" ] || [ -n "${SUPPRESSED}" ]; then
+    printf '%s suppresses findings for the workflows:\n' "${CONFIG}" >&2
+    [ -z "${PATHS_KEY}" ] || printf '%s\n' "${PATHS_KEY}" | sed 's/^/  paths: line /' >&2
+    [ -z "${SUPPRESSED}" ] || printf '%s\n' "${SUPPRESSED}" | sed 's/^/  /' >&2
     printf 'A suppressed rule is not checked. Fix the findings instead; a\n' >&2
     printf 'rule that cannot hold for a workflow is argued in docs/development/ci.md,\n' >&2
     printf 'not by naming it in this file.\n' >&2
@@ -76,8 +81,18 @@ if [ -n "${SUPPRESSED}" ]; then
 fi
 
 # actionlint also honours a directive inside a run: block, which never
-# appears in the configuration file.
-INLINE="$(grep -nE 'shellcheck[[:space:]]+disable' "${WORKFLOWS}"/*.y*ml 2>/dev/null || true)"
+# appears in the configuration file. The whole file is searched, so a
+# comment that merely mentions a directive is refused too. A directory
+# with no workflows is an error: a guard that read nothing has passed
+# nothing.
+shopt -s nullglob
+FILES=("${WORKFLOWS}"/*.y*ml)
+shopt -u nullglob
+if [ "${#FILES[@]}" -eq 0 ]; then
+    printf '%s: no workflow files found\n' "${WORKFLOWS}" >&2
+    exit 1
+fi
+INLINE="$(grep -nE 'shellcheck[[:space:]]+disable' "${FILES[@]}" || true)"
 if [ -n "${INLINE}" ]; then
     printf 'A workflow suppresses a shellcheck rule inline:\n' >&2
     printf '%s\n' "${INLINE}" | sed 's/^/  /' >&2

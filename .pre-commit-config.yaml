@@ -232,8 +232,8 @@ repos:
 
       # actionlint is the only thing that reads a workflow's run: blocks
       # as shell, it does that by calling shellcheck, and it reports
-      # nothing at all when shellcheck is not on PATH -- so the hook
-      # below this one is green whatever the workflows contain. This
+      # nothing at all when shellcheck is not on PATH -- so the actionlint
+      # hook further down this file is green whatever the workflows contain. This
       # asserts that a shellcheck which actually reports SC2086 is
       # there, and that .github/actionlint.yaml suppresses no rule for
       # the workflows. CI runs the configuration half in check_paths;
