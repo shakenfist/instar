@@ -7185,12 +7185,12 @@ mod output_config_writer_tests {
         let table = layout_output_extents(
             &[
                 request(DEVICE_SECTOR, Flat),
-                request(2 * DEVICE_SECTOR, Sparse),
+                request_with_metadata(2 * DEVICE_SECTOR, Sparse, DEVICE_SECTOR),
             ],
             DEVICE_SECTOR,
         )
         .expect("layout");
-        assert_eq!(table.device_capacity(), 3 * DEVICE_SECTOR);
+        assert_eq!(table.device_capacity(), 4 * DEVICE_SECTOR);
         write_output_config(&guest_mem, &table).expect("write the page");
 
         let at_u32 = |offset: u64| {
@@ -7217,7 +7217,7 @@ mod output_config_writer_tests {
         assert_eq!(at_u32(40), shared::OutputExtent::KIND_FLAT);
         assert_eq!(at_u32(44), 0);
         assert_eq!(at_u64(48), DEVICE_SECTOR);
-        assert_eq!(at_u64(56), 2 * DEVICE_SECTOR);
+        assert_eq!(at_u64(56), 3 * DEVICE_SECTOR);
         assert_eq!(at_u64(64), 2 * DEVICE_SECTOR);
         assert_eq!(at_u32(72), shared::OutputExtent::KIND_SPARSE);
         assert_eq!(at_u32(76), 0);
@@ -7230,16 +7230,17 @@ mod output_config_writer_tests {
     fn output_config_the_host_writes_is_one_the_guest_accepts() {
         let guest_mem = config_memory();
         let spans = [2 * DEVICE_SECTOR, 5 * DEVICE_SECTOR, DEVICE_SECTOR];
+        let metadata = DEVICE_SECTOR;
         let table = layout_output_extents(
             &[
                 request(spans[0], Flat),
-                request(spans[1], Sparse),
+                request_with_metadata(spans[1], Sparse, metadata),
                 request(spans[2], Flat),
             ],
             DEVICE_SECTOR,
         )
         .expect("layout");
-        assert_eq!(table.device_capacity(), 8 * DEVICE_SECTOR);
+        assert_eq!(table.device_capacity(), 9 * DEVICE_SECTOR);
         assert_eq!(table.sector_size(), DEVICE_SECTOR);
         write_output_config(&guest_mem, &table).expect("write");
 
@@ -7261,12 +7262,12 @@ mod output_config_writer_tests {
                 (0, spans[0], spans[0], shared::OutputExtent::KIND_FLAT),
                 (
                     spans[0],
-                    spans[1],
+                    spans[1] + metadata,
                     spans[1],
                     shared::OutputExtent::KIND_SPARSE
                 ),
                 (
-                    spans[0] + spans[1],
+                    spans[0] + spans[1] + metadata,
                     spans[2],
                     spans[2],
                     shared::OutputExtent::KIND_FLAT
