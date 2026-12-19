@@ -217,6 +217,9 @@ pub const INIT_REPLY_LEN: usize = 32;
 /// Size of an encoded [`ReadRequest`].
 pub const READ_REQUEST_LEN: usize = 32;
 
+/// Descriptors a ReadRequest carries: none.
+pub const READ_REQUEST_FD_COUNT: usize = 0;
+
 /// Size of an encoded [`ReadReply`] header, before its payload.
 pub const READ_REPLY_LEN: usize = 24;
 

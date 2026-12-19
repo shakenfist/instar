@@ -23,6 +23,9 @@ use std::process::{Child, Command, Stdio};
 use fetch_protocol::{FetchClient, SeqPacketSocket};
 
 use super::confine::{set_hard_limit, KernelConfinement, CHILD_MAX_FILES};
+
+/// The smallest `RLIMIT_FSIZE` a fetcher is given: more than any diagnostic stream reaches.
+const FSIZE_FLOOR: u64 = 8 * 1024 * 1024;
 use super::RemoteSource;
 
 /// The fetcher's file name, resolved from the directory instar loads its
@@ -375,7 +378,10 @@ pub(super) fn start_fetcher(
             // privileged side reads that death for what it is rather than as
             // a sandbox failure.
             if let Some(bytes) = file_size_cap {
-                set_hard_limit(libc::RLIMIT_FSIZE, bytes)?;
+                // Floored so a nearly-full filesystem cannot make the limit
+                // small enough to kill the fetcher on a line of its own
+                // redirected stderr. The refusal figures use the true cap.
+                set_hard_limit(libc::RLIMIT_FSIZE, bytes.max(FSIZE_FLOOR))?;
             }
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
                 return Err(io::Error::last_os_error());

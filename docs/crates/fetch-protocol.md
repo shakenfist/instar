@@ -110,11 +110,10 @@ Further rules that apply to every message:
   does not know is refused rather than guessed at.
 - **Trailing bytes are an error.** InitRequest, InitReply, ReadRequest,
   ReconnectRequest, ReconnectReply, DrainRequest and DrainReply are exactly
-  their header length. A
-  ReadReply is its 24-byte header followed by exactly `length` bytes of
-  payload in the same datagram. An OpenRequest is its 24-byte header followed
-  by its `Host`, its request target and its trust anchor, in that order and
-  with exactly the lengths the header declares.
+  their header length. A ReadReply is its 24-byte header followed by exactly
+  `length` bytes of payload in the same datagram. An OpenRequest is its
+  24-byte header followed by its `Host`, its request target and its trust
+  anchor, in that order and with exactly the lengths the header declares.
 
 ### The variable-length message, and its bounds
 
