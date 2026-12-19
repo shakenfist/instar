@@ -712,7 +712,8 @@ new module is added here in the same change.
   states)
 - `tests/test_check_report.py` - `check`'s report against `qemu-img check`'s:
   the allocation figures and line of images generated with qemu-img,
-  compared figure by figure with qemu's
+  compared figure by figure with qemu's, and which lines and keys a
+  report carries for qcow2, VMDK and VHDX
 - `tests/test_check_vmdk_split.py` - `check` and `resize` against a damaged
   `twoGbMaxExtent` VMDK, one extent at a time: damage `qemu-img` refuses at
   open exits 1 before the guest runs, damage found by the grain walk exits 2,

@@ -132,6 +132,20 @@ whichever is later. It is a whole number of clusters, and it counts
 refcount blocks, snapshot tables and bitmap structures, which the walk
 does not visit, through their refcounts.
 
+Which of these a report contains follows qemu-img too:
+
+- The allocation line is printed only when there is a total and
+  something is allocated. An empty image's report ends with its image
+  end offset alone.
+- A VMDK or VHDX report prints neither line, because qemu's drivers for
+  those formats compute no figures. The default JSON still carries the
+  figures instar's guest computes, so that every report has the same
+  keys; see [Check JSON schema consistency](quirks/output.md#check-json-schema-consistency).
+- A VHD report keeps both lines. qemu-img refuses to check a VHD at all,
+  so there is no qemu form to follow.
+- Under `--unsafe-quirks` the JSON leaves out every figure that is zero,
+  as qemu-img does.
+
 ## VMDK validation
 
 For VMDK images (monolithicSparse, streamOptimized, and
@@ -160,10 +174,9 @@ and twoGbMaxExtentFlat -- is reported clean, exit 0, which is what
 descriptor: its extent lines, each line's kind and declared span, and
 the bound on how many extents there may be, all of which are checked
 before the guest starts, so a descriptor that fails any of them is
-refused rather than reported on. The verdict and the exit code are
-qemu-img's; the report is not, for this or any other VMDK, because
-instar prints allocation figures and an image end offset that qemu's
-vmdk driver does not compute (#1051).
+refused rather than reported on. The verdict, the exit code and the
+human report are qemu-img's; see [The report](#the-report) for the
+figures a VMDK's JSON keeps.
 
 An extent whose declared span is longer than the file behind it is
 not a corruption. The bytes past the end of the file are served as
@@ -220,11 +233,11 @@ both.
 Two limits on what the report says about a descriptor of several
 sparse extents:
 
-- The allocation and fragmentation figures describe the **first**
-  extent only, not the whole descriptor. Only the errors found in
-  later extents are added to the result, so `64/32832 = 0.19%
-  allocated` is the first extent's count, and so is the image end
-  offset. `info --chain` has the same first-extent-only shape
+- The allocation and fragmentation figures in the JSON describe the
+  **first** extent only, not the whole descriptor. Only the errors found
+  in later extents are added to the result, so `"allocated-clusters":
+  64` and `"total-clusters": 32832` are the first extent's counts, and
+  so is the image end offset. `info --chain` has the same first-extent-only shape
   ([#927](https://github.com/shakenfist/instar/issues/927)).
 - An error report says how many errors were found, and never which
   extent holds them: "1 errors were found on the image" is the same

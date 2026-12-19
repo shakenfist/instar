@@ -19279,14 +19279,8 @@ fn print_check_result(
             println!("Repair did not complete; some issues remain (re-run or use qemu-img).");
         }
 
-        // Show statistics
-        if result.clusters_checked > 0 || result.clusters_allocated > 0 {
-            println!("{}", check_report::allocation_line(result));
-        }
-
-        // Show image end offset
-        if result.image_end_offset > 0 {
-            println!("Image end offset: {}", result.image_end_offset);
+        for line in check_report::figure_lines(result) {
+            println!("{line}");
         }
     }
 }
@@ -19319,17 +19313,9 @@ fn print_check_result_json(
     if !unsafe_quirks || result.refcount_errors > 0 {
         println!("    \"refcount-errors\": {},", result.refcount_errors);
     }
-    println!("    \"image-end-offset\": {},", result.image_end_offset);
-    println!("    \"total-clusters\": {},", result.clusters_checked);
-    println!("    \"allocated-clusters\": {},", result.clusters_allocated);
-    println!(
-        "    \"fragmented-clusters\": {},",
-        result.clusters_fragmented
-    );
-    println!(
-        "    \"compressed-clusters\": {},",
-        result.clusters_compressed
-    );
+    for (key, value) in check_report::figure_fields(result, unsafe_quirks) {
+        println!("    \"{key}\": {value},");
+    }
     // QCOW2-specific flags (dirty bit = unclean shutdown, corrupt bit = known corruption)
     println!("    \"dirty\": {is_dirty},");
     println!("    \"corrupt\": {is_corrupt},");

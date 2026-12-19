@@ -176,3 +176,77 @@ class TestCheckFiguresMatchQemuImg(InstarTestBase):
     def test_out_of_order_clusters(self):
         """A cluster is fragmented when it does not follow its predecessor."""
         self._assert_figures_match(_out_of_order_image(self.workdir))
+
+
+# Keys instar's JSON carries that qemu-img's never does, under any flag.
+INSTAR_ONLY_KEYS = {
+    'dirty', 'corrupt', 'chain-errors', 'subcluster-errors',
+    'repair-incomplete',
+}
+
+
+class TestCheckReportShapeMatchesQemuImg(InstarTestBase):
+    """Which lines and keys a report has, per format, is qemu-img's."""
+
+    def setUp(self):
+        super().setUp()
+        if shutil.which('qemu-img') is None or shutil.which('qemu-io') is None:
+            self.skipTest('qemu-img and qemu-io are needed to build the images')
+        self._workdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._workdir.cleanup)
+        self.workdir = Path(self._workdir.name)
+
+    def _image(self, fmt, size='4M', write=True):
+        image = self.workdir / f'image.{fmt}'
+        _run(['qemu-img', 'create', '-q', '-f', fmt, str(image), size])
+        if write:
+            _run(['qemu-io', '-f', fmt, '-c', 'write -P 6 0 64k', str(image)])
+        return image
+
+    def _assert_human_matches(self, image):
+        qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_check(image)
+        self.assertEqual(0, qemu_rc, qemu_stderr)
+        stdout, stderr, rc = self.run_instar_check(image)
+        self.assertEqual(0, rc, stderr)
+        self.assertEqual(qemu_stdout, stdout)
+
+    def test_vmdk_report_has_no_figures(self):
+        """qemu's vmdk driver computes no figures, so neither line is printed."""
+        self._assert_human_matches(self._image('vmdk'))
+
+    def test_vhdx_report_has_no_figures(self):
+        """qemu's vhdx driver computes no figures either."""
+        self._assert_human_matches(self._image('vhdx'))
+
+    def test_empty_qcow2_has_no_allocation_line(self):
+        """With nothing allocated qemu prints the end offset alone."""
+        self._assert_human_matches(self._image('qcow2', write=False))
+
+    def _assert_unsafe_quirks_json_matches(self, image):
+        """Under --unsafe-quirks the JSON has qemu's keys and values.
+
+        instar's own keys are allowed beside them, and the filename is
+        compared by key only, because qemu prints the path as given. Only
+        qcow2 can be checked this way: --unsafe-quirks detects a VMDK or
+        VHDX as raw.
+        """
+        qemu_stdout, _, qemu_rc = self.run_qemu_img_check(
+            image, output_format='json')
+        self.assertEqual(0, qemu_rc)
+        stdout, stderr, rc = self.run_instar_check(
+            image, output_format='json', unsafe_quirks=True)
+        self.assertEqual(0, rc, stderr)
+        expected = json.loads(qemu_stdout)
+        actual = json.loads(stdout)
+        self.assertEqual(set(expected), set(actual) - INSTAR_ONLY_KEYS, stdout)
+        del expected['filename'], actual['filename']
+        for key in expected:
+            self.assertEqual(expected[key], actual[key], key)
+
+    def test_unsafe_quirks_json_with_data(self):
+        """qemu's keys and values for an image with clusters allocated."""
+        self._assert_unsafe_quirks_json_matches(self._image('qcow2'))
+
+    def test_unsafe_quirks_json_leaves_out_zeros(self):
+        """With nothing allocated qemu leaves the zero figures out."""
+        self._assert_unsafe_quirks_json_matches(self._image('qcow2', write=False))
