@@ -223,7 +223,7 @@ pub struct BackingStore {
     /// Declared last so it is dropped after the file above is closed.
     // Never read, and there is nothing to read it for: the whole of its
     // behaviour is its own `Drop`, which runs when this store does.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the whole of its behaviour is its own Drop")]
     spool: Option<crate::fetch::SpoolCleanup>,
 }
 

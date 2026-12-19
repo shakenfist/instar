@@ -89,7 +89,7 @@ use std::process::ExitCode;
 use fetch_protocol::{
     expect_fd_count, negotiate_block_size, peek_opcode, Datagram, DrainReply, DrainRequest,
     InitReply, InitRequest, ProtocolError, ReadReply, ReadRequest, SeqPacketSocket, Status,
-    DRAIN_REQUEST_FD_COUNT, OPCODE_DRAIN,
+    DRAIN_REQUEST_FD_COUNT, OPCODE_DRAIN, READ_REQUEST_FD_COUNT,
 };
 
 mod cache;
@@ -459,7 +459,8 @@ fn serve(args: Args) -> io::Result<()> {
         // peer attached: the kernel closes and discards it as the datagram is
         // delivered, so by the time this loop could refuse one there would be
         // nothing left to refuse. Which count each message may arrive with is
-        // checked below, against the message.
+        // checked below, against the message; an oversized datagram's are
+        // closed unexamined, because it is refused by id for its length.
         //
         // A file source takes them with the plain receive, and that is the
         // confinement's decision rather than an oversight. Its syscall policy
@@ -610,7 +611,7 @@ fn read(
     // than ignored. A peer attaching one to a read has sent a descriptor this
     // process has no use for and will not be told about; refusing says so,
     // and the descriptor is closed as this returns.
-    if let Err(err) = expect_fd_count("read request", 0, descriptors.len()) {
+    if let Err(err) = expect_fd_count("read request", READ_REQUEST_FD_COUNT, descriptors.len()) {
         reporter.once(Class::MalformedRequest, &format_args!(": {err}"));
         return match ReadRequest::peek_id(datagram) {
             Some(id) => reply(socket, id, Status::BadRequest, &[]),

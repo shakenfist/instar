@@ -1014,7 +1014,8 @@ mod tests {
     /// read. What is asserted is the sentence, not the exit status.
     #[test]
     fn a_fetcher_stopped_by_the_size_limit_is_not_called_a_policy_violation() {
-        const LEN: usize = 256 * 1024;
+        // Past the 8 MiB floor the kernel limit is given, whatever the cap.
+        const LEN: usize = 12 * 1024 * 1024;
         let server = WholeBodyServer::start(image_bytes(LEN), true).expect("a loopback server");
         let dir = tempfile::tempdir().expect("a spool directory");
         let spool = SpoolFile::create(dir.path()).expect("a spool file");

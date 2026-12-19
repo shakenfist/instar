@@ -186,7 +186,7 @@ running, it is safe to delete. With `--verbose` the run says where the file is
 and how large it is.
 
 **There is a size limit, and it is the smaller of two numbers.** One is a
-ceiling of 16 GiB, which is the most instar will spool anywhere. The other is
+ceiling of 16 GiB per input. `compare` over two URLs spools both, so a run can use twice it. The other is
 the space free to an unprivileged user on the filesystem holding `DIRECTORY`,
 measured before the fetcher starts, which is what keeps a disk that is too
 small a refusal rather than an `ENOSPC` from the middle of a transfer. An
@@ -329,7 +329,8 @@ A spooled copy is the exception to the 60 seconds, because the reply to a copy
 does not arrive until the last byte is written. Its deadline is derived from
 the size limit: 60 seconds plus the limit at a floor of 1 MiB a second, which
 is four and a half hours at the 16 GiB ceiling and less wherever free space is
-the limit. It bounds a transfer that is moving and will not finish. A server
+the limit. No progress is drawn while a copy is made; `--verbose` reports the
+finished copy. It bounds a transfer that is moving and will not finish. A server
 that has gone quiet is caught long before it, by the fetcher's own bound on
 each read of the body.
 
