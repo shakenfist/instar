@@ -1289,7 +1289,12 @@ fn input_read_failure_error(
 /// the store would be backed by a connection that can no longer answer. The
 /// input side is the side asked because a probe attaches one input device
 /// and nothing else, so a reason recorded on any other side would not be
-/// this read's.
+/// this read's. A device poisoned by a panicking I/O thread panics in
+/// `io_error_for` before the final `into_inner` can report it; that arm is
+/// only for completeness.
+///
+/// This applies to a local `instar info` too, which discards the store: a
+/// result derived partly from a failed read is not one to print.
 ///
 /// The set arrives by value, and the device only leaves through here, so
 /// there is no path to the store that skips the question. That is the
@@ -1309,15 +1314,14 @@ fn reclaim_probed_input(
             "the input image",
             input_name,
             &reason,
-            "the operation was not run",
+            "the result was not used",
         ));
     }
+    let shown = terminal_safe_path(Path::new(input_name));
     Arc::try_unwrap(input_device)
-        .map_err(|_| {
-            format!("the input device for {input_name} outlived the guest that was reading it")
-        })?
+        .map_err(|_| format!("the input device for {shown} outlived the guest that was reading it"))?
         .into_inner()
-        .map_err(|_| format!("the input device for {input_name} was poisoned by a failed read"))
+        .map_err(|_| format!("the input device for {shown} was poisoned by a failed read"))
 }
 
 /// Maximum serial decoder buffer size: frame header + max protobuf message
@@ -2161,7 +2165,7 @@ mod guest_exception_tests {
                 message,
                 format!(
                     "info: reading the input image, {input_name}, failed: Input/output error; \
-                     the operation was not run"
+                     the result was not used"
                 )
             ),
             Ok(_) => panic!("the store was handed on although a read behind it failed"),
