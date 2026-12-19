@@ -1,0 +1,5 @@
+# Reference material rather than shipped code, excluded from the
+# length pass in tools/source-size-exclude for the same reason:
+# prototypes/ is kept for the record and not maintained, so a comment
+# there is never lengthened by a change anyone reviews.
+prototypes/
