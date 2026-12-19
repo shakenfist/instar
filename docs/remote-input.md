@@ -198,7 +198,9 @@ instar will not read https://images.example.com/disk.raw into /srv/spool: the so
 ```
 
 If the ceiling is the limit, fetch the object yourself and give instar the
-file. If free space is, name a directory on a larger filesystem. The kernel
+file. If free space is, name a directory on a larger filesystem. A directory with
+less than 8 MiB free is refused outright, so the limit quoted is never below
+that. The kernel
 enforces the limit on the fetcher as well, so a server that declares a small
 object and sends a larger one is stopped at the limit and reported in terms of
 the limit; it is not mistaken for the fetcher having misbehaved.

@@ -670,7 +670,9 @@ child's `RLIMIT_NPROC`, `RLIMIT_CORE` and `RLIMIT_NOFILE` are set to 0, 0 and
 install a seccomp filter on itself. These are `setrlimit` and `prctl` calls,
 so the closure stays free of allocation, locks and formatting. A fourth,
 `RLIMIT_FSIZE`, is set only when there is a spool file for the fetcher to
-fill, and is then the size limit on that copy. It is deliberately not set
+fill, and is then exactly the size limit on that copy; the host refuses a
+spool directory with under 8 MiB free rather than flooring the limit, so the
+figure in a message is the figure enforced. It is deliberately not set
 otherwise, and not set to zero: the limit bounds the size of a file and not
 the bytes a process writes, and the fetcher's stderr is whatever the caller
 chose, so a regular file under a zero limit kills the fetcher on its first

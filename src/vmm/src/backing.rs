@@ -686,8 +686,7 @@ impl BackingStore {
     ///
     /// The store takes over the removal of the file as well as the file, so
     /// the copy lasts exactly as long as something is reading it. Nothing
-    /// grows and nothing is written, so the store is neither sparse nor
-    /// writable.
+    /// grows and nothing writes through the store, so it is not sparse.
     pub fn open_spooled(spool: crate::fetch::SpoolFile, length: u64) -> Self {
         let (file, cleanup) = spool.into_parts();
         Self {
