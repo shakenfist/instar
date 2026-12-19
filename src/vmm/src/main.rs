@@ -1319,7 +1319,9 @@ fn reclaim_probed_input(
     }
     let shown = terminal_safe_path(Path::new(input_name));
     Arc::try_unwrap(input_device)
-        .map_err(|_| format!("the input device for {shown} outlived the guest that was reading it"))?
+        .map_err(|_| {
+            format!("the input device for {shown} outlived the guest that was reading it")
+        })?
         .into_inner()
         .map_err(|_| format!("the input device for {shown} was poisoned by a failed read"))
 }
