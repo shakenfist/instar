@@ -325,11 +325,13 @@ last byte has been written, so the host gives this exchange a deadline of its
 own, described under "How the reply timeout is derived". A fetcher can be
 drained once: the body is consumed by the first, and a second is refused.
 
-**The file is the host's and the fetcher can only write forward into it.** The host
-creates, names, bounds and removes the file; the fetcher receives a
-descriptor to it. The fetcher has no call that could open a path, seek,
-shorten or grow a file cheaply, so the one thing it can do with the
-descriptor is write forward from where it was left. That is why the
+**The file is the host's, and the fetcher is not given a way to do more than write
+into it.** The host creates, names, bounds and removes the file; the fetcher
+receives a descriptor to it. The fetcher has no call that could open a path,
+seek, shorten or grow a file cheaply, so it appends from where it was left. It
+can still rewrite bytes already in the copy, for instance through a shared
+mapping (`mmap` is allowed); that gains it nothing, since the bytes are its own
+remote body, and the host reaps it before measuring the copy. That is why the
 confinement does not move for this: a descriptor that arrives over a socket
 was never opened by the fetcher and is outside a path-based Landlock ruleset
 by construction, `write` is on the allowlist for diagnostics, and `recvmsg`

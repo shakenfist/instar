@@ -202,16 +202,19 @@ instar will not read https://images.example.com/disk.raw into /srv/spool: the so
 
 If the ceiling is the limit, fetch the object yourself and give instar the
 file. If free space is, name a directory on a larger filesystem. A directory with
-less than 8 MiB free is refused outright, so the limit quoted is never below
-that. The kernel
+less than 16 MiB free is refused outright, and 8 MiB of free space is always left
+unspent, so the limit quoted is never below 8 MiB and a copy that fits cannot take
+the filesystem to zero. The kernel
 enforces the limit on the fetcher as well, so a server that declares a small
 object and sends a larger one is stopped at the limit and reported in terms of
 the limit; it is not mistaken for the fetcher having misbehaved.
 
 **A source that states no length is refused by name.** The copy is checked
 against three figures before it is used: the size the server declared in
-`Content-Length`, the count the fetcher reports having written, and the size
-of the file as measured by instar itself, which is the one that is believed.
+`Content-Length` (as the fetcher reports it), the count the fetcher reports
+having written, and the size of the file as measured by instar itself, which is
+the one that is believed because it is the only figure that does not pass
+through the fetcher.
 Without a declared length a truncated object could not be told from a whole
 one, so a server that sends none is refused with a sentence naming the header.
 Chunked transfer encoding is not decoded. A copy whose three figures disagree

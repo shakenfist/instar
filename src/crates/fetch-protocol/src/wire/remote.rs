@@ -623,7 +623,8 @@ impl ReconnectReply {
 /// bounds its size with `RLIMIT_FSIZE`, and what arrives here is an
 /// append-only descriptor. The fetcher cannot name a file of its own, cannot
 /// seek the one it is given, and cannot learn from this message that any
-/// other file exists.
+/// other file exists. It can still rewrite bytes already in the file through
+/// a shared mapping, which gains it nothing: they are its own remote body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct DrainRequest {
