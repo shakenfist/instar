@@ -112,6 +112,8 @@ The JSON form carries the same figures as `total-clusters`,
 `allocated-clusters`, `fragmented-clusters` and `compressed-clusters`.
 Each is a count of clusters, counted as qemu counts them:
 
+- **Total** clusters are the virtual size in clusters, rounded up,
+  however much of the L1 and L2 tables is allocated.
 - **Allocated** clusters are guest clusters with a host cluster behind
   them, including compressed ones and, with an external data file, the
   clusters in that file. Metadata such as L2 tables is not counted.

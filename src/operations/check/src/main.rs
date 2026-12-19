@@ -2917,7 +2917,10 @@ unsafe fn check_qcow2(
     // Number of sectors needed to read one full L2 table
     let sectors_per_l2 = ((cluster_size as usize) + sector_size - 1) / sector_size;
 
-    result.clusters_checked = 0;
+    // qemu's total is the virtual size in clusters, whatever the walk
+    // reaches: an unallocated L2 table's clusters count, and the padding
+    // entries past the end of the last table do not.
+    result.clusters_checked = hdr.virtual_size.div_ceil(cluster_size);
     result.clusters_allocated = 0;
     result.clusters_fragmented = 0;
     result.clusters_compressed = 0;
@@ -3030,8 +3033,6 @@ unsafe fn check_qcow2(
                 table_buffer[eo + 6],
                 table_buffer[eo + 7],
             ]);
-
-            result.clusters_checked += 1;
 
             if l1_entry == 0 {
                 continue;
@@ -3192,8 +3193,6 @@ unsafe fn check_qcow2(
                     } else {
                         0
                     };
-
-                    result.clusters_checked += 1;
 
                     let compressed = (l2e & qcow2::OFLAG_COMPRESSED) != 0;
 

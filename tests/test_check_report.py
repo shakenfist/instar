@@ -17,6 +17,7 @@ from base import InstarTestBase
 
 # The figures `qemu-img check --output=json` reports, compared below.
 FIGURES = (
+    'total-clusters',
     'allocated-clusters',
     'fragmented-clusters',
     'compressed-clusters',
@@ -98,6 +99,34 @@ class TestCheckFiguresMatchQemuImg(InstarTestBase):
         _run(['qemu-io', '-f', 'qcow2', '-c', 'write -P 1 0 256k',
               str(image)])
         self._assert_figures_match(image)
+
+    def test_sparse_tail_counts_in_total(self):
+        """The total is the virtual size, not the L2 entries walked.
+
+        A 1 GiB image with 64 KiB clusters has two L2 tables of 8192
+        entries. With only the first table allocated, a walk counts half
+        the image; and a size that is not a whole number of clusters
+        rounds up.
+        """
+        image = self.workdir / 'sparse-tail.qcow2'
+        _run(['qemu-img', 'create', '-q', '-f', 'qcow2', str(image),
+              str(1024 * 1024 * 1024 + 4096)])
+        _run(['qemu-io', '-f', 'qcow2', '-c', 'write -P 2 0 64k',
+              str(image)])
+        self._assert_figures_match(image)
+
+    def test_human_line_matches_qemu_img(self):
+        """The allocation line is qemu's, byte for byte."""
+        image = _compressed_image(self.workdir)
+        qemu_stdout, _, _ = self.run_qemu_img_check(image)
+        stdout, stderr, rc = self.run_instar_check(image)
+        self.assertEqual(0, rc, stderr)
+
+        def line(out):
+            return [x for x in out.splitlines() if 'allocated' in x]
+
+        self.assertEqual(1, len(line(qemu_stdout)), qemu_stdout)
+        self.assertEqual(line(qemu_stdout), line(stdout))
 
     def test_out_of_order_clusters(self):
         """A cluster is fragmented when it does not follow its predecessor."""
