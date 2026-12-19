@@ -2670,7 +2670,7 @@ mod differencing_parent_classification_tests {
         // the result would be NotFound or OutsideAllowlist instead.
         let result = resolve_reported_parent(&child, r"C:\images\parent.vhdx", &config, 0, &[]);
 
-        assert_eq!(result, Err(UnresolvedParent::WindowsAbsolutePath));
+        assert_eq!(result, Err(UnresolvedParent::WindowsPath));
     }
 
     /// A scheme-carrying reference is classified as such, not as a
@@ -2712,7 +2712,7 @@ mod differencing_parent_classification_tests {
 
         let result = resolve_reported_parent(&child, r"C:\images\parent.vhdx", &config, 0, &[]);
 
-        assert_eq!(result, Err(UnresolvedParent::WindowsAbsolutePath));
+        assert_eq!(result, Err(UnresolvedParent::WindowsPath));
     }
 
     // --- resolve_reported_parent: each other reason --------------------
@@ -2784,7 +2784,7 @@ mod differencing_parent_classification_tests {
     #[test]
     fn describe_strings_are_distinct_and_nonempty() {
         let variants = [
-            UnresolvedParent::WindowsAbsolutePath,
+            UnresolvedParent::WindowsPath,
             UnresolvedParent::SchemeReference,
             UnresolvedParent::OutsideAllowlist,
             UnresolvedParent::NotFound,
@@ -3603,11 +3603,23 @@ fn print_info_result(
         // Rounded here, before any line is printed, so a length with no
         // rounded value is refused rather than reported half way through.
         // `actual_size` is the guest's report, so this is not a length a
-        // filesystem bounded.
-        let rounded_file_size = sector_rounded_length(file_size)
-            .ok_or_else(|| unroundable("file length", file_size, 512))?;
-        let rounded_child_file_length = sector_rounded_length(child_file_length)
-            .ok_or_else(|| unroundable("file length", child_file_length, 512))?;
+        // filesystem bounded. A format whose length is reported exactly
+        // never consumes the rounded figure, so it is not refused for it.
+        let rounds_length = vmdk_flat.is_some()
+            || matches!(
+                info.format.as_str(),
+                "raw" | "unknown" | "parallels" | "bochs" | "cloop" | "dmg" | "qcow"
+            );
+        let (rounded_file_size, rounded_child_file_length) = if rounds_length {
+            (
+                sector_rounded_length(file_size)
+                    .ok_or_else(|| unroundable("file length", file_size, 512))?,
+                sector_rounded_length(child_file_length)
+                    .ok_or_else(|| unroundable("file length", child_file_length, 512))?,
+            )
+        } else {
+            (file_size, child_file_length)
+        };
 
         if output_format == "json" {
             print_info_result_json(
@@ -4872,7 +4884,7 @@ enum UnresolvedParent {
     /// for. Rewriting one into POSIX convention would invent a host
     /// path and then hand that invention to the allowlist check, so
     /// the walk stops instead.
-    WindowsAbsolutePath,
+    WindowsPath,
     /// The reference carries a URL scheme. A reference inside an image
     /// is data its author chose, so a scheme there is never a request
     /// instar honours: only an input the operator names on the command
@@ -4880,7 +4892,7 @@ enum UnresolvedParent {
     /// [`UnresolvedParent::Unresolvable`] because the refusal knows
     /// exactly why, and reporting it as a generic failure would throw
     /// that away -- the same reasoning as
-    /// [`UnresolvedParent::WindowsAbsolutePath`].
+    /// [`UnresolvedParent::WindowsPath`].
     SchemeReference,
     /// The reference resolved to a path outside the backing file
     /// allowlist. The check ran and rejected it; nothing was opened.
@@ -4906,7 +4918,7 @@ impl UnresolvedParent {
     /// says which happened.
     fn describe(self) -> &'static str {
         match self {
-            UnresolvedParent::WindowsAbsolutePath => {
+            UnresolvedParent::WindowsPath => {
                 "is a Windows absolute path and cannot be resolved on this host"
             }
             UnresolvedParent::SchemeReference => {
@@ -5008,7 +5020,7 @@ fn resolve_reported_parent(
     seen_paths: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, UnresolvedParent> {
     if is_windows_reference(reference) {
-        return Err(UnresolvedParent::WindowsAbsolutePath);
+        return Err(UnresolvedParent::WindowsPath);
     }
     if check_chain_depth(depth_after_child, security_config).is_err() {
         return Err(UnresolvedParent::TooDeep);
@@ -10686,8 +10698,13 @@ fn describe_standalone_image(
     // rounded up to a 512-byte sector is what qemu-img reports, the same
     // rule chain discovery applies to a raw member.
     let virtual_size = if matches!(format, ImageFormat::Raw | ImageFormat::Unknown) {
-        sector_rounded_length(opened.apparent_size)
-            .ok_or_else(|| unroundable(&terminal_safe(name), opened.apparent_size, 512))?
+        sector_rounded_length(opened.apparent_size).ok_or_else(|| {
+            format!(
+                "{}: {}",
+                terminal_safe(name),
+                unroundable("file length", opened.apparent_size, 512)
+            )
+        })?
     } else {
         described.virtual_size
     };
@@ -21073,7 +21090,6 @@ fn execute_convert(
         check_structured_no_create_target(
             &exec.output,
             image_format_name(target_format),
-            exec.sector_size,
             out_vsize,
         )?;
     }

@@ -8026,6 +8026,42 @@ class TestConvertNoCreate(InstarTestBase):
             self.assert_bytes_identical(target.read_bytes(), b'\xcd' * self.SMALLER_TARGET,
                                         'a refused run wrote to the target')
 
+    def test_no_create_into_a_fixed_vpc_target_is_written(self):
+        """A fixed VHD target whose length is not a multiple of the output sector size converts.
+
+        Its only footer is in the file's last 512 bytes; probed at the
+        output device's 64 KiB sector the footer is padded away and the
+        target reads as `unknown`.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            source = self.make_source(td)
+            target = Path(td) / 'tgt.vhd'
+            subprocess.run(
+                ['qemu-img', 'create', '-q', '-f', 'vpc', '-o', 'subformat=fixed',
+                 str(target), str(self.SOURCE_BYTES)],
+                capture_output=True, check=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertNotEqual(target.stat().st_size % 65536, 0)
+            oracle = Path(td) / 'oracle.vhd'
+            oracle.write_bytes(target.read_bytes())
+            q = subprocess.run(
+                ['qemu-img', 'convert', '-n', '-O', 'vpc', str(source), str(oracle)],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(q.returncode, 0, q.stderr)
+
+            cmd = [str(self.get_instar_binary()), 'convert', '-n', '-O', 'vpc',
+                   str(source), str(target)]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, f'convert -n -O vpc failed: {r.stderr}')
+
+            flat = Path(td) / 'readback.raw'
+            back = subprocess.run(
+                ['qemu-img', 'convert', '-O', 'raw', str(target), str(flat)],
+                capture_output=True, text=True, timeout=QEMU_TOOL_TIMEOUT)
+            self.assertEqual(back.returncode, 0, back.stderr)
+            self.assert_bytes_identical(flat.read_bytes()[:self.SOURCE_BYTES], source.read_bytes(),
+                                        'the fixed vpc target does not read back as the source')
+
     def assert_structured_target_refused(self, create_format, size, out_format, message):
         """A `-n` target qemu-img refuses is refused too, and left untouched (#995).
 

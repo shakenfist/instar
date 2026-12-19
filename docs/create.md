@@ -496,8 +496,8 @@ recorded, before any output file is opened: `C:\images\base.qcow2`,
 `\\server\share\base.qcow2` all name no file on a POSIX host, and
 chain discovery refuses such a reference when it reads one back, so
 recording one would author an image whose chain neither instar nor
-`qemu-img` can walk. `qemu-img create` writes it and leaves the failure to whoever opens the image next;
-instar is deliberately the stricter of the two here, as `rebase -b`
+`qemu-img` can walk. `qemu-img create` writes it and leaves the
+failure to whoever opens the image next; instar is deliberately the stricter of the two here, as `rebase -b`
 is. This is about the reference the *operator* types: the Windows-
 convention locator a vpc or vhdx child records for its parent is a
 rendering instar does itself, described above.

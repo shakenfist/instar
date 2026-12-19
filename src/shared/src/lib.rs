@@ -6731,10 +6731,11 @@ impl OutputConfig {
     ///     span byte for byte, so its run is at least the span; a
     ///     sparse extent's file has at least a header sector in front
     ///     of its grains, so its run is at least one
-    ///     [`VMDK_SECTOR_SIZE`] longer than the span. The sparse floor is all the table can state: the exact
-    ///     metadata length depends on the grain size, which the table
-    ///     does not carry, so the sparse writers check it with the
-    ///     geometry they compute.
+    ///     [`VMDK_SECTOR_SIZE`] longer than the span. The sparse floor
+    ///     is all the table can state: the exact metadata length
+    ///     depends on the grain size, which the table does not carry,
+    ///     so the sparse writers check it with the geometry they
+    ///     compute.
     pub fn extents_are_sound(&self) -> bool {
         let declared = self.extent_count as usize;
         if declared == 0 || declared > MAX_OUTPUT_EXTENTS {

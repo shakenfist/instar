@@ -388,6 +388,13 @@ pub(crate) fn structured_no_create_refusal(
     None
 }
 
+/// The sector size the target is probed at. A fixed VHD is found by its
+/// footer in the last sector, and its length is a whole number of 512-byte
+/// sectors only, so the output device's sector size (64 KiB by default)
+/// would pad the footer into the middle of the last sector. It describes
+/// reading the target, not sizing the output device.
+const PROBE_SECTOR_SIZE: u32 = 512;
+
 /// Refuse a structured `--no-create` target that
 /// [`structured_no_create_refusal`] refuses, reading it through the
 /// sandboxed `info` operation as chain discovery reads an input.
@@ -397,20 +404,23 @@ pub(crate) fn structured_no_create_refusal(
 /// into unchecked; and a missing target is left to the open that
 /// follows, which names it.
 ///
+/// The probe and the later write open resolve the path separately, so the
+/// check is advisory against accident, not against a writer racing the
+/// conversion, as the length-only `-n` check already is.
+///
 /// The probe always reads in secure mode, as chain discovery does, so
 /// `unknown` in the refusal means "no recognised header": a raw file with
 /// no partition table reads that way even under `--unsafe-quirks`.
 pub(crate) fn check_structured_no_create_target(
     output: &str,
     target_format: &str,
-    sector_size: u32,
     needed: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::new(output);
     if !path.is_file() {
         return Ok(());
     }
-    let probed = crate::execute_info_operation(path, sector_size, false).map_err(|e| {
+    let probed = crate::execute_info_operation(path, PROBE_SECTOR_SIZE, false).map_err(|e| {
         format!(
             "convert: reading the --no-create target {}: {e}",
             terminal_safe(output)

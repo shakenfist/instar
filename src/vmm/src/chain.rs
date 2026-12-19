@@ -388,7 +388,7 @@ pub enum ChainError {
     /// directory would open whatever happened to sit there under that
     /// name (issue #899). Carries the image that records it and the
     /// reference as recorded, which is untrusted text.
-    WindowsAbsoluteReference { image: PathBuf, reference: String },
+    WindowsReference { image: PathBuf, reference: String },
     /// A reference read from an image's header or descriptor carries a
     /// URL scheme (`http://host/base.qcow2`). A reference inside an
     /// image is attacker-controlled data, so a scheme there is never a
@@ -468,7 +468,7 @@ impl std::fmt::Display for ChainError {
                     crate::sector_rounding::unroundable("file length", *length, 512)
                 )
             }
-            ChainError::WindowsAbsoluteReference { image, reference } => {
+            ChainError::WindowsReference { image, reference } => {
                 write!(
                     f,
                     "{} records a reference in Windows convention ({}), which \
@@ -1060,7 +1060,7 @@ fn validate_reference(
     // of the two available answers, and it leaves `info` and the
     // reading operations agreeing about what a chain holds.
     if is_windows_reference(backing_path) {
-        return Err(ChainError::WindowsAbsoluteReference {
+        return Err(ChainError::WindowsReference {
             image: parent_image.to_path_buf(),
             reference: backing_path.to_string(),
         });
