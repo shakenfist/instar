@@ -395,7 +395,13 @@ const HTTP_SOURCE_MEASURED: [u32; 15] = [
     // request is written. It is what turns a server that has stopped talking
     // into an answer rather than a silence somebody else has to time out.
     syscall(libc::SYS_setsockopt),
-    // Every diagnostic, one piece of a line at a time, on stderr.
+    // Two things, and only two. Every diagnostic, one piece of a line at a
+    // time, on stderr; and the body of a source that serves no ranges, poured
+    // forward into a file the privileged side made and passed as a
+    // descriptor. The second is why this entry is not only a diagnostic's, and
+    // it widens nothing: a descriptor that arrives over a socket was never
+    // opened here and cannot be named, sought, shortened or reopened, because
+    // no call for any of that is on this list.
     syscall(libc::SYS_write),
     // A connection being given up before a replacement is asked for, and
     // both descriptors on the way out of `serve`.

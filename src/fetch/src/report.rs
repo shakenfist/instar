@@ -79,6 +79,17 @@ pub enum Class {
     /// The open request this process was sent cannot be turned into a
     /// request line.
     UnusableTarget,
+    /// A request to pour out a source that has no whole body to pour.
+    NotDrainable,
+    /// A second request to pour out a body that has already been written.
+    AlreadyDrained,
+    /// A source that did not say how long its body is.
+    NoLength,
+    /// A connection that failed part-way through a body that cannot be
+    /// restarted.
+    DrainInterrupted,
+    /// The file the privileged side passed could not be written.
+    DrainWrite,
     /// The HTTP client failing in a way no reply or connection explains.
     Internal,
 }
@@ -145,6 +156,23 @@ impl Class {
             Self::UnusableTarget => {
                 "the open request does not describe a request this process can send"
             }
+            Self::NotDrainable => {
+                "this source has no whole body to pour out: it was not opened to be read in one \
+                 pass"
+            }
+            Self::AlreadyDrained => {
+                "the body of this source has already been written out, and a source that cannot \
+                 serve ranges cannot be asked for it again"
+            }
+            Self::NoLength => {
+                "the source did not say how many bytes its body has, so a complete copy could \
+                 not be told from a truncated one"
+            }
+            Self::DrainInterrupted => {
+                "the connection failed part-way through the body, which cannot be resumed \
+                 because the source serves no ranges"
+            }
+            Self::DrainWrite => "writing the body to the file that was passed failed",
             Self::Internal => "the HTTP client failed in a way no reply explains",
         }
     }

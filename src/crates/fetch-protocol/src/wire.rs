@@ -35,6 +35,9 @@
 //!                             target_len 14   anchor_len 16   flags 20
 //! ReconnectRequest 24 bytes   opcode 0   attempt 4   id 8   flags 16
 //! ReconnectReply   24 bytes   opcode 0   status 4   id 8   flags 16
+//! DrainRequest     16 bytes   opcode 0   flags 4   id 8
+//! DrainReply       32 bytes   opcode 0   status 4   id 8   written 16
+//!                             flags 24
 //! ```
 //!
 //! A read reply's payload follows its header in the same datagram, so the
@@ -47,39 +50,50 @@
 //!
 //! # Descriptors
 //!
-//! Two messages carry a descriptor as `SCM_RIGHTS` ancillary data rather than
-//! in their payload: an [`OpenRequest`] carries the connected socket the
-//! fetcher is to speak over, and a successful [`ReconnectReply`] carries its
-//! replacement. The descriptor count is part of each message's definition and
+//! Three messages carry a descriptor as `SCM_RIGHTS` ancillary data rather
+//! than in their payload: an [`OpenRequest`] carries the connected socket the
+//! fetcher is to speak over, a successful [`ReconnectReply`] carries its
+//! replacement, and a [`DrainRequest`] carries the file a whole body is to be
+//! appended to. The descriptor count is part of each message's definition and
 //! is checked against it -- see [`expect_fd_count`] -- because the count is
 //! chosen by the sender and a privileged receiver must not adopt whatever
-//! arrived. [`crate::socket`] owns the `sendmsg`/`recvmsg` half of it.
+//! arrived. A [`DrainReply`] carries none, and that zero is checked the same
+//! way rather than assumed: it is the one message the fetcher sends in an
+//! exchange where descriptors travel. [`crate::socket`] owns the
+//! `sendmsg`/`recvmsg` half of it.
 //!
 //! # Where the messages live
 //!
 //! The four messages that read an already-open source are here, with the
-//! status vocabulary, the error type and the negotiation. The three that open
-//! a source further away than a file -- [`OpenRequest`],
-//! [`ReconnectRequest`], [`ReconnectReply`] -- are in the `remote` submodule
-//! and re-exported, because they are the only variable-length message and the
-//! only descriptors in the protocol and so carry invariants the fixed headers
-//! do not. The layout table above covers all of them, since a reader wanting
-//! the format wants one table.
+//! status vocabulary, the error type and the negotiation. The five that a
+//! source further away than a file needs -- [`OpenRequest`],
+//! [`ReconnectRequest`], [`ReconnectReply`], [`DrainRequest`] and
+//! [`DrainReply`] -- are in the `remote` submodule and re-exported. What puts
+//! them together is not that they open something, because draining a body
+//! does not: each belongs to an exchange that passes a descriptor or carries
+//! a variable-length field, which is where the invariants the fixed headers
+//! do not have come from. The layout table above covers all of them, since a
+//! reader wanting the format wants one table.
 //!
-//! Every `flags` field is reserved and must be zero. It exists so that a
-//! later flag bit does not need a new message or a version bump; a peer that
-//! sets a bit this build does not know is refused rather than guessed at.
+//! A `flags` field exists so that a later flag bit needs neither a new
+//! message nor a version bump, and a peer that sets a bit this build does not
+//! know is refused rather than guessed at. One bit has since been spent:
+//! [`OPEN_FLAG_DRAIN`] on an open request says the source will be poured into
+//! a file whole. Every other bit of every `flags` field is reserved and must
+//! be zero.
 
 use std::fmt;
 use std::io;
+use std::mem::size_of;
 
 mod remote;
 
 pub use remote::{
-    expect_fd_count, OpenRequest, ReconnectReply, ReconnectRequest, Scheme, MAX_HOST_LEN,
-    MAX_OPEN_REQUEST_LEN, MAX_REQUEST_TARGET_LEN, MAX_TRUST_ANCHOR_LEN, OPCODE_RECONNECT,
-    OPEN_REQUEST_FD_COUNT, OPEN_REQUEST_HEADER_LEN, RECONNECT_REPLY_FD_COUNT, RECONNECT_REPLY_LEN,
-    RECONNECT_REQUEST_LEN,
+    expect_fd_count, DrainReply, DrainRequest, OpenRequest, ReconnectReply, ReconnectRequest,
+    Scheme, DRAIN_REPLY_FD_COUNT, DRAIN_REPLY_LEN, DRAIN_REQUEST_FD_COUNT, DRAIN_REQUEST_LEN,
+    MAX_HOST_LEN, MAX_OPEN_REQUEST_LEN, MAX_REQUEST_TARGET_LEN, MAX_TRUST_ANCHOR_LEN, OPCODE_DRAIN,
+    OPCODE_RECONNECT, OPEN_FLAG_DRAIN, OPEN_REQUEST_FD_COUNT, OPEN_REQUEST_HEADER_LEN,
+    RECONNECT_REPLY_FD_COUNT, RECONNECT_REPLY_LEN, RECONNECT_REQUEST_LEN,
 };
 
 /// Magic at the head of both init messages.
@@ -105,6 +119,27 @@ pub const VERSION: u32 = 2;
 /// refused today, which is what lets a fetcher answer with
 /// [`Status::Unsupported`] rather than guessing.
 pub const OPCODE_READ: u32 = 1;
+
+/// The opcode of a datagram that has not been decoded yet, or `None` if it is
+/// too short to carry one.
+///
+/// Every message of this protocol begins with its opcode, which is what lets a
+/// serving loop route a datagram to the decoder that can read it. Routing on
+/// the opcode is not a convenience: the messages differ in length and in what
+/// they carry, so decoding a datagram as the wrong one refuses it for the
+/// wrong reason -- a drain request read as a read request is a request with an
+/// unknown opcode, and a peer told that would be told this build does not
+/// speak a message it speaks.
+///
+/// It says nothing about whether the opcode is one this build defines. That
+/// is the decoder's answer, and a value nothing defines still has to reach a
+/// decoder so that the refusal carries the request's id.
+pub fn peek_opcode(datagram: &[u8]) -> Option<u32> {
+    if datagram.len() < size_of::<u32>() {
+        return None;
+    }
+    Some(get_u32(datagram, 0))
+}
 
 /// Block size both ends can carry without asking the kernel for a larger
 /// socket buffer, and the size the guest's own reads actually are.
@@ -157,21 +192,21 @@ pub const MAX_SOURCE_CAPACITY: u64 = i64::MAX as u64;
 ///
 /// **The reserved range is empty.** Values 6 to 11 were reserved for a
 /// fetcher that speaks to something further away than a file, and all six are
-/// now defined on [`Status`]; 12, 13 and 14 were defined after them, without
-/// having been reserved first, because three further things a remote source
+/// now defined on [`Status`]; 12 to 15 were defined after them, without
+/// having been reserved first, because four further things a remote source
 /// can do turned out to need a sentence each. So there is nothing between the
 /// last defined status and the first value a peer may not send. The two
 /// constants are kept rather than deleted because the range is the mechanism
 /// -- reserving the next batch is a change to these numbers and to the enum,
 /// and the test that walks the range keeps working whether it is empty or
 /// not.
-pub const RESERVED_STATUS_FIRST: u32 = 15;
+pub const RESERVED_STATUS_FIRST: u32 = 16;
 
 /// Last status value reserved for later use and refused today.
 ///
 /// Below [`RESERVED_STATUS_FIRST`], which is what an empty range looks like.
 /// See that constant.
-pub const RESERVED_STATUS_LAST: u32 = 14;
+pub const RESERVED_STATUS_LAST: u32 = 15;
 
 /// Size of an encoded [`InitRequest`].
 pub const INIT_REQUEST_LEN: usize = 16;
@@ -181,6 +216,9 @@ pub const INIT_REPLY_LEN: usize = 32;
 
 /// Size of an encoded [`ReadRequest`].
 pub const READ_REQUEST_LEN: usize = 32;
+
+/// Descriptors a ReadRequest carries: none.
+pub const READ_REQUEST_FD_COUNT: usize = 0;
 
 /// Size of an encoded [`ReadReply`] header, before its payload.
 pub const READ_REPLY_LEN: usize = 24;
@@ -196,12 +234,13 @@ pub const READ_REPLY_LEN: usize = 24;
 /// further away than a file, in the order `NOT_FOUND`, `FORBIDDEN`,
 /// `RANGE_UNSUPPORTED`, `SOURCE_CHANGED`, `NETWORK`, `TIMEOUT`. All six are
 /// now defined, in that order, with `NOT_PINNABLE` following them at 12,
-/// `REDIRECTED` at 13 and `OVERLOADED` at 14, so the reserved range is empty;
-/// see [`RESERVED_STATUS_FIRST`]. Adding the next one is the same deliberate
-/// change it always was: this enum, [`Status::from_u32`], and the sentence
-/// the privileged side renders from the number.
+/// `REDIRECTED` at 13, `OVERLOADED` at 14 and `NO_CONTENT_LENGTH` at 15, so
+/// the reserved range is empty; see [`RESERVED_STATUS_FIRST`]. Adding the next
+/// one is the same deliberate change it always was: this enum,
+/// [`Status::from_u32`], and the sentence the privileged side renders from the
+/// number.
 ///
-/// Nine of these describe a remote source, and none of them carries anything
+/// Ten of these describe a remote source, and none of them carries anything
 /// the source said. A server's status line, its reason phrase, its headers
 /// and its body all stop at the fetcher; what crosses the socket is one of
 /// these numbers.
@@ -291,6 +330,21 @@ pub enum Status {
     /// and from [`Self::Network`], which is the connection to it failing:
     /// here the source answered promptly, and what it said was "not now".
     Overloaded = 14,
+    /// The source did not say how large the object is, so it is refused when
+    /// it is opened.
+    ///
+    /// A body whose length is known only once it ends cannot be checked
+    /// against anything: the size the privileged side capped the copy at, the
+    /// size it measures afterwards and the count the fetcher reports have no
+    /// declared figure to agree with, and a truncated object is then
+    /// indistinguishable from a complete one. Reading one would also mean
+    /// decoding a chunked transfer inside the confined process, which is new
+    /// network parsing in the half of instar that faces the network.
+    ///
+    /// Distinct from [`Self::RangeUnsupported`], which is a source that
+    /// declines to serve a window of a body whose size it did state. A source
+    /// can be either, both or neither, and the two are answered differently.
+    NoContentLength = 15,
 }
 
 impl Status {
@@ -317,6 +371,7 @@ impl Status {
             12 => Ok(Self::NotPinnable),
             13 => Ok(Self::Redirected),
             14 => Ok(Self::Overloaded),
+            15 => Ok(Self::NoContentLength),
             _ => Err(ProtocolError::UnknownStatus { status: raw }),
         }
     }

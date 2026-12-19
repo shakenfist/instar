@@ -3379,8 +3379,10 @@ rust_case 'concat-open-member-length-probe-checked' "${BACKING_LIB}" \
 # check back.
 rust_case 'concat-write-overflow-recorded' "${BACKING_LIB}" \
     '    pub fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        self.refuse_if_spooled()?;
         let file = match &mut self.storage {' \
     '    pub fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        self.refuse_if_spooled()?;
         let _end = Self::checked_end(offset, buf.len())?; // MUTATED
         let file = match &mut self.storage {' \
     instar 'test_concatenated_overflowing_write_marks_the_store_failed'

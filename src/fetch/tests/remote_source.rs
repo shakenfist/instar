@@ -25,7 +25,7 @@
 //! Nothing here reaches a network: the server is a listener on the loopback
 //! address in this process.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
@@ -36,9 +36,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fetch_protocol::{
-    FetchClient, InitReply, InitRequest, OpenRequest, ReadReply, ReadRequest, ReconnectReply,
-    ReconnectRequest, Reconnector, Scheme, SeqPacketSocket, Status, MAX_BLOCK_SIZE,
-    MAX_UNANSWERED_CONNECTIONS, READ_REPLY_LEN, RECONNECT_REQUEST_LEN,
+    DrainReply, DrainRequest, FetchClient, InitReply, InitRequest, OpenRequest, ReadReply,
+    ReadRequest, ReconnectReply, ReconnectRequest, Reconnector, Scheme, SeqPacketSocket, Status,
+    MAX_BLOCK_SIZE, MAX_UNANSWERED_CONNECTIONS, READ_REPLY_LEN, RECONNECT_REQUEST_LEN,
 };
 
 /// Size of the image served. Not a multiple of any block size.
@@ -73,6 +73,9 @@ enum Act {
     /// Serve the range honestly, say the connection is finished, and close
     /// it.
     ServeAndClose,
+    /// Answer with the whole image and no `Content-Range`, which is what a
+    /// server that serves no ranges has to say.
+    ServeWhole,
     /// Answer with this status line and an empty body.
     Refuse(&'static str),
     /// Close the connection without answering.
@@ -171,12 +174,13 @@ fn serve_connection(
             .find_map(|line| line.strip_prefix("range: bytes="))
             .and_then(|range| range.split_once('-'))
             .and_then(|(first, last)| Some((first.parse().ok()?, last.parse().ok()?)));
-        let Some(range) = range else { return };
         let act = script(&Arrival { before });
         let closing = matches!(act, Act::ServeAndClose);
         let reply = match act {
             Act::Serve | Act::ServeAndClose => {
-                let (first, last) = range;
+                // A ranged answer needs a range to answer. Only the whole-body
+                // script is sent a request without one.
+                let Some((first, last)) = range else { return };
                 let body = &image[first..=last];
                 let connection = if closing { "Connection: close\r\n" } else { "" };
                 let mut reply = format!(
@@ -187,6 +191,15 @@ fn serve_connection(
                 )
                 .into_bytes();
                 reply.extend_from_slice(body);
+                reply
+            }
+            Act::ServeWhole => {
+                // No `Content-Range` and no validator: a server that cannot
+                // serve a range has nothing to say about one, and a source
+                // read once has nothing that needs pinning.
+                let mut reply =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {IMAGE_LEN}\r\n\r\n").into_bytes();
+                reply.extend_from_slice(&image);
                 reply
             }
             Act::Refuse(status) => {
@@ -876,6 +889,99 @@ fn a_remote_fetcher_reads_under_the_syscall_policy() -> io::Result<()> {
     assert_eq!(seccomp_mode(fetcher.pid()), Some(SECCOMP_FILTER_MODE));
 
     drop(client);
+    let status = fetcher.wait()?;
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "the fetcher did not exit of its own accord under {layers}: {status}"
+    );
+    Ok(())
+}
+
+/// A source that serves no ranges is poured into a file the test passed, by
+/// the real binary, under the syscall policy instar applies to it.
+///
+/// This is the claim the whole design rests on and the only place it can be
+/// proved: that a confined fetcher can fill a file it was handed without the
+/// policy moving by one call. The descriptor crosses the control socket, the
+/// bytes go through `write`, and the filter is still installed afterwards --
+/// so a `write` the list did not allow would end this test with a fetcher
+/// killed by a signal rather than with a wrong answer.
+///
+/// What it also records is the cost: one connection and one request for the
+/// whole object, because the body poured out is the body of the reply that
+/// opened the source.
+#[test]
+fn a_range_less_source_is_poured_into_a_passed_file_under_the_syscall_policy() -> io::Result<()> {
+    if !kernel_can_kill_on_a_violation() {
+        assert!(
+            std::env::var_os("INSTAR_REQUIRE_SECCOMP").is_none(),
+            "INSTAR_REQUIRE_SECCOMP is set and this kernel cannot kill a process for \
+             breaking a syscall policy, so the policy cannot be exercised here at all"
+        );
+        eprintln!("skipped: this kernel cannot kill a process for a syscall violation");
+        return Ok(());
+    }
+    let layers = if kernel_has_landlock() {
+        "landlock,seccomp"
+    } else {
+        "seccomp"
+    };
+    let server = Server::start(|_| Act::ServeWhole, || None)?;
+    let (parent, theirs) = SeqPacketSocket::pair()?;
+    let mut fetcher = spawn_remote_fetcher(theirs, Some(layers))?;
+
+    let started = Instant::now();
+    while seccomp_mode(fetcher.pid()) != Some(SECCOMP_FILTER_MODE) {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the fetcher did not install its syscall filter while nobody had spoken to it"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    // The open request says the source is to be poured out, which is what
+    // stops the fetcher asking for a range it cannot be served.
+    let request =
+        OpenRequest::new_to_drain(Scheme::Http, &server.addr.to_string(), "/image.raw", &[])
+            .expect("a well-formed open request");
+    let stream = server.connect()?;
+    parent.send_with_fds(&request.encode(), &[stream.as_fd()])?;
+    parent.send(&InitRequest::new(parent.max_datagram()?).encode())?;
+
+    let mut back = [0u8; 64];
+    let len = parent.recv(&mut back)?;
+    let init = InitReply::decode(&back[..len]).expect("an init reply");
+    assert_eq!(init.status, Status::Ok);
+    assert_eq!(
+        init.capacity, IMAGE_LEN as u64,
+        "the source is sized from what it said its body is"
+    );
+
+    // The file is this side's: made here, named here, and the fetcher is told
+    // nothing about it but the descriptor.
+    let mut spool = tempfile::tempfile()?;
+    parent.send_with_fds(&DrainRequest::new(1).encode(), &[spool.as_fd()])?;
+    let len = parent.recv(&mut back)?;
+    let reply = DrainReply::decode(&back[..len]).expect("a drain reply");
+    assert_eq!(reply.id, 1);
+    assert_eq!(reply.status, Status::Ok, "{:?}", reply.status);
+    assert_eq!(reply.written, IMAGE_LEN as u64);
+
+    let mut written = Vec::new();
+    spool.rewind()?;
+    spool.read_to_end(&mut written)?;
+    assert_eq!(written.len(), IMAGE_LEN);
+    assert!(
+        written == image(),
+        "what reached the file differs from what the server served"
+    );
+    // One request, over the one connection this test made and passed across.
+    assert_eq!(server.connections(), 1);
+    assert_eq!(server.observed().len(), 1);
+    assert_eq!(seccomp_mode(fetcher.pid()), Some(SECCOMP_FILTER_MODE));
+
+    drop(parent);
     let status = fetcher.wait()?;
     assert_eq!(
         status.code(),

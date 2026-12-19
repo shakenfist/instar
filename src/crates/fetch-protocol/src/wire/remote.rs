@@ -1,15 +1,16 @@
-//! The messages that open a source further away than a file.
+//! The messages a source further away than a file needs.
 //!
 //! Kept apart from the rest of the wire format because they are a different
 //! conversation. The four messages beside this one are a finished, fixed-size
-//! format for reading a source that is already open; these three are how a
-//! source gets opened at all when it is reached over a network -- what to ask
-//! for, the already-connected socket to ask over, and the request for a
-//! replacement socket when one fails. They carry the only variable-length
-//! message in the protocol and the only descriptors, so they carry invariants
-//! the fixed headers do not have, and the validation those need lives here
-//! with them. The layout table in the parent module covers all of them
-//! together, because a reader wanting the format wants one table.
+//! format for reading a source that is already open; these are what it takes
+//! to reach a source over a network at all -- what to ask for and the
+//! already-connected socket to ask over, the request for a replacement socket
+//! when one fails, and the instruction to pour a whole body into a file the
+//! privileged side created. They carry the only variable-length message in
+//! the protocol and the only descriptors, so they carry invariants the fixed
+//! headers do not have, and the validation those need lives here with them.
+//! The layout table in the parent module covers all of them together, because
+//! a reader wanting the format wants one table.
 
 use super::*;
 
@@ -20,6 +21,12 @@ use super::*;
 /// else is worse than a gap.
 pub const OPCODE_RECONNECT: u32 = 4;
 
+/// Opcode of a drain request and its reply.
+///
+/// Five is the next value nothing has been promised to: 2 and 3 are reserved
+/// for flush and capacity re-query, and 4 is the reconnection exchange.
+pub const OPCODE_DRAIN: u32 = 5;
+
 /// Size of an [`OpenRequest`] header, before its variable-length fields.
 pub const OPEN_REQUEST_HEADER_LEN: usize = 24;
 
@@ -28,6 +35,32 @@ pub const RECONNECT_REQUEST_LEN: usize = 24;
 
 /// Size of an encoded [`ReconnectReply`].
 pub const RECONNECT_REPLY_LEN: usize = 24;
+
+/// Size of an encoded [`DrainRequest`].
+pub const DRAIN_REQUEST_LEN: usize = 16;
+
+/// Size of an encoded [`DrainReply`].
+pub const DRAIN_REPLY_LEN: usize = 32;
+
+/// The [`OpenRequest`] flag that says the source will be drained whole.
+///
+/// It changes what the fetcher asks the server for and what it will accept
+/// back. Without it the source is read a window at a time, so the opening
+/// request carries a range and the reply has to be a `206` offering something
+/// a later read can be pinned to; with it the opening request carries no
+/// range at all, the whole body is what comes back, and that body is poured
+/// into a file as it arrives.
+///
+/// So the two refusals a range-less source meets -- a server that answered
+/// `200` where a range was asked for, and a source with no entity tag or
+/// modification date -- are not exceptions this flag makes. They are answers
+/// to a question it stops the fetcher asking. A source read once needs
+/// nothing to pin it to, because the copy is what later reads read.
+///
+/// The bit lives in the field the message reserved for exactly this, so no
+/// version bump and no new message was needed to add it. The rest of that
+/// field is still reserved and still must be zero.
+pub const OPEN_FLAG_DRAIN: u32 = 1;
 
 /// Longest `Host` value an [`OpenRequest`] may carry.
 ///
@@ -75,6 +108,18 @@ pub const OPEN_REQUEST_FD_COUNT: usize = 1;
 /// Descriptors a successful [`ReconnectReply`] carries. A refusal carries
 /// none; [`ReconnectReply::expected_fds`] is the one to ask.
 pub const RECONNECT_REPLY_FD_COUNT: usize = 1;
+
+/// Descriptors a [`DrainRequest`] carries: the file the body is appended to,
+/// and nothing else.
+pub const DRAIN_REQUEST_FD_COUNT: usize = 1;
+
+/// Descriptors a [`DrainReply`] carries: none.
+///
+/// Zero is stated as a constant, and checked, rather than left as the absence
+/// of a descriptor. This is the one message the untrusted half sends in an
+/// exchange where descriptors travel, so the count it arrives with is a count
+/// the privileged side must refuse rather than ignore.
+pub const DRAIN_REPLY_FD_COUNT: usize = 0;
 
 /// Which protocol an [`OpenRequest`] names.
 ///
@@ -187,16 +232,20 @@ fn printable_ascii_field(field: &'static str, bytes: &[u8]) -> Result<String, Pr
 /// fields, because there is nothing to maintain beyond the field values. This
 /// one has invariants that span its fields -- each length is bounded, the
 /// host and target are printable ASCII and non-empty, the target begins with
-/// a slash -- so they are checked once in [`OpenRequest::new`] and in
-/// [`OpenRequest::decode`], and after that an `OpenRequest` that exists is
-/// one that is well formed. Encoding one cannot fail, which is the property
-/// public fields would cost.
+/// a slash, and the flags name no bit this build does not define -- so they
+/// are checked once, in the one path building and decoding share, and after
+/// that an `OpenRequest` that exists is one that is well formed. Encoding one
+/// cannot fail, which is the property public fields would cost.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenRequest {
     scheme: Scheme,
     host: String,
     target: String,
     trust_anchor: Vec<u8>,
+    /// [`OPEN_FLAG_DRAIN`], or nothing at all. Every other bit is reserved
+    /// and checked to be zero, so this field can only hold a combination this
+    /// build understands.
+    flags: u32,
 }
 
 impl OpenRequest {
@@ -208,7 +257,7 @@ impl OpenRequest {
     pub(super) const ANCHOR_LEN_OFF: usize = 16;
     pub(super) const FLAGS_OFF: usize = 20;
 
-    /// Build an open request, refusing anything that would not decode.
+    /// Build an open request for a source read a window at a time.
     ///
     /// `trust_anchor` is DER, and empty when there is no extra anchor. The
     /// checks are the decoder's own, so a request this side builds and a
@@ -224,6 +273,28 @@ impl OpenRequest {
             host.as_bytes(),
             target.as_bytes(),
             trust_anchor.to_vec(),
+            0,
+        )
+    }
+
+    /// Build an open request for a source that will be poured into a file
+    /// whole, which is the only way to read one that cannot serve ranges.
+    ///
+    /// A second constructor rather than an argument on the first, because
+    /// every other caller is asking for the windowed source and an argument
+    /// would make all of them say so.
+    pub fn new_to_drain(
+        scheme: Scheme,
+        host: &str,
+        target: &str,
+        trust_anchor: &[u8],
+    ) -> Result<Self, ProtocolError> {
+        Self::from_parts(
+            scheme,
+            host.as_bytes(),
+            target.as_bytes(),
+            trust_anchor.to_vec(),
+            OPEN_FLAG_DRAIN,
         )
     }
 
@@ -233,7 +304,13 @@ impl OpenRequest {
         host: &[u8],
         target: &[u8],
         trust_anchor: Vec<u8>,
+        flags: u32,
     ) -> Result<Self, ProtocolError> {
+        if flags & !OPEN_FLAG_DRAIN != 0 {
+            return Err(ProtocolError::ReservedNotZero {
+                field: "open request flags",
+            });
+        }
         check_field_len("open request host", host.len(), MAX_HOST_LEN)?;
         check_field_len("open request target", target.len(), MAX_REQUEST_TARGET_LEN)?;
         check_field_len(
@@ -251,6 +328,7 @@ impl OpenRequest {
             host,
             target,
             trust_anchor,
+            flags,
         })
     }
 
@@ -267,6 +345,12 @@ impl OpenRequest {
     /// The request target, in origin form, as the privileged side built it.
     pub fn target(&self) -> &str {
         &self.target
+    }
+
+    /// Whether this source is to be read once, whole, into a file rather than
+    /// a window at a time. See [`OPEN_FLAG_DRAIN`].
+    pub fn drains(&self) -> bool {
+        self.flags & OPEN_FLAG_DRAIN != 0
     }
 
     /// An extra TLS trust anchor as DER, or `None` when there is none.
@@ -301,7 +385,7 @@ impl OpenRequest {
             Self::ANCHOR_LEN_OFF,
             self.trust_anchor.len() as u32,
         );
-        put_u32(&mut out, Self::FLAGS_OFF, 0);
+        put_u32(&mut out, Self::FLAGS_OFF, self.flags);
         out.extend_from_slice(self.host.as_bytes());
         out.extend_from_slice(self.target.as_bytes());
         out.extend_from_slice(&self.trust_anchor);
@@ -336,11 +420,6 @@ impl OpenRequest {
             });
         }
         let flags = get_u32(datagram, Self::FLAGS_OFF);
-        if flags != 0 {
-            return Err(ProtocolError::ReservedNotZero {
-                field: "open request flags",
-            });
-        }
         let scheme = Scheme::from_u32(get_u32(datagram, Self::SCHEME_OFF))?;
         let host_len = usize::from(get_u16(datagram, Self::HOST_LEN_OFF));
         let target_len = usize::from(get_u16(datagram, Self::TARGET_LEN_OFF));
@@ -364,6 +443,7 @@ impl OpenRequest {
             &datagram[host_at..target_at],
             &datagram[target_at..anchor_at],
             datagram[anchor_at..].to_vec(),
+            flags,
         )
     }
 }
@@ -522,6 +602,190 @@ impl ReconnectReply {
             opcode,
             status: Status::from_u32(get_u32(datagram, Self::STATUS_OFF))?,
             id,
+            flags,
+        })
+    }
+}
+
+/// Read the whole of an already-open source into the file this message
+/// carries a descriptor for.
+///
+/// A source that cannot serve byte ranges can still be read, once, from the
+/// first byte to the last; what cannot be done is reading it the way the
+/// guest reads an image, which is a window at a time in whatever order the
+/// format leads. So the body is poured into a file before the guest starts,
+/// and everything downstream of that reads a local file.
+///
+/// The descriptor rides along as `SCM_RIGHTS`; see [`DRAIN_REQUEST_FD_COUNT`].
+/// Nothing in this message says where that file is, how large it may become
+/// or what it is called, because the fetcher is not the side that decides
+/// any of those: the privileged side created the file, holds its name and
+/// bounds its size with `RLIMIT_FSIZE`, and what arrives here is an
+/// append-only descriptor. The fetcher cannot name a file of its own, cannot
+/// seek the one it is given, and cannot learn from this message that any
+/// other file exists. It can still rewrite bytes already in the file through
+/// a shared mapping, which gains it nothing: they are its own remote body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct DrainRequest {
+    /// Always [`OPCODE_DRAIN`] on a message this build sends.
+    pub opcode: u32,
+    /// Reserved; must be zero.
+    ///
+    /// It takes the word beside the opcode rather than one of its own after
+    /// the id, because a drain request has nothing else to say: putting it
+    /// last would mean a 24-byte header with four bytes of filler in it.
+    pub flags: u32,
+    /// Chosen by the privileged side; the reply carries it back.
+    pub id: u64,
+}
+
+impl DrainRequest {
+    pub(super) const OPCODE_OFF: usize = 0;
+    pub(super) const FLAGS_OFF: usize = 4;
+    pub(super) const ID_OFF: usize = 8;
+
+    /// A well-formed drain request.
+    pub fn new(id: u64) -> Self {
+        Self {
+            opcode: OPCODE_DRAIN,
+            flags: 0,
+            id,
+        }
+    }
+
+    /// The id of a drain request this side could not otherwise decode.
+    ///
+    /// The fetcher's own [`crate::wire::ReadRequest::peek_id`] cannot stand in
+    /// for this: it refuses a datagram shorter than a read request's header,
+    /// and a drain request is half that length, so every drain request would
+    /// come back unaddressable and be answered with silence.
+    pub fn peek_id(datagram: &[u8]) -> Option<u64> {
+        if datagram.len() < DRAIN_REQUEST_LEN {
+            return None;
+        }
+        Some(get_u64(datagram, Self::ID_OFF))
+    }
+
+    /// Encode to its datagram.
+    pub fn encode(&self) -> [u8; DRAIN_REQUEST_LEN] {
+        let mut out = [0u8; DRAIN_REQUEST_LEN];
+        put_u32(&mut out, Self::OPCODE_OFF, self.opcode);
+        put_u32(&mut out, Self::FLAGS_OFF, self.flags);
+        put_u64(&mut out, Self::ID_OFF, self.id);
+        out
+    }
+
+    /// Decode a datagram received from the privileged side.
+    pub fn decode(datagram: &[u8]) -> Result<Self, ProtocolError> {
+        check_exact("drain request", DRAIN_REQUEST_LEN, datagram.len())?;
+        let opcode = get_u32(datagram, Self::OPCODE_OFF);
+        let id = get_u64(datagram, Self::ID_OFF);
+        if opcode != OPCODE_DRAIN {
+            return Err(ProtocolError::UnknownOpcode { opcode, id });
+        }
+        let flags = get_u32(datagram, Self::FLAGS_OFF);
+        if flags != 0 {
+            return Err(ProtocolError::ReservedNotZero {
+                field: "drain request flags",
+            });
+        }
+        Ok(Self { opcode, flags, id })
+    }
+}
+
+/// The answer to a [`DrainRequest`]: whether the body was poured out, and how
+/// much of it the fetcher believes it wrote.
+///
+/// `written` is what the fetcher claims, which is why the privileged side
+/// does not act on it alone. It owns the file, so it measures the file; on
+/// success the count here is the third figure in a comparison -- against that
+/// measurement and against the length the source declared -- and its value is that a
+/// fetcher which wrote a different number of bytes than it says it did is a
+/// disagreement somebody can be told about rather than a short image nobody
+/// notices. Decoding does not bound it, unlike the capacity in an
+/// [`InitReply`]: nothing is sized from this number, so a figure no object
+/// could have fails the comparison with the file rather than needing a bound
+/// of its own.
+///
+/// A refusal may carry a non-zero count, because a drain that failed part-way
+/// did write those bytes. That count is diagnostic for the fetcher's own
+/// report: the client turns a refusal into an error without returning it, and
+/// the privileged side removes the file from a drain that did not finish, so
+/// nothing compares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct DrainReply {
+    /// Always [`OPCODE_DRAIN`] on a message this build sends.
+    pub opcode: u32,
+    /// Whether the whole body reached the file.
+    pub status: Status,
+    /// The id of the request being answered.
+    pub id: u64,
+    /// Bytes the fetcher wrote to the descriptor, as the fetcher counted
+    /// them.
+    pub written: u64,
+    /// Reserved; must be zero.
+    pub flags: u64,
+}
+
+impl DrainReply {
+    pub(super) const OPCODE_OFF: usize = 0;
+    pub(super) const STATUS_OFF: usize = 4;
+    pub(super) const ID_OFF: usize = 8;
+    pub(super) const WRITTEN_OFF: usize = 16;
+    pub(super) const FLAGS_OFF: usize = 24;
+
+    /// A well-formed drain reply.
+    pub fn new(id: u64, status: Status, written: u64) -> Self {
+        Self {
+            opcode: OPCODE_DRAIN,
+            status,
+            id,
+            written,
+            flags: 0,
+        }
+    }
+
+    /// How many descriptors a reply carries: none, whatever its status.
+    ///
+    /// Stated as a method as well as a constant so that the privileged side
+    /// checks a drain reply's count the way it checks a reconnection's,
+    /// rather than the zero case being the one that is left unchecked.
+    pub fn expected_fds(&self) -> usize {
+        DRAIN_REPLY_FD_COUNT
+    }
+
+    /// Encode to its datagram.
+    pub fn encode(&self) -> [u8; DRAIN_REPLY_LEN] {
+        let mut out = [0u8; DRAIN_REPLY_LEN];
+        put_u32(&mut out, Self::OPCODE_OFF, self.opcode);
+        put_u32(&mut out, Self::STATUS_OFF, self.status.as_u32());
+        put_u64(&mut out, Self::ID_OFF, self.id);
+        put_u64(&mut out, Self::WRITTEN_OFF, self.written);
+        put_u64(&mut out, Self::FLAGS_OFF, self.flags);
+        out
+    }
+
+    /// Decode a datagram received from the fetcher.
+    pub fn decode(datagram: &[u8]) -> Result<Self, ProtocolError> {
+        check_exact("drain reply", DRAIN_REPLY_LEN, datagram.len())?;
+        let opcode = get_u32(datagram, Self::OPCODE_OFF);
+        let id = get_u64(datagram, Self::ID_OFF);
+        if opcode != OPCODE_DRAIN {
+            return Err(ProtocolError::UnknownOpcode { opcode, id });
+        }
+        let flags = get_u64(datagram, Self::FLAGS_OFF);
+        if flags != 0 {
+            return Err(ProtocolError::ReservedNotZero {
+                field: "drain reply flags",
+            });
+        }
+        Ok(Self {
+            opcode,
+            status: Status::from_u32(get_u32(datagram, Self::STATUS_OFF))?,
+            id,
+            written: get_u64(datagram, Self::WRITTEN_OFF),
             flags,
         })
     }

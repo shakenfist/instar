@@ -56,6 +56,19 @@ BEHAVIOUR_CORRECT = 'correct'
 # Answer every GET with 200 and the whole body, as a server with no range
 # support does.
 BEHAVIOUR_IGNORE_RANGE = 'ignore-range'
+# The same, with neither an `ETag` nor a `Last-Modified`: a source that can be
+# read once and has nothing to pin a second read to.
+BEHAVIOUR_IGNORE_RANGE_NO_VALIDATOR = 'ignore-range-no-validator'
+# Answer every GET with a 200 and the whole body but no `Content-Length`, the
+# body ending where the connection does.
+BEHAVIOUR_WHOLE_BODY_NO_LENGTH = 'whole-body-no-length'
+# Answer every GET with a 200 that declares the whole length, send half the
+# body, and close: a whole-body read that fails part-way through.
+BEHAVIOUR_WHOLE_BODY_SHORT = 'whole-body-short'
+# Answer every GET with a 200 that declares `OVERSIZE_DECLARED_BYTES` and
+# sends none of it. Declaring is all the size limit looks at, so the object
+# need not exist.
+BEHAVIOUR_WHOLE_BODY_OVERSIZE = 'whole-body-oversize'
 # Serve the probe honestly, then change the entity tag, so that a later read's
 # `If-Range` no longer matches and the server answers 200 with a whole body.
 # The change happens once the one-byte probe has been answered, so the source
@@ -105,6 +118,10 @@ BEHAVIOUR_CONTENT_RANGE_DISAGREES = 'content-range-disagrees'
 # connection. The same truncation as `BEHAVIOUR_SHORT_BODY`, but the failure is
 # a read that does not finish rather than one that ends early.
 BEHAVIOUR_STALL_MID_BODY = 'stall-mid-body'
+
+# The length `BEHAVIOUR_WHOLE_BODY_OVERSIZE` declares: one tebibyte, past any
+# ceiling or free space a spool directory can have.
+OVERSIZE_DECLARED_BYTES = 1 << 40
 
 # What the throttling behaviours put in `Retry-After`. Far longer than the
 # forty-five seconds a read is given and the sixty the privileged side waits
@@ -194,7 +211,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _send_validator(self):
         """The headers a conditional read can pin this source to."""
-        if self._behaviour == BEHAVIOUR_NO_VALIDATOR:
+        if self._behaviour in (BEHAVIOUR_NO_VALIDATOR, BEHAVIOUR_IGNORE_RANGE_NO_VALIDATOR):
             return
         self.send_header('ETag', self._etag())
         self.send_header(
@@ -210,6 +227,27 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         with open(self._path(), 'rb') as handle:
             self.wfile.write(handle.read())
+
+    def _send_whole_body_that_goes_wrong(self, behaviour, total):
+        """A 200 whose length is missing, wrong or absurd, for a source read once from start to end."""
+        self.send_response(200)
+        if behaviour == BEHAVIOUR_WHOLE_BODY_OVERSIZE:
+            self.send_header('Content-Length', str(OVERSIZE_DECLARED_BYTES))
+        elif behaviour == BEHAVIOUR_WHOLE_BODY_SHORT:
+            self.send_header('Content-Length', str(total))
+        self._send_validator()
+        self.end_headers()
+        # The body is delimited by the connection closing, or has been
+        # promised and not delivered: either way this connection cannot carry
+        # another request.
+        self.close_connection = True
+        if behaviour == BEHAVIOUR_WHOLE_BODY_OVERSIZE:
+            return
+        with open(self._path(), 'rb') as handle:
+            data = handle.read()
+        if behaviour == BEHAVIOUR_WHOLE_BODY_SHORT:
+            data = data[:len(data) // 2]
+        self.wfile.write(data)
 
     def _send_status_only(self, status, location=None, retry_after=None):
         self.send_response(status)
@@ -265,8 +303,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
 
         total = self._total()
-        if behaviour == BEHAVIOUR_IGNORE_RANGE:
+        if behaviour in (BEHAVIOUR_IGNORE_RANGE, BEHAVIOUR_IGNORE_RANGE_NO_VALIDATOR):
             self._send_whole_body(total)
+            return
+        if behaviour in (BEHAVIOUR_WHOLE_BODY_NO_LENGTH, BEHAVIOUR_WHOLE_BODY_SHORT,
+                         BEHAVIOUR_WHOLE_BODY_OVERSIZE):
+            self._send_whole_body_that_goes_wrong(behaviour, total)
             return
 
         wanted = self._requested_range(total)
