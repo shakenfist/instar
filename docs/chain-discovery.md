@@ -352,7 +352,7 @@ names the reason on stderr:
 instar: backing chain stops at <child absolute path>: parent '<reference>' <reason>
 ```
 
-`<reason>` is one of: the reference is a Windows absolute path and
+`<reason>` is one of: the reference is written in Windows convention and
 cannot be resolved on this host; it is outside the backing file
 allowlist; it was not found; it would exceed the maximum backing chain
 depth; it is already in the chain (circular reference); or it could not

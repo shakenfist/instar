@@ -4876,14 +4876,14 @@ enum ParentWalk {
 /// propagates every error instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnresolvedParent {
-    /// The reference is a Windows absolute path -- a drive-letter path
-    /// or a `\\`-rooted UNC or volume path. VHDX reports the
-    /// `absolute_win32_path` and `volume_path` locator keys verbatim,
-    /// by design, and there is no correct way to turn one into a host
-    /// path: a drive letter names a volume this host has no mapping
-    /// for. Rewriting one into POSIX convention would invent a host
-    /// path and then hand that invention to the allowlist check, so
-    /// the walk stops instead.
+    /// The reference is written in Windows convention -- a drive-letter
+    /// path (absolute or drive-relative) or a `\\`-rooted UNC or volume
+    /// path. VHDX reports the `absolute_win32_path` and `volume_path`
+    /// locator keys verbatim, by design, and there is no correct way to
+    /// turn one into a host path: a drive letter names a volume this
+    /// host has no mapping for. Rewriting one into POSIX convention
+    /// would invent a host path and then hand that invention to the
+    /// allowlist check, so the walk stops instead.
     WindowsPath,
     /// The reference carries a URL scheme. A reference inside an image
     /// is data its author chose, so a scheme there is never a request
@@ -4919,7 +4919,7 @@ impl UnresolvedParent {
     fn describe(self) -> &'static str {
         match self {
             UnresolvedParent::WindowsPath => {
-                "is a Windows absolute path and cannot be resolved on this host"
+                "is written in Windows convention and cannot be resolved on this host"
             }
             UnresolvedParent::SchemeReference => {
                 "carries a URL scheme, which instar never fetches from inside an image"
