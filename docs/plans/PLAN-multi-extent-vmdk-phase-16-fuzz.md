@@ -50,11 +50,10 @@ In:
 Out:
 
 - **A `convert` arm.** `op_convert` draws no vmdk target at all today
-  (`scripts/differential-fuzz.py:1497-1509`), and
-  `normalise_info_json` knows only the `-flat` sibling, not `s001`-style
-  split extent names (`tests/helpers/info_json.py:72-132`). Adding both
-  is its own step with its own normalisation work. Recorded in Future
-  work.
+  (`scripts/differential-fuzz.py:1497-1509`), so no vmdk target is
+  reachable through convert. Recorded in Future work. The normalisation
+  half of that gap turned out to block the create arm as well and is
+  closed here instead; see decision 12.
 - **Fixing any divergence the new arm finds.** This phase builds the
   oracle. A divergence it reports is an issue, and the known ones are
   already filed (see decision 6).
@@ -278,6 +277,26 @@ three read 47 today.
     the commit message and the execution notes; nothing is posted to
     the issues.
 
+12. **The info normaliser is taught the split extent names, and that
+    is step 16c's work rather than the convert arm's.** Taken during
+    execution, because the plan had this gap filed against the convert
+    arm alone and it blocks the create arm too. The differential create
+    comparison normalises `qemu-img info` output unconditionally
+    (`scripts/differential-fuzz.py:2321-2322`), and `_placeholder_for`
+    (`tests/helpers/info_json.py:117`) reduces a sibling to a
+    placeholder only for a name `SIBLING_NAME_SUFFIXES` can build, which
+    is `('-flat',)`. A split extent is `out-s001.vmdk`, which that rule
+    cannot build, so it keeps its absolute path and instar's temporary
+    directory is not qemu's: every split draw would report a
+    `create_info_divergence` on a path difference and nothing else. The
+    helper's own docstring calls this strictness deliberate and says a
+    new multi-file subformat has to be taught the rule, so teaching it
+    is the designed extension rather than a workaround. The alternative
+    considered and rejected was exempting split draws from the info
+    comparison, which would keep the step contained at the cost of the
+    oracle that found three shipping `info` divergences on multi-file
+    VMDK in phase 2.
+
 ## Steps
 
 Sequential. Every step runs `pre-commit run --all-files` in the one
@@ -364,17 +383,45 @@ trains the reader to ignore it. The back brief carries this question.
 
 ## Measurements
 
-To be filled during execution.
+Gate 1, run by the management session rather than read from step 16a's
+report, in the devcontainer via `make fuzz-run`:
+
+| Target | Runs | Wall | Coverage | Outcome |
+|---|---|---|---|---|
+| `fuzz_vmdk_extents` | 1,812,677 | 91 s | 375 | libFuzzer `DONE`, no crash, no slow unit |
+| `fuzz_vmdk_split_plan` | 1,332,029 | 91 s | 262 | libFuzzer `DONE`, no crash, no slow unit |
+
+Both reached libFuzzer's own `DONE` inside the budget rather than being
+killed by `timeout`, which is the evidence that decision 4's size bound
+holds: an unbounded draw would have been killed and filed in CI as a
+crash. `src/fuzz/artifacts/` holds a directory for each target and no
+crash, timeout or slow-unit file.
+
+Step 16b, after narrowing the selector: `fuzz_create_emitters` reached
+`DONE` at 28,199 runs in 93 seconds, coverage 1,107 across 1,481
+features from a 183-entry corpus. Not comparable with a pre-change run,
+because the same corpus bytes now select different subformats.
+
+`tools/ci/check-fuzz-targets.sh` exits 0 and reports: 49 fuzz targets
+agree across `fuzz_targets/`, `Cargo.toml` and `coverage-fuzz.yml`;
+FAST_TIER (23 targets) is a subset; 3 docs state the count; FUZZ_DEADLINE
+matches the job's 480-minute timeout.
 
 ## Future work
 
 - **A `convert` arm for the split subformats.** `op_convert`
   (`scripts/differential-fuzz.py:1497-1509`) draws only raw, qcow2 and
-  vhdx, so no vmdk target is reachable through convert at all, and
-  `normalise_info_json` (`tests/helpers/info_json.py:72-132`) derives
-  only the `-flat` sibling and not `s001`-style split extent names.
-  Both are needed before a convert arm can compare anything, and the
-  convert pins already exist (`_vmdk_convert`, `qemu_pins.py:234`).
+  vhdx, so no vmdk target is reachable through convert at all. The
+  convert pins already exist (`_vmdk_convert`, `qemu_pins.py:234`), and
+  the sibling-name normalisation the arm also needs is done here under
+  decision 12, so what is left is the draw itself.
+- **`sibling_placeholder()` in instar-testdata.** `_placeholder_for`'s
+  docstring notes that the generator in
+  `scripts/generate-baselines.py` keeps its own, looser rule and that a
+  new multi-file subformat has to be taught both. Only the instar side
+  is taught here, because the fuzzer compares two live runs and never
+  reads a generated baseline; a baseline that records split `info`
+  output would need the other half.
 - **The host-side extent filename refusal.**
   `build_split_descriptor` documents three caller obligations
   (`src/crates/vmdk/src/lib.rs:502-525`) and
@@ -384,6 +431,19 @@ To be filled during execution.
   16 MiB (`:52-62`), so the re-parse oracle is skipped for any image
   whose minimum file size exceeds it. That is deliberate, but it means
   the oracle never sees a large image's header.
+- **`plan_vmdk_sparse_extent` is fuzzed by nothing.** Step 16b's review
+  found it: `src/crates/create/src/vmdk_sparse.rs:195` is the per-extent
+  metadata planner for split-sparse create, called from the guest
+  operation at `src/operations/create/src/main.rs:1658`, with unit tests
+  in `src/crates/create/src/vmdk_sparse/tests.rs` and no fuzz target
+  reaching it. It is the same class of `MetadataPlan`-returning planner
+  that `fuzz_create_emitters` covers for the other four, so a draw for it
+  belongs in that target. This phase's decision 1 framed the split
+  emitter as living only in the `vmdk` crate, which is true of the
+  descriptor and not of the per-extent header metadata; a draw needs
+  extent index, extent sectors and grain size decoded and an oracle
+  chosen, which is its own step rather than a line in this one.
+
 - **Per-arm structural counters.** Keying the vmdk arm apart from the
   vhdx one (step 16c) leaves the counters a two-format special case
   rather than a general scheme. A third format would want the key
@@ -391,7 +451,33 @@ To be filled during execution.
 
 ## Execution notes
 
-To be filled during execution.
+Executed 2026-12-19 (AEDT), in the order the step table sets out, with
+every step's work reviewed and committed by the management session.
+
+The back brief was answered before any step ran, and every answer
+matched what the plan proposed: the comparator's field set stays the
+extent count, the extent names, the per-extent lengths and the sparse
+header fields the pin records, with the raw descriptor text
+deliberately excluded; the phase stays create-only with the convert arm
+in Future work; step 16c runs at opus and high effort; and this session
+may push the branch and open the pull request once the steps are done
+and verified.
+
+Gate 1 passed on the management session's own run of both targets, not
+on the agent's report of them. Neither target hung and the round trip
+held, so neither of the two outcomes that would have reshaped the phase
+occurred. Figures in Measurements.
+
+Step 16b's review turned up a gap the survey missed, and it qualifies
+decision 1 rather than contradicting it: `plan_vmdk_sparse_extent`
+plans the per-extent header metadata for split-sparse create and no
+fuzz target reaches it, so the split emitter does not live only in the
+`vmdk` crate as decision 1 implies. Recorded in Future work with the
+reason it is not fixed here -- a draw for it needs its own decoded
+options and its own oracle -- rather than widened into this step. Step
+16b's own comment was corrected by the management session to say this,
+because the agent's first version gave one reason for three refusals
+that have two.
 
 ## Back brief
 
