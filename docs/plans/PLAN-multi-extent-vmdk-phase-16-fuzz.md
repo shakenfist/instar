@@ -407,6 +407,38 @@ agree across `fuzz_targets/`, `Cargo.toml` and `coverage-fuzz.yml`;
 FAST_TIER (23 targets) is a subset; 3 docs state the count; FUZZ_DEADLINE
 matches the job's 480-minute timeout.
 
+Step 16c, the differential arm, re-run by the management session at the
+step's own recorded seed: 120 iterations at seed 20261219 in 58.7
+seconds, 0 divergences, exit 0 with `INSTAR_REQUIRE_STRUCTURAL=1` set.
+Structural counters: `create:compared x32`,
+`create:no_pin_for_geometry x47`, `create_vmdk_split:compared x49`. The
+split arm counted no `no_pin_for_geometry` at all, so every split draw
+landed on a geometry the pin referees.
+
+The picker's vmdk draw space, enumerated over 2,000 seeded draws by the
+management session: `monolithicFlat` 102, `monolithicSparse` 94,
+`streamOptimized` 91, `twoGbMaxExtentFlat` 103, `twoGbMaxExtentSparse`
+101. All ten subformat-and-size pairs carry a structural shape, across
+1M, 2G, 2049M, 4G and 5G in both split subformats; 21 GiB never
+appears.
+
+Suites: `test_helpers` 79 of 79 passed with 0 skipped, cross-checked
+against 79 individual `... ok` lines so a lost worker could not hide
+behind the totals block; the create and convert VMDK selections 72 of
+72. `python3 -m unittest discover -s tools/ci -t tools/ci` goes from
+360 tests with one failure to 364 with none. `make test-rust` reports
+3,865 passed and 0 failed, which is phase 15's count unchanged.
+`pre-commit run --all-files` exits 0 with 25 hooks Passed and no Failed
+or Error line.
+
+Mutation, re-run by the management session rather than read from the
+report: dropping `twoGbMaxExtentFlat` from the picker's draw fails
+three named tests -- `test_both_split_subformats_are_drawn_at_every_pinned_size`,
+`test_the_single_file_subformats_are_still_drawn` and
+`test_a_target_no_pin_describes_gets_no_structural_shape`. The fuzzer
+was restored from a copy and confirmed byte-identical afterwards, never
+with `git checkout`.
+
 ## Future work
 
 - **A `convert` arm for the split subformats.** `op_convert`
@@ -478,6 +510,55 @@ options and its own oracle -- rather than widened into this step. Step
 16b's own comment was corrected by the management session to say this,
 because the agent's first version gave one reason for three refusals
 that have two.
+
+Before step 16c was briefed, checking a premise the plan did not state
+found that the step could not have worked as written: the differential
+create comparison normalises `qemu-img info` output on every iteration,
+and the normaliser could not reduce a split extent's name to a
+placeholder, so every split draw would have diverged on a temporary
+directory path and nothing else. Gate 2 had already been answered on
+the evidence then available, so the finding went to Mikal rather than
+being settled here; he chose to teach the normaliser, which is decision
+12. That widened the step to `tests/helpers/info_json.py`, which
+fourteen test modules import and whose `FLAT_EXTENT_NAMES` table
+`tests/test_create.py` and `tests/test_helpers.py` use directly, so the
+existing `-flat` behaviour had to come through unchanged and those
+suites were run for the step. `tests/test_convert.py` keeps a separate
+table of that name and was deliberately left alone: it describes the
+convert writer's choice of extent name, including path-bearing cases
+the normaliser never sees, and that file does not import the helper.
+
+Step 16c was committed as two commits rather than one. The halves live
+in different files and answer to different decisions, and a reviewer of
+a shared test helper should not have to read a 334-line fuzzer diff to
+reach it.
+
+Step 16c made three design choices its brief did not cover, and each
+was checked against the tree before being kept. The pin helper that
+requires a case to be build-independent refuses every split case,
+because each has two version groups; the groups differ in the
+descriptor alone, which is the one field decision 9 excludes, so the
+step requires cross-group agreement on the compared fields instead.
+That was verified independently of the step: all twenty split-shaped
+pin cases differ on `descriptor` and on nothing else, so the substitute
+keeps the helper's guarantee for the fields in use. Had the refusal
+been accepted instead, the arm would have compared nothing while
+reporting success. The step also found that an iteration chain draws
+create up to four times into one directory, so a second split draw met
+the first's extents and instar's deliberate refusal to overwrite a
+derived extent was reported as an exit-code divergence on about four
+per cent of iterations -- #838's shape, in new code -- and gave each
+split draw a directory of its own, which was confirmed to leave every
+other draw's path untouched. And it added the new divergence fields to
+the fuzzer's own classification lists, keying the subformat as a shape
+field so sparse and flat stay separate issues while the consistency
+findings are per-iteration.
+
+Step 16d renamed the test it rewrote, because the old name stated the
+premise that had become false. It kept the test's reason and added the
+positive assertion that the targets which should carry a shape do, so
+it cannot pass vacuously against a picker that returns nothing
+anywhere.
 
 ## Back brief
 
