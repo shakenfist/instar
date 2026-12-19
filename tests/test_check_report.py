@@ -17,6 +17,7 @@ from base import InstarTestBase
 
 # The figures `qemu-img check --output=json` reports, compared below.
 FIGURES = (
+    'image-end-offset',
     'total-clusters',
     'allocated-clusters',
     'fragmented-clusters',
@@ -76,13 +77,13 @@ class TestCheckFiguresMatchQemuImg(InstarTestBase):
         data = json.loads(stdout)
         return {key: data.get(key, 0) for key in FIGURES}
 
-    def _assert_figures_match(self, image):
+    def _assert_figures_match(self, image, instar_rcs=(0,), qemu_rc_wanted=0):
         qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_check(
             image, output_format='json')
-        self.assertEqual(0, qemu_rc, qemu_stderr)
+        self.assertEqual(qemu_rc_wanted, qemu_rc, qemu_stderr)
         stdout, stderr, rc = self.run_instar_check(
             image, output_format='json')
-        self.assertEqual(0, rc, stderr)
+        self.assertIn(rc, instar_rcs, stderr)
         self.assertEqual(
             self._figures(qemu_stdout), self._figures(stdout),
             f'qemu-img said {qemu_stdout}')
@@ -114,6 +115,50 @@ class TestCheckFiguresMatchQemuImg(InstarTestBase):
         _run(['qemu-io', '-f', 'qcow2', '-c', 'write -P 2 0 64k',
               str(image)])
         self._assert_figures_match(image)
+
+    def test_end_offset_counts_unwalked_metadata(self):
+        """The image end offset covers clusters the L1/L2 walk never visits.
+
+        A snapshot's table and its copy of the L1 table are written after
+        the data, are refcounted, and are reached by no active L2 entry,
+        so only the refcounts show that the image ends after them. instar
+        reports those clusters as leaks and exits 3 (#1143); the figures
+        are compared regardless.
+        """
+        image = self.workdir / 'snapshotted.qcow2'
+        _run(['qemu-img', 'create', '-q', '-f', 'qcow2', str(image), '4M'])
+        _run(['qemu-io', '-f', 'qcow2', '-c', 'write -P 3 0 128k',
+              str(image)])
+        _run(['qemu-img', 'snapshot', '-c', 'one', str(image)])
+        self._assert_figures_match(image, instar_rcs=(0, 3))
+
+    def test_end_offset_covers_a_cluster_whose_refcount_is_lost(self):
+        """A referenced cluster past every refcounted one still ends the image.
+
+        qemu takes the highest cluster with a non-zero refcount either on
+        disk or as its walk computes it, so zeroing the stored refcount of
+        the last data cluster leaves the end offset where it was.
+        """
+        image = self.workdir / 'lost-refcount.qcow2'
+        _run(['qemu-img', 'create', '-q', '-f', 'qcow2', str(image), '4M'])
+        _run(['qemu-io', '-f', 'qcow2', '-c', 'write -P 5 1M 64k',
+              str(image)])
+        mapped = subprocess.run(
+            ['qemu-img', 'map', '--output=json', str(image)],
+            capture_output=True, text=True, timeout=60, check=True)
+        data_offset = [e['offset'] for e in json.loads(mapped.stdout)
+                       if e['data']][0]
+        with open(image, 'r+b') as f:
+            header = f.read(104)
+            reftable = int.from_bytes(header[48:56], 'big')
+            cluster_bits = int.from_bytes(header[20:24], 'big')
+            refcount_order = int.from_bytes(header[96:100], 'big')
+            self.assertEqual(4, refcount_order, 'expected 16-bit refcounts')
+            f.seek(reftable)
+            refblock = int.from_bytes(f.read(8), 'big')
+            f.seek(refblock + (data_offset >> cluster_bits) * 2)
+            f.write(b'\0\0')
+        self._assert_figures_match(image, instar_rcs=(2,), qemu_rc_wanted=2)
 
     def test_human_line_matches_qemu_img(self):
         """The allocation line is qemu's, byte for byte."""

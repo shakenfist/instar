@@ -126,6 +126,12 @@ Each is a count of clusters, counted as qemu counts them:
 - In the human line, both are shares of the *allocated* clusters, not
   of the total.
 
+The **image end offset** is the end of the highest cluster in use: the
+highest whose stored refcount is non-zero, or that the walk reached,
+whichever is later. It is a whole number of clusters, and it counts
+refcount blocks, snapshot tables and bitmap structures, which the walk
+does not visit, through their refcounts.
+
 ## VMDK validation
 
 For VMDK images (monolithicSparse, streamOptimized, and

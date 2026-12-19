@@ -2914,9 +2914,6 @@ unsafe fn check_qcow2(
     let l2_entry_size: u64 = if hdr.extended_l2 { 16 } else { 8 };
     let l2_entries_per_cluster = cluster_size / l2_entry_size;
 
-    // Number of sectors needed to read one full L2 table
-    let sectors_per_l2 = ((cluster_size as usize) + sector_size - 1) / sector_size;
-
     // qemu's total is the virtual size in clusters, whatever the walk
     // reaches: an unallocated L2 table's clusters count, and the padding
     // entries past the end of the last table do not.
@@ -3409,6 +3406,10 @@ unsafe fn check_qcow2(
 
     (call_table.verbose_print)(b"check: L1/L2 walk complete\n\0".as_ptr());
 
+    // The highest cluster the on-disk refcounts mark as in use, which
+    // qemu's image end offset is measured from. Found by the leak scan.
+    let mut highest_refcounted: Option<u64> = None;
+
     // ---- Leak detection: scan refcount blocks ----
     if bmp.can_track {
         (call_table.verbose_print)(b"check: scanning refcounts for leaks\n\0".as_ptr());
@@ -3548,6 +3549,10 @@ unsafe fn check_qcow2(
                                 Some(v) => v,
                                 None => continue,
                             };
+                            highest_refcounted = Some(match highest_refcounted {
+                                Some(h) if h > cidx => h,
+                                _ => cidx,
+                            });
                             if !bmp.test(cidx) {
                                 result.leaks += 1;
                                 result.total_errors += 1;
@@ -3709,8 +3714,18 @@ unsafe fn check_qcow2(
         } // end else (reftable_entries within bounds)
     }
 
-    // Set image end offset
-    result.image_end_offset = max_offset;
+    // qemu reports the end of the highest cluster whose refcount, on disk
+    // or as the walk found it, is non-zero. The walk's half is max_offset
+    // rounded up to a cluster; the stored refcounts cover what the walk
+    // never visits. Without a leak scan only the walk's half is known.
+    let walked_end = max_offset
+        .checked_next_multiple_of(cluster_size)
+        .unwrap_or(max_offset);
+    let refcounted_end = highest_refcounted
+        .and_then(|h| h.checked_add(1))
+        .and_then(|n| n.checked_mul(cluster_size))
+        .unwrap_or(0);
+    result.image_end_offset = core::cmp::max(walked_end, refcounted_end);
 
     // Set flags based on results
     if result.leaks > 0 {
