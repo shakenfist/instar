@@ -697,9 +697,9 @@ impl DrainRequest {
 /// much of it the fetcher believes it wrote.
 ///
 /// `written` is what the fetcher claims, which is why the privileged side
-/// does not act on it alone. It owns the file, so it measures the file; the
-/// count here is the third figure in a comparison -- against that measurement
-/// and against the length the source declared -- and its value is that a
+/// does not act on it alone. It owns the file, so it measures the file; on
+/// success the count here is the third figure in a comparison -- against that
+/// measurement and against the length the source declared -- and its value is that a
 /// fetcher which wrote a different number of bytes than it says it did is a
 /// disagreement somebody can be told about rather than a short image nobody
 /// notices. Decoding does not bound it, unlike the capacity in an
@@ -708,8 +708,10 @@ impl DrainRequest {
 /// of its own.
 ///
 /// A refusal may carry a non-zero count, because a drain that failed part-way
-/// did write those bytes. It is not a partial success: the privileged side
-/// keeps no file from a drain that did not finish.
+/// did write those bytes. That count is diagnostic for the fetcher's own
+/// report: the client turns a refusal into an error without returning it, and
+/// the privileged side removes the file from a drain that did not finish, so
+/// nothing compares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct DrainReply {

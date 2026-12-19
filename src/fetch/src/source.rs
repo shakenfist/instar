@@ -93,11 +93,10 @@ pub trait Source {
 /// What a drain wrote, and whether the whole body got there.
 ///
 /// The two are separate because a drain that failed part-way still wrote the
-/// bytes it wrote, and the privileged side is owed that count: it measures the
-/// file it owns, and a count that disagrees with the measurement is a
-/// disagreement worth a sentence. A refusal carrying a count is never a
-/// partial success -- nothing here ever reports one -- and what to do with a
-/// file that is short is the decision of the side that made it.
+/// bytes it wrote. On success the privileged side compares that count with
+/// its own measurement of the file; on a refusal the count is only for the
+/// fetcher's own report, because the privileged side discards the file. A
+/// refusal carrying a count is never a partial success.
 #[derive(Debug)]
 pub struct Drained {
     /// Bytes written to the descriptor, finished or not.

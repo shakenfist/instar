@@ -495,8 +495,7 @@ class TestInfoOverHttp(InstarTestBase):
         """A `200` to the probe is refused, and the sentence names the flag.
 
         The probe is what sizes the source: a server offering its whole body
-        is offering no size, and reading it whole is what `--spool` will be
-        for. The flag is named because a user who met this has exactly one
+        is offering no size, and reading it whole is what `--spool` does. The flag is named because a user who met this has exactly one
         thing to do about it.
         """
         path = self._fixture('cirros-qcow2')
@@ -510,7 +509,7 @@ class TestInfoOverHttp(InstarTestBase):
         )
         self.assertIn(
             '--spool', stderr,
-            f'the refusal does not name the flag that will read a source whole: {stderr!r}'
+            f'the refusal does not name the flag that reads a source whole: {stderr!r}'
         )
         self.assertEqual(
             1, server.requests,

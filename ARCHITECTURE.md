@@ -85,6 +85,9 @@ redirect-to-a-private-address are not checks that could be bypassed but
 capabilities the fetcher does not hold. The same partition is why a TLS trust
 anchor arrives as bytes over the control socket rather than as a path.
 
+Under `--spool` the fetcher is also handed one append-only descriptor to a
+file the privileged side created, and a range-less source is read whole into it.
+
 A `file://` input uses the same fetcher process and the same protocol, with a
 descriptor the privileged side opened; the network case is the one that moves
 the boundary, because it is the one where the bytes come from somewhere else.
