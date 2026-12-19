@@ -31,6 +31,7 @@ mod io_thread;
 mod ioevent;
 mod kvm_stats;
 mod output_finish;
+mod sector_rounding;
 mod stats;
 mod version;
 mod virtio;
@@ -67,9 +68,10 @@ use escape::{json_escape, terminal_safe, terminal_safe_path};
 use io_thread::{DeviceRole, IoDevice};
 use ioevent::IoEvent;
 use output_finish::{
-    flush_error, flush_one_output, open_finished_output, output_paths_to_flush, sector_rounded,
+    flush_error, flush_one_output, open_finished_output, output_paths_to_flush,
     structured_convert_target, FinishedOutput, NoCreateFinish,
 };
+use sector_rounding::{sector_rounded, sector_rounded_length, unroundable};
 use stats::VmmStats;
 use virtio::VirtioBlockDevice;
 use vmdk_create::{
@@ -510,15 +512,6 @@ const EFER_LMA: u64 = 1 << 10;
 const PTE_PRESENT: u64 = 1 << 0;
 const PTE_WRITABLE: u64 = 1 << 1;
 const PTE_PAGE_SIZE: u64 = 1 << 7;
-
-/// A length as qemu-img reports it for a node it opens at sector
-/// granularity: rounded up to a 512-byte sector. That is the virtual
-/// size of an image with no header of its own -- raw, or unidentified
-/// -- and the protocol-level length of the container formats whose
-/// driver reads in sectors.
-fn sector_rounded_length(length: u64) -> u64 {
-    length.div_ceil(512) * 512
-}
 
 /// Multiplier for one qemu size suffix, or `None` when the byte is not
 /// a suffix at all. Transcribed from qemu's `suffix_mul`
@@ -3473,14 +3466,15 @@ fn measure_extent_files<'a>(
 /// extent's file is exactly as long as its span, which is why the span
 /// stood in for the length until sparse extents resolved; a sparse
 /// extent's file is nothing like its span. An extent that cannot be
-/// stat'd falls back to its declared span.
+/// stat'd, or whose length has no rounded value, falls back to its
+/// declared span.
 fn measure_extent_lengths<'a>(extents: impl Iterator<Item = (&'a Path, u64)>) -> Vec<u64> {
     extents
         .map(|(path, declared)| {
             // The apparent size is the file's length, which is what a
             // protocol node reports whether the file is sparse or not.
             file_disk_size(path, true)
-                .map(sector_rounded_length)
+                .and_then(sector_rounded_length)
                 .unwrap_or(declared)
         })
         .collect()
@@ -3560,7 +3554,7 @@ fn print_info_result(
     output_format: &str,
     vmdk_flat: Option<&crate::chain::ResolvedVmdkDescriptor>,
     remote_input: bool,
-) {
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(guest_::GuestMessage_::Payload::InfoResult(info)) = &msg.payload {
         // Get absolute path for filename
         let abs_path = std::fs::canonicalize(filename)
@@ -3587,29 +3581,39 @@ fn print_info_result(
         // carry the data, and they count towards the image's allocation.
         let disk_sizes = InfoDiskSizes::new(disk_size, vmdk_flat, ignore_quirks);
 
+        // For child file length, qemu-img reports the larger of:
+        // 1. The actual filesystem size
+        // 2. The calculated size based on internal metadata (e.g., L1 table for QCOW2)
+        // This handles both files with data beyond metadata (use actual size) and
+        // minimal files where metadata calculation exceeds actual size.
+        // With --ignore-quirks, use the actual filesystem size instead.
+        let child_file_length = if ignore_quirks {
+            file_size
+        } else {
+            std::cmp::max(file_size, info.actual_size)
+        };
+        // Rounded here, before any line is printed, so a length with no
+        // rounded value is refused rather than reported half way through.
+        // `actual_size` is the guest's report, so this is not a length a
+        // filesystem bounded.
+        let rounded_file_size = sector_rounded_length(file_size)
+            .ok_or_else(|| unroundable("file length", file_size, 512))?;
+        let rounded_child_file_length = sector_rounded_length(child_file_length)
+            .ok_or_else(|| unroundable("file length", child_file_length, 512))?;
+
         if output_format == "json" {
-            // For child file length, qemu-img reports the larger of:
-            // 1. The actual filesystem size
-            // 2. The calculated size based on internal metadata (e.g., L1 table for QCOW2)
-            // This handles both files with data beyond metadata (use actual size) and
-            // minimal files where metadata calculation exceeds actual size.
-            // With --ignore-quirks, use the actual filesystem size instead.
-            let child_file_length = if ignore_quirks {
-                file_size
-            } else {
-                std::cmp::max(file_size, info.actual_size)
-            };
             print_info_result_json(
                 info,
                 &abs_path,
                 child_file_length,
+                rounded_child_file_length,
                 &disk_sizes,
                 extra_detail,
                 profile,
                 vmdk_flat,
                 remote_input,
             );
-            return;
+            return Ok(());
         }
 
         // Every string below that came from the guest is image data, or
@@ -3629,7 +3633,7 @@ fn print_info_result(
         // rounded up to 512-byte sectors. For structured formats (qcow2, vmdk, etc.),
         // use the virtual size from headers.
         let effective_virtual_size = if info.format == "raw" || info.format == "unknown" {
-            sector_rounded_length(file_size)
+            rounded_file_size
         } else if let Some(resolved) = vmdk_flat {
             // The guest sums the spans the descriptor declares; qemu-img
             // sums each sparse extent's own header capacity, which the host
@@ -3864,17 +3868,6 @@ fn print_info_result(
                 }
             }
 
-            // For file length, qemu-img reports the larger of:
-            // 1. The actual filesystem size
-            // 2. The calculated size based on internal metadata (e.g., L1 table for QCOW2)
-            // This handles both files with data beyond metadata (use actual size) and
-            // minimal files where metadata calculation exceeds actual size.
-            // With --ignore-quirks, use the actual filesystem size instead.
-            let child_file_length = if ignore_quirks {
-                file_size
-            } else {
-                std::cmp::max(file_size, info.actual_size)
-            };
             // qemu-img reports the protocol-node length rounded up to a
             // 512-byte sector for the container formats whose driver opens the
             // underlying file at 512-sector granularity: raw, the VMDK flat
@@ -3891,7 +3884,7 @@ fn print_info_result(
                 "raw" | "parallels" | "bochs" | "cloop" | "dmg" | "qcow"
             ) || vmdk_flat.is_some();
             let effective_child_file_length = if rounds_protocol_length {
-                sector_rounded_length(child_file_length)
+                rounded_child_file_length
             } else {
                 child_file_length
             };
@@ -3909,6 +3902,7 @@ fn print_info_result(
             );
         }
     }
+    Ok(())
 }
 
 /// Print info result in JSON format (matching qemu-img info --output=json)
@@ -3921,6 +3915,7 @@ fn print_info_result_json(
     info: &guest_::InfoResultMessage,
     abs_path: &str,
     child_file_length: u64,
+    rounded_child_file_length: u64,
     disk_sizes: &InfoDiskSizes,
     extra_detail: bool,
     profile: &version::OutputProfile,
@@ -3938,7 +3933,7 @@ fn print_info_result_json(
     // VMM must use the real file length instead.
     let is_unstructured = info.format == "raw" || info.format == "unknown";
     let effective_virtual_size = if is_unstructured {
-        sector_rounded_length(child_file_length)
+        rounded_child_file_length
     } else if let Some(resolved) = vmdk_flat {
         // As in the human output: the host's header-capacity sum, not the
         // guest's sum of the descriptor's spans.
@@ -3963,7 +3958,7 @@ fn print_info_result_json(
             "parallels" | "bochs" | "cloop" | "dmg" | "qcow"
         );
     let effective_child_file_length = if rounds_protocol_length {
-        sector_rounded_length(child_file_length)
+        rounded_child_file_length
     } else {
         child_file_length
     };
@@ -4026,7 +4021,7 @@ fn print_info_result_json(
         // descriptor file as unstructured (qemu-img does) and round
         // its virtual-size up to a sector.
         let descriptor_vsize = if vmdk_flat.is_some() {
-            sector_rounded_length(effective_child_file_length)
+            rounded_child_file_length
         } else {
             effective_child_file_length
         };
@@ -5304,7 +5299,10 @@ fn discover_backing_chain(
         // 65536 bytes while `instar info`, which applies this rule for
         // itself when it prints, said 1536 for the same file.
         let virtual_size = if matches!(image_format, ImageFormat::Raw | ImageFormat::Unknown) {
-            sector_rounded_length(file_size)
+            sector_rounded_length(file_size).ok_or_else(|| ChainError::UnroundableLength {
+                image: current.clone(),
+                length: file_size,
+            })?
         } else {
             info_result.virtual_size
         };
@@ -10678,6 +10676,7 @@ fn describe_standalone_image(
     // rule chain discovery applies to a raw member.
     let virtual_size = if matches!(format, ImageFormat::Raw | ImageFormat::Unknown) {
         sector_rounded_length(opened.apparent_size)
+            .ok_or_else(|| unroundable(&terminal_safe(name), opened.apparent_size, 512))?
     } else {
         described.virtual_size
     };
@@ -17711,7 +17710,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                                     &args.output,
                                     vmdk_flat_resolved.as_ref(),
                                     matches!(input_source, fetch::InputSource::Url(_)),
-                                );
+                                )?;
                             } else {
                                 debug!("{}", format_message(&msg));
                             }
@@ -21132,6 +21131,7 @@ fn execute_convert(
             output_capacity
         } else {
             sector_rounded(out_vsize, exec.sector_size)
+                .ok_or_else(|| unroundable("virtual size", out_vsize, exec.sector_size.into()))?
         };
         // A raw target shorter than the conversion needs is refused,
         // as qemu-img refuses it ("output file is smaller than input
@@ -21305,7 +21305,13 @@ fn execute_convert(
             // file that ends inside one is a padded full sector. The device
             // has to take it; the file is cut back to its real length once
             // the guest finishes.
-            sector_rounded(geometry.fixed_file_length, exec.sector_size),
+            sector_rounded(geometry.fixed_file_length, exec.sector_size).ok_or_else(|| {
+                unroundable(
+                    "VHDX file length",
+                    geometry.fixed_file_length,
+                    exec.sector_size.into(),
+                )
+            })?,
             &mut opened,
         )?
     } else if is_structured_output {
@@ -21325,7 +21331,8 @@ fn execute_convert(
         // (write beyond capacity) and the conversion stalls. Round the
         // backing capacity up to the output sector size; the file is
         // truncated back to out_vsize after the guest finishes.
-        let raw_capacity = sector_rounded(out_vsize, exec.sector_size);
+        let raw_capacity = sector_rounded(out_vsize, exec.sector_size)
+            .ok_or_else(|| unroundable("virtual size", out_vsize, exec.sector_size.into()))?;
         BackingStore::open(
             &output_file_path,
             false,
@@ -22031,7 +22038,8 @@ fn execute_convert(
     // the truncate-on-open this path used to do (issue #951).
     if !is_structured_output && flat_extent_path.is_none() && !exec.no_create {
         if exec.window.is_some() {
-            let rounded = sector_rounded(out_vsize, exec.sector_size);
+            let rounded = sector_rounded(out_vsize, exec.sector_size)
+                .ok_or_else(|| unroundable("virtual size", out_vsize, exec.sector_size.into()))?;
             let f = std::fs::OpenOptions::new().write(true).open(&exec.output)?;
             f.set_len(rounded)?;
         } else if skip_zeros {

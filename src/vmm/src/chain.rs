@@ -408,6 +408,9 @@ pub enum ChainError {
         parent: PathBuf,
         parent_format: String,
     },
+    /// An unstructured image's length has no 512-byte-rounded value,
+    /// which is the virtual size it would be given.
+    UnroundableLength { image: PathBuf, length: u64 },
     /// I/O error
     IoError(std::io::Error),
 }
@@ -455,6 +458,14 @@ impl std::fmt::Display for ChainError {
                      files are only supported on the top image of a chain",
                     terminal_safe(&image.to_string_lossy()),
                     terminal_safe(data_file)
+                )
+            }
+            ChainError::UnroundableLength { image, length } => {
+                write!(
+                    f,
+                    "{}: {}",
+                    terminal_safe(&image.to_string_lossy()),
+                    crate::sector_rounding::unroundable("file length", *length, 512)
                 )
             }
             ChainError::WindowsAbsoluteReference { image, reference } => {

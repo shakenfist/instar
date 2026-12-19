@@ -434,8 +434,8 @@ case_ 'the-reopen-can-wait-for-a-reader' "${OUTPUT_FINISH}" \
 # and holding the file to a length does not put them back. 65,024 bytes
 # on the measured case.
 case_ 'no-create-keeps-the-guests-zero-padding' "${OUTPUT_FINISH}" \
-    '    let end = sector_rounded(out_vsize, sector_size).min(target_end);' \
-    '    let end = out_vsize; // MUTATED' \
+    '        .map_or(target_end, |rounded| rounded.min(target_end));' \
+    '        .map_or(out_vsize, |_| out_vsize); // MUTATED' \
     "${NO_CREATE}.test_no_create_keeps_the_bytes_under_the_padded_final_sector" \
     "${NO_CREATE}.test_no_create_keeps_a_target_that_ends_inside_the_padded_sector"
 
@@ -453,8 +453,8 @@ case_ 'no-create-keeps-the-guests-zero-padding' "${OUTPUT_FINISH}" \
 # sector, and the run fails before the guest has written anything --
 # which is the safe direction, and still wrong.
 case_ 'no-create-window-runs-past-the-target' "${OUTPUT_FINISH}" \
-    '    let end = sector_rounded(out_vsize, sector_size).min(target_end);' \
-    '    let end = sector_rounded(out_vsize, sector_size); // MUTATED' \
+    '        .map_or(target_end, |rounded| rounded.min(target_end));' \
+    '        .unwrap_or(target_end); // MUTATED' \
     "${NO_CREATE}.test_no_create_keeps_a_target_that_ends_inside_the_padded_sector"
 
 # The pass acting on whatever the path names now rather than on the file
