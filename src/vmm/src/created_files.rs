@@ -108,13 +108,22 @@ impl CreatedOutputFiles {
         let existed = std::fs::symlink_metadata(path).is_ok();
         let file = std::fs::OpenOptions::new()
             .create(true)
-            .truncate(true)
+            .truncate(false)
             .write(true)
             .read(readable)
             .mode(0o644)
             .open(path)
             .map_err(|e| format!("create: open '{}' failed: {}", render(path), e))?;
         self.record(path, existed);
+        // Locked before it is emptied, so a refusal leaves the file as
+        // it was found. A file this run just created is still recorded
+        // above, so a refusal after creating it cleans it up.
+        crate::image_lock::lock_and_truncate(&file, path).map_err(|e| {
+            crate::image_lock::open_failure(
+                || format!("create: open '{}' failed", render(path)),
+                &e,
+            )
+        })?;
         Ok(file)
     }
 

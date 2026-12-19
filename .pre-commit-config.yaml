@@ -204,6 +204,19 @@ repos:
         # harness sources it before --check-patterns returns.
         files: ^(src/.*\.rs|tools/mutate/(address-policy|backups)\.sh)$
 
+      # The same check for the image-lock harness. One of its cases
+      # lands in docs/security.md rather than in code, because the
+      # write-lock site enumeration is kept true by a script instead of
+      # a test, so the document is in its `files` too.
+      - id: image-lock-mutation-patterns
+        name: Image-lock mutation literals still have one place to land
+        entry: ./tools/mutate/image-lock.sh --check-patterns
+        language: script
+        pass_filenames: false
+        # backups.sh for the reason the hooks above list it: every
+        # harness sources it before --check-patterns returns.
+        files: ^(src/.*\.rs|docs/security\.md|tools/mutate/(image-lock|backups)\.sh)$
+
       # The ci-tooling job is a pile of independent guards, and GitHub
       # Actions stops a job at its first failing step -- which is how
       # one drifted mutation literal left forty guards reported as
@@ -299,6 +312,19 @@ repos:
       - id: test-module-list
         name: The documented test module list matches tests/
         entry: python3 -I tools/ci/check-test-modules.py
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      # docs/security.md and docs/security-audits.md both derive which
+      # subcommands take the advisory write lock from the set of host
+      # functions that take it, so both are wrong the moment a sixth
+      # function joins the five. always_run because adding a lock site
+      # and editing neither document touches no file the check would be
+      # filtered to.
+      - id: image-lock-sites
+        name: The documented write-lock sites are the code's
+        entry: python3 -I tools/ci/check-image-lock-sites.py
         language: system
         pass_filenames: false
         always_run: true

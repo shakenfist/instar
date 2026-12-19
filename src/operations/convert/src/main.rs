@@ -914,12 +914,17 @@ unsafe fn convert_native_luks(
     }
 
     // What follows writes the decrypted payload as raw sectors whatever
-    // the target format, which across a split sparse output's extent
-    // files would be a raw image reported as a converted one.
-    if config.vmdk_split_sparse() {
+    // the target format, which under a structured target's name would be
+    // a raw image reported as a converted one.
+    if !matches!(config.target_format(), ImageFormat::Raw) {
+        (call_table.send_error)(
+            shared::LuksStructuredTargetRefusal::OPERATION_C.as_ptr(),
+            b"input\0".as_ptr(),
+            0,
+            config.target_format() as u32,
+        );
         (call_table.debug_print)(
-            b"convert: split sparse vmdk output from a raw LUKS payload is not supported\n\0"
-                .as_ptr(),
+            b"convert: a structured target from a raw LUKS payload is not supported\n\0".as_ptr(),
         );
         (call_table.send_complete)(b"convert\0".as_ptr(), bytes_read, false);
         return bytes_read;

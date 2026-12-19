@@ -3620,6 +3620,28 @@ impl VhdFooterChecksumRefusal {
     pub const OPERATION_C: &'static [u8] = b"vhd-footer-checksum\0";
 }
 
+/// `convert`'s refusal to write a structured target from a native LUKS
+/// container whose payload is not itself a qcow2 image (issue #1102),
+/// raised on `send_error`.
+///
+/// Only the guest can tell: it decrypts the first payload sector to see
+/// what is inside. A payload it will write as raw sectors cannot become a
+/// qcow2, VMDK, VHD or VHDX, and writing raw output under the name the
+/// caller asked for is a success-shaped wrong answer. `convert` has no
+/// result struct to carry the reason, so it travels on `send_error`, with
+/// `status` holding the requested target's `ImageFormat` code and
+/// `device` and `sector` unused.
+pub struct LuksStructuredTargetRefusal;
+
+impl LuksStructuredTargetRefusal {
+    /// Reserved `send_error` operation marker for this refusal.
+    pub const OPERATION: &'static str = "luks-structured-target";
+
+    /// The same marker as [`Self::OPERATION`], NUL-terminated, for the
+    /// call table's `send_error`.
+    pub const OPERATION_C: &'static [u8] = b"luks-structured-target\0";
+}
+
 // ============================================================================
 // Host I/O failure signal
 // ============================================================================
@@ -8592,6 +8614,35 @@ mod tests {
         assert!(
             !IoFailure::OPERATION.as_bytes().contains(&0),
             "OPERATION must not embed a NUL, or the C marker truncates it"
+        );
+    }
+
+    #[test]
+    fn luks_structured_target_marker_c_string_matches_operation() {
+        // Against the whole set, as the sibling markers are: the host
+        // dispatches these through a chain of string comparisons, and
+        // this one is read in the same `convert` failure branch as
+        // `last_differencing_refusal`, so a collision with any of them
+        // would report the wrong refusal rather than none.
+        for other in [
+            "cpu-exception",
+            "convert",
+            "dd",
+            DifferencingRefusal::OPERATION,
+            InvalidL2EntryRefusal::OPERATION,
+            DataFileEntryRefusal::OPERATION,
+            MalformedL2EntryRefusal::OPERATION,
+            VhdFooterChecksumRefusal::OPERATION,
+            VhdBlockPlacementRefusal::OPERATION,
+            IoFailure::OPERATION,
+        ] {
+            assert_ne!(LuksStructuredTargetRefusal::OPERATION, other);
+        }
+        let c = LuksStructuredTargetRefusal::OPERATION_C;
+        assert_eq!(c.last().copied(), Some(0));
+        assert_eq!(
+            &c[..c.len() - 1],
+            LuksStructuredTargetRefusal::OPERATION.as_bytes()
         );
     }
 

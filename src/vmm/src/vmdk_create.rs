@@ -921,10 +921,14 @@ pub(super) fn run_create_vmdk_split_sparse(
         Ok(store) => store,
         Err(SplitOpenError::Refused(message)) => return Err(message.into()),
         Err(SplitOpenError::Io(e)) => {
-            return Err(format!(
-                "create: opening the vmdk twoGbMaxExtentSparse extents of '{}' failed: {}",
-                terminal_safe_path(descriptor_path),
-                e
+            return Err(crate::image_lock::open_failure(
+                || {
+                    format!(
+                        "create: opening the vmdk twoGbMaxExtentSparse extents of '{}' failed",
+                        terminal_safe_path(descriptor_path)
+                    )
+                },
+                &e,
             )
             .into())
         }

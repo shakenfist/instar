@@ -3726,6 +3726,42 @@ class TestConvertVhdxFixed(InstarTestBase):
             self._build_raw_source(src)
             self._assert_matches_qemu(src, 'raw', 'raw source, default block size', block_size=None)
 
+    def _build_partial_last_block_raw(self, path):
+        """Write a sparse raw image whose virtual size is not a block multiple and whose last block holds data.
+
+        41944576 bytes is five whole 8 MiB blocks (qemu's default for the size) plus 1536 bytes, and all of the
+        data is in those 1536 bytes.
+        """
+        tail = 1536
+        size = 5 * 8 * 1024 * 1024 + tail
+        with open(path, 'wb') as f:
+            f.truncate(size)
+            f.seek(size - tail)
+            f.write(bytes((i % 250) + 1 for i in range(tail)))
+
+    def test_partial_last_block_holding_data_matches_qemu(self):
+        """A fixed convert of a source with data only in a partial last block equals qemu-img's (#879).
+
+        The virtual size is not a multiple of the block size, so the last payload block is cut short by the
+        end of the image, and it is the only block with data. The fixed file ends inside that block, so the
+        last write has to stop at the file's end.
+        """
+        self._require_qemu_img()
+        self.skip_unless_qemu_supports('vhdx')
+        for source_format in ('raw', 'qcow2'):
+            with self.subTest(source=source_format), tempfile.TemporaryDirectory() as td:
+                raw = Path(td) / 'src.raw'
+                self._build_partial_last_block_raw(raw)
+                src = raw
+                if source_format == 'qcow2':
+                    src = Path(td) / 'src.qcow2'
+                    r = subprocess.run(
+                        ['qemu-img', 'convert', '-f', 'raw', '-O', 'qcow2', str(raw), str(src)],
+                        capture_output=True, text=True, timeout=120)
+                    self.assertEqual(0, r.returncode, f'build qcow2 source: {r.stderr}')
+                self._assert_matches_qemu(src, source_format, f'{source_format} source, partial last block',
+                                          block_size=None)
+
     def test_fixed_is_refused_on_non_vhdx_targets(self):
         """`--subformat fixed` is vhdx-only: a raw, qcow2 or vpc target refuses it, and names why."""
         with tempfile.TemporaryDirectory() as td:
@@ -6019,6 +6055,48 @@ class TestConvertNativeLuks(InstarTestBase):
                 rc, 0,
                 'Wrong passphrase should fail (v1)'
             )
+
+
+    def test_convert_native_luks_to_structured_target_is_refused(self):
+        """A raw LUKS payload cannot be written as a structured target.
+
+        The decrypted payload is written as raw sectors, so exiting 0
+        would hand the caller a raw file under the name of the format
+        they asked for.
+        """
+        image = self.get_image('luks-v1-aes-xts')
+        if not image.path.exists():
+            self.skipTest(
+                f'Image not found: {image.path}'
+            )
+
+        for output_format in ('vmdk', 'qcow2', 'vpc', 'vhdx'):
+            with self.subTest(output_format=output_format):
+                with ScratchFile(suffix='.img') as out:
+                    out_path = Path(out.name)
+                    out_path.unlink()
+                    stdout, stderr, rc = self.run_instar_convert(
+                        image.path, out_path,
+                        output_format=output_format,
+                        luks_passphrase='test-passphrase'
+                    )
+                    self.assertNotEqual(
+                        rc, 0,
+                        f'LUKS to {output_format} exited 0: '
+                        f'{stdout}{stderr}'
+                    )
+                    self.assertIn(
+                        str(image.path), stderr,
+                        'the refusal must name the LUKS input'
+                    )
+                    self.assertIn(
+                        output_format, stderr,
+                        'the refusal must name the requested format'
+                    )
+                    self.assertFalse(
+                        out_path.exists(),
+                        'a refused conversion must leave no output'
+                    )
 
 
 class TestConvertNativeLuksV2(InstarTestBase):

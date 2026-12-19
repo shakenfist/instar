@@ -26,6 +26,7 @@ mod created_files;
 mod error;
 mod escape;
 mod fetch;
+mod image_lock;
 mod io_thread;
 mod ioevent;
 mod kvm_stats;
@@ -1171,6 +1172,11 @@ struct SerialDecoder {
     /// sends no result for an image it will not read, so this is what
     /// [`info_without_a_result`] renders in place of the generic text.
     vhd_footer_checksum_refused: bool,
+    /// The `ImageFormat` code of the structured target `convert` refused
+    /// to write from a native LUKS container holding a raw payload: an
+    /// `error` message whose `operation` is
+    /// `shared::LuksStructuredTargetRefusal::OPERATION` (issue #1102).
+    luks_structured_target: Option<u32>,
 }
 
 /// qemu's wording for a VHD whose footer copy at offset 0 fails its
@@ -1191,6 +1197,36 @@ fn vhd_footer_checksum_error(decoder: &SerialDecoder, input: &str) -> Option<Str
     Some(format!(
         "Could not open '{path}': Incorrect header checksum \
          (the VHD footer copy at offset 0 does not match its checksum)"
+    ))
+}
+
+/// The error for a `convert` the guest refused because the input is a
+/// native LUKS container whose payload would have been written as raw
+/// sectors under a structured target's name, or `None` if that is not
+/// what the guest refused.
+///
+/// `op` is the subcommand, as it is for every sibling refusal rendered
+/// from the same branch. `dd` shares convert's binary and cannot name a
+/// passphrase, so it stops at "LUKS container requires
+/// --luks-passphrase" before the guest reaches this refusal -- but the
+/// branch it is rendered in is dd's too, and a hardcoded name would be
+/// wrong the day `dd` grows the flag.
+fn luks_structured_target_error(
+    decoder: &SerialDecoder,
+    op: &str,
+    input: &str,
+    output: &str,
+) -> Option<String> {
+    let target = decoder.luks_structured_target?;
+    Some(format!(
+        "{op}: cannot write {} output {} from the LUKS container {}: the container does \
+         not hold a qcow2 image, so its decrypted payload could only be written as raw \
+         sectors, and writing a {} image from it is not supported. Convert it to raw with \
+         -O raw instead",
+        image_format_name(target),
+        escape::terminal_safe_path(Path::new(output)),
+        escape::terminal_safe_path(Path::new(input)),
+        image_format_name(target),
     ))
 }
 
@@ -1262,6 +1298,7 @@ impl SerialDecoder {
             last_io_failure: None,
             last_vhd_block_placement: None,
             vhd_footer_checksum_refused: false,
+            luks_structured_target: None,
         }
     }
 
@@ -1603,6 +1640,9 @@ impl SerialDecoder {
                     self.last_differencing_refusal = Some(err.status);
                 } else if err.operation == shared::VhdFooterChecksumRefusal::OPERATION {
                     self.vhd_footer_checksum_refused = true;
+                } else if err.operation == shared::LuksStructuredTargetRefusal::OPERATION {
+                    // `status` is the requested target's `ImageFormat` code.
+                    self.luks_structured_target = Some(err.status);
                 } else if err.operation == shared::VhdBlockPlacementRefusal::OPERATION {
                     // `sector` is the refused block's host byte offset.
                     self.last_vhd_block_placement = Some(err.sector);
@@ -1699,6 +1739,28 @@ mod guest_exception_tests {
         let msg = decoder
             .differencing_refusal_error("compare", super::DifferencingComposition::Supported);
         assert!(msg.contains("compare: a differencing VHDX image"), "{msg}");
+    }
+
+    /// The refusal is rendered from a branch `dd` shares, where every
+    /// sibling takes the subcommand. A hardcoded "convert" there names
+    /// a subcommand the user did not run.
+    #[test]
+    fn luks_structured_target_error_names_the_subcommand() {
+        let mut decoder = super::SerialDecoder::new();
+        assert!(
+            super::luks_structured_target_error(&decoder, "convert", "in.luks", "out.qcow2")
+                .is_none(),
+            "no refusal was captured"
+        );
+
+        decoder.luks_structured_target = Some(super::IMAGE_FORMAT_QCOW2);
+        let msg =
+            super::luks_structured_target_error(&decoder, "dd", "in.luks", "out.qcow2").unwrap();
+        assert!(msg.starts_with("dd: cannot write"), "{msg}");
+
+        let msg = super::luks_structured_target_error(&decoder, "convert", "in.luks", "out.qcow2")
+            .unwrap();
+        assert!(msg.starts_with("convert: cannot write"), "{msg}");
     }
 
     /// The two halves of a half-lifted tree must not contradict each
@@ -3459,6 +3521,11 @@ fn print_info_result(
         // use the virtual size from headers.
         let effective_virtual_size = if info.format == "raw" || info.format == "unknown" {
             sector_rounded_length(file_size)
+        } else if let Some(resolved) = vmdk_flat {
+            // The guest sums the spans the descriptor declares; qemu-img
+            // sums each sparse extent's own header capacity, which the host
+            // resolved.
+            resolved.virtual_size
         } else {
             info.virtual_size
         };
@@ -3615,7 +3682,7 @@ fn print_info_result(
             if let Some(resolved) = vmdk_flat {
                 for (idx, extent) in resolved.extents.iter().enumerate() {
                     println!("        [{idx}]:");
-                    println!("            virtual size: {}", extent.extent_size);
+                    println!("            virtual size: {}", extent.virtual_size);
                     println!("            filename: {}", terminal_safe_path(&extent.path));
                     if let Some(extent_cluster_size) = extent.cluster_size {
                         println!("            cluster size: {extent_cluster_size}");
@@ -3763,6 +3830,10 @@ fn print_info_result_json(
     let is_unstructured = info.format == "raw" || info.format == "unknown";
     let effective_virtual_size = if is_unstructured {
         sector_rounded_length(child_file_length)
+    } else if let Some(resolved) = vmdk_flat {
+        // As in the human output: the host's header-capacity sum, not the
+        // guest's sum of the descriptor's spans.
+        resolved.virtual_size
     } else {
         info.virtual_size
     };
@@ -4059,8 +4130,8 @@ fn print_info_result_json(
         );
         println!("            \"extents\": [");
         if let Some(resolved) = vmdk_flat {
-            // One entry per resolved extent, with the span its extent
-            // line declared, the kind that line named, and the grain
+            // One entry per resolved extent, with the size qemu-img
+            // reads it as, the kind that line named, and the grain
             // size the extent's own header declares -- which a flat
             // extent does not have, and qemu-img emits no cluster-size
             // for one. Matches qemu-img info --output=json.
@@ -4071,7 +4142,7 @@ fn print_info_result_json(
                 println!("                {{");
                 println!(
                     "                    \"virtual-size\": {},",
-                    extent.extent_size
+                    extent.virtual_size
                 );
                 println!(
                     "                    \"filename\": \"{}\",",
@@ -7691,6 +7762,7 @@ mod info_extent_figures_tests {
         crate::chain::ResolvedVmdkExtent {
             path,
             extent_size,
+            virtual_size: extent_size,
             kind,
             cluster_size,
             sparse_header: None,
@@ -7907,6 +7979,7 @@ mod chain_config_writer_tests {
                 crate::chain::SparseExtentHeader {
                     grain_size_bytes: 65536,
                     overhead_bytes: 0,
+                    capacity_bytes: *span,
                 },
             ));
             files.push(ExternalDataFile {
@@ -8402,6 +8475,7 @@ mod chain_config_writer_tests {
             file.sparse_header = Some(Ok(crate::chain::SparseExtentHeader {
                 grain_size_bytes: 65536,
                 overhead_bytes,
+                capacity_bytes: 1 << 31,
             }));
         }
         image
@@ -12873,7 +12947,16 @@ fn main() -> std::process::ExitCode {
             // leaves silently.
             Ok(code) => std::process::ExitCode::from(code.0),
             Err(err) => {
-                eprintln!("Error: {err:?}");
+                // A lock refusal is advice for the user, not a system
+                // error, but it reaches here as the `io::Error` the
+                // open raised, whose `{:?}` prints the wrapper struct
+                // instead of the sentence. Rendering it as the string
+                // it would have been keeps the escaping this function
+                // relies on.
+                match image_lock::refusal_message(err.as_ref()) {
+                    Some(refusal) => eprintln!("Error: {refusal:?}"),
+                    None => eprintln!("Error: {err:?}"),
+                }
                 std::process::ExitCode::FAILURE
             }
         },
@@ -13065,7 +13148,9 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // ancestors). discover_backing_chain returns a chain
     // that starts with the top image (the overlay); strip
     // that front entry so the chain is "parents only".
-    let security_config = config::SecurityConfig::default();
+    // The backing allowlist and chain depth are operator configuration,
+    // loaded the same way every other chain operation loads them.
+    let security_config = config::load_config().config.security;
     let sector_size = 512u32;
 
     // `-u` never reads those parents: it rewrites the overlay's own
@@ -13931,6 +14016,7 @@ fn run_resize_raw(
         .read(true)
         .write(true)
         .open(&args.filename)?;
+    image_lock::lock_for_write(&file, Path::new(&args.filename))?;
     file.set_len(new_virtual_size)?;
     if new_virtual_size > probed.current_virtual_size {
         let added = new_virtual_size - probed.current_virtual_size;
@@ -20795,22 +20881,26 @@ fn execute_convert(
         check_vhdx_virtual_size(op, out_vsize)?;
     }
 
-    // A LUKS container is cut by its payload size here and written by
-    // its inner image's virtual size in the guest, so the two disagree
-    // about where every extent after the first begins. The guest
-    // declines the mismatch, which is the right answer and an unhelpful
-    // one -- it arrives after the extent files have been made -- so the
-    // combination is refused here, where the input's format has a name.
-    if exec.is_vmdk_split_sparse_output && exec.images.top_format() == ImageFormat::Luks {
+    // The host declares the LUKS payload's size; the guest writes the image
+    // inside it, whose size only decryption reveals, so a wrapped QCOW2 disagrees.
+    let vmdk_subformat = match (is_vmdk_flat_output, exec.is_vmdk_split_flat_output) {
+        (true, _) => Some("monolithicFlat"),
+        (_, true) => Some("twoGbMaxExtentFlat"),
+        _ if exec.is_vmdk_split_sparse_output => Some("twoGbMaxExtentSparse"),
+        _ => None,
+    };
+    if let (Some(subformat), ImageFormat::Luks) = (vmdk_subformat, exec.images.top_format()) {
+        let declares = match subformat {
+            "monolithicFlat" => "a flat image's descriptor declares its one extent's size",
+            _ => "a split image is cut into extents by the size its descriptor declares",
+        };
         return Err(format!(
-            "convert: cannot write the twoGbMaxExtentSparse VMDK target {} from the LUKS \
-             container {}: a split image is cut into extents by the size of the disk it \
-             declares, and a LUKS container's is the size of the image inside it, which \
-             only the decryption inside the sandbox can read. Convert it to a single-file \
-             image first, then convert that",
+            "convert: cannot write the {subformat} VMDK target {} from the LUKS container \
+             {}: {declares}, the host takes that size before decryption, and a LUKS \
+             container's is the size of the image inside it, which only the decryption \
+             inside the sandbox can read. Convert it to a single-file image first, then convert that",
             exec.output, exec.input
-        )
-        .into());
+        ).into());
     }
 
     // The split output's extents, cut and laid out before anything is
@@ -20916,15 +21006,17 @@ fn execute_convert(
     // a structured target, which grows by design, and a device with no
     // capacity.
     let mut no_create_finish: Option<NoCreateFinish> = None;
+    // The length a fixed VHDX's file must be left at, when this run opened
+    // one. Its device is opened longer than this -- see the branch below --
+    // so the file is cut back to it once the guest has finished.
+    let mut vhdx_fixed_file_length: Option<u64> = None;
     let output_backing = if exec.no_create {
         // `--no-create` writes into a target the user supplied, so the
-        // target has to be opened as it stands. `BackingStore::open` is
-        // hard-wired to `create(true).truncate(true)`: it emptied the
-        // target, then -- with `capacity: None` -- took the capacity from
-        // the file's now-zero length, so the very first write was refused
-        // for exceeding a capacity of 0 and the user's image was already
-        // gone (issue #951). `open_rw_existing` neither creates nor
-        // truncates, which is why `resize` uses it.
+        // target has to be opened as it stands. `BackingStore::open`
+        // creates and, once locked, empties the file, so the capacity
+        // taken from its now-zero length refused the very first write
+        // with the user's image already gone (issue #951). `resize` uses
+        // `open_rw_existing`, which neither creates nor truncates.
         //
         // The capacity is the one a created target would get, which
         // `open_rw_existing` floors at the file's own length. A target
@@ -21000,10 +21092,14 @@ fn execute_convert(
         }
         let mut store =
             BackingStore::open_rw_existing(&output_file_path, Some(capacity)).map_err(|e| {
-                format!(
-                    "convert: open '{}' for write failed: {}",
-                    output_file_path.display(),
-                    e
+                image_lock::open_failure(
+                    || {
+                        format!(
+                            "convert: open '{}' for write failed",
+                            output_file_path.display()
+                        )
+                    },
+                    &e,
                 )
             })?;
         // A device too short for the conversion is refused as a short
@@ -21080,9 +21176,10 @@ fn execute_convert(
         split.open(&mut split_opened)?
     } else if is_vhdx_fixed {
         // A fixed VHDX's file is as long as qemu-img's from the start, so
-        // the device is exactly that long and the file is extended to it
-        // before the guest runs. `output_capacity` is the layout's file
-        // length (compute_output_capacity's fixed branch). The layout is
+        // the file is extended to its final length -- rounded up to a whole
+        // output sector -- before the guest runs, and cut back to the layout's
+        // file length afterwards. `output_capacity` is that file length
+        // (compute_output_capacity's fixed branch). The layout is
         // computed here, as create computes its own, so both pass the
         // same geometry to the shared opener; an EFBIG from the
         // filesystem is then refused by name for both.
@@ -21090,6 +21187,7 @@ fn execute_convert(
             vhdx::layout(capacity_vsize, exec.output_block_size, false).map_err(|e| {
                 format!("convert: cannot lay out a fixed VHDX of {capacity_vsize} bytes: {e:?}")
             })?;
+        vhdx_fixed_file_length = Some(geometry.fixed_file_length);
         // convert's own cleanup is `output_cleanup` below, which keeps
         // an output holding bytes; this record exists only so a refused
         // `set_len` does not remove a file the user already had.
@@ -21099,6 +21197,11 @@ fn execute_convert(
             &output_file_path,
             &exec.output,
             &geometry,
+            // The guest writes whole output sectors, so the last write of a
+            // file that ends inside one is a padded full sector. The device
+            // has to take it; the file is cut back to its real length once
+            // the guest finishes.
+            sector_rounded(geometry.fixed_file_length, exec.sector_size),
             &mut opened,
         )?
     } else if is_structured_output {
@@ -21675,7 +21778,9 @@ fn execute_convert(
         // `send_error` and is rendered here in place of the generic
         // "convert operation failed", which is what issue #547 was
         // filed over.
-        if serial_decoder.last_differencing_refusal.is_some() {
+        if serial_decoder.last_differencing_refusal.is_some()
+            || serial_decoder.luks_structured_target.is_some()
+        {
             // Remove the output path even though it is not always
             // empty. Nothing was written to it, but a pre-allocated raw
             // output or a fixed VHDX was sized before the guest ran, so
@@ -21699,6 +21804,11 @@ fn execute_convert(
             } else {
                 "convert"
             };
+            if let Some(refusal) =
+                luks_structured_target_error(&serial_decoder, op, &exec.input, &exec.output)
+            {
+                return Err(refusal.into());
+            }
             return Err(serial_decoder
                 .differencing_refusal_error(op, DifferencingComposition::Supported)
                 .into());
@@ -21854,6 +21964,33 @@ fn execute_convert(
                 format!(
                     "convert: giving '{}' back the length and the trailing bytes it \
                      was given failed: {e}",
+                    output_file_path.display()
+                )
+            })?;
+    }
+
+    // A fixed VHDX's device was rounded up to a whole output sector so the
+    // guest's padded final write would be taken; cut the file back to the
+    // length its layout declares. The length is the one that open rounded,
+    // so the pair cannot disagree about the layout. `None` is anything that
+    // did not open a fixed VHDX here, every `--no-create` run included --
+    // there the target's length is the user's.
+    //
+    // Cut through the descriptor the image was written through, not a
+    // reopen of the path: the guest has stopped, so this is the only hand
+    // on that store, and a reopen would shorten whatever the path names
+    // now, which is what `NoCreateFinish`'s identity check exists to stop
+    // one line above.
+    if let Some(file_length) = vhdx_fixed_file_length {
+        output_device
+            .lock()
+            .expect("lock poisoned")
+            .backing_mut()
+            .set_len(file_length)
+            .map_err(|e| {
+                format!(
+                    "convert: cutting '{}' back to the {file_length} bytes its layout \
+                     declares failed: {e}",
                     output_file_path.display()
                 )
             })?;
@@ -25974,6 +26111,7 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
                 output_path,
                 &args.filename,
                 &geometry,
+                geometry.fixed_file_length,
                 cleanup.files(),
             )?,
             geometry.fixed_file_length,
@@ -25983,8 +26121,13 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
                 .saturating_add(64 * 1024 * 1024)
                 .max(64 * 1024 * 1024);
             cleanup.files().record_open(output_path);
-            let backing = BackingStore::open(output_path, false, Some(hint), true)
-                .map_err(|e| format!("create: open '{}' for write failed: {}", args.filename, e))?;
+            let backing =
+                BackingStore::open(output_path, false, Some(hint), true).map_err(|e| {
+                    image_lock::open_failure(
+                        || format!("create: open '{}' for write failed", args.filename),
+                        &e,
+                    )
+                })?;
             (backing, hint)
         }
     };
@@ -26280,10 +26423,21 @@ fn fixed_vhdx_geometry(
 /// Open a fixed VHDX's output, extended sparsely to its final length.
 ///
 /// `BackingStore::open` creates (or truncates) the file and `set_len`s it
-/// to the fixed file length the layout gives, before the guest runs. The
-/// device is then exactly that long, so the guest cannot leave the file
-/// the wrong length, and the guest's own capacity check catches a host
-/// that sized it differently. When the filesystem refuses the length with
+/// to `device_len`, before the guest runs, so the guest cannot leave the
+/// file short and its own capacity check catches a host that sized the
+/// device below the layout.
+///
+/// `device_len` is the layout's `fixed_file_length` rounded up to a whole
+/// output sector, which is not always that length: the guest addresses
+/// the output in whole sectors, so a file ending inside one is finished
+/// by a zero-padded full-sector write that a device cut to the exact
+/// length would refuse part way (issue #879). The caller that rounds it
+/// is the caller that cuts the file back afterwards. `create` passes the
+/// layout's length unrounded: it writes the headers, the BAT and the
+/// metadata and leaves the payload a hole, so none of its writes reaches
+/// the sector the file ends inside.
+///
+/// When the filesystem refuses the length with
 /// `EFBIG` the file is removed again -- if this run created it, which is
 /// [`CreatedOutputFiles`]'s rule -- so a refused open leaves nothing it
 /// made behind, and the error says what was asked for and why it could
@@ -26304,10 +26458,11 @@ fn open_fixed_vhdx_output(
     path: &Path,
     filename: &str,
     geometry: &vhdx::VhdxLayout,
+    device_len: u64,
     opened: &mut created_files::CreatedOutputFiles,
 ) -> Result<BackingStore, Box<dyn std::error::Error>> {
     opened.record_open(path);
-    BackingStore::open(path, false, Some(geometry.fixed_file_length), false).map_err(|e| {
+    BackingStore::open(path, false, Some(device_len), false).map_err(|e| {
         if e.raw_os_error() == Some(libc::EFBIG) {
             opened.remove_created();
         }
@@ -26354,7 +26509,7 @@ fn fixed_vhdx_open_error(
             geometry.virtual_size, geometry.fixed_file_length, filename, e
         )
     } else {
-        format!("{op}: open '{}' for write failed: {}", filename, e)
+        image_lock::open_failure(|| format!("{op}: open '{filename}' for write failed"), e)
     }
 }
 
@@ -28962,8 +29117,15 @@ mod create_option_tests {
         std::fs::write(&path, b"old contents").unwrap();
         let geometry = vhdx::layout(64 * 1024 * 1024, 0, false).unwrap();
         let mut opened = created_files::CreatedOutputFiles::default();
-        let backing =
-            open_fixed_vhdx_output("create", &path, "f.vhdx", &geometry, &mut opened).unwrap();
+        let backing = open_fixed_vhdx_output(
+            "create",
+            &path,
+            "f.vhdx",
+            &geometry,
+            geometry.fixed_file_length,
+            &mut opened,
+        )
+        .unwrap();
         assert_eq!(backing.size(), geometry.fixed_file_length);
         assert!(!backing.is_sparse());
         drop(backing);

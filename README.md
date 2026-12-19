@@ -6,9 +6,9 @@ Instar is a replacement for `qemu-img` that moves image parsing into a
 sandbox. A minimal KVM guest parses and converts untrusted disk images.
 The host reads only what it needs before launching the guest: magic
 numbers, a VMDK descriptor and its extents' headers to find the extent
-files and refuse one shorter than the metadata it declares, and the
-header fields the in-place operations (`resize`, `rebase`, `amend` and
-`bitmap`) size their work from.
+files, refuse one shorter than the metadata it declares and read its
+declared capacity, and the header fields the in-place operations
+(`resize`, `rebase`, `amend` and `bitmap`) size their work from.
 [ARCHITECTURE.md](https://github.com/shakenfist/instar/blob/develop/ARCHITECTURE.md#instars-approach)
 lists each one.
 Any vulnerability in the guest's format parsing is contained within the
