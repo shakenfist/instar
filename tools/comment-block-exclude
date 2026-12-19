@@ -9,7 +9,11 @@ prototypes/
 # changed there and re-synced, so an entry here would fail every
 # re-sync that lengthens one. A copy edited away from its template
 # is this repository's own again and belongs in the baseline.
+# Nothing checks a listed copy against its template: the exemption
+# is trusted, not verified.
 .github/workflows/mermaid-lint.yml
+.github/workflows/pr-re-review.yml
+.github/workflows/pr-retest.yml
 tools/mermaid-lint.sh
 tools/sign-release-tag.sh
 tools/source-size-ratchet.py

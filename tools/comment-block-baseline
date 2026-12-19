@@ -17,8 +17,6 @@
 22 22 .github/workflows/differential-fuzz.yml
 271 54 .github/workflows/functional-tests.yml
 163 53 .github/workflows/nightly-matrix.yml
-110 54 .github/workflows/pr-re-review.yml
-18 18 .github/workflows/pr-retest.yml
 17 17 .github/workflows/release.yml
 18 18 .github/workflows/rust-nightly-bump.yml
 22 22 .github/workflows/supply-chain.yml

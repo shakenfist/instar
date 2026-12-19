@@ -207,12 +207,13 @@ length of its longest. Either rising past its entry fails, so
 lengthening a long comment, or adding a new one, is the same hand edit
 to the baseline as growing a long file, with the reason in the pull
 request description. The baseline was written from the tree as it
-stood on adoption (148 files; `--report` lists the current ones) and
-is a starting point rather than an endorsement: rewriting one of those blocks to the
-`comment-proportion` rule is welcome, and `--update` then tightens its
-entry. Deleting or moving the code between two comment blocks merges
-them into one, measured as a single block, so the hook can fail with no
-comment line added. A block the rule would accept can still fail the hook by
+stood on adoption (148 files; `--report` lists every oversize block
+with its file and line) and is a starting point rather than an
+endorsement: rewriting one of those blocks to the `comment-proportion`
+rule is welcome, and `--update` then tightens its entry. Deleting or
+moving the code between two comment blocks merges them into one,
+measured as a single block, so the hook can fail with no comment line
+added. A block the rule would accept can still fail the hook by
 outgrowing its entry; that asks for a raised entry and a reason, not a
 shorter comment. `tools/comment-block-exclude` is the comment pass's
 own exclude file, in the same format as `tools/source-size-exclude`

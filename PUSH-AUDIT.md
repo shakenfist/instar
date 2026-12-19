@@ -310,7 +310,8 @@ copy lives in shakenfist/development at
 !!! note "In this project"
 
     The last item is enforced here. `tools/comment-block-baseline`
-    holds every file with a comment block over fifteen lines, so a
+    holds every file with a comment block over fifteen lines, bar
+    the trees in `tools/comment-block-exclude`, so a
     change that lengthens one, or adds one, fails the
     `source-size-ratchet` hook and the `Check paths` CI step until its
     entry is raised by hand. Check that the pull request description
