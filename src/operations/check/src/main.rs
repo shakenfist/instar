@@ -3058,7 +3058,9 @@ unsafe fn check_qcow2(
                 continue;
             }
 
-            result.clusters_allocated += 1;
+            // An L2 table is metadata, so it is not an allocated cluster:
+            // qemu's figure counts only guest clusters with a host cluster
+            // behind them.
 
             // Overlap check for L2 table cluster
             if bmp.can_track {

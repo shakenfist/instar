@@ -17,6 +17,7 @@ from base import InstarTestBase
 
 # The figures `qemu-img check --output=json` reports, compared below.
 FIGURES = (
+    'allocated-clusters',
     'fragmented-clusters',
     'compressed-clusters',
 )
@@ -88,6 +89,15 @@ class TestCheckFiguresMatchQemuImg(InstarTestBase):
     def test_compressed_clusters(self):
         """Every compressed cluster is counted, and counted as fragmented."""
         self._assert_figures_match(_compressed_image(self.workdir))
+
+    def test_data_file_clusters(self):
+        """A data-file image counts its guest clusters and not its L2 table."""
+        image = self.workdir / 'with-data-file.qcow2'
+        _run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-o',
+              f'data_file={self.workdir / "data.raw"}', str(image), '1M'])
+        _run(['qemu-io', '-f', 'qcow2', '-c', 'write -P 1 0 256k',
+              str(image)])
+        self._assert_figures_match(image)
 
     def test_out_of_order_clusters(self):
         """A cluster is fragmented when it does not follow its predecessor."""
