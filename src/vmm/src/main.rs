@@ -1282,6 +1282,50 @@ fn input_read_failure_error(
     )
 }
 
+/// Take the probed input device back, or say why it cannot be handed on.
+///
+/// A probe that parsed a header still cannot serve the operation if one of
+/// its reads failed: a fetch client ends on its first failed exchange, so
+/// the store would be backed by a connection that can no longer answer. The
+/// input side is the side asked because a probe attaches one input device
+/// and nothing else, so a reason recorded on any other side would not be
+/// this read's. A device poisoned by a panicking I/O thread panics in
+/// `io_error_for` before the final `into_inner` can report it; that arm is
+/// only for completeness.
+///
+/// This applies to a local `instar info` too, which discards the store: a
+/// result derived partly from a failed read is not one to print.
+///
+/// The set arrives by value, and the device only leaves through here, so
+/// there is no path to the store that skips the question. That is the
+/// point: the ordering this depends on -- the set's reason read before the
+/// set goes, and the device reclaimed only after both -- cannot be
+/// rearranged by a caller.
+fn reclaim_probed_input(
+    device_set: DeviceSet,
+    input_device: Arc<Mutex<VirtioBlockDevice>>,
+    input_name: &str,
+) -> Result<VirtioBlockDevice, String> {
+    let read_failure = device_set.io_error_for(true);
+    drop(device_set);
+    if let Some(reason) = read_failure {
+        return Err(input_read_failure_error(
+            "info",
+            "the input image",
+            input_name,
+            &reason,
+            "the result was not used",
+        ));
+    }
+    let shown = terminal_safe_path(Path::new(input_name));
+    Arc::try_unwrap(input_device)
+        .map_err(|_| {
+            format!("the input device for {shown} outlived the guest that was reading it")
+        })?
+        .into_inner()
+        .map_err(|_| format!("the input device for {shown} was poisoned by a failed read"))
+}
+
 /// Maximum serial decoder buffer size: frame header + max protobuf message
 /// plus a small margin. Rejects length prefixes claiming more than this.
 const MAX_SERIAL_BUFFER: usize = FRAME_HEADER_SIZE + guest_protocol::MAX_MESSAGE_SIZE + 256;
@@ -2076,6 +2120,71 @@ mod guest_exception_tests {
                 "{text}"
             );
         }
+    }
+
+    /// A probe as it stands when the guest has finished: one read-only
+    /// input device, the set holding one clone of it and the caller the
+    /// other, over a file that exists so the store opens. Nothing reads
+    /// through it -- what is under test is what the set's recorded reason
+    /// does, not how it came to be recorded.
+    fn probed_input(
+        directory: &std::path::Path,
+        io_error: Option<std::io::Error>,
+    ) -> (
+        super::DeviceSet,
+        std::sync::Arc<std::sync::Mutex<super::VirtioBlockDevice>>,
+        String,
+    ) {
+        let path = directory.join("input.vhd");
+        std::fs::write(&path, [0u8; 512]).expect("write the input");
+        let backing = super::BackingStore::open(&path, true, None, false).expect("open the input");
+        let mut device =
+            super::VirtioBlockDevice::new(backing, 512, 512, true, 0x10000000, 0x100000);
+        if let Some(err) = io_error {
+            device.note_io_error(&err);
+        }
+        let input_device = std::sync::Arc::new(std::sync::Mutex::new(device));
+        let mut device_set = super::DeviceSet::new();
+        device_set.add_device(std::sync::Arc::clone(&input_device), true);
+        (device_set, input_device, path.display().to_string())
+    }
+
+    #[test]
+    fn a_probe_whose_read_failed_does_not_hand_its_store_to_the_operation() {
+        // The conjunction this guards is a probe that parsed a header and
+        // *then* failed a read: the guest sends a result, so the no-result
+        // path above is not taken, and the store looks usable while its
+        // fetch client is finished. Before this was checked, that store was
+        // handed to the operation, which then read through a connection
+        // that could no longer answer.
+        let directory = tempfile::TempDir::new().expect("a temporary directory");
+        let (device_set, input_device, input_name) =
+            probed_input(directory.path(), Some(std::io::Error::from_raw_os_error(5)));
+        // A reclaimed device has no `Debug`, so the outcome is matched
+        // rather than compared: the Ok arm is the regression.
+        match super::reclaim_probed_input(device_set, input_device, &input_name) {
+            Err(message) => assert_eq!(
+                message,
+                format!(
+                    "info: reading the input image, {input_name}, failed: Input/output error; \
+                     the result was not used"
+                )
+            ),
+            Ok(_) => panic!("the store was handed on although a read behind it failed"),
+        }
+    }
+
+    #[test]
+    fn a_probe_that_read_cleanly_hands_its_store_on() {
+        // The other half: a result with no recorded failure must yield the
+        // device, or every remote probe would refuse. Reclaiming it also
+        // proves the set released the clone it held, which is what makes
+        // `Arc::try_unwrap` the right check rather than a hopeful one.
+        let directory = tempfile::TempDir::new().expect("a temporary directory");
+        let (device_set, input_device, input_name) = probed_input(directory.path(), None);
+        let device = super::reclaim_probed_input(device_set, input_device, &input_name)
+            .expect("the store is handed on");
+        assert_eq!(device.last_io_error(), None);
     }
 
     #[test]
@@ -4674,15 +4783,10 @@ fn execute_info_operation_on(
     // order these lines happen to be written in -- is what makes taking the
     // store back sound: until the join returns, the I/O thread may be inside
     // a read through this very store, and no `Arc` count proves otherwise
-    // because it holds one of the clones. Reclaiming above that line would
-    // race a live reader. The device set holds the other clone and is
-    // dropped here; it is read above, on the path that has no result, which
-    // is why the reclaim comes second rather than first.
-    drop(device_set);
-    let device = Arc::try_unwrap(input_device)
-        .map_err(|_| "the input device outlived the guest that was reading it")?
-        .into_inner()
-        .map_err(|_| "the input device's lock was poisoned by a failed read")?;
+    // because it holds one of the clones. The set holds the other, and
+    // `reclaim_probed_input` is what reads its reason, drops it and takes the
+    // device back, in that order and only in that order.
+    let device = reclaim_probed_input(device_set, input_device, input_name)?;
 
     Ok(DescribedInput {
         result,

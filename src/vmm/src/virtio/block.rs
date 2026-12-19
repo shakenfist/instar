@@ -161,6 +161,19 @@ impl VirtioBlockDevice {
         self.last_io_error.as_deref()
     }
 
+    /// Record a read failure, for a test outside this module that needs a
+    /// device which has already failed one.
+    ///
+    /// Tests in this module call `record_io_error` directly, but it is
+    /// private, so one in `main.rs` cannot. This delegates rather than
+    /// repeating it: the errno is normalised and the first reason wins
+    /// because that method does both, so a test reached through here
+    /// asserts on a reason the request path would have derived.
+    #[cfg(test)]
+    pub(crate) fn note_io_error(&mut self, err: &std::io::Error) {
+        self.record_io_error("read", 0, err);
+    }
+
     /// The store behind this device.
     ///
     /// For an output whose files have to be finished once the guest has
