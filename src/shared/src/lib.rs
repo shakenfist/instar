@@ -6731,10 +6731,7 @@ impl OutputConfig {
     ///     span byte for byte, so its run is at least the span; a
     ///     sparse extent's file has at least a header sector in front
     ///     of its grains, so its run is at least one
-    ///     [`VMDK_SECTOR_SIZE`] longer than the span. Without the rule
-    ///     a flat run too short for its own data passed the gate and
-    ///     was refused only per byte, at the first write past its end.
-    ///     The sparse floor is all the table can state: the exact
+    ///     [`VMDK_SECTOR_SIZE`] longer than the span. The sparse floor is all the table can state: the exact
     ///     metadata length depends on the grain size, which the table
     ///     does not carry, so the sparse writers check it with the
     ///     geometry they compute.

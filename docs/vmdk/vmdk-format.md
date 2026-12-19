@@ -290,9 +290,7 @@ hold its span, and one sector for a sparse one, whose file has at least
 a header in front of its grains. The exact sparse figure depends on the
 grain size, which an entry does not carry and the `shared` crate cannot
 compute -- it has no dependencies at all -- so the gate holds the floor
-and the writers hold the rest. Before the gate held either, a flat run
-too short for its own sectors was accepted and refused only per byte,
-at the first write past its end
+and the writers hold the rest
 ([#1036](https://github.com/shakenfist/instar/issues/1036)). The
 table's other rules constrain each length separately: the runs must
 tile the device with no gaps or overlaps, each length must be a whole

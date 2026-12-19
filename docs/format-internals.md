@@ -123,7 +123,11 @@ locates, the BAT the dynamic header locates, or -- in a differencing VHD
 header declares. A block laid over a locator served the parent's path to
 the guest as payload, which `qemu-img convert` still does. A locator the
 parse marks defective is not a region: nothing reads its bytes as a
-locator, so there is no structure there to serve. All four BAT consumers
+locator, so there is no structure there to serve. The region guarded is the
+declared platform data *space*, for any platform code, and the locator
+parse does not bound that space against the image length: an image that
+declares an implausible space has every block inside it refused, which is
+deliberately the safe direction. All four BAT consumers
 apply it, so `convert`, `dd`, `compare`, `bench` and `rebase` (through
 `block_lookup` and `differencing_block_lookup`), `map` (`map_extents`)
 and `measure` (`scan_allocation`) give one answer about one image rather

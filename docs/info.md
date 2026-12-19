@@ -340,10 +340,15 @@ child's `file length`. `--ignore-quirks` does not change the column: it asks
 for the true filesystem size in place of the computed one, and there is no
 filesystem.
 
-The file length and virtual size are rounded up to a 512-byte sector before
-they are printed. A length within 511 bytes of `u64::MAX` cannot be rounded
-without wrapping to zero, and `info` refuses it with "cannot be rounded up to
-a whole 512-byte sector" rather than print a wrong figure.
+### Sector rounding
+
+Where a format's protocol length is rounded up to a 512-byte sector (raw
+and unknown images, a VMDK flat descriptor, and the parallels, bochs,
+cloop, dmg and qcow formats), a length within 511 bytes of `u64::MAX`
+cannot be rounded without wrapping to zero. `info` refuses it with "cannot
+be rounded up to a whole 512-byte sector" rather than print a wrong
+figure. A qcow2's `file length` keeps the exact protocol length and is
+not rounded.
 
 ### `--chain`
 
