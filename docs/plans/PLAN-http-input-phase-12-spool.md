@@ -463,7 +463,7 @@ later. The plan did not ask for that and it closes a real window.
 **`tools/source-size-baseline` gains two entries and raises two**, all
 measured with `wc -l`: `client.rs` at 1694 and `fetch/connect.rs` at
 1523 both crossed the threshold at which the ratchet starts tracking a
-file, `backing.rs` went 2638 to 2796 and `main.rs` 31624 to 31887; the baseline is the authority.
+file, `backing.rs` went 2638 to 2800 and `main.rs` 31624 to 31887; the baseline is the authority.
 
 **Three things 12b settled that 12c depends on.** The drain pours the
 body of the *opening* request, so there is exactly one request on one

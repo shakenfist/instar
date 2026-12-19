@@ -221,9 +221,8 @@ pub struct BackingStore {
     /// nobody writes down.
     ///
     /// Declared last so it is dropped after the file above is closed.
-    // Never read, and there is nothing to read it for: the whole of its
-    // behaviour is its own `Drop`, which runs when this store does.
-    #[expect(dead_code, reason = "the whole of its behaviour is its own Drop")]
+    /// Its own `Drop` does the removal; `write_at` reads it only to know the
+    /// store holds a spooled copy.
     spool: Option<crate::fetch::SpoolCleanup>,
 }
 
@@ -1327,8 +1326,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let spool = crate::fetch::SpoolFile::create(dir.path()).unwrap();
         let mut store = BackingStore::open_spooled(spool, 0);
-        let err = store.write_at(0, b"x").expect_err("a spooled store is read-only");
-        assert!(err.to_string().contains("read-only"), "unexpected refusal: {err}");
+        let err = store
+            .write_at(0, b"x")
+            .expect_err("a spooled store is read-only");
+        assert!(
+            err.to_string().contains("read-only"),
+            "unexpected refusal: {err}"
+        );
     }
 
     #[test]
