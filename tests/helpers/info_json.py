@@ -108,7 +108,7 @@ def _strip_keys(obj, keys):
             _strip_keys(item, keys)
 
 
-def _decompose_name(name):
+def decompose_name(name):
     """Split a file name into base and extension as qemu-img does.
 
     `filename_decompose` splits at the last `.`, so a dotfile output
@@ -190,7 +190,7 @@ def _placeholder_for(filename, tmp_path):
     if sibling.parent != primary.parent:
         return None
 
-    base, extension = _decompose_name(primary.name)
+    base, extension = decompose_name(primary.name)
     for suffix in SIBLING_NAME_SUFFIXES:
         if sibling.name == base + suffix + extension:
             return FILENAME_PLACEHOLDER + suffix

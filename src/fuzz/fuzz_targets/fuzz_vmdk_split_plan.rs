@@ -174,6 +174,9 @@ fn draw_name(length_byte: u8, pool: &[u8]) -> Vec<u8> {
 
 /// What the layout must say about itself whatever size produced it.
 fn check_layout(layout: &SplitLayout, virtual_size_bytes: u64) {
+    // The two restating assertions (this one and `cylinders` below) pin the
+    // sector rounding and the absence of a 65535 cylinder clamp; the tiling
+    // and bounds checks are the independent oracle.
     assert_eq!(
         layout.total_sectors,
         virtual_size_bytes.div_ceil(SECTOR),

@@ -51,7 +51,7 @@ from helpers.snapshot_readback import snapshot_readback  # noqa: E402
 # uses, rather than through a copy of it. A copy has to be kept in step
 # by hand, and the rule for the sibling file a multi-file create
 # subformat writes beside its output reached only one of the two.
-from helpers.info_json import normalise_info_json  # noqa: E402
+from helpers.info_json import decompose_name, normalise_info_json  # noqa: E402
 # The VHDX structural comparator and the committed record of what each
 # qemu-img build writes, by the same mechanism. `convert -O vhdx` output is
 # compared through these as well as by content, because a raw flatten
@@ -1188,11 +1188,12 @@ def structural_oracle_problems(outcomes):
     the generator, so any fraction would need tuning and would
     eventually be tuned down. Zero needs none, and is the shape every
     realistic cause takes -- a pin that stopped matching, a probe that
-    stopped answering, a comparator wired to the wrong operation.
+    stopped answering, a comparator wired to the wrong arm.
 
     An arm with no outcomes at all is not reported: the run did
-    not reach its structural comparison, which a short run or one that
-    generated no vhdx target legitimately does not. That is the limit
+    not reach its structural comparison, which a short run, or one that
+    drew neither a vhdx target nor a split vmdk subformat, legitimately
+    does not. That is the limit
     of what the counters can say by themselves; what they do catch is
     the comparison running throughout a run and refereeing none of it.
 
@@ -1639,7 +1640,7 @@ def _vmdk_split_got(summary, image, compare_headers):
     not built from the output's own stem is kept verbatim, which is what
     that difference looks like.
     """
-    stem, _ = _vmdk_split_decompose(os.path.basename(image))
+    stem, _ = decompose_name(os.path.basename(image))
     extents = []
     for extent in summary['extents']:
         filename = extent.get('filename')
@@ -1650,21 +1651,6 @@ def _vmdk_split_got(summary, image, compare_headers):
             reduced['header'] = extent.get('header')
         extents.append(reduced)
     return {'extent_count': summary['extent_count'], 'extents': extents}
-
-
-def _vmdk_split_decompose(name):
-    """Split an output name into stem and extension the way the writer does.
-
-    The extents go beside the descriptor under its stem with `-s001`
-    onwards inserted, so the stem is everything before the last dot, and a
-    name with no dot is all stem. `helpers.info_json._decompose_name` is
-    the same rule for the same reason; it lives there because that is
-    where the `qemu-img info` normaliser needs it.
-    """
-    stem, dot, extension = name.rpartition('.')
-    if not dot:
-        return name, ''
-    return stem, dot + extension
 
 
 def compare_vmdk_structure(image, subformat, virtual_size, operation, context):
@@ -1683,10 +1669,11 @@ def compare_vmdk_structure(image, subformat, virtual_size, operation, context):
     the descriptor says about them -- a flat extent's span inside its
     file, a sparse extent's header capacity against its declared sectors,
     both grain directories addressing consecutive tables -- without a
-    reference image, so it judges a draw no case pins. An image that
-    fails it is reported as that, because "the image disagrees with
+    reference image. An image that fails it is reported as that, because "the image disagrees with
     itself" is a better finding than the list of fields it then differs
-    from the pin in.
+    from the pin in. Every size the split arm draws is pinned today, so
+    here it is a second opinion; it is the oracle that will carry any
+    unpinned draw a later arm adds.
 
     `operation` names the op in the divergence `type` and in the outcome
     counters, keyed apart from the VHDX arm's: both arms run under
@@ -1695,7 +1682,13 @@ def compare_vmdk_structure(image, subformat, virtual_size, operation, context):
     """
     counter = f'{operation}_vmdk_split'
 
-    report = check_consistency(image)
+    try:
+        report = check_consistency(image)
+    except OSError as e:
+        _count_structural_outcome(counter, 'parse_failure')
+        return dict(context, type=f'{operation}_vmdk_split_parse_failure',
+                    vmdk_subformat=subformat, virtual_size=virtual_size,
+                    parse_error=str(e))
     if report.findings:
         _count_structural_outcome(counter, 'inconsistent')
         return dict(context, type=f'{operation}_vmdk_split_inconsistent',
@@ -2555,7 +2548,7 @@ def op_create(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
         # own, emptied first as the snapshot ops empty theirs.
         iter_dir = iter_dir / 'create-split'
         shutil.rmtree(iter_dir, ignore_errors=True)
-        iter_dir.mkdir(parents=True)
+        iter_dir.mkdir(parents=True, exist_ok=True)
     ext = {'qcow2': 'qcow2', 'vmdk': 'vmdk', 'vhdx': 'vhdx',
            'raw': 'raw'}[target]
     inst_path = iter_dir / f'create-instar.{ext}'
@@ -2644,9 +2637,10 @@ def op_create(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
     # resting on `fuzz_vhdx_fixed_bat`, whose oracle is a specification
     # model rather than qemu, and on the Python pin tests.
     #
-    # A split VMDK's structure is unexamined for a different reason: its
-    # layout is several files, and `info` reports neither their lengths
-    # nor whether each exists.
+    # `info` cannot see a split VMDK's layout either, for a different
+    # reason: it is several files, and `info` reports neither their
+    # lengths nor whether each exists -- so the split arm below compares
+    # them against the pin instead.
     if structural_shape is not None:
         context = {'target_format': target, 'size': size_str, 'options': options_list}
         if target == 'vmdk':

@@ -133,8 +133,10 @@ The arm has two oracles, and the second is what makes it worth having:
    the image to what its own descriptor says about it (a flat extent's
    span inside its file, a sparse extent's header capacity against its
    declared sectors, both grain directories addressing consecutive
-   tables). It runs first and on every image, so it judges a draw no
-   pin describes, and an image that fails it is reported as
+   tables). It runs first and on every image. Every size the split arm
+   draws is pinned today, so it is a second opinion there; it is the
+   oracle that will judge the unpinned draws a later arm adds. An image
+   that fails it is reported as
    `create_vmdk_split_inconsistent` rather than as the list of fields it
    then differs from the pin in. The pin answers "is it what qemu
    wrote"; this answers "is it a coherent image at all".
