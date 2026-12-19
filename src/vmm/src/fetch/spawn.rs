@@ -324,9 +324,12 @@ pub(super) fn start_fetcher(
     // `instar info --verbose file:///x 2>log` makes it a regular file, and a
     // zero `RLIMIT_FSIZE` turns the fetcher's first diagnostic line into a
     // SIGXFSZ -- the limit killing the process for printing what it was asked
-    // to print. A pouring fetcher's cap is measured against the object it is
-    // pouring, which is orders of magnitude past anything its stderr could
-    // reach, so the two do not collide there.
+    // to print. The limit bounds the size a file may reach, not the bytes
+    // written, so a pouring fetcher collides with it too if stderr is
+    // appended to a regular file already past the cap (`2>>big.log` with
+    // the cap near its 8 MiB floor). That case is accepted: it needs a log
+    // larger than the free space the cap was derived from, and `pour_failed`
+    // names the cap.
     //
     // It does not make the child undumpable either. What that would protect
     // against is a process of the same uid attaching to the fetcher, and

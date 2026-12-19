@@ -252,12 +252,12 @@ fn free_space(dir: &Path) -> io::Result<u64> {
     // checked before any field is read.
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c_dir.as_ptr(), &mut stats) } < 0 {
+        let err = io::Error::last_os_error();
         return Err(io::Error::new(
-            io::Error::last_os_error().kind(),
+            err.kind(),
             format!(
-                "instar cannot measure the free space in {}: {}",
-                dir.display(),
-                io::Error::last_os_error()
+                "instar cannot measure the free space in {}: {err}",
+                dir.display()
             ),
         ));
     }
@@ -322,7 +322,7 @@ impl SpoolFile {
     /// at the path, because an output is a path the user chose and may mean
     /// to overwrite. This is a name instar invented, so anything at it is a
     /// surprise.
-    fn create(dir: &Path) -> io::Result<Self> {
+    pub(crate) fn create(dir: &Path) -> io::Result<Self> {
         let path = dir.join(spool_file_name());
         let file = OpenOptions::new()
             .read(true)

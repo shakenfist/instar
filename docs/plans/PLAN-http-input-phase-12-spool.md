@@ -190,10 +190,8 @@ at the cap the write fails and the process takes `SIGXFSZ`. With
 `--spool` it is the smaller of a fixed ceiling and the free space on the
 spool directory, both measured by the privileged side before the spawn.
 
-Without `--spool` the limit is left unset. This decision originally said
-zero, calling it a quiet hardening because the fetcher had never written
-a regular file -- and that was wrong, as 12c found and `spawn.rs` already
-said: the one file it writes is the stderr its caller chose, so
+Without `--spool` the limit is left unset. The one file a fetcher
+writes without a spool is the stderr its caller chose, so
 `instar info --verbose file:///x 2>log` writes a regular file on every
 run. `RLIMIT_FSIZE` bounds a file's size rather than the bytes a process
 writes, so a zero limit kills the fetcher on its first diagnostic line,
@@ -297,13 +295,11 @@ Each of these is a command or a check, not a claim.
 
 1. `grep -rl 'does not have yet' src/ docs/ --exclude-dir=plans |
    xargs -r grep -l -- '--spool'` returns nothing: no file that mentions
-   the flag still says instar lacks it. The criterion first written here
-   grepped for `does not have yet` alone, which could never have returned
-   nothing -- it also matches a sentence about a socket the fetcher has
+   the flag still says instar lacks it. The phrase alone is not the
+   criterion: it also matches a sentence about a socket the fetcher has
    not been handed yet (`src/fetch/src/main.rs:406`) and one about write
-   paths instar lacks (`docs/snapshot.md:165`). Matching the phrase alone
-   on one line fails the other way, because `docs/info.md:233-234` wraps
-   it mid-sentence.
+   paths instar lacks (`docs/snapshot.md:165`), and `docs/info.md:233-234`
+   wraps it mid-sentence.
 2. `grep -rn 'spool' src/ docs/ tests/ --include='*.rs' --include='*.md'
    --include='*.py' -i --exclude-dir=plans` shows the flag documented in
    `docs/remote-input.md` and `docs/info.md`, and no file still calling it
@@ -467,7 +463,7 @@ later. The plan did not ask for that and it closes a real window.
 **`tools/source-size-baseline` gains two entries and raises two**, all
 measured with `wc -l`: `client.rs` at 1694 and `fetch/connect.rs` at
 1523 both crossed the threshold at which the ratchet starts tracking a
-file, `backing.rs` went 2638 to 2684 and `main.rs` 31624 to 31725.
+file, `backing.rs` went 2638 to 2796 and `main.rs` 31624 to 31887; the baseline is the authority.
 
 **Three things 12b settled that 12c depends on.** The drain pours the
 body of the *opening* request, so there is exactly one request on one

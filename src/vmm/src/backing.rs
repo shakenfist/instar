@@ -926,6 +926,15 @@ impl BackingStore {
     /// and a token could still be issued for it.
     pub fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
         let file = match &mut self.storage {
+            // A spooled input's file is `O_APPEND`, so a write would land at
+            // the end whatever offset was asked for. Refuse it, as the
+            // remote store this one replaced did.
+            Storage::Single(_) if self.spool.is_some() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a backing store holding a spooled copy of an input is read-only",
+                ));
+            }
             Storage::Single(file) => file,
             // A store spanning several files is writable only when it
             // was opened by the read-write constructor, has not been
@@ -1312,6 +1321,15 @@ mod tests {
     // instead of skipping, and a second copy of it is how one of the two
     // would come to skip silently.
     use crate::fetch::test_support::{pattern, spawn_test_fetcher, write_fixture};
+
+    #[test]
+    fn a_spooled_store_refuses_writes_rather_than_appending() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = crate::fetch::SpoolFile::create(dir.path()).unwrap();
+        let mut store = BackingStore::open_spooled(spool, 0);
+        let err = store.write_at(0, b"x").expect_err("a spooled store is read-only");
+        assert!(err.to_string().contains("read-only"), "unexpected refusal: {err}");
+    }
 
     #[test]
     fn test_regular_backing() {
