@@ -60,6 +60,17 @@ df.logger.disabled = True
 # appear in these tests without anyone remembering to add it here.
 ALL_TOOLS = tuple(sorted(set(df.LIBYAL_TOOLS.values())))
 
+# Written out, not derived from the fuzzer's own tables: the guard exists
+# to fail when the picker stops drawing one of these, and a list read back
+# out of the picker could not notice that.
+SPLIT_VMDK_SUBFORMATS = ('twoGbMaxExtentFlat', 'twoGbMaxExtentSparse')
+MIB = 1024 * 1024
+# The pinned split create sizes the arm draws. 21 GiB is pinned too but is
+# deliberately not drawn: it is eleven extent files per iteration.
+SPLIT_VMDK_DRAWN_SIZES = frozenset(
+    {1 * MIB, 2048 * MIB, 2049 * MIB, 4096 * MIB, 5120 * MIB})
+SPLIT_VMDK_UNDRAWN_SIZE = 21 * 1024 * MIB
+
 
 class WhichStub:
     """Stand in for shutil.which over a fixed set of installed tools.
@@ -331,19 +342,38 @@ class CreateStructuralShapeTest(unittest.TestCase):
                 refereed += 1
         self.assertGreater(refereed, 0)
 
-    def test_a_non_vhdx_target_gets_no_structural_shape(self):
-        # The picker returns four values for every target; only the
-        # vhdx arm fills the fourth. A target whose structure no pin
-        # describes must not reach the comparator, which would count a
-        # certain `no_pin_for_geometry` against the create arm.
+    def test_a_target_no_pin_describes_gets_no_structural_shape(self):
+        # The picker returns four values for every target, and only two
+        # arms fill the fourth: vhdx, for its pinned draws, and the split
+        # vmdk subformats. Everything else -- qcow2, raw, and the vmdk
+        # subformats that write one file -- must come back with no shape,
+        # because a draw whose structure no pin describes that reached the
+        # comparator would count a certain `no_pin_for_geometry` against
+        # the arm. Named per target rather than "anything but vhdx", so a
+        # target that starts carrying a shape it should not fails here.
         rng = random.Random(7)
         seen = set()
-        for _ in range(400):
-            target, _size, _options, shape = df._create_option_picker(rng)
+        shaped = set()
+        for _ in range(2000):
+            target, _size, options, shape = df._create_option_picker(rng)
             seen.add(target)
-            if target != 'vhdx':
+            if target in ('qcow2', 'raw'):
                 self.assertIsNone(shape, target)
+            elif target == 'vmdk':
+                subformat = next(o.split('=', 1)[1] for o in options
+                                 if o.startswith('subformat='))
+                if subformat in SPLIT_VMDK_SUBFORMATS:
+                    self.assertIsNotNone(shape, subformat)
+                    shaped.add(subformat)
+                else:
+                    self.assertIsNone(shape, subformat)
+            elif shape is not None:
+                shaped.add(target)
         self.assertEqual(seen, {'qcow2', 'vmdk', 'vhdx', 'raw'})
+        # The positive half: the targets that do carry a shape are drawn
+        # with one, so the negative checks above are not vacuously true of
+        # a picker that returned None everywhere.
+        self.assertEqual(shaped, {'vhdx', *SPLIT_VMDK_SUBFORMATS})
 
     def test_the_picker_returns_the_shape_alongside_the_command(self):
         # The signature itself, because op_create unpacks four values
@@ -352,6 +382,74 @@ class CreateStructuralShapeTest(unittest.TestCase):
         rng = random.Random(11)
         for _ in range(200):
             self.assertEqual(len(df._create_option_picker(rng)), 4)
+
+
+class SplitVmdkDrawTest(unittest.TestCase):
+    """The create arm's split VMDK draws, enumerated and sampled.
+
+    An option the picker never draws is not coverage: the arm can be
+    written, wired and green while a subformat it was built to referee
+    is never produced. The picker takes its geometries from the pin, so
+    two things can silently thin it out -- the pin stops matching and the
+    table empties, or the draw stops reaching a subformat -- and neither
+    makes a run fail by itself.
+    """
+
+    def _vmdk_draws(self, count=2000, seed=20261219):
+        rng = random.Random(seed)
+        draws = []
+        for _ in range(count):
+            target, size, options, shape = df._create_option_picker(rng)
+            if target != 'vmdk':
+                continue
+            subformat = next(o.split('=', 1)[1] for o in options
+                             if o.startswith('subformat='))
+            draws.append((subformat, size, shape))
+        return draws
+
+    def test_the_split_draw_space_is_both_subformats_at_the_pinned_sizes(self):
+        # The whole space, enumerated from the table the picker draws
+        # from: every split subformat has every drawn size and no other,
+        # and the size the arm leaves out stays out.
+        geometries = df._vmdk_split_pin_geometries()
+        self.assertEqual(sorted(geometries), sorted(SPLIT_VMDK_SUBFORMATS))
+        for subformat in SPLIT_VMDK_SUBFORMATS:
+            sizes = set(geometries[subformat])
+            self.assertEqual(sizes, SPLIT_VMDK_DRAWN_SIZES, subformat)
+            self.assertNotIn(SPLIT_VMDK_UNDRAWN_SIZE, sizes, subformat)
+
+    def test_both_split_subformats_are_drawn_at_every_pinned_size(self):
+        # Sampled over a fixed number of seeded draws, where the test
+        # above reads the table: this is the one that notices the picker
+        # no longer reaching a subformat, or a size, that the table holds.
+        drawn = set()
+        for subformat, size, shape in self._vmdk_draws():
+            if subformat in SPLIT_VMDK_SUBFORMATS:
+                drawn.add((subformat, shape['virtual_size']))
+        expected = {(subformat, size)
+                    for subformat in SPLIT_VMDK_SUBFORMATS
+                    for size in SPLIT_VMDK_DRAWN_SIZES}
+        self.assertEqual(drawn, expected)
+
+    def test_the_single_file_subformats_are_still_drawn(self):
+        # The split subformats were added beside these, not instead of
+        # them; losing one would thin the arm the same way.
+        subformats = {subformat for subformat, _size, _shape in self._vmdk_draws()}
+        self.assertEqual(
+            subformats,
+            {'monolithicSparse', 'streamOptimized', 'monolithicFlat',
+             *SPLIT_VMDK_SUBFORMATS})
+
+    def test_a_split_draw_names_the_geometry_it_asks_for(self):
+        # The shape is what the comparator keys the pin on, so it has to
+        # agree with the draw it came from: a shape for a different size
+        # or subformat than the command asks for would referee one image
+        # against another's pin.
+        for subformat, size, shape in self._vmdk_draws(count=400):
+            if subformat not in SPLIT_VMDK_SUBFORMATS:
+                continue
+            self.assertEqual(shape['subformat'], subformat)
+            self.assertEqual(shape['virtual_size'], df._resize_parse_qemu_size(size))
 
 
 class CreateReachesTheComparatorTest(unittest.TestCase):
