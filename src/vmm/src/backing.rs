@@ -11,6 +11,11 @@
 //! a fetcher, an unprivileged child process that holds the bytes and answers
 //! one read at a time over a socket. Such a store is read-only, and its size
 //! is the one the fetcher advertised rather than anything this side stats.
+//!
+//! One kind of remote input is a local file by the time a store is built over
+//! it. A source that cannot serve byte ranges is read once into a copy before
+//! the guest starts, and the store over that copy owns its removal, so the
+//! copy lasts exactly as long as something is reading it.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -205,6 +210,20 @@ pub struct BackingStore {
     current_size: u64,
     /// Whether the file grows on demand (sparse mode)
     sparse: bool,
+    /// The spool file to remove when this store goes, for an input that was
+    /// a remote source read whole into a local copy.
+    ///
+    /// `None` for every other store, which is every store over a file
+    /// somebody else owns. It lives here because the store is what travels
+    /// downstream: whichever device, operation or guest ends up holding the
+    /// input holds this, so the copy lasts exactly as long as something is
+    /// reading it and no caller has to remember to clean up on the paths
+    /// nobody writes down.
+    ///
+    /// Declared last so it is dropped after the file above is closed.
+    /// Its own `Drop` does the removal; `write_at` reads it only to know the
+    /// store holds a spooled copy.
+    spool: Option<crate::fetch::SpoolCleanup>,
 }
 
 impl BackingStore {
@@ -269,6 +288,7 @@ impl BackingStore {
             capacity,
             current_size,
             sparse,
+            spool: None,
         })
     }
 
@@ -371,6 +391,7 @@ impl BackingStore {
             capacity: start,
             current_size: start,
             sparse: false,
+            spool: None,
         })
     }
 
@@ -599,6 +620,7 @@ impl BackingStore {
             capacity: start,
             current_size: start,
             sparse: false,
+            spool: None,
         })
     }
 
@@ -620,6 +642,7 @@ impl BackingStore {
             capacity: exposed,
             current_size: actual_size,
             sparse: true,
+            spool: None,
         })
     }
 
@@ -647,6 +670,30 @@ impl BackingStore {
             capacity,
             current_size: capacity,
             sparse: false,
+            spool: None,
+        }
+    }
+
+    /// Open the copy a remote source was read whole into, which is a local
+    /// file from here on.
+    ///
+    /// `length` is the privileged side's own measurement of that file, which
+    /// is the figure the copy was accepted against: the length the server
+    /// declared and the count the fetcher reported have both been checked
+    /// against it, and it is the one of the three that describes what the
+    /// guest is about to read.
+    ///
+    /// The store takes over the removal of the file as well as the file, so
+    /// the copy lasts exactly as long as something is reading it. Nothing
+    /// grows and nothing writes through the store, so it is not sparse.
+    pub fn open_spooled(spool: crate::fetch::SpoolFile, length: u64) -> Self {
+        let (file, cleanup) = spool.into_parts();
+        Self {
+            storage: Storage::Single(file),
+            capacity: length,
+            current_size: length,
+            sparse: false,
+            spool: Some(cleanup),
         }
     }
 
@@ -868,6 +915,19 @@ impl BackingStore {
         }
     }
 
+    /// A spooled input is read-only, as the remote store it replaced was; its
+    /// file is `O_APPEND`, so a write would land at the end whatever offset
+    /// was asked for.
+    fn refuse_if_spooled(&self) -> io::Result<()> {
+        match self.spool {
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a backing store holding a spooled copy of an input is read-only",
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Write data to the backing store at the given offset.
     ///
     /// The end of the write is computed inside each arm rather than
@@ -877,6 +937,7 @@ impl BackingStore {
     /// through the arm that records it, so the store stayed writable
     /// and a token could still be issued for it.
     pub fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
+        self.refuse_if_spooled()?;
         let file = match &mut self.storage {
             Storage::Single(file) => file,
             // A store spanning several files is writable only when it
@@ -1228,6 +1289,7 @@ impl BackingStore {
     /// Refused for a store that is not one local file: a concatenated
     /// store's length is its members' and a remote source has none.
     pub fn set_len(&mut self, len: u64) -> io::Result<()> {
+        self.refuse_if_spooled()?;
         let Storage::Single(file) = &self.storage else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -1264,6 +1326,20 @@ mod tests {
     // instead of skipping, and a second copy of it is how one of the two
     // would come to skip silently.
     use crate::fetch::test_support::{pattern, spawn_test_fetcher, write_fixture};
+
+    #[test]
+    fn a_spooled_store_refuses_writes_rather_than_appending() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = crate::fetch::SpoolFile::create(dir.path()).unwrap();
+        let mut store = BackingStore::open_spooled(spool, 0);
+        let err = store
+            .write_at(0, b"x")
+            .expect_err("a spooled store is read-only");
+        assert!(
+            err.to_string().contains("read-only"),
+            "unexpected refusal: {err}"
+        );
+    }
 
     #[test]
     fn test_regular_backing() {

@@ -13,6 +13,14 @@
 //! connected socket arrives over the protocol. See [`source`] for what the
 //! two have in common and [`remote`] for the second.
 //!
+//! Serving bytes is nearly all of it, and the exception is the source that
+//! cannot be served a window at a time: a server with no ranges is read once,
+//! whole, into a file the privileged side made and passed as a descriptor,
+//! and what reads the bytes afterwards is that file. So this process writes
+//! as well as reads -- forward, into one descriptor, and nowhere else. It
+//! still opens nothing, names nothing and seeks nothing, because it still has
+//! no call that could.
+//!
 //! # Why it takes descriptors and neither a path nor an address
 //!
 //! Resolving a path is an exercise of the invoking user's authority, and
@@ -75,12 +83,13 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
 use std::process::ExitCode;
 
 use fetch_protocol::{
-    negotiate_block_size, Datagram, InitReply, InitRequest, ProtocolError, ReadReply, ReadRequest,
-    SeqPacketSocket, Status,
+    expect_fd_count, negotiate_block_size, peek_opcode, Datagram, DrainReply, DrainRequest,
+    InitReply, InitRequest, ProtocolError, ReadReply, ReadRequest, SeqPacketSocket, Status,
+    DRAIN_REQUEST_FD_COUNT, OPCODE_DRAIN, READ_REQUEST_FD_COUNT,
 };
 
 mod cache;
@@ -137,6 +146,11 @@ missing list means no confinement rather than a quiet default.";
 /// id in the prefix the kernel kept, which `MSG_TRUNC` makes detectable
 /// rather than silent.
 const REQUEST_BUFFER: usize = 1024;
+
+/// The smallest buffer a drain copies with. The body goes from the network to
+/// a passed file and never crosses the control socket, so the negotiated
+/// datagram block that sizes the windowed path has no bearing here.
+const DRAIN_BUFFER: usize = 1 << 20;
 
 /// Where the bytes to serve come from, as far as the command line says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,6 +387,11 @@ fn serve(args: Args) -> io::Result<()> {
             ),
         )
     })?;
+    // Asked before the source is prepared, because it is a fact about the
+    // command line rather than about the source: it decides which receive the
+    // serving loop may use, and that has to match the syscall policy the same
+    // answer chose.
+    let remote = matches!(args.backing, Backing::Remote);
     let unopened = Unopened::prepare(args.backing)?;
 
     // Ask for the largest buffer a block could need, in both directions, and
@@ -439,7 +458,27 @@ fn serve(args: Args) -> io::Result<()> {
     ));
 
     loop {
-        let len = match socket.recv_allowing_overlong(&mut datagram)? {
+        // A remote source takes every datagram with the receive that collects
+        // descriptors, not only the one message that is defined to carry one.
+        // A receive with no control buffer does not ignore a descriptor the
+        // peer attached: the kernel closes and discards it as the datagram is
+        // delivered, so by the time this loop could refuse one there would be
+        // nothing left to refuse. Which count each message may arrive with is
+        // checked below, against the message; an oversized datagram's are
+        // closed unexamined, because it is refused by id for its length.
+        //
+        // A file source takes them with the plain receive, and that is the
+        // confinement's decision rather than an oversight. Its syscall policy
+        // has no `recvmsg` at all, because no message it can be sent carries
+        // anything but a header; a descriptor sent to it is therefore closed
+        // by the kernel on delivery and could not be used if it survived,
+        // which is a narrower outcome than any check here could produce.
+        let (received, descriptors) = if remote {
+            socket.recv_allowing_overlong_with_fds(&mut datagram)?
+        } else {
+            (socket.recv_allowing_overlong(&mut datagram)?, Vec::new())
+        };
+        let len = match received {
             Datagram::Whole(0) => {
                 say(&"the peer closed the socket, exiting");
                 return Ok(());
@@ -463,6 +502,7 @@ fn serve(args: Args) -> io::Result<()> {
             block_size,
             &reporter,
             &datagram[..len],
+            descriptors,
         )?;
     }
 }
@@ -543,13 +583,49 @@ fn refuse_overlong(socket: &SeqPacketSocket, reporter: &Reporter, head: &[u8]) -
 /// Returning `Err` means the socket itself failed and the process is done; a
 /// request this process will not satisfy is a reply with a status, not an
 /// error, because the peer is owed an answer either way.
+///
+/// The opcode is read before anything is decoded, because the messages are
+/// not the same length and do not carry the same fields: a request decoded as
+/// the wrong message is refused for the wrong reason, and a peer told its
+/// drain request carried an unknown opcode would be told this build does not
+/// speak a message it speaks.
 fn answer(
     socket: &SeqPacketSocket,
     source: &mut dyn Source,
     block_size: u32,
     reporter: &Reporter,
     datagram: &[u8],
+    descriptors: Vec<OwnedFd>,
 ) -> io::Result<()> {
+    if peek_opcode(datagram) == Some(OPCODE_DRAIN) {
+        return drain(socket, source, block_size, reporter, datagram, descriptors);
+    }
+    read(socket, source, block_size, reporter, datagram, descriptors)
+}
+
+/// Answer a read request: the whole of the serving loop's ordinary work.
+fn read(
+    socket: &SeqPacketSocket,
+    source: &mut dyn Source,
+    block_size: u32,
+    reporter: &Reporter,
+    datagram: &[u8],
+    descriptors: Vec<OwnedFd>,
+) -> io::Result<()> {
+    // A read request carries no descriptor, and that zero is checked rather
+    // than ignored. A peer attaching one to a read has sent a descriptor this
+    // process has no use for and will not be told about; refusing says so,
+    // and the descriptor is closed as this returns.
+    if let Err(err) = expect_fd_count("read request", READ_REQUEST_FD_COUNT, descriptors.len()) {
+        reporter.once(Class::MalformedRequest, &format_args!(": {err}"));
+        return match ReadRequest::peek_id(datagram) {
+            Some(id) => reply(socket, id, Status::BadRequest, &[]),
+            None => {
+                reporter.once(Class::UnaddressableDatagram, &"");
+                Ok(())
+            }
+        };
+    }
     let request = match ReadRequest::decode(datagram, block_size) {
         Ok(request) => request,
         Err(err) => {
@@ -674,6 +750,76 @@ fn read_source(
     Ok((status, payload))
 }
 
+/// Pour the whole source into the file a drain request carried, and say how
+/// much of it got there.
+///
+/// The descriptor is everything this process is told about the file. It does
+/// not know its name, its size, its directory or whether any other file
+/// exists, and it has no call that could find out: what it can do is write
+/// forward from wherever the privileged side left it. How large that file may
+/// grow is not arithmetic here either -- it is a limit set on this process
+/// before it started, which the kernel enforces by failing the write and
+/// ending the process. That is the limit working, so nothing here tries to
+/// survive it or to report what was written before it as a success.
+fn drain(
+    socket: &SeqPacketSocket,
+    source: &mut dyn Source,
+    block_size: u32,
+    reporter: &Reporter,
+    datagram: &[u8],
+    mut descriptors: Vec<OwnedFd>,
+) -> io::Result<()> {
+    let request = match DrainRequest::decode(datagram) {
+        Ok(request) => request,
+        Err(err) => {
+            reporter.once(Class::MalformedRequest, &format_args!(": {err}"));
+            return match DrainRequest::peek_id(datagram) {
+                Some(id) => answer_drain(socket, id, Status::BadRequest, 0),
+                None => {
+                    // Silence, for the reason the read path's is: there is no
+                    // id to address a refusal to, and an invented one is worse
+                    // than none.
+                    reporter.once(Class::UnaddressableDatagram, &"");
+                    Ok(())
+                }
+            };
+        }
+    };
+    // Exactly one, chosen by the message and not adopted from what arrived.
+    // Without a file there is nowhere to pour, and with two there would be a
+    // choice this process has no basis for making.
+    if let Err(err) = expect_fd_count("drain request", DRAIN_REQUEST_FD_COUNT, descriptors.len()) {
+        reporter.once(Class::MalformedRequest, &format_args!(": {err}"));
+        return answer_drain(socket, request.id, Status::BadRequest, 0);
+    }
+    let Some(file) = descriptors.pop() else {
+        reporter.once(
+            Class::MalformedRequest,
+            &": the drain request carried no file",
+        );
+        return answer_drain(socket, request.id, Status::BadRequest, 0);
+    };
+
+    let drained = source.drain_to(file.as_fd(), DRAIN_BUFFER.max(block_size as usize));
+    let status = match drained.outcome {
+        Ok(()) => Status::Ok,
+        // The status is all the peer is told; what else is known about the
+        // failure is said here, once for its kind. The count goes back either
+        // way, because a drain that stopped part-way did write those bytes and
+        // the privileged side measures the file against them.
+        Err(failure) => {
+            reporter.once(failure.class, &failure.detail);
+            failure.status
+        }
+    };
+    answer_drain(socket, request.id, status, drained.written)
+}
+
+/// Send one drain reply.
+fn answer_drain(socket: &SeqPacketSocket, id: u64, status: Status, written: u64) -> io::Result<()> {
+    socket.send(&DrainReply::new(id, status, written).encode())
+}
+
 /// Send one read reply.
 fn reply(socket: &SeqPacketSocket, id: u64, status: Status, payload: &[u8]) -> io::Result<()> {
     let length = u32::try_from(payload.len())
@@ -685,6 +831,7 @@ fn reply(socket: &SeqPacketSocket, id: u64, status: Status, payload: &[u8]) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fetch_protocol::DEFAULT_BLOCK_SIZE;
     use source::{Detail, Identity};
 
     /// A source of known bytes that advertises a capacity of its own, so the
@@ -1019,5 +1166,97 @@ mod tests {
                 matches!(&failure.detail, Detail::Os(err) if err.raw_os_error() == Some(libc::EIO))
             );
         }
+    }
+
+    /// A source and a connected pair, so that what `answer` sends can be read
+    /// back as the message it is meant to be.
+    fn answering(
+        datagram: &[u8],
+        descriptors: Vec<OwnedFd>,
+    ) -> (SeqPacketSocket, Bytes, io::Result<()>) {
+        let (ours, theirs) = SeqPacketSocket::pair().expect("a socket pair");
+        let mut source = Bytes::advertising(vec![0xA5; 4096], 4096);
+        let sent = answer(
+            &ours,
+            &mut source,
+            DEFAULT_BLOCK_SIZE,
+            &Reporter::new(),
+            datagram,
+            descriptors,
+        );
+        (theirs, source, sent)
+    }
+
+    /// A pair of descriptors, one to pass and one to keep so the passed one
+    /// refers to something.
+    fn passable() -> (std::os::unix::net::UnixStream, OwnedFd) {
+        let (keep, give) = std::os::unix::net::UnixStream::pair().expect("a pair");
+        (keep, OwnedFd::from(give))
+    }
+
+    /// A drain request is answered as a drain, not decoded as a read. Decoding
+    /// it as a read would refuse it for carrying an unknown opcode, which
+    /// would tell the peer this build does not speak a message it speaks.
+    #[test]
+    fn a_drain_request_is_answered_with_a_drain_reply() {
+        let (_keep, file) = passable();
+        let (peer, _source, sent) = answering(&DrainRequest::new(77).encode(), vec![file]);
+        sent.expect("the reply is sent");
+
+        let mut back = [0u8; 64];
+        let len = peer.recv(&mut back).expect("a reply arrives");
+        let reply = DrainReply::decode(&back[..len]).expect("it is a drain reply");
+        assert_eq!(reply.id, 77);
+        // This source cannot be poured out, which is the answer the request
+        // gets -- and the point is that it is this answer rather than one
+        // about an opcode.
+        assert_eq!(reply.status, Status::BadRequest);
+        assert_eq!(reply.written, 0);
+    }
+
+    /// Without a file there is nowhere to pour, and the count a message
+    /// carries is the sender's: it is checked, never adopted.
+    #[test]
+    fn a_drain_request_without_its_file_is_refused_by_its_id() {
+        let (peer, _source, sent) = answering(&DrainRequest::new(5).encode(), Vec::new());
+        sent.expect("the reply is sent");
+        let mut back = [0u8; 64];
+        let len = peer.recv(&mut back).expect("a reply arrives");
+        let reply = DrainReply::decode(&back[..len]).expect("it is a drain reply");
+        assert_eq!(reply.id, 5);
+        assert_eq!(reply.status, Status::BadRequest);
+    }
+
+    /// A read request carries no descriptor. One attached to it is a
+    /// descriptor this process will never be told about and has no use for, so
+    /// the request is refused rather than served as though nothing arrived.
+    #[test]
+    fn a_read_request_carrying_a_descriptor_is_refused() {
+        let (_keep, file) = passable();
+        let (peer, source, sent) = answering(&ReadRequest::new(9, 0, 512).encode(), vec![file]);
+        sent.expect("the reply is sent");
+
+        let mut back = [0u8; 1024];
+        let len = peer.recv(&mut back).expect("a reply arrives");
+        let (reply, payload) =
+            ReadReply::decode(&back[..len], DEFAULT_BLOCK_SIZE).expect("it is a read reply");
+        assert_eq!(reply.id, 9);
+        assert_eq!(reply.status, Status::BadRequest);
+        assert!(payload.is_empty(), "no bytes were served");
+        assert_eq!(source.capacity(), 4096, "and the source was left alone");
+    }
+
+    /// The same request with nothing attached is served, which is what makes
+    /// the refusal above about the descriptor and not about the request.
+    #[test]
+    fn the_same_read_request_with_no_descriptor_is_served() {
+        let (peer, _source, sent) = answering(&ReadRequest::new(9, 0, 512).encode(), Vec::new());
+        sent.expect("the reply is sent");
+        let mut back = [0u8; 1024];
+        let len = peer.recv(&mut back).expect("a reply arrives");
+        let (reply, payload) =
+            ReadReply::decode(&back[..len], DEFAULT_BLOCK_SIZE).expect("it is a read reply");
+        assert_eq!(reply.status, Status::Ok);
+        assert_eq!(payload.len(), 512);
     }
 }

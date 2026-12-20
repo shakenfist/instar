@@ -50,10 +50,11 @@ pub const WANTED_SOCKET_BUFFER: u32 = MAX_BLOCK_SIZE + READ_REPLY_LEN as u32 + D
 /// Most descriptors one datagram of this protocol may carry.
 ///
 /// Every message that passes a descriptor passes exactly one -- a connected
-/// socket, at open or as a replacement -- so this is a bound and not a
-/// capacity to grow into. It is stated as a constant because the receiving
-/// side has to size a control buffer before it knows what arrived, and a
-/// bound chosen by the sender is not a bound.
+/// socket, at open or as a replacement, or the file a whole body is poured
+/// into -- so this is a bound and not a capacity to grow into. It is stated
+/// as a constant because the receiving side has to size a control buffer
+/// before it knows what arrived, and a bound chosen by the sender is not a
+/// bound.
 pub const MAX_PASSED_FDS: usize = 1;
 
 /// Words of control-message buffer a receive offers the kernel.
@@ -371,6 +372,11 @@ impl SeqPacketSocket {
     /// Descriptors that arrive on a datagram this call goes on to refuse are
     /// owned the moment they are collected, so they are closed as the error
     /// returns rather than leaked.
+    ///
+    /// An oversized datagram is refused here. A side that owes the peer an
+    /// answer wants [`SeqPacketSocket::recv_allowing_overlong_with_fds`]
+    /// instead, which makes the same four checks and reports that case rather
+    /// than ending on it.
     pub fn recv_with_fds(
         &self,
         buf: &mut [u8],
@@ -384,6 +390,58 @@ impl SeqPacketSocket {
                 ),
             ));
         }
+        match self.receive_with_fds(buf, max_fds)? {
+            (Datagram::Whole(len), fds) => Ok((len, fds)),
+            (Datagram::Overlong { len, .. }, _) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "peer sent a {len}-byte datagram into a {}-byte buffer",
+                    buf.len()
+                ),
+            )),
+        }
+    }
+
+    /// Receive one datagram and its descriptors, reporting an oversized one
+    /// instead of refusing it.
+    ///
+    /// The descriptor-carrying counterpart of
+    /// [`SeqPacketSocket::recv_allowing_overlong`], and the receive a serving
+    /// loop uses for every datagram once any message it may be sent carries a
+    /// descriptor. The plain receive has no control buffer, so the kernel
+    /// closes and discards descriptors it was sent as it delivers the
+    /// datagram: a loop that uses it cannot refuse an unexpected descriptor,
+    /// because by the time it could look there is nothing left to refuse.
+    ///
+    /// Every check [`SeqPacketSocket::recv_with_fds`] documents is made here,
+    /// and the bound is [`MAX_PASSED_FDS`] because a serving loop does not
+    /// know which message arrived until it has read the opcode. How many a
+    /// given message is defined to carry -- which for most of them is none --
+    /// is the caller's check, with [`crate::wire::expect_fd_count`].
+    pub fn recv_allowing_overlong_with_fds(
+        &self,
+        buf: &mut [u8],
+    ) -> io::Result<(Datagram, Vec<OwnedFd>)> {
+        self.receive_with_fds(buf, MAX_PASSED_FDS)
+    }
+
+    /// The one `recvmsg` both of the calls above are made of.
+    ///
+    /// It makes every check that is about the control message and leaves the
+    /// one that is about the datagram's length to the caller, which is the
+    /// only thing the two differ in. The order matters and is preserved for
+    /// both: a datagram that is oversized *and* carried a descriptor too many
+    /// is refused for the descriptor, because that is the check whose failure
+    /// says something about the peer's intentions.
+    ///
+    /// `max_fds` is bounded by the caller. This is private, and the two
+    /// callers pass [`MAX_PASSED_FDS`] or a value they have already measured
+    /// against it.
+    fn receive_with_fds(
+        &self,
+        buf: &mut [u8],
+        max_fds: usize,
+    ) -> io::Result<(Datagram, Vec<OwnedFd>)> {
         // One descriptor past what is accepted, so that one too many is a
         // refusal by count instead of a truncated control message.
         let room = u32::try_from(size_of::<RawFd>() * (max_fds + 1))
@@ -481,15 +539,15 @@ impl SeqPacketSocket {
             ));
         }
         if len > buf.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "peer sent a {len}-byte datagram into a {}-byte buffer",
-                    buf.len()
-                ),
+            return Ok((
+                Datagram::Overlong {
+                    len,
+                    kept: buf.len(),
+                },
+                fds,
             ));
         }
-        Ok((len, fds))
+        Ok((Datagram::Whole(len), fds))
     }
 
     /// The granted send buffer, as the kernel reports it.
@@ -1120,6 +1178,76 @@ mod tests {
             .expect_err("oversized datagram");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("200-byte datagram"), "{err}");
+    }
+
+    /// A serving loop takes every datagram with the same receive, so that one
+    /// receive has to be right about all four cases: a plain message, a
+    /// message with a descriptor, a message with a descriptor it should not
+    /// have, and a message too long for the buffer.
+    #[test]
+    fn the_overlong_reporting_receive_also_collects_descriptors() {
+        let (a, b) = SeqPacketSocket::pair().expect("socketpair");
+        let mut buf = [0u8; 32];
+
+        a.send(b"plain").expect("plain send");
+        let (received, fds) = b
+            .recv_allowing_overlong_with_fds(&mut buf)
+            .expect("a plain datagram");
+        assert_eq!(received, Datagram::Whole(5));
+        assert!(fds.is_empty());
+
+        let (mut keep, give) = passable_pair();
+        a.send_with_fds(b"carrying", &[give.as_fd()])
+            .expect("send with a descriptor");
+        let (received, fds) = b
+            .recv_allowing_overlong_with_fds(&mut buf)
+            .expect("a datagram with a descriptor");
+        assert_eq!(received, Datagram::Whole(8));
+        assert_eq!(fds.len(), 1);
+        assert!(
+            is_cloexec(fds[0].as_raw_fd()),
+            "a received descriptor must not survive an exec"
+        );
+        // The same object, so what arrived is the file the sender chose and
+        // not a number that happened to be free.
+        let mut arrived = UnixStream::from(fds.into_iter().next().expect("one descriptor"));
+        std::io::Write::write_all(&mut keep, b"through").expect("write on the kept end");
+        let mut echo = [0u8; 7];
+        std::io::Read::read_exact(&mut arrived, &mut echo).expect("read on the passed end");
+        assert_eq!(&echo, b"through");
+
+        // An oversized datagram is reported rather than refused, which is the
+        // whole reason the serving loop cannot use `recv_with_fds`: it owes
+        // the peer a refusal addressed by the id in the prefix it kept.
+        a.send(&[7u8; 200]).expect("an oversized datagram");
+        let (received, fds) = b
+            .recv_allowing_overlong_with_fds(&mut buf)
+            .expect("an oversized datagram is reported");
+        assert_eq!(
+            received,
+            Datagram::Overlong {
+                len: 200,
+                kept: buf.len()
+            }
+        );
+        assert!(fds.is_empty());
+    }
+
+    /// A descriptor too many is refused by both receives, and by the same
+    /// check: the bound belongs to the socket, and only the datagram's length
+    /// is decided differently.
+    #[test]
+    fn the_overlong_reporting_receive_still_refuses_a_descriptor_too_many() {
+        let (a, b) = SeqPacketSocket::pair().expect("socketpair");
+        let (_keep_one, one) = passable_pair();
+        let (_keep_two, two) = passable_pair();
+        send_raw_fds(&a, b"two", &[one.as_raw_fd(), two.as_raw_fd()]);
+        let mut buf = [0u8; 32];
+        let err = b
+            .recv_allowing_overlong_with_fds(&mut buf)
+            .expect_err("two descriptors where at most one may arrive");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("2 descriptors"), "{err}");
     }
 
     /// Send `fds` as `SCM_RIGHTS` without the bound `send_with_fds` applies.

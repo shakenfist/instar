@@ -190,13 +190,16 @@ fn the_statuses_added_after_the_reserved_six_follow_them() {
     assert_eq!(Status::NotPinnable.as_u32(), 12);
     assert_eq!(Status::Redirected.as_u32(), 13);
     assert_eq!(Status::Overloaded.as_u32(), 14);
-    assert_eq!(Status::Overloaded.as_u32(), RESERVED_STATUS_LAST);
+    assert_eq!(Status::NoContentLength.as_u32(), 15);
+    assert_eq!(Status::NoContentLength.as_u32(), RESERVED_STATUS_LAST);
     assert_ne!(Status::NotPinnable, Status::Unsupported);
     assert_ne!(Status::Redirected, Status::Unsupported);
     assert_ne!(Status::Redirected, Status::NotPinnable);
     assert_ne!(Status::Overloaded, Status::SourceChanged);
     assert_ne!(Status::Overloaded, Status::Timeout);
     assert_ne!(Status::Overloaded, Status::Network);
+    assert_ne!(Status::NoContentLength, Status::RangeUnsupported);
+    assert_ne!(Status::NoContentLength, Status::Unsupported);
 }
 
 /// Every value the enum defines decodes back to itself, so a status added to
@@ -224,6 +227,7 @@ fn every_defined_status_decodes_from_its_own_wire_value() {
         Status::NotPinnable,
         Status::Redirected,
         Status::Overloaded,
+        Status::NoContentLength,
     ] {
         assert_eq!(Status::from_u32(status.as_u32()), Ok(status));
         assert!(
@@ -982,12 +986,51 @@ fn an_open_request_with_a_bad_scheme_magic_or_version_is_refused() {
         forge_open(&request, OpenRequest::MAGIC_OFF, 0xDEAD_BEEF, 4),
         Err(ProtocolError::BadMagic { found: 0xDEAD_BEEF })
     );
+    // Bit zero says the source will be drained; every other bit is reserved,
+    // including the one beside it and the one at the top of the word.
+    for flags in [
+        OPEN_FLAG_DRAIN << 1,
+        OPEN_FLAG_DRAIN | (OPEN_FLAG_DRAIN << 1),
+        1 << 31,
+        u32::MAX,
+    ] {
+        assert_eq!(
+            forge_open(&request, OpenRequest::FLAGS_OFF, flags, 4),
+            Err(ProtocolError::ReservedNotZero {
+                field: "open request flags"
+            })
+        );
+    }
+}
+
+/// The drain flag survives the wire, and is the only thing that tells the two
+/// kinds of open request apart.
+///
+/// Worth asserting on its own because the flag changes what the fetcher asks
+/// a server for: a request built to be drained and decoded as a windowed one
+/// would send a range to a server that cannot serve one, and the refusal
+/// would name the server rather than the bit that was lost.
+#[test]
+fn the_drain_flag_round_trips_and_nothing_else_sets_it() {
+    let windowed = OpenRequest::new(Scheme::Https, "example.org", "/disk.qcow2", &[]).unwrap();
+    let draining =
+        OpenRequest::new_to_drain(Scheme::Https, "example.org", "/disk.qcow2", &[]).unwrap();
+    assert!(!windowed.drains());
+    assert!(draining.drains());
+    assert_ne!(windowed, draining);
+
+    let decoded = OpenRequest::decode(&draining.encode()).expect("a draining open request decodes");
+    assert_eq!(decoded, draining);
+    assert!(decoded.drains());
     assert_eq!(
-        forge_open(&request, OpenRequest::FLAGS_OFF, 1, 4),
-        Err(ProtocolError::ReservedNotZero {
-            field: "open request flags"
-        })
+        get_u32(&draining.encode(), OpenRequest::FLAGS_OFF),
+        OPEN_FLAG_DRAIN
     );
+
+    let decoded = OpenRequest::decode(&windowed.encode()).expect("a windowed open request decodes");
+    assert_eq!(decoded, windowed);
+    assert!(!decoded.drains());
+    assert_eq!(get_u32(&windowed.encode(), OpenRequest::FLAGS_OFF), 0);
 }
 
 #[test]
@@ -1137,6 +1180,191 @@ fn a_malformed_reconnect_message_is_refused() {
 }
 
 #[test]
+fn drain_request_layout() {
+    assert_eq!(size_of::<DrainRequest>(), DRAIN_REQUEST_LEN);
+    assert_eq!(align_of::<DrainRequest>(), 8);
+    assert_eq!(offset_of!(DrainRequest, opcode), DrainRequest::OPCODE_OFF);
+    assert_eq!(offset_of!(DrainRequest, flags), DrainRequest::FLAGS_OFF);
+    assert_eq!(offset_of!(DrainRequest, id), DrainRequest::ID_OFF);
+    assert_eq!(DrainRequest::OPCODE_OFF, 0);
+    assert_eq!(DrainRequest::FLAGS_OFF, 4);
+    assert_eq!(DrainRequest::ID_OFF, 8);
+}
+
+#[test]
+fn drain_reply_layout() {
+    assert_eq!(size_of::<DrainReply>(), DRAIN_REPLY_LEN);
+    assert_eq!(align_of::<DrainReply>(), 8);
+    assert_eq!(offset_of!(DrainReply, opcode), DrainReply::OPCODE_OFF);
+    assert_eq!(offset_of!(DrainReply, status), DrainReply::STATUS_OFF);
+    assert_eq!(offset_of!(DrainReply, id), DrainReply::ID_OFF);
+    assert_eq!(offset_of!(DrainReply, written), DrainReply::WRITTEN_OFF);
+    assert_eq!(offset_of!(DrainReply, flags), DrainReply::FLAGS_OFF);
+    assert_eq!(DrainReply::OPCODE_OFF, 0);
+    assert_eq!(DrainReply::STATUS_OFF, 4);
+    assert_eq!(DrainReply::ID_OFF, 8);
+    assert_eq!(DrainReply::WRITTEN_OFF, 16);
+    assert_eq!(DrainReply::FLAGS_OFF, 24);
+}
+
+/// The drain exchange has an opcode of its own, past the two values this
+/// protocol reserved for messages it has not defined yet and the one the
+/// reconnection exchange took.
+///
+/// The number is the wire format. Reusing a reserved value would mean a peer
+/// that implements the message it was reserved for and a peer that implements
+/// this one both claiming to speak this version.
+#[test]
+fn the_drain_opcode_is_the_next_value_nothing_was_promised() {
+    assert_eq!(OPCODE_DRAIN, 5);
+    assert_ne!(OPCODE_DRAIN, OPCODE_READ);
+    assert_ne!(OPCODE_DRAIN, OPCODE_RECONNECT);
+}
+
+#[test]
+fn drain_messages_round_trip() {
+    let request = DrainRequest::new(19);
+    assert_eq!(request.opcode, OPCODE_DRAIN);
+    assert_eq!(request.flags, 0);
+    assert_eq!(DrainRequest::decode(&request.encode()), Ok(request));
+
+    // A refusal may carry a count, a success may carry none, and the count
+    // itself is not bounded on decode: it is compared with the file the
+    // privileged side measured, never used as a size, so an impossible figure
+    // fails that comparison rather than needing a bound of its own here.
+    for (status, written) in [
+        (Status::Ok, 4096),
+        (Status::Ok, 0),
+        (Status::NoContentLength, 0),
+        (Status::IoError, 512),
+        (Status::Network, u64::MAX),
+    ] {
+        let reply = DrainReply::new(19, status, written);
+        let decoded = DrainReply::decode(&reply.encode()).expect("a well-formed reply");
+        assert_eq!(decoded, reply);
+        assert_eq!(decoded.written, written, "{status:?}");
+    }
+}
+
+#[test]
+fn a_malformed_drain_message_is_refused() {
+    let request = DrainRequest::new(42);
+    let mut bytes = request.encode();
+    put_u32(&mut bytes, DrainRequest::OPCODE_OFF, OPCODE_RECONNECT);
+    assert_eq!(
+        DrainRequest::decode(&bytes),
+        Err(ProtocolError::UnknownOpcode {
+            opcode: OPCODE_RECONNECT,
+            id: 42
+        })
+    );
+    let mut bytes = request.encode();
+    put_u32(&mut bytes, DrainRequest::FLAGS_OFF, 1);
+    assert_eq!(
+        DrainRequest::decode(&bytes),
+        Err(ProtocolError::ReservedNotZero {
+            field: "drain request flags"
+        })
+    );
+    assert!(matches!(
+        DrainRequest::decode(&bytes[..DRAIN_REQUEST_LEN - 1]),
+        Err(ProtocolError::ShortDatagram { .. })
+    ));
+    let mut trailing = request.encode().to_vec();
+    trailing.push(0);
+    assert_eq!(
+        DrainRequest::decode(&trailing),
+        Err(ProtocolError::TrailingBytes {
+            message: "drain request",
+            extra: 1
+        })
+    );
+
+    let reply = DrainReply::new(42, Status::Ok, 8192);
+    let mut bytes = reply.encode();
+    put_u32(&mut bytes, DrainReply::OPCODE_OFF, OPCODE_READ);
+    assert_eq!(
+        DrainReply::decode(&bytes),
+        Err(ProtocolError::UnknownOpcode {
+            opcode: OPCODE_READ,
+            id: 42
+        })
+    );
+    let mut bytes = reply.encode();
+    put_u32(&mut bytes, DrainReply::STATUS_OFF, RESERVED_STATUS_FIRST);
+    assert_eq!(
+        DrainReply::decode(&bytes),
+        Err(ProtocolError::UnknownStatus {
+            status: RESERVED_STATUS_FIRST
+        })
+    );
+    let mut bytes = reply.encode();
+    put_u64(&mut bytes, DrainReply::FLAGS_OFF, 1 << 33);
+    assert_eq!(
+        DrainReply::decode(&bytes),
+        Err(ProtocolError::ReservedNotZero {
+            field: "drain reply flags"
+        })
+    );
+    assert!(matches!(
+        DrainReply::decode(&bytes[..DRAIN_REPLY_LEN - 1]),
+        Err(ProtocolError::ShortDatagram { .. })
+    ));
+    let mut trailing = reply.encode().to_vec();
+    trailing.push(0);
+    assert_eq!(
+        DrainReply::decode(&trailing),
+        Err(ProtocolError::TrailingBytes {
+            message: "drain reply",
+            extra: 1
+        })
+    );
+}
+
+/// A serving loop reads the opcode before it reads anything else, so the
+/// opcode has to be readable from a datagram nothing has validated.
+#[test]
+fn an_opcode_is_readable_before_anything_is_decoded() {
+    assert_eq!(
+        peek_opcode(&ReadRequest::new(7, 0, 512).encode()),
+        Some(OPCODE_READ)
+    );
+    assert_eq!(
+        peek_opcode(&DrainRequest::new(7).encode()),
+        Some(OPCODE_DRAIN)
+    );
+    assert_eq!(
+        peek_opcode(&ReconnectRequest::new(7, 1).encode()),
+        Some(OPCODE_RECONNECT)
+    );
+    // An opcode nothing defines comes back as it was: deciding what to do
+    // with it is the decoder's, which is what puts the request's id in the
+    // refusal.
+    let mut bytes = ReadRequest::new(7, 0, 512).encode();
+    put_u32(&mut bytes, 0, 0xFFFF_FFFF);
+    assert_eq!(peek_opcode(&bytes), Some(0xFFFF_FFFF));
+    // Too short to hold one. A datagram like this is answered with silence,
+    // because there is no id in it to address a refusal to either.
+    for len in 0..size_of::<u32>() {
+        assert_eq!(peek_opcode(&bytes[..len]), None, "{len} bytes");
+    }
+}
+
+/// A drain request is half the length of a read request, so recovering its id
+/// needs its own bound.
+#[test]
+fn a_drain_requests_id_is_recoverable_from_a_datagram_that_does_not_decode() {
+    let mut bytes = DrainRequest::new(0xFEED_FACE).encode();
+    put_u32(&mut bytes, DrainRequest::FLAGS_OFF, 1 << 7);
+    assert!(DrainRequest::decode(&bytes).is_err());
+    assert_eq!(DrainRequest::peek_id(&bytes), Some(0xFEED_FACE));
+    // The read request's own peek refuses the same datagram for being short,
+    // which is why this one exists.
+    assert_eq!(ReadRequest::peek_id(&bytes), None);
+    assert_eq!(DrainRequest::peek_id(&bytes[..DRAIN_REQUEST_LEN - 1]), None);
+}
+
+#[test]
 fn a_descriptor_count_other_than_the_expected_one_is_refused() {
     // Including zero and including two: the sender chooses the count, so
     // neither is something the receiver may treat as near enough.
@@ -1173,6 +1401,53 @@ fn a_descriptor_count_other_than_the_expected_one_is_refused() {
             0,
             "{status:?}"
         );
+    }
+}
+
+/// A drain request's descriptor is its whole subject, so a request without
+/// one has a field missing and a request with several has descriptors nobody
+/// will use; and the reply, which the untrusted half sends, carries none at
+/// all.
+///
+/// The zero is asserted rather than assumed. The privileged side is the one
+/// receiving that reply, and a count it did not check is a count the fetcher
+/// chose.
+#[test]
+fn a_drain_descriptor_count_other_than_the_expected_one_is_refused() {
+    assert_eq!(
+        expect_fd_count("drain request", DRAIN_REQUEST_FD_COUNT, 1),
+        Ok(())
+    );
+    for got in [0, 2, 8] {
+        assert_eq!(
+            expect_fd_count("drain request", DRAIN_REQUEST_FD_COUNT, got),
+            Err(ProtocolError::DescriptorCount {
+                message: "drain request",
+                expected: DRAIN_REQUEST_FD_COUNT,
+                got
+            }),
+            "{got} descriptors"
+        );
+    }
+
+    for status in [Status::Ok, Status::NoContentLength, Status::IoError] {
+        let reply = DrainReply::new(1, status, 0);
+        assert_eq!(reply.expected_fds(), DRAIN_REPLY_FD_COUNT, "{status:?}");
+        assert_eq!(
+            expect_fd_count("drain reply", reply.expected_fds(), 0),
+            Ok(())
+        );
+        for got in [1, 2] {
+            assert_eq!(
+                expect_fd_count("drain reply", reply.expected_fds(), got),
+                Err(ProtocolError::DescriptorCount {
+                    message: "drain reply",
+                    expected: DRAIN_REPLY_FD_COUNT,
+                    got
+                }),
+                "{status:?} with {got} descriptors"
+            );
+        }
     }
 }
 

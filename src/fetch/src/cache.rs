@@ -190,12 +190,13 @@
 //! seen.
 
 use std::collections::HashMap;
+use std::os::fd::BorrowedFd;
 use std::time::{Duration, Instant};
 
 use fetch_protocol::Status;
 
 use crate::report::Class;
-use crate::source::{Failure, Identity, Source};
+use crate::source::{Drained, Failure, Identity, Source};
 
 /// The bytes the cache may hold at once.
 ///
@@ -521,6 +522,14 @@ impl<S: Source> Source for CachingSource<S> {
     /// otherwise reopen.
     fn answered(&mut self) {
         self.inner.answered();
+    }
+
+    /// Passed through as well, and nothing is cached on the way: a body
+    /// written to a file is read back from the file, so holding a copy of it
+    /// here would be the same bytes twice in a process that is about to stop
+    /// serving them.
+    fn drain_to(&mut self, file: BorrowedFd<'_>, block: usize) -> Drained {
+        self.inner.drain_to(file, block)
     }
 }
 

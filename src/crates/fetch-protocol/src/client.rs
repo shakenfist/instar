@@ -70,11 +70,12 @@
 //! | `NotPinnable`      | `Unsupported`       | the source offers nothing to detect a change by |
 //! | `Redirected`       | `Unsupported`       | the source answered with a redirect, which is never followed |
 //! | `Overloaded`       | `Other`             | the source asked to be asked again later       |
+//! | `NoContentLength`  | `Unsupported`       | the source never said how large the object is |
 //!
 //! A reply that cannot be decoded, names an unknown status or id, or carries
 //! the wrong amount of payload is `InvalidData`.
 //!
-//! The nine remote statuses render the same way as the five local ones, and
+//! The ten remote statuses render the same way as the five local ones, and
 //! that is the property worth stating: each sentence is a literal from this
 //! file, chosen by a number. A remote source answers with a status line, a
 //! reason phrase, headers and a body, and none of them appears in any
@@ -83,13 +84,14 @@
 //! refused, written before any server was ever contacted.
 
 use std::io;
+use std::os::fd::BorrowedFd;
 use std::time::{Duration, Instant};
 
 use crate::reconnect::Reconnector;
-use crate::socket::SeqPacketSocket;
+use crate::socket::{SeqPacketSocket, MAX_PASSED_FDS};
 use crate::wire::{
-    InitReply, InitRequest, ReadReply, ReadRequest, ReconnectRequest, Status, INIT_REPLY_LEN,
-    READ_REPLY_LEN,
+    expect_fd_count, DrainReply, DrainRequest, InitReply, InitRequest, ReadReply, ReadRequest,
+    ReconnectRequest, Status, DRAIN_REPLY_LEN, INIT_REPLY_LEN, READ_REPLY_LEN,
 };
 
 /// How long a whole read may take before the client gives up on the peer.
@@ -170,10 +172,13 @@ fn status_error(status: Status, what: &str) -> Option<io::Error> {
         ),
         // The sentence names the flag rather than describing the condition
         // twice, because a user who met this has one thing to do about it.
+        // It names a directory as well, because the flag takes one and a user
+        // who reaches for it without one is refused a second time.
         Status::RangeUnsupported => (
             io::ErrorKind::Unsupported,
             "the source cannot serve a byte range and offered its whole body instead; \
-             reading a source whole needs --spool, which instar does not have yet",
+             pass --spool DIRECTORY to read it once into a copy in DIRECTORY and work from \
+             that copy",
         ),
         Status::SourceChanged => (
             io::ErrorKind::Other,
@@ -218,6 +223,18 @@ fn status_error(status: Status, what: &str) -> Option<io::Error> {
             "the source asked instar to slow down: it answered that it is rate-limiting \
              requests or is temporarily unavailable, rather than refusing the read, so this \
              is a source to read again when it is not",
+        ),
+        // Names the header, because the person reading this is the one who
+        // can go and look at what their server sends. The kind is
+        // `Unsupported` for the reason `RangeUnsupported`, `NotPinnable` and
+        // `Redirected` are: the source answered, and it is instar that
+        // declines to read what it answered with.
+        Status::NoContentLength => (
+            io::ErrorKind::Unsupported,
+            "the source did not say how large the object is -- it sent no Content-Length -- \
+             and instar will not read a body of unknown length, because a truncated one \
+             could not be told from a complete one, so fetch the object yourself and give \
+             instar the file, or serve it from somewhere that states its size",
         ),
     };
     Some(io::Error::new(kind, format!("fetch {what}: {sentence}")))
@@ -457,6 +474,22 @@ impl FetchClient {
         )
     }
 
+    /// The error for an exchange asked of a client a previous one ended, or
+    /// `None` while it is still usable.
+    ///
+    /// The cause comes first in the sentence, because the cause is what the
+    /// reader needs: this is often the sentence an operation prints, and a
+    /// user reading it wants to know why the source stopped answering rather
+    /// than that a socket has been retired.
+    fn already_failed(&self) -> Option<io::Error> {
+        self.failure.as_ref().map(|reason| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                format!("{reason}; the fetch connection could not be used again afterwards"),
+            )
+        })
+    }
+
     /// One request and its reply, for at most one block, recording the reason
     /// if it is the exchange that ends this client.
     ///
@@ -465,15 +498,8 @@ impl FetchClient {
     /// place that captures whatever came back cannot be given a path it does
     /// not cover, and a path added later cannot forget to record itself.
     fn read_block(&mut self, deadline: Instant, offset: u64, chunk: &mut [u8]) -> io::Result<()> {
-        if let Some(reason) = &self.failure {
-            // The cause first, because the cause is what the reader needs:
-            // this sentence is often the one an operation prints, and a user
-            // reading it wants to know why the source stopped answering
-            // rather than that a socket has been retired.
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                format!("{reason}; the fetch connection could not be used again afterwards"),
-            ));
+        if let Some(spent) = self.already_failed() {
+            return Err(spent);
         }
         let outcome = self.exchange(deadline, offset, chunk);
         if let Err(err) = &outcome {
@@ -567,6 +593,125 @@ impl FetchClient {
         }
         Ok(())
     }
+
+    /// Pour the whole source into `file`, and return the count the fetcher
+    /// says reached it.
+    ///
+    /// For the one source [`FetchClient::read_at`] cannot serve: a server
+    /// that serves no byte range answers any request with its whole body, so
+    /// the body is written once, into a file the caller made, and everything
+    /// after that reads the file instead of this client. The descriptor
+    /// travels as `SCM_RIGHTS`, the way this protocol has always passed one.
+    ///
+    /// The count is what the fetcher believes it wrote, and is not a figure
+    /// to act on by itself. The caller owns the file and can measure it; a
+    /// count that disagrees with that measurement, or with the length the
+    /// source declared, is a copy that is not the object. Returning it is
+    /// what lets the caller say which of the three figures disagreed.
+    ///
+    /// The bound is this client's reply timeout, as for a read, and
+    /// [`DEFAULT_REPLY_TIMEOUT`] is not a time a body of any size arrives
+    /// in: the reply does not come until the last byte has been written, so a
+    /// caller that pours one raises the timeout against how large the file is
+    /// allowed to grow first.
+    ///
+    /// Like every other exchange, a failure here ends the client. The socket
+    /// is left with an answer owed on it and there is nothing to resynchronise
+    /// against, and a body poured out once cannot be poured again anyway.
+    pub fn drain_to(&mut self, file: BorrowedFd<'_>) -> io::Result<u64> {
+        if let Some(spent) = self.already_failed() {
+            return Err(spent);
+        }
+        let outcome = self.drain_exchange(file);
+        if let Err(err) = &outcome {
+            self.failure = Some(err.to_string());
+        }
+        outcome
+    }
+
+    /// Send one drain request and take its reply.
+    fn drain_exchange(&mut self, file: BorrowedFd<'_>) -> io::Result<u64> {
+        let deadline = Instant::now() + self.reply_timeout;
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.socket.set_recv_timeout(self.reply_timeout)?;
+        self.socket.set_send_timeout(self.reply_timeout)?;
+        self.socket
+            .send_with_fds(&DrainRequest::new(id).encode(), &[file])?;
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining < MIN_REPLY_WINDOW {
+            return Err(self.ran_out_pouring());
+        }
+        self.socket.set_recv_timeout(remaining)?;
+        // The bound is [`MAX_PASSED_FDS`] rather than the none a reply
+        // carries, so that a fetcher attaching one is refused by the count it
+        // sent instead of having it discarded by the kernel unseen. This is
+        // the one message the untrusted half sends in an exchange where
+        // descriptors travel. Whatever arrives is closed as this returns.
+        let mut buf = [0u8; DRAIN_REPLY_LEN];
+        let (len, fds) = match self.socket.recv_with_fds(&mut buf, MAX_PASSED_FDS) {
+            Ok(got) => got,
+            // The kernel reports an expired `SO_RCVTIMEO` as `EAGAIN`, which
+            // names neither the peer nor the deadline it missed.
+            Err(err)
+                if err.kind() == io::ErrorKind::WouldBlock
+                    || err.kind() == io::ErrorKind::TimedOut =>
+            {
+                return Err(self.ran_out_pouring());
+            }
+            Err(err) => return Err(err),
+        };
+        if len == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the fetcher closed the connection before saying what it poured out",
+            ));
+        }
+        // Named rather than left to fail as a reply of the wrong length. A
+        // fetcher pouring a body never asks for a replacement connection --
+        // resuming a body needs a range, and a source that served one would
+        // never have been poured out -- so one arriving here is worth its own
+        // sentence instead of a decoder's.
+        if ReconnectRequest::decode(&buf[..len]).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the fetcher asked for a replacement connection instead of saying what it poured \
+                 out, and a body read in one request cannot be continued on a second connection",
+            ));
+        }
+        let reply = DrainReply::decode(&buf[..len])?;
+        expect_fd_count("drain reply", reply.expected_fds(), fds.len())?;
+        if reply.id != id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "fetch reply is for request {} but request {id} is the one in flight",
+                    reply.id
+                ),
+            ));
+        }
+        if let Some(err) = status_error(reply.status, "a whole-body read") {
+            return Err(err);
+        }
+        Ok(reply.written)
+    }
+
+    /// The error for a pour whose deadline ran out.
+    ///
+    /// One sentence for both ends of the round trip, unlike a read's: a pour
+    /// is one request and one reply, and the request is sixteen bytes, so a
+    /// peer that has not taken it and a peer that has not answered it are not
+    /// usefully different states to be in.
+    fn ran_out_pouring(&self) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "the fetcher did not finish writing the source into the file within {:?}",
+                self.reply_timeout
+            ),
+        )
+    }
 }
 
 /// Receive the reply to the request in flight, answering any request for a
@@ -632,6 +777,7 @@ fn recv_nonempty(socket: &SeqPacketSocket, buf: &mut [u8], what: &str) -> io::Re
 mod tests {
     use super::*;
     use crate::wire::{ReadReply, ReadRequest, MAX_SOURCE_CAPACITY};
+    use std::os::fd::{AsFd, FromRawFd};
     use std::thread::JoinHandle;
 
     const BLOCK: u32 = 4096;
@@ -1111,6 +1257,189 @@ mod tests {
         Ok(())
     }
 
+    /// A source that never said how large the object is gets a sentence
+    /// naming the header it left out, and does not get the one written for a
+    /// source that cannot serve a range: `--spool` lifts that refusal and
+    /// does not lift this one, so offering it here would send a user to a
+    /// flag that will refuse them again.
+    #[test]
+    fn no_content_length_status_names_the_header_it_needs() -> io::Result<()> {
+        error_status_case(
+            Status::NoContentLength,
+            io::ErrorKind::Unsupported,
+            "no Content-Length",
+        )?;
+        let sentence = status_error(Status::NoContentLength, "read")
+            .expect("an error")
+            .to_string();
+        assert!(
+            sentence.contains("unknown length"),
+            "the sentence does not say what instar will not read: {sentence}"
+        );
+        assert!(
+            !sentence.contains("--spool"),
+            "the sentence names a flag that does not lift this refusal: {sentence}"
+        );
+        Ok(())
+    }
+
+    /// An anonymous file for a pour to land in, which needs no directory and
+    /// leaves nothing behind.
+    fn scratch_file() -> std::fs::File {
+        // SAFETY: the name is a NUL-terminated string that outlives the call,
+        // and the result is checked before it is adopted.
+        let raw = unsafe {
+            libc::memfd_create(
+                b"fetch-client-pour\0".as_ptr().cast::<libc::c_char>(),
+                libc::MFD_CLOEXEC,
+            )
+        };
+        assert!(raw >= 0, "memfd_create: {}", io::Error::last_os_error());
+        // SAFETY: memfd_create reported success, so this is a fresh
+        // descriptor nothing else holds a copy of.
+        unsafe { std::fs::File::from_raw_fd(raw) }
+    }
+
+    /// Answer a drain request by writing `body` to the descriptor it carried,
+    /// and claiming `claim` bytes.
+    ///
+    /// The two are separate arguments so that a peer can claim a count it did
+    /// not write, which is the disagreement the privileged side's own
+    /// measurement exists to catch.
+    fn pour_and_claim(sock: &SeqPacketSocket, body: &[u8], claim: u64) {
+        let mut buf = [0u8; 64];
+        let (len, mut fds) = sock
+            .recv_with_fds(&mut buf, 1)
+            .expect("peer: the drain request");
+        let request = DrainRequest::decode(&buf[..len]).expect("peer: decode the drain request");
+        let file = fds.pop().expect("peer: the drain request carried its file");
+        let mut file = std::fs::File::from(file);
+        std::io::Write::write_all(&mut file, body).expect("peer: write through the passed file");
+        sock.send(&DrainReply::new(request.id, Status::Ok, claim).encode())
+            .expect("peer: the drain reply");
+    }
+
+    /// A pour writes through the descriptor the request carried, and the
+    /// client hands back the count the fetcher claimed.
+    ///
+    /// The bytes are read back out of the file this side owns, because a
+    /// client that passed the wrong descriptor -- or none -- would still get
+    /// a count back from a peer that invented one.
+    #[test]
+    fn a_pour_passes_the_file_and_returns_what_the_peer_claimed() -> io::Result<()> {
+        let body = vec![0x5au8; 777];
+        let expected = body.clone();
+        let (client, handle) = spawn_peer(InitReply::new(Status::Ok, BLOCK, CAPACITY), move |s| {
+            pour_and_claim(s, &body, 777)
+        })?;
+        let mut client = client?;
+        let scratch = scratch_file();
+        assert_eq!(client.drain_to(scratch.as_fd())?, 777);
+        let mut arrived = vec![0u8; 777];
+        std::os::unix::fs::FileExt::read_exact_at(&scratch, &mut arrived, 0)?;
+        assert_eq!(arrived, expected, "the peer wrote to some other file");
+        handle.join().expect("the peer thread");
+        Ok(())
+    }
+
+    /// A count the peer invented is handed back as it stands, for the caller
+    /// to compare with the file it owns.
+    ///
+    /// The client does not measure the file and must not: it does not own it
+    /// and cannot be sure the descriptor it passed is still the only writer.
+    /// What it owes the caller is the fetcher's own figure, unaltered.
+    #[test]
+    fn a_pour_hands_back_a_count_the_file_contradicts() -> io::Result<()> {
+        let (client, handle) = spawn_peer(InitReply::new(Status::Ok, BLOCK, CAPACITY), |s| {
+            pour_and_claim(s, &[0u8; 8], 4096)
+        })?;
+        let mut client = client?;
+        let scratch = scratch_file();
+        assert_eq!(client.drain_to(scratch.as_fd())?, 4096);
+        assert_eq!(scratch.metadata()?.len(), 8);
+        handle.join().expect("the peer thread");
+        Ok(())
+    }
+
+    /// A refused pour is the sentence for its status, and ends the client.
+    #[test]
+    fn a_refused_pour_renders_its_status_and_ends_the_client() -> io::Result<()> {
+        let (client, handle) = spawn_peer(InitReply::new(Status::Ok, BLOCK, CAPACITY), |sock| {
+            let mut buf = [0u8; 64];
+            let (len, _fds) = sock.recv_with_fds(&mut buf, 1).expect("peer: the request");
+            let request = DrainRequest::decode(&buf[..len]).expect("peer: decode");
+            sock.send(&DrainReply::new(request.id, Status::NoContentLength, 0).encode())
+                .expect("peer: the refusal");
+        })?;
+        let mut client = client?;
+        let scratch = scratch_file();
+        let err = client
+            .drain_to(scratch.as_fd())
+            .expect_err("a source of unknown length is refused");
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert!(err.to_string().contains("no Content-Length"), "{err}");
+
+        // The exchange that failed is the last one: a read afterwards leads
+        // with why, rather than reporting a retired socket.
+        let later = client
+            .read_at(0, &mut [0u8; 512])
+            .expect_err("the client is finished");
+        assert_eq!(later.kind(), io::ErrorKind::BrokenPipe);
+        assert!(later.to_string().contains("no Content-Length"), "{later}");
+        handle.join().expect("the peer thread");
+        Ok(())
+    }
+
+    /// A descriptor attached to a drain reply is refused by its count.
+    ///
+    /// The reply is the one message the untrusted half sends in an exchange
+    /// where descriptors travel, so what it arrives with is checked rather
+    /// than discarded unlooked-at.
+    #[test]
+    fn a_drain_reply_carrying_a_descriptor_is_refused() -> io::Result<()> {
+        let (client, handle) = spawn_peer(InitReply::new(Status::Ok, BLOCK, CAPACITY), |sock| {
+            let mut buf = [0u8; 64];
+            let (len, _fds) = sock.recv_with_fds(&mut buf, 1).expect("peer: the request");
+            let request = DrainRequest::decode(&buf[..len]).expect("peer: decode");
+            let spare = scratch_file();
+            sock.send_with_fds(
+                &DrainReply::new(request.id, Status::Ok, 0).encode(),
+                &[spare.as_fd()],
+            )
+            .expect("peer: a reply with a descriptor on it");
+        })?;
+        let mut client = client?;
+        let scratch = scratch_file();
+        let err = client
+            .drain_to(scratch.as_fd())
+            .expect_err("a reply carrying a descriptor is not a reply");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("drain reply"), "{err}");
+        handle.join().expect("the peer thread");
+        Ok(())
+    }
+
+    /// A reply addressed to another request is refused rather than believed.
+    #[test]
+    fn a_drain_reply_for_another_request_is_refused() -> io::Result<()> {
+        let (client, handle) = spawn_peer(InitReply::new(Status::Ok, BLOCK, CAPACITY), |sock| {
+            let mut buf = [0u8; 64];
+            let (len, _fds) = sock.recv_with_fds(&mut buf, 1).expect("peer: the request");
+            let request = DrainRequest::decode(&buf[..len]).expect("peer: decode");
+            sock.send(&DrainReply::new(request.id ^ 1, Status::Ok, 99).encode())
+                .expect("peer: a misaddressed reply");
+        })?;
+        let mut client = client?;
+        let scratch = scratch_file();
+        let err = client
+            .drain_to(scratch.as_fd())
+            .expect_err("a reply for another request is not an answer");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("in flight"), "{err}");
+        handle.join().expect("the peer thread");
+        Ok(())
+    }
+
     /// Every status renders a sentence, and the sentence is this crate's.
     ///
     /// The status vocabulary exists so that a user reading about a failure is
@@ -1138,6 +1467,7 @@ mod tests {
             Status::NotPinnable,
             Status::Redirected,
             Status::Overloaded,
+            Status::NoContentLength,
         ];
         let mut sentences = Vec::new();
         for status in every {
@@ -1261,6 +1591,7 @@ mod tests {
             (Status::NotPinnable, io::ErrorKind::Unsupported),
             (Status::Redirected, io::ErrorKind::Unsupported),
             (Status::Overloaded, io::ErrorKind::Other),
+            (Status::NoContentLength, io::ErrorKind::Unsupported),
         ];
         for (status, kind) in cases {
             let (client, handle) = spawn_peer(InitReply::new(status, 0, 0), |_| {})?;
