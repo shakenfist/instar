@@ -159,8 +159,10 @@ message CheckResultMessage {
   uint64 clusters_checked = 7;
   // Total allocated clusters
   uint64 clusters_allocated = 8;
-  // Fragmentation percentage (0-100)
-  uint32 fragmentation = 9;
+  // Never reuse 9: it held a percentage, and a decoder reading a count
+  // from it would misreport without any error.
+  reserved 9;
+  reserved "fragmentation";
   // Status flags:
   //   bit 0: valid (no errors)
   //   bit 1: has_leaks
@@ -182,6 +184,11 @@ message CheckResultMessage {
   uint32 repaired_leaks = 13;
   uint32 repaired_refcounts = 14;
   uint32 repaired_corruptions = 15;
+  // Allocated clusters not contiguous with the previous one in the same
+  // table, and allocated clusters that are compressed: qemu's
+  // fragmented_clusters and compressed_clusters.
+  uint64 clusters_fragmented = 16;
+  uint64 clusters_compressed = 17;
 }
 
 // Image comparison result (from compare operation)

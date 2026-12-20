@@ -734,8 +734,8 @@ fn extent_bound(extent: &ChainExtent, sector_size: usize) -> u64 {
 /// `check_vmdk` there. A flat extent has no metadata to walk.
 ///
 /// The first extent is walked into `result`, whose statistics (clusters
-/// checked and allocated, fragmentation, image end) are what the report
-/// prints for a descriptor. A later extent is walked into a result of
+/// checked, allocated and fragmented, image end) are what the JSON report
+/// carries for a descriptor; the human report prints none for a VMDK. A later extent is walked into a result of
 /// its own and adds only its errors, so a sound image reports what it
 /// always has.
 unsafe fn check_sparse_extents(
@@ -1054,7 +1054,6 @@ unsafe fn check_vmdk(
     result.clusters_allocated = 0;
     let mut last_data_offset: u64 = 0;
     let mut fragmented_entries: u64 = 0;
-    let mut total_data_entries: u64 = 0;
     let mut compressed_grains: u64 = 0;
     let mut zero_grains: u64 = 0;
     let gt_size_bytes = (hdr.num_gtes_per_gt as u64) * 4;
@@ -1341,7 +1340,6 @@ unsafe fn check_vmdk(
                 }
 
                 // Fragmentation tracking
-                total_data_entries += 1;
                 if last_data_offset != 0 {
                     if let Some(expected) = last_data_offset.checked_add(grain_size_bytes) {
                         if grain_off != expected {
@@ -1578,10 +1576,8 @@ unsafe fn check_vmdk(
         }
     }
 
-    // Calculate fragmentation
-    if total_data_entries > 1 {
-        result.fragmentation = ((fragmented_entries * 100) / (total_data_entries - 1)) as u32;
-    }
+    result.clusters_fragmented = fragmented_entries;
+    result.clusters_compressed = compressed_grains;
 
     // Set image end offset
     if is_stream_optimized {
@@ -1995,7 +1991,6 @@ unsafe fn check_vhdx(
     let mut max_block_offset: u64 = 0;
     let mut last_block_offset: u64 = 0;
     let mut fragmented_blocks: u64 = 0;
-    let mut total_alloc_for_frag: u64 = 0;
 
     for bat_idx in 0..total_bat_entries {
         // Determine if this is a sector bitmap entry (skip it)
@@ -2047,7 +2042,7 @@ unsafe fn check_vhdx(
             vhdx::PAYLOAD_BLOCK_FULLY_PRESENT => {
                 // Counted before it is validated, so a block the
                 // checks below reject is still in the allocation and
-                // fragmentation percentages. That matches the
+                // fragmentation counts. That matches the
                 // out-of-bounds arm, which has always counted first,
                 // and the consistency is the point: these are
                 // informational statistics about what the BAT claims,
@@ -2213,7 +2208,6 @@ unsafe fn check_vhdx(
                 }
 
                 // Fragmentation tracking
-                total_alloc_for_frag += 1;
                 if last_block_offset != 0 {
                     let expected = last_block_offset + block_size as u64;
                     if file_offset != expected {
@@ -2265,10 +2259,7 @@ unsafe fn check_vhdx(
     result.clusters_allocated = allocated_blocks;
     result.clusters_checked = total_payload_blocks;
 
-    // Calculate fragmentation
-    if total_alloc_for_frag > 1 {
-        result.fragmentation = ((fragmented_blocks * 100) / (total_alloc_for_frag - 1)) as u32;
-    }
+    result.clusters_fragmented = fragmented_blocks;
 
     // Set image_end_offset (VHDX data is MB-aligned, use max block or file size)
     if max_block_offset > 0 {
@@ -2642,7 +2633,6 @@ unsafe fn check_vhd(
     let mut max_block_offset: u64 = 0;
     let mut last_block_offset: u64 = 0;
     let mut fragmented_blocks: u64 = 0;
-    let mut total_alloc_for_frag: u64 = 0;
 
     for entry_idx in 0..dyn_header.max_table_entries {
         let bat_byte_offset = bat_offset + entry_idx as u64 * 4;
@@ -2688,7 +2678,6 @@ unsafe fn check_vhd(
         }
 
         // Fragmentation tracking
-        total_alloc_for_frag += 1;
         if last_block_offset != 0 {
             let expected = last_block_offset + block_total_bytes;
             if block_host_offset != expected {
@@ -2715,10 +2704,7 @@ unsafe fn check_vhd(
     result.clusters_allocated = allocated_blocks;
     result.clusters_checked = dyn_header.max_table_entries as u64;
 
-    // Calculate fragmentation
-    if total_alloc_for_frag > 1 {
-        result.fragmentation = ((fragmented_blocks * 100) / (total_alloc_for_frag - 1)) as u32;
-    }
+    result.clusters_fragmented = fragmented_blocks;
 
     // Set image end offset
     if max_block_offset > 0 {
@@ -2928,11 +2914,16 @@ unsafe fn check_qcow2(
     let l2_entry_size: u64 = if hdr.extended_l2 { 16 } else { 8 };
     let l2_entries_per_cluster = cluster_size / l2_entry_size;
 
-    // Number of sectors needed to read one full L2 table
-    let sectors_per_l2 = ((cluster_size as usize) + sector_size - 1) / sector_size;
-
-    result.clusters_checked = 0;
+    // qemu's total is the virtual size in clusters, whatever the walk
+    // reaches: an unallocated L2 table's clusters count, and the padding
+    // entries past the end of the last table do not.
+    result.clusters_checked = hdr.virtual_size.div_ceil(cluster_size);
     result.clusters_allocated = 0;
+    result.clusters_fragmented = 0;
+    result.clusters_compressed = 0;
+    // The host offset of the previous data cluster in the current L2
+    // table, for counting fragmented clusters.
+    let mut last_data_offset: Option<u64> = None;
 
     // Track image end offset (highest offset used)
     let mut max_offset: u64 = match l1_table_offset.checked_add((l1_size as u64).saturating_mul(8))
@@ -2997,11 +2988,6 @@ unsafe fn check_qcow2(
     // Buffer for L1 table entries
     let mut table_buffer = [0u8; MAX_SECTOR_SIZE];
 
-    // Track fragmentation
-    let mut last_data_offset: Option<u64> = None;
-    let mut fragmented_entries: u64 = 0;
-    let mut total_data_entries: u64 = 0;
-
     // Iterate through L1 table
     let mut l1_offset = l1_table_offset;
     let mut remaining_l1_entries = l1_size;
@@ -3045,8 +3031,6 @@ unsafe fn check_qcow2(
                 table_buffer[eo + 7],
             ]);
 
-            result.clusters_checked += 1;
-
             if l1_entry == 0 {
                 continue;
             }
@@ -3072,7 +3056,9 @@ unsafe fn check_qcow2(
                 continue;
             }
 
-            result.clusters_allocated += 1;
+            // An L2 table is metadata, so it is not an allocated cluster:
+            // qemu's figure counts only guest clusters with a host cluster
+            // behind them.
 
             // Overlap check for L2 table cluster
             if bmp.can_track {
@@ -3134,6 +3120,9 @@ unsafe fn check_qcow2(
                 result.total_errors += 1;
                 continue;
             }
+
+            // qemu's contiguity run starts afresh in each L2 table.
+            last_data_offset = None;
 
             // ---- Full L2 table validation ----
             // When sector_size > cluster_size, the L2 table may
@@ -3201,8 +3190,6 @@ unsafe fn check_qcow2(
                     } else {
                         0
                     };
-
-                    result.clusters_checked += 1;
 
                     let compressed = (l2e & qcow2::OFLAG_COMPRESSED) != 0;
 
@@ -3343,15 +3330,12 @@ unsafe fn check_qcow2(
                             }
                         }
 
-                        // Fragmentation tracking
-                        total_data_entries += 1;
+                        // A cluster is fragmented when it does not follow
+                        // on from the previous allocated cluster of the
+                        // same L2 table, as qemu counts it.
                         if let Some(last) = last_data_offset {
-                            if let Some(exp) = last.checked_add(cluster_size) {
-                                if data_off != exp {
-                                    fragmented_entries += 1;
-                                }
-                            } else {
-                                fragmented_entries += 1;
+                            if last.checked_add(cluster_size) != Some(data_off) {
+                                result.clusters_fragmented += 1;
                             }
                         }
                         last_data_offset = Some(data_off);
@@ -3368,8 +3352,12 @@ unsafe fn check_qcow2(
                             }
                         }
                     } else {
-                        // Compressed cluster
+                        // Compressed cluster. qemu counts every one as
+                        // fragmented, because adjacent compressed clusters
+                        // still share and re-read host sectors.
                         result.clusters_allocated += 1;
+                        result.clusters_compressed += 1;
+                        result.clusters_fragmented += 1;
 
                         // Parse compressed entry to find host clusters
                         // for bitmap tracking and bounds validation.
@@ -3417,6 +3405,10 @@ unsafe fn check_qcow2(
     }
 
     (call_table.verbose_print)(b"check: L1/L2 walk complete\n\0".as_ptr());
+
+    // The highest cluster the on-disk refcounts mark as in use, which
+    // qemu's image end offset is measured from. Found by the leak scan.
+    let mut highest_refcounted: Option<u64> = None;
 
     // ---- Leak detection: scan refcount blocks ----
     if bmp.can_track {
@@ -3557,6 +3549,10 @@ unsafe fn check_qcow2(
                                 Some(v) => v,
                                 None => continue,
                             };
+                            // Past the end of the file is a leak, not an image end.
+                            if cidx < total_host_clusters {
+                                highest_refcounted = highest_refcounted.max(Some(cidx));
+                            }
                             if !bmp.test(cidx) {
                                 result.leaks += 1;
                                 result.total_errors += 1;
@@ -3718,15 +3714,18 @@ unsafe fn check_qcow2(
         } // end else (reftable_entries within bounds)
     }
 
-    // Calculate fragmentation percentage
-    if total_data_entries > 1 {
-        result.fragmentation = ((fragmented_entries * 100) / (total_data_entries - 1)) as u32;
-    } else {
-        result.fragmentation = 0;
-    }
-
-    // Set image end offset
-    result.image_end_offset = max_offset;
+    // qemu reports the end of the highest cluster whose refcount, on disk
+    // or as the walk found it, is non-zero. The walk's half is max_offset
+    // rounded up to a cluster; the stored refcounts cover what the walk
+    // never visits. Without a leak scan only the walk's half is known.
+    let walked_end = max_offset
+        .checked_next_multiple_of(cluster_size)
+        .unwrap_or(max_offset);
+    let refcounted_end = highest_refcounted
+        .and_then(|h| h.checked_add(1))
+        .and_then(|n| n.checked_mul(cluster_size))
+        .unwrap_or(0);
+    result.image_end_offset = core::cmp::max(walked_end, refcounted_end);
 
     // Set flags based on results
     if result.leaks > 0 {

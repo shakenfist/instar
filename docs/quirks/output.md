@@ -455,35 +455,24 @@ always matches qemu-img for maximum compatibility.
 
 ### Observed Behavior
 
-`qemu-img check --output=json` conditionally omits fields from its JSON
-output when their values are zero. For example, a QCOW2 image with no
-corruptions produces:
+`qemu-img check --output=json` leaves a key out when its value is zero,
+and leaves every figure out for a format whose driver computes none.
+A clean qcow2 with nothing allocated produces, on qemu-img 10.0:
 
 ```json
 {
-    "filename": "test.qcow2",
-    "format": "qcow2",
+    "image-end-offset": 262144,
+    "total-clusters": 16,
     "check-errors": 0,
-    "image-end-offset": 262144,
-    "total-clusters": 2,
-    "allocated-clusters": 0,
-    "fragmented-clusters": 0
+    "filename": "test.qcow2",
+    "format": "qcow2"
 }
 ```
 
-The `corruptions`, `leaks`, and `refcount-errors` fields are absent.
-They only appear when their values are greater than zero:
-
-```json
-{
-    "filename": "corrupt.qcow2",
-    "format": "qcow2",
-    "check-errors": 3,
-    "corruptions": 3,
-    "image-end-offset": 262144,
-    ...
-}
-```
+`corruptions`, `leaks`, `allocated-clusters`, `fragmented-clusters` and
+`compressed-clusters` are absent, and appear only once they are greater
+than zero. A VMDK or VHDX report has `check-errors`, `filename` and
+`format` and nothing else.
 
 ### Why This Matters
 
@@ -500,46 +489,57 @@ They only appear when their values are greater than zero:
 ### instar Behavior
 
 **Default behavior (consistent schema)**: instar always includes
-`corruptions`, `leaks`, and `refcount-errors` in JSON output,
-regardless of their values. This provides a predictable, fixed schema
-that callers can rely on:
+`corruptions`, `leaks`, `refcount-errors` and the five figures,
+whatever their values and whatever the format. A VMDK or VHDX report
+therefore carries the figures instar's guest computed, which qemu-img
+has no equivalent for. instar also always adds `dirty`, `corrupt`,
+`chain-errors`, `subcluster-errors` and `repair-incomplete`, which
+qemu-img never prints. Keys come in a fixed, readable order rather than
+qemu's hash order:
 
 ```json
 {
-    "filename": "test.qcow2",
+    "filename": "/path/to/test.qcow2",
     "format": "qcow2",
     "check-errors": 0,
     "corruptions": 0,
     "leaks": 0,
     "refcount-errors": 0,
     "image-end-offset": 262144,
-    "total-clusters": 2,
+    "total-clusters": 16,
     "allocated-clusters": 0,
-    "fragmented-clusters": 0
+    "fragmented-clusters": 0,
+    "compressed-clusters": 0,
+    "dirty": false,
+    "corrupt": false,
+    "chain-errors": 0,
+    "subcluster-errors": 0,
+    "repair-incomplete": false
 }
 ```
 
-**With `--unsafe-quirks` flag**: instar matches qemu-img's behavior,
-omitting `corruptions`, `leaks`, and `refcount-errors` when their
-values are zero.
+**With `--unsafe-quirks` flag**: instar leaves out `corruptions`,
+`leaks`, `refcount-errors` and every figure whose value is zero, so the
+keys qemu-img prints are exactly the ones present beside instar's own.
+Key order is still instar's.
 
-### Current Validation Limitations
+The human report has no schema to keep fixed, so it follows qemu-img in
+both modes; see [The report](../check.md#the-report).
 
-instar's QCOW2 check implementation has the following limitations compared
-to qemu-img:
+### Where the figures still differ
 
-1. **Partial L2 table validation**: Only the first sector of each L2 table
-   is validated (approximately 12.5% coverage for 64KB clusters). The
-   fragmentation calculation is based on this partial sample.
-
-2. **No refcount validation**: The refcount table offset is verified, but
-   individual refcount entries are not read or validated. This means:
-   - `refcount-errors` will always be 0
-   - `leaks` will always be 0
-
-Users comparing instar output against `qemu-img check` may notice these
-discrepancies, particularly for images with refcount issues or extensive
-L2 table corruption beyond the first sector.
+- `check-errors` is instar's total error count. qemu-img reports only
+  errors internal to the check itself, normally 0 even for a corrupt
+  image, and keeps corruptions and leaks separate.
+- `refcount-errors` is instar's own count. qemu-img folds refcount
+  errors into `corruptions`.
+- A qcow2 with an internal snapshot or a persistent bitmap is reported
+  with leaks that qemu-img does not see, because instar's walk does not
+  visit the clusters only those structures reference
+  ([#1143](https://github.com/shakenfist/instar/issues/1143)).
+- A qcow2 with more clusters than the scratch tracking bitmap can hold
+  is not leak-scanned, so its image end offset is the walk's alone and
+  can be lower than qemu-img's.
 
 ## A raw source's virtual size is its file length, rounded to a sector
 

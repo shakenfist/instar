@@ -402,11 +402,10 @@ class TestCheckQcow2Validation(InstarTestBase):
         )
 
         result = json.loads(stdout)
-        # 4 data clusters + 1 L2 table = 5 allocated
+        # 4 data clusters; the L2 table is metadata, not allocation.
         self.assertEqual(
-            result['allocated-clusters'], 5,
-            'Should report 5 allocated clusters '
-            '(4 data + 1 L2 table)'
+            result['allocated-clusters'], 4,
+            'Should report 4 allocated clusters, as qemu-img check does'
         )
 
     def test_overlapping_clusters_detected(self):

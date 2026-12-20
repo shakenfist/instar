@@ -403,9 +403,10 @@ class TestCheckSplitSound(_SplitCheckBase):
         That is a known limit and it is pinned so that it changes
         deliberately: the later extents are walked for errors, not counted.
         """
-        stdout, _, rc = self.check(self.sparse_image())
+        stdout, _, rc = self.check(self.sparse_image(), '--output=json')
         self.assertEqual(0, rc)
-        self.assertIn('65/32832 = 0.20% allocated, 0.00% fragmented', stdout)
+        report = json.loads(stdout)
+        self.assertEqual((65, 32832), (report['allocated-clusters'], report['total-clusters']))
 
     def test_sound_split_sparse_is_clean_at_small_sector_sizes(self):
         """The 512 and 4096 byte reads that exit 2 on a cut grain are clean on an uncut image."""

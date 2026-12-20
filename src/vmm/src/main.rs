@@ -21,6 +21,7 @@
 
 mod backing;
 mod chain;
+mod check_report;
 mod config;
 mod created_files;
 mod error;
@@ -19278,24 +19279,8 @@ fn print_check_result(
             println!("Repair did not complete; some issues remain (re-run or use qemu-img).");
         }
 
-        // Show statistics
-        if result.clusters_checked > 0 || result.clusters_allocated > 0 {
-            println!(
-                "{}/{} = {:.2}% allocated, {:.2}% fragmented",
-                result.clusters_allocated,
-                result.clusters_checked,
-                if result.clusters_checked > 0 {
-                    (result.clusters_allocated as f64 / result.clusters_checked as f64) * 100.0
-                } else {
-                    0.0
-                },
-                result.fragmentation as f64
-            );
-        }
-
-        // Show image end offset
-        if result.image_end_offset > 0 {
-            println!("Image end offset: {}", result.image_end_offset);
+        for line in check_report::figure_lines(result) {
+            println!("{line}");
         }
     }
 }
@@ -19303,8 +19288,8 @@ fn print_check_result(
 /// Print check result in JSON format
 ///
 /// When `unsafe_quirks` is true, fields with zero values (corruptions,
-/// leaks, refcount-errors) are omitted to match qemu-img check's
-/// conditional schema. When false, all fields are always emitted for a
+/// leaks, refcount-errors and the `check_report::figure_fields` figures)
+/// are omitted to match qemu-img check's conditional schema. When false, all fields are always emitted for a
 /// consistent, predictable JSON schema.
 fn print_check_result_json(
     result: &guest_protocol::guest_::CheckResultMessage,
@@ -19328,10 +19313,9 @@ fn print_check_result_json(
     if !unsafe_quirks || result.refcount_errors > 0 {
         println!("    \"refcount-errors\": {},", result.refcount_errors);
     }
-    println!("    \"image-end-offset\": {},", result.image_end_offset);
-    println!("    \"total-clusters\": {},", result.clusters_checked);
-    println!("    \"allocated-clusters\": {},", result.clusters_allocated);
-    println!("    \"fragmented-clusters\": {},", result.fragmentation);
+    for (key, value) in check_report::figure_fields(result, unsafe_quirks) {
+        println!("    \"{key}\": {value},");
+    }
     // QCOW2-specific flags (dirty bit = unclean shutdown, corrupt bit = known corruption)
     println!("    \"dirty\": {is_dirty},");
     println!("    \"corrupt\": {is_corrupt},");
