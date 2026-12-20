@@ -162,6 +162,7 @@ message CheckResultMessage {
   // Never reuse 9: it held a percentage, and a decoder reading a count
   // from it would misreport without any error.
   reserved 9;
+  reserved "fragmentation";
   // Status flags:
   //   bit 0: valid (no errors)
   //   bit 1: has_leaks

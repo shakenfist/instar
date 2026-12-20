@@ -19288,8 +19288,8 @@ fn print_check_result(
 /// Print check result in JSON format
 ///
 /// When `unsafe_quirks` is true, fields with zero values (corruptions,
-/// leaks, refcount-errors) are omitted to match qemu-img check's
-/// conditional schema. When false, all fields are always emitted for a
+/// leaks, refcount-errors and the `check_report::figure_fields` figures)
+/// are omitted to match qemu-img check's conditional schema. When false, all fields are always emitted for a
 /// consistent, predictable JSON schema.
 fn print_check_result_json(
     result: &guest_protocol::guest_::CheckResultMessage,

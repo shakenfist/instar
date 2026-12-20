@@ -734,8 +734,8 @@ fn extent_bound(extent: &ChainExtent, sector_size: usize) -> u64 {
 /// `check_vmdk` there. A flat extent has no metadata to walk.
 ///
 /// The first extent is walked into `result`, whose statistics (clusters
-/// checked and allocated, fragmentation, image end) are what the report
-/// prints for a descriptor. A later extent is walked into a result of
+/// checked, allocated and fragmented, image end) are what the JSON report
+/// carries for a descriptor; the human report prints none for a VMDK. A later extent is walked into a result of
 /// its own and adds only its errors, so a sound image reports what it
 /// always has.
 unsafe fn check_sparse_extents(

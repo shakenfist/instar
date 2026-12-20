@@ -528,6 +528,9 @@ both modes; see [The report](../check.md#the-report).
 
 ### Where the figures still differ
 
+- `check-errors` is instar's total error count. qemu-img reports only
+  errors internal to the check itself, normally 0 even for a corrupt
+  image, and keeps corruptions and leaks separate.
 - `refcount-errors` is instar's own count. qemu-img folds refcount
   errors into `corruptions`.
 - A qcow2 with an internal snapshot or a persistent bitmap is reported

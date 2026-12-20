@@ -15,7 +15,8 @@ fn share(part: u64, whole: u64) -> f64 {
 /// and image end offset. Its vmdk and vhdx drivers leave them at zero, so
 /// `qemu-img check` prints neither for those formats, and nor does this.
 /// vpc has no oracle, since qemu-img refuses to check it, and keeps the
-/// figures the guest computes.
+/// figures the guest computes. The baseline tests are what catch a format
+/// added to check later and missing from this denylist.
 fn reports_figures(format: &str) -> bool {
     !matches!(format, "vmdk" | "vmdk3" | "vhdx")
 }
@@ -41,8 +42,8 @@ pub(crate) fn figure_lines(result: &CheckResultMessage) -> Vec<String> {
 /// By default every key is present for every format, so the schema is
 /// fixed and a VMDK or VHDX report keeps the figures the guest computed.
 /// `--unsafe-quirks` leaves out a zero, as qemu-img does. Under that flag
-/// check still detects a VMDK or VHDX and reports it unsupported, but the
-/// JSON carries whatever figures the guest set, where qemu-img prints none.
+/// the guest detects a VMDK or VHDX as raw and reports it unsupported, so
+/// those figures never arise.
 pub(crate) fn figure_fields(
     result: &CheckResultMessage,
     unsafe_quirks: bool,
