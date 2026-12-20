@@ -198,7 +198,7 @@ ADVERSARIAL_LOCATOR_REASONS = {
     'vhd-diff-locator-etc-passwd': "parent '/etc/passwd' is outside the backing file allowlist",
     'vhd-diff-locator-dotdot': "parent '../../../etc/passwd' is outside the backing file allowlist",
     'vhd-diff-locator-unc': (
-        "parent '\\\\attacker\\share\\probe' is a Windows absolute path and cannot be "
+        "parent '\\\\attacker\\share\\probe' is written in Windows convention and cannot be "
         "resolved on this host"
     ),
     'vhd-diff-locator-url': "parent 'http://attacker.example/probe' carries a URL scheme",

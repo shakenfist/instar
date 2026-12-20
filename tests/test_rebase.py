@@ -135,8 +135,9 @@ class TestRebaseErrorPaths(TestRebaseSmoke):
 
         Chain discovery refuses such a reference when it reads one back,
         so recording one writes an image whose chain neither instar nor
-        qemu-img can walk (#980). Both spellings are refused: everything
-        before the first colon reads as a protocol name either way.
+        qemu-img can walk (#980). Every spelling is refused, the
+        drive-relative `C:base.qcow2` included: everything before the
+        first colon reads as a protocol name whatever follows it.
         """
         with tempfile.TemporaryDirectory() as td:
             overlay = Path(td) / 'foo.qcow2'
@@ -145,6 +146,7 @@ class TestRebaseErrorPaths(TestRebaseSmoke):
             self.assertEqual(c_rc, 0)
             for reference in (r'C:\images\base.qcow2',
                               'C:/images/base.qcow2',
+                              'C:base.qcow2',
                               r'\\server\share\base.qcow2'):
                 _, stderr, rc = self.run_instar_rebase(
                     overlay, '-u', '-F', 'qcow2', '-b', reference)

@@ -17,9 +17,12 @@
 //! length, and `main.rs` is already over the size the ratchet in
 //! `tools/source-size-baseline` wants justified. The split was asked for
 //! in review on #997, which had raised that entry three rounds running.
-//! `no_create_short_target_error` stays in `main.rs`, beside the other
-//! convert and create message builders, because it refuses a target
-//! before the guest runs rather than finishing one afterwards.
+//! The one exception is [`check_structured_no_create_target`], which
+//! refuses a `--no-create` target before the guest runs and so reads it
+//! through the sandboxed `info` operation. It lives here beside its pure
+//! rule, `structured_no_create_refusal`; the length-only
+//! `no_create_short_target_error` stays in `main.rs` with the other
+//! convert and create message builders.
 //!
 //! What is *not* here is the decision to run each pass, which stays with
 //! `execute_convert`: these are the rules, and the caller is the one
@@ -27,6 +30,8 @@
 
 use std::path::Path;
 
+use crate::escape::terminal_safe;
+use crate::sector_rounding::sector_rounded;
 use crate::{IMAGE_FORMAT_QCOW2, IMAGE_FORMAT_VHD, IMAGE_FORMAT_VHDX, IMAGE_FORMAT_VMDK4};
 
 /// The output files a finished conversion must flush, in write order.
@@ -284,58 +289,6 @@ pub(crate) fn structured_convert_target(target_format: u32, is_vmdk_flat_output:
     ) && !is_vmdk_flat_output
 }
 
-/// A virtual size rounded up to a whole output sector.
-///
-/// The guest addresses the output in whole sectors and writes a
-/// zero-padded final sector when `vsize` is not a multiple of
-/// `sector_size`, so this is the capacity the virtio device advertises,
-/// the length a windowed `dd` truncates its output to, and -- because
-/// `docs/convert.md` promises a `--no-create` target gets "the capacity
-/// a created target would get" -- the capacity a non-structured `-n`
-/// target is opened with.
-///
-/// Those three had the expression written out three times. The first two
-/// *must* agree, and nothing said so; this is the same hazard
-/// [`structured_convert_target`] exists for, one derivation of a rule
-/// several decisions depend on, rather than copies that a change can
-/// reach one of.
-pub(crate) fn sector_rounded(vsize: u64, sector_size: u32) -> u64 {
-    vsize.div_ceil(sector_size as u64) * sector_size as u64
-}
-
-#[cfg(test)]
-mod sector_rounding_tests {
-    //! The one derivation of a sector-rounded capacity.
-    //!
-    //! Three sites wrote this expression out, two of which must agree,
-    //! and nothing said so. The cases here are the properties those
-    //! sites depend on, so a reimplementation that happens to compile
-    //! cannot quietly change one of them.
-    use super::*;
-
-    #[test]
-    fn a_size_already_on_a_sector_boundary_is_unchanged() {
-        assert_eq!(sector_rounded(65536, 65536), 65536);
-        assert_eq!(sector_rounded(1024 * 1024, 65536), 1024 * 1024);
-    }
-
-    #[test]
-    fn a_partial_final_sector_rounds_up_to_a_whole_one() {
-        assert_eq!(sector_rounded(1, 65536), 65536);
-        assert_eq!(sector_rounded(65537, 65536), 131072);
-        // The windowed `dd` case the round-up was added for: qemu-img dd
-        // rounds a 1000-byte window up to a 512-byte boundary.
-        assert_eq!(sector_rounded(1000, 512), 1024);
-    }
-
-    #[test]
-    fn an_empty_output_rounds_to_nothing() {
-        // An empty `dd` window yields a 0-byte file rather than one
-        // padded sector.
-        assert_eq!(sector_rounded(0, 65536), 0);
-    }
-}
-
 /// The window of the target's own bytes that the guest's final padded
 /// sector lands on, as `(offset, length)`.
 ///
@@ -379,13 +332,160 @@ pub(crate) fn padding_window(
     sector_size: u32,
     target_end: u64,
 ) -> Option<(u64, usize)> {
-    let end = sector_rounded(out_vsize, sector_size).min(target_end);
+    // A size with no rounded value has its padded sector ending past
+    // anything a target can hold, so the target's own end is the bound.
+    let end = sector_rounded(out_vsize, sector_size)
+        .map_or(target_end, |rounded| rounded.min(target_end));
     if end <= out_vsize {
         return None;
     }
     // At most `sector_size - 1` bytes, so the cast cannot lose any: a
     // sector size is validated as a power of two no larger than 64 KiB.
     Some((out_vsize, (end - out_vsize) as usize))
+}
+
+/// Why a structured `--no-create` target cannot take this conversion,
+/// or `None` when it can.
+///
+/// `qemu-img convert -n` opens the target as an image of the `-O`
+/// format, so it refuses a file that is not one ("Image is not in qcow2
+/// format") and a target whose declared virtual size is smaller than
+/// the source's ("output file is smaller than input file"); measured on
+/// qemu-img 10.0.13 for qcow2, vpc, vhdx and vmdk. instar writes a fresh
+/// image over the target from offset zero, so it would otherwise do
+/// neither check: it converted into a raw file named with `-O qcow2`,
+/// and into a qcow2 declaring half the source's size (issue #995).
+///
+/// The comparison is against the *declared* virtual size, not the
+/// file's length, which is what a raw target is held to: a structured
+/// image's file is routinely much smaller than the disk it declares.
+/// `probed_format` and `probed_virtual_size` are the sandboxed `info`
+/// operation's report on the target -- the host does not parse the
+/// target itself -- so the format string is untrusted when printed.
+pub(crate) fn structured_no_create_refusal(
+    output: &str,
+    target_format: &str,
+    probed_format: &str,
+    probed_virtual_size: u64,
+    needed: u64,
+) -> Option<String> {
+    if probed_format != target_format {
+        return Some(format!(
+            "convert: --no-create target {} is not a {target_format} image (it reads as {}); \
+             convert without --no-create to replace it, or name its own format with -O",
+            terminal_safe(output),
+            terminal_safe(probed_format)
+        ));
+    }
+    if probed_virtual_size < needed {
+        return Some(format!(
+            "convert: the output image, {}, declares a virtual size of {probed_virtual_size} \
+             bytes, smaller than the {needed} bytes this conversion needs; --no-create will \
+             not grow it",
+            terminal_safe(output)
+        ));
+    }
+    None
+}
+
+/// The sector size the target is probed at. A fixed VHD is found by its
+/// footer in the last sector, and its length is a whole number of 512-byte
+/// sectors only, so the output device's sector size (64 KiB by default)
+/// would pad the footer into the middle of the last sector. It describes
+/// reading the target, not sizing the output device.
+const PROBE_SECTOR_SIZE: u32 = 512;
+
+/// Refuse a structured `--no-create` target that
+/// [`structured_no_create_refusal`] refuses, reading it through the
+/// sandboxed `info` operation as chain discovery reads an input.
+///
+/// Only a regular file is read. A device's length is measured by
+/// `stat` there, which says 0 for one (#1045), so a device is written
+/// into unchecked; and a missing target is left to the open that
+/// follows, which names it.
+///
+/// The probe and the later write open resolve the path separately, so the
+/// check is advisory against accident, not against a writer racing the
+/// conversion, as the length-only `-n` check already is.
+///
+/// The probe always reads in secure mode, as chain discovery does, so
+/// `unknown` in the refusal means "no recognised header": a raw file with
+/// no partition table reads that way even under `--unsafe-quirks`.
+pub(crate) fn check_structured_no_create_target(
+    output: &str,
+    target_format: &str,
+    needed: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = Path::new(output);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let probed = crate::execute_info_operation(path, PROBE_SECTOR_SIZE, false).map_err(|e| {
+        format!(
+            "convert: reading the --no-create target {}: {e}",
+            terminal_safe(output)
+        )
+    })?;
+    match structured_no_create_refusal(
+        output,
+        target_format,
+        &probed.format,
+        probed.virtual_size,
+        needed,
+    ) {
+        Some(refusal) => Err(refusal.into()),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod no_create_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn a_structured_target_of_the_named_format_and_size_is_written_into() {
+        let needed = 1024 * 1024;
+        assert_eq!(
+            structured_no_create_refusal("t", "qcow2", "qcow2", needed, needed),
+            None
+        );
+        assert_eq!(
+            structured_no_create_refusal("t", "vpc", "vpc", 2 * needed, needed),
+            None
+        );
+    }
+
+    #[test]
+    fn a_structured_target_declaring_less_than_the_source_is_refused() {
+        let needed = 1024 * 1024;
+        let refusal =
+            structured_no_create_refusal("t.qcow2", "qcow2", "qcow2", needed - 512, needed)
+                .expect("a target one sector short is refused");
+        assert!(
+            refusal.contains(&format!("{} bytes", needed - 512)),
+            "{refusal}"
+        );
+        assert!(refusal.contains(&format!("{needed} bytes")), "{refusal}");
+    }
+
+    #[test]
+    fn a_target_in_another_format_is_refused_whatever_its_size() {
+        let needed = 1024 * 1024;
+        for probed in ["raw", "vpc", "unknown"] {
+            let refusal = structured_no_create_refusal("t", "qcow2", probed, 4 * needed, needed)
+                .unwrap_or_else(|| panic!("a {probed} target named qcow2 was written into"));
+            assert!(refusal.contains("is not a qcow2 image"), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn the_probed_format_is_escaped_when_printed() {
+        // The format string is the guest's report on a file the user
+        // named, so it is untrusted.
+        let refusal =
+            structured_no_create_refusal("t", "qcow2", "\x1b[2Jraw", 0, 1).expect("refused");
+        assert!(!refusal.contains('\x1b'), "{refusal:?}");
+    }
 }
 
 /// What a `--no-create` run has to give back to the target it was given,

@@ -388,7 +388,7 @@ pub enum ChainError {
     /// directory would open whatever happened to sit there under that
     /// name (issue #899). Carries the image that records it and the
     /// reference as recorded, which is untrusted text.
-    WindowsAbsoluteReference { image: PathBuf, reference: String },
+    WindowsReference { image: PathBuf, reference: String },
     /// A reference read from an image's header or descriptor carries a
     /// URL scheme (`http://host/base.qcow2`). A reference inside an
     /// image is attacker-controlled data, so a scheme there is never a
@@ -408,6 +408,9 @@ pub enum ChainError {
         parent: PathBuf,
         parent_format: String,
     },
+    /// An unstructured image's length has no 512-byte-rounded value,
+    /// which is the virtual size it would be given.
+    UnroundableLength { image: PathBuf, length: u64 },
     /// I/O error
     IoError(std::io::Error),
 }
@@ -457,7 +460,15 @@ impl std::fmt::Display for ChainError {
                     terminal_safe(data_file)
                 )
             }
-            ChainError::WindowsAbsoluteReference { image, reference } => {
+            ChainError::UnroundableLength { image, length } => {
+                write!(
+                    f,
+                    "{}: {}",
+                    crate::escape::terminal_safe_path(image),
+                    crate::sector_rounding::unroundable("file length", *length, 512)
+                )
+            }
+            ChainError::WindowsReference { image, reference } => {
                 write!(
                     f,
                     "{} records a reference in Windows convention ({}), which \
@@ -992,23 +1003,24 @@ pub fn validate_backing_write_target(
     )
 }
 
-/// Is this reference a Windows absolute path?
+/// Is this reference written in Windows convention?
 ///
-/// True for a drive-letter path (`C:\images\parent.vhdx`, the VHDX
-/// `absolute_win32_path` locator key) and for anything rooted at `\\`
-/// (`\\?\Volume{GUID}\...`, the `volume_path` key, and plain UNC
-/// shares). Both keys reach the host verbatim, in Windows convention,
-/// because that is what the image says and `info` prints what the
-/// image says.
+/// True for anything that starts with a drive letter and a colon
+/// (`C:\images\parent.vhdx`, the VHDX `absolute_win32_path` locator
+/// key) and for anything rooted at `\\` (`\\?\Volume{GUID}\...`, the
+/// `volume_path` key, and plain UNC shares). Both keys reach the host
+/// verbatim, in Windows convention, because that is what the image
+/// says and `info` prints what the image says.
 ///
-/// Either separator counts after the drive letter: Windows itself
-/// accepts `C:/images/parent.vhdx`, tools that pass a path through a
-/// URL or a JSON document often emit it that way, and qemu-img refuses
-/// both spellings for the same reason -- everything before the first
-/// colon is read as a protocol name. Taking only the backslash form
-/// would have left the forward-slash one classified relative and so
-/// joined onto the image's directory, which is the behaviour this
-/// classifier exists to stop.
+/// Nothing after the colon is looked at. `C:\x`, `C:/x` and the
+/// drive-relative `C:x` all name no file on this host, and qemu-img
+/// refuses all three for the same reason -- everything before the
+/// first colon is read as a protocol name, so each is "Unknown
+/// protocol 'C'" whatever is on disk. A rule that required a
+/// separator after the colon classified `C:base.qcow2` relative, so it
+/// was joined onto the image's directory and opened as a POSIX file
+/// of that literal name, which is the behaviour this classifier exists
+/// to stop.
 ///
 /// This is a *classification*, never a conversion. No caller builds a
 /// host path from the value: a reporting walk uses the answer to stop,
@@ -1017,15 +1029,12 @@ pub fn validate_backing_write_target(
 /// the guest renders it into POSIX before reporting it -- so a
 /// `.\parent.vhdx` locator reaches the host as `parent.vhdx` and
 /// resolves like any other relative name.
-pub fn is_windows_absolute_reference(reference: &str) -> bool {
+pub fn is_windows_reference(reference: &str) -> bool {
     if reference.starts_with(r"\\") {
         return true;
     }
     let bytes = reference.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/')
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 fn validate_reference(
@@ -1050,8 +1059,8 @@ fn validate_reference(
     // "Unknown protocol 'C'". So this is parity as well as the stricter
     // of the two available answers, and it leaves `info` and the
     // reading operations agreeing about what a chain holds.
-    if is_windows_absolute_reference(backing_path) {
-        return Err(ChainError::WindowsAbsoluteReference {
+    if is_windows_reference(backing_path) {
+        return Err(ChainError::WindowsReference {
             image: parent_image.to_path_buf(),
             reference: backing_path.to_string(),
         });

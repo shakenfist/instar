@@ -6462,9 +6462,7 @@ pub struct OutputLocation<'a> {
     /// inside the extent's reserved run, but not where that virtual
     /// byte's data belongs. A sparse writer uses this location to
     /// name the extent and its base, and computes the file position
-    /// from its own geometry. Until that geometry exists this is a
-    /// resolver a flat writer can use as it stands and a sparse one
-    /// cannot; see `docs/vmdk/vmdk-format.md` and issue #1036.
+    /// from its own geometry; see `docs/vmdk/vmdk-format.md`.
     pub device_offset: u64,
 
     /// Bytes of this extent's span left from the located byte
@@ -6598,35 +6596,26 @@ impl OutputConfig {
     /// byte inside an extent's reserved run on a table
     /// [`Self::extents_are_sound`] accepts, because such a table's run
     /// ends do not overflow either. It is checked rather than assumed
-    /// for two reasons: nothing stops a caller walking a table that
-    /// was never checked, and even an accepted table may declare a
-    /// span reaching past its own run, which the next section is
-    /// about.
+    /// because nothing stops a caller walking a table that was never
+    /// checked.
     ///
     /// # A byte outside the extent's reserved run is refused
     ///
     /// A byte inside the extent's span but past the end of its reserved
     /// run is `None` too, rather than an address in the next extent's
-    /// file. No rule in [`Self::extents_are_sound`] relates the two
-    /// lengths, so an accepted table can describe such an extent; a
-    /// caller reports the refusal as the host's layout disagreeing with
-    /// itself, not as a bad input. Why the lengths are different
-    /// quantities, and why no rule relates them, is set out in
-    /// `docs/vmdk/vmdk-format.md`, which is the one place that says so.
+    /// file. Rule 11 of [`Self::extents_are_sound`] holds every run to
+    /// at least its span, so a gated table cannot reach this; a table
+    /// that was never gated can, and a caller reports the refusal as
+    /// the host's layout disagreeing with itself, not as a bad input.
+    /// Why the two lengths are different quantities is set out in
+    /// `docs/vmdk/vmdk-format.md`.
     ///
-    /// What that refusal means depends on the extent's kind, because a
-    /// span offset is a file offset only for [`OutputExtent::KIND_FLAT`].
-    /// For a flat extent it is the short-run case the refusal exists
-    /// for: the host reserved less of the device than the extent's own
-    /// sectors need. For [`OutputExtent::KIND_SPARSE`] a run shorter
-    /// than its span is the ordinary shape, so most of such an
-    /// extent's span resolves to `None` here -- which is correct about
-    /// the device address this function computes and useless to a
-    /// sparse writer, whose byte does not live at that address anyway.
-    /// So as it stands this resolves a flat output; a sparse writer
-    /// gets the extent and its base from it and the rest from a sparse
-    /// geometry that does not exist yet. Issue #1036 is where that is
-    /// tracked.
+    /// A span offset is a file offset only for
+    /// [`OutputExtent::KIND_FLAT`], so this resolves a flat output. For
+    /// [`OutputExtent::KIND_SPARSE`] the device address it computes is
+    /// inside the run but is not where that byte's data lives: a sparse
+    /// writer takes the extent and its base from here and the file
+    /// position from its own geometry.
     pub fn locate_virtual(&self, virtual_offset: u64) -> Option<OutputLocation<'_>> {
         let mut within = virtual_offset;
         for (extent_index, extent) in self.extents().iter().enumerate() {
@@ -6660,10 +6649,6 @@ impl OutputConfig {
             // byte; `device_offset` is then the extent's base plus a
             // span offset and nothing more, and a span offset past
             // the run says nothing about whether the run has room.
-            // Why no rule in `extents_are_sound` relates the two
-            // lengths is in `docs/vmdk/vmdk-format.md`; that this
-            // leaves a sparse writer without a usable bound is issue
-            // #1036.
             if within >= extent.reserved_length {
                 return None;
             }
@@ -6717,7 +6702,9 @@ impl OutputConfig {
     /// 6. No entry's `device_offset + reserved_length` overflows, so a
     ///    reader can take the end of a run unchecked.
     /// 7. The `virtual_span`s sum without overflowing, which is what
-    ///    lets a writer add them up unchecked.
+    ///    lets a writer add them up unchecked. Rules 4, 6 and 11
+    ///    together imply it; it is checked anyway, so the property a
+    ///    writer relies on does not rest on their combination.
     /// 8. Every `reserved_length` is a whole number of
     ///    [`VMDK_SECTOR_SIZE`] sectors. With rules 2 and 4 that makes
     ///    every boundary sector-aligned, which is the invariant the
@@ -6739,6 +6726,16 @@ impl OutputConfig {
     ///     descriptor, so it would be rounded there and the stated
     ///     spans would no longer sum to the capacity the image
     ///     declares.
+    /// 11. Every run holds its extent's span, by
+    ///     [`OutputExtent::run_holds`]: a flat extent's file is its
+    ///     span byte for byte, so its run is at least the span; a
+    ///     sparse extent's file has at least a header sector in front
+    ///     of its grains, so its run is at least one
+    ///     [`VMDK_SECTOR_SIZE`] longer than the span. The sparse floor
+    ///     is all the table can state: the exact metadata length
+    ///     depends on the grain size, which the table does not carry,
+    ///     so the sparse writers check it with the geometry they
+    ///     compute.
     pub fn extents_are_sound(&self) -> bool {
         let declared = self.extent_count as usize;
         if declared == 0 || declared > MAX_OUTPUT_EXTENTS {
@@ -6775,6 +6772,14 @@ impl OutputConfig {
                 return false;
             }
             if !extent.virtual_span.is_multiple_of(VMDK_SECTOR_SIZE) {
+                return false;
+            }
+            let metadata_floor = if extent.kind == OutputExtent::KIND_SPARSE {
+                VMDK_SECTOR_SIZE
+            } else {
+                0
+            };
+            if !extent.run_holds(metadata_floor) {
                 return false;
             }
             run_end = match extent.device_offset.checked_add(extent.reserved_length) {
@@ -9783,22 +9788,22 @@ mod tests {
         let mut config = OutputConfig::new();
         config.extents[0] = OutputExtent {
             device_offset: 0,
-            reserved_length: 1 << 20,
-            virtual_span: 1 << 31,
+            reserved_length: 1 << 21,
+            virtual_span: 1 << 20,
             kind: OutputExtent::KIND_SPARSE,
             _reserved: 0,
         };
         config.extents[1] = OutputExtent {
-            device_offset: 1 << 20,
+            device_offset: 1 << 21,
             reserved_length: 4096,
             virtual_span: 4096,
             kind: OutputExtent::KIND_FLAT,
             _reserved: 0,
         };
         config.extents[2] = OutputExtent {
-            device_offset: (1 << 20) + 4096,
-            reserved_length: 8192,
-            virtual_span: 1 << 20,
+            device_offset: (1 << 21) + 4096,
+            reserved_length: 1 << 16,
+            virtual_span: 8192,
             kind: OutputExtent::KIND_SPARSE,
             _reserved: 0,
         };
@@ -9811,10 +9816,7 @@ mod tests {
     /// every virtual offset in the table resolve: the sparse one
     /// reserves far more room than it covers, the way one whose
     /// metadata has to fit somewhere does, and the flat ones reserve
-    /// exactly their spans. `mixed_output_config` is deliberately not
-    /// this shape -- its first extent covers two gigabytes in a
-    /// megabyte of reserved run -- so the two fixtures exercise the
-    /// resolver's two answers.
+    /// exactly their spans.
     fn locatable_output_config() -> OutputConfig {
         let mut config = OutputConfig::new();
         config.extents[0] = OutputExtent {
@@ -9967,10 +9969,10 @@ mod tests {
             );
         }
 
-        // A sparse extent reserves far more room than its neighbour
+        // A sparse extent reserves far more room than its neighbours
         // and covers a span of its own, and the runs still tile.
         assert!(
-            mixed_output_config().extents_are_sound(),
+            locatable_output_config().extents_are_sound(),
             "sparse and flat extents together"
         );
     }
@@ -10055,15 +10057,19 @@ mod tests {
 
     #[test]
     fn output_extent_table_refuses_spans_that_do_not_sum() {
-        // Both spans stay non-zero and whole sectors, so what the
-        // "just fits" case proves is that the sum is checked rather
-        // than the addition being avoided: `u64::MAX - 511` is the
-        // largest whole number of sectors a span can be, and the two
-        // together come to exactly that.
+        // No span exceeds its run (rule 11) and the runs tile without
+        // overflowing (rules 4 and 6), so spans that overflow are
+        // refused before rule 7 is reached; what this pins is that they
+        // are refused and that spans which just fit are not.
+        // `u64::MAX - 511` is the largest whole number of sectors a
+        // span can be, and the two together come to exactly that.
+        let first = u64::MAX - 511 - 4096;
         let mut config = output_config(2);
+        config.extents[0].reserved_length = first;
+        config.extents[1].device_offset = first;
         config.extents[0].virtual_span = u64::MAX - 511;
         assert!(!config.extents_are_sound(), "spans that overflow");
-        config.extents[0].virtual_span = u64::MAX - 511 - 4096;
+        config.extents[0].virtual_span = first;
         assert!(config.extents_are_sound(), "spans that just fit");
     }
 
@@ -10099,9 +10105,45 @@ mod tests {
         // that is not a whole sector would be rounded when it was
         // written there, and the stated spans would then no longer sum
         // to the capacity the image declares.
+        // Shorter than its run, so that rule 11 holds and this rule is
+        // the only one broken.
         let mut config = output_config(2);
-        config.extents[1].virtual_span = 4097;
+        config.extents[1].virtual_span = 4095;
         assert!(!config.extents_are_sound());
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_flat_run_shorter_than_its_span() {
+        // Rule 11 for a flat extent, whose file is its span byte for
+        // byte: one sector short is refused at the gate, where it used
+        // to pass and be refused per byte at its first write past the
+        // run (#1036). Exactly the span is the host's own layout.
+        let mut config = output_config(2);
+        config.extents[0].virtual_span = 4096 + VMDK_SECTOR_SIZE;
+        assert!(
+            !config.extents_are_sound(),
+            "a span one sector past the run"
+        );
+        config.extents[0].virtual_span = 4096;
+        assert!(config.extents_are_sound(), "a span exactly the run");
+    }
+
+    #[test]
+    fn output_extent_table_refuses_a_sparse_run_with_no_room_for_a_header() {
+        // Rule 11 for a sparse extent: its file has at least a header
+        // sector in front of its grains, so a run no longer than its
+        // span cannot hold it fully allocated. One sector more is the
+        // floor the table can state; the grain-size-exact figure is
+        // the writer's.
+        let mut config = output_config(2);
+        config.extents[0].kind = OutputExtent::KIND_SPARSE;
+        config.extents[0].virtual_span = 4096;
+        assert!(!config.extents_are_sound(), "a sparse run exactly its span");
+        config.extents[0].virtual_span = 4096 - VMDK_SECTOR_SIZE;
+        assert!(
+            config.extents_are_sound(),
+            "a sparse run one sector past its span"
+        );
     }
 
     /// One sparse extent reserving `reserved_length` bytes for a span
@@ -10422,16 +10464,15 @@ mod tests {
 
     #[test]
     fn locate_virtual_refuses_a_byte_outside_the_reserved_run() {
-        // A flat extent covering twice what it reserves. The table is
-        // sound -- no rule relates a span to its run, because for a
-        // sparse extent the relationship is the geometry's -- so the
-        // refusal has to come from the resolver, at the first byte the
-        // extent has no room for.
+        // A flat extent covering twice what it reserves. The gate
+        // refuses the table, but nothing makes a caller gate a table
+        // before walking it, so the resolver refuses too, at the first
+        // byte the extent has no room for.
         let mut config = output_config(2);
         config.extents[0].virtual_span = 8192;
         assert!(
-            config.extents_are_sound(),
-            "a run shorter than a span is not an unsound table"
+            !config.extents_are_sound(),
+            "a flat run shorter than its span is an unsound table"
         );
         assert_eq!(
             config.locate_virtual(4095).map(|loc| loc.extent_index),
@@ -10456,20 +10497,6 @@ mod tests {
             .expect("the extent after the short one");
         assert_eq!(next.extent_index, 1);
         assert_eq!(next.within, 0);
-
-        // The shipped mixed fixture is the sparse version of the same
-        // shape: a megabyte of reserved run under a two-gigabyte span.
-        let config = mixed_output_config();
-        assert!(config.extents_are_sound());
-        assert_eq!(
-            config.locate_virtual((1 << 20) - 1).map(|loc| loc.within),
-            Some((1 << 20) - 1),
-            "the last byte of the reserved run"
-        );
-        assert!(
-            config.locate_virtual(1 << 20).is_none(),
-            "a byte of the span the run has no room for"
-        );
     }
 
     #[test]

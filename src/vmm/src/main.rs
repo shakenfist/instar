@@ -31,6 +31,7 @@ mod io_thread;
 mod ioevent;
 mod kvm_stats;
 mod output_finish;
+mod sector_rounding;
 mod stats;
 mod version;
 mod virtio;
@@ -58,7 +59,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
 use backing::BackingStore;
 use chain::{
-    check_chain_depth, check_circular_reference, is_windows_absolute_reference, peek_is_qcow2_v3,
+    check_chain_depth, check_circular_reference, is_windows_reference, peek_is_qcow2_v3,
     peek_is_vmdk_descriptor, reference_spells_path, resolve_vmdk_flat_descriptor,
     validate_backing_path, validate_backing_write_target, BackingChain, ChainError, ChainImage,
     ExternalDataFile, ImageFormat, InfoOperationResult,
@@ -67,9 +68,10 @@ use escape::{json_escape, terminal_safe, terminal_safe_path};
 use io_thread::{DeviceRole, IoDevice};
 use ioevent::IoEvent;
 use output_finish::{
-    flush_error, flush_one_output, open_finished_output, output_paths_to_flush, sector_rounded,
-    structured_convert_target, FinishedOutput, NoCreateFinish,
+    check_structured_no_create_target, flush_error, flush_one_output, open_finished_output,
+    output_paths_to_flush, structured_convert_target, FinishedOutput, NoCreateFinish,
 };
+use sector_rounding::{image_unroundable, sector_rounded, sector_rounded_length, unroundable};
 use stats::VmmStats;
 use virtio::VirtioBlockDevice;
 use vmdk_create::{
@@ -510,15 +512,6 @@ const EFER_LMA: u64 = 1 << 10;
 const PTE_PRESENT: u64 = 1 << 0;
 const PTE_WRITABLE: u64 = 1 << 1;
 const PTE_PAGE_SIZE: u64 = 1 << 7;
-
-/// A length as qemu-img reports it for a node it opens at sector
-/// granularity: rounded up to a 512-byte sector. That is the virtual
-/// size of an image with no header of its own -- raw, or unidentified
-/// -- and the protocol-level length of the container formats whose
-/// driver reads in sectors.
-fn sector_rounded_length(length: u64) -> u64 {
-    length.div_ceil(512) * 512
-}
 
 /// Multiplier for one qemu size suffix, or `None` when the byte is not
 /// a suffix at all. Transcribed from qemu's `suffix_mul`
@@ -2464,7 +2457,7 @@ mod differencing_parent_classification_tests {
     //! Tests for the classification helpers that decide how one hop of
     //! a walk treats a differencing VHD/VHDX parent, all of them
     //! exercised without opening a KVM guest: `classify_parent_walk`,
-    //! `is_windows_absolute_reference`, `resolve_reported_parent`, and
+    //! `is_windows_reference`, `resolve_reported_parent`, and
     //! the `UnresolvedParent` reasons they produce.
     //! `discover_backing_chain` itself runs the sandboxed info
     //! operation once per chain member, so what it does with each
@@ -2565,56 +2558,61 @@ mod differencing_parent_classification_tests {
         }
     }
 
-    // --- is_windows_absolute_reference ---------------------------------
+    // --- is_windows_reference ---------------------------------
 
     #[test]
-    fn windows_absolute_reference_true_cases() {
-        assert!(is_windows_absolute_reference(r"C:\images\parent.vhdx"));
-        assert!(is_windows_absolute_reference(r"z:\p.vhdx"));
-        assert!(is_windows_absolute_reference(
+    fn windows_reference_true_cases() {
+        assert!(is_windows_reference(r"C:\images\parent.vhdx"));
+        assert!(is_windows_reference(r"z:\p.vhdx"));
+        assert!(is_windows_reference(
             r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\p.vhdx"
         ));
-        assert!(is_windows_absolute_reference(r"\\server\share\p.vhdx"));
+        assert!(is_windows_reference(r"\\server\share\p.vhdx"));
         // Boundary: the shortest possible drive-letter root.
-        assert!(is_windows_absolute_reference(r"C:\"));
+        assert!(is_windows_reference(r"C:\"));
         // Either separator after the drive letter. This spelling used
         // to be classified relative, and so was joined onto the
         // image's directory -- the #899 hazard, reached by the form
         // qemu-img refuses for exactly the same reason it refuses the
         // backslash one.
-        assert!(is_windows_absolute_reference("C:/images/base.qcow2"));
-        assert!(is_windows_absolute_reference("z:/p.vhdx"));
-        assert!(is_windows_absolute_reference("C:/"));
+        assert!(is_windows_reference("C:/images/base.qcow2"));
+        assert!(is_windows_reference("z:/p.vhdx"));
+        assert!(is_windows_reference("C:/"));
+        // Drive-relative: nothing after the colon is a separator.
+        // qemu-img reads `C` as a protocol name for these exactly as it
+        // does for the two spellings above, so they name no file here
+        // either. They used to be classified relative and joined onto
+        // the image's directory (#1046).
+        assert!(is_windows_reference("C:base.qcow2"));
+        assert!(is_windows_reference("C:relative"));
+        assert!(is_windows_reference("C:"));
     }
 
     #[test]
-    fn windows_absolute_reference_false_cases() {
-        assert!(!is_windows_absolute_reference("parent.vhdx"));
-        assert!(!is_windows_absolute_reference("../sub/parent.vhdx"));
-        assert!(!is_windows_absolute_reference("/abs/parent.vhdx"));
-        assert!(!is_windows_absolute_reference(""));
-        assert!(!is_windows_absolute_reference("C:"));
-        // A colon alone is not enough: the third byte has to be a
-        // separator. `C:x` is a legal POSIX name and names a file
-        // relative to the image, which is what instar resolves it as.
-        assert!(!is_windows_absolute_reference("C:relative"));
-        // Shorter than three bytes: nothing at index 2 to check.
-        assert!(!is_windows_absolute_reference("C"));
-        assert!(!is_windows_absolute_reference("ab"));
+    fn windows_reference_false_cases() {
+        assert!(!is_windows_reference("parent.vhdx"));
+        assert!(!is_windows_reference("../sub/parent.vhdx"));
+        assert!(!is_windows_reference("/abs/parent.vhdx"));
+        assert!(!is_windows_reference(""));
+        // Shorter than a drive letter and its colon.
+        assert!(!is_windows_reference("C"));
+        assert!(!is_windows_reference("ab"));
+        // The colon has to be the second byte.
+        assert!(!is_windows_reference("base:C.qcow2"));
         // A digit is not a drive letter.
-        assert!(!is_windows_absolute_reference(r"1:\foo"));
+        assert!(!is_windows_reference(r"1:\foo"));
         // Two letters before the colon is not a single-letter drive.
-        assert!(!is_windows_absolute_reference(r"CC:\foo"));
+        assert!(!is_windows_reference(r"CC:\foo"));
         // A semicolon is not a colon.
-        assert!(!is_windows_absolute_reference(r"C;\foo"));
+        assert!(!is_windows_reference(r"C;\foo"));
         // The check is byte-based, not character-based: a non-ASCII
         // lead byte must not be mistaken for a drive letter.
-        assert!(!is_windows_absolute_reference("\u{e9}:\\foo"));
+        assert!(!is_windows_reference("\u{e9}:\\foo"));
     }
 
     #[test]
     fn backing_reference_is_absolute_in_either_convention() {
-        // #658: a Windows absolute reference must not be joined onto
+        // #658: a reference in Windows convention must not be joined onto
         // the image directory as though it were relative.
         assert!(backing_reference_is_absolute("/abs/parent.vhdx"));
         assert!(backing_reference_is_absolute(r"C:\images\parent.vhdx"));
@@ -2626,7 +2624,10 @@ mod differencing_parent_classification_tests {
         assert!(backing_reference_is_absolute("C:/unix/style"));
         assert!(!backing_reference_is_absolute("parent.vhdx"));
         assert!(!backing_reference_is_absolute("../sub/parent.vhdx"));
-        assert!(!backing_reference_is_absolute("C:relative"));
+        // Drive-relative is not absolute in Windows terms, but it names
+        // no file here and qemu-img prints it with no resolved path, so
+        // `info` must not join it onto the image's directory either.
+        assert!(backing_reference_is_absolute("C:relative"));
     }
 
     #[test]
@@ -2669,7 +2670,7 @@ mod differencing_parent_classification_tests {
         // the result would be NotFound or OutsideAllowlist instead.
         let result = resolve_reported_parent(&child, r"C:\images\parent.vhdx", &config, 0, &[]);
 
-        assert_eq!(result, Err(UnresolvedParent::WindowsAbsolutePath));
+        assert_eq!(result, Err(UnresolvedParent::WindowsPath));
     }
 
     /// A scheme-carrying reference is classified as such, not as a
@@ -2711,7 +2712,7 @@ mod differencing_parent_classification_tests {
 
         let result = resolve_reported_parent(&child, r"C:\images\parent.vhdx", &config, 0, &[]);
 
-        assert_eq!(result, Err(UnresolvedParent::WindowsAbsolutePath));
+        assert_eq!(result, Err(UnresolvedParent::WindowsPath));
     }
 
     // --- resolve_reported_parent: each other reason --------------------
@@ -2783,7 +2784,7 @@ mod differencing_parent_classification_tests {
     #[test]
     fn describe_strings_are_distinct_and_nonempty() {
         let variants = [
-            UnresolvedParent::WindowsAbsolutePath,
+            UnresolvedParent::WindowsPath,
             UnresolvedParent::SchemeReference,
             UnresolvedParent::OutsideAllowlist,
             UnresolvedParent::NotFound,
@@ -3473,14 +3474,15 @@ fn measure_extent_files<'a>(
 /// extent's file is exactly as long as its span, which is why the span
 /// stood in for the length until sparse extents resolved; a sparse
 /// extent's file is nothing like its span. An extent that cannot be
-/// stat'd falls back to its declared span.
+/// stat'd, or whose length has no rounded value, falls back to its
+/// declared span (no local file is near `u64::MAX` long to be refused).
 fn measure_extent_lengths<'a>(extents: impl Iterator<Item = (&'a Path, u64)>) -> Vec<u64> {
     extents
         .map(|(path, declared)| {
             // The apparent size is the file's length, which is what a
             // protocol node reports whether the file is sparse or not.
             file_disk_size(path, true)
-                .map(sector_rounded_length)
+                .and_then(sector_rounded_length)
                 .unwrap_or(declared)
         })
         .collect()
@@ -3560,7 +3562,7 @@ fn print_info_result(
     output_format: &str,
     vmdk_flat: Option<&crate::chain::ResolvedVmdkDescriptor>,
     remote_input: bool,
-) {
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(guest_::GuestMessage_::Payload::InfoResult(info)) = &msg.payload {
         // Get absolute path for filename
         let abs_path = std::fs::canonicalize(filename)
@@ -3587,29 +3589,51 @@ fn print_info_result(
         // carry the data, and they count towards the image's allocation.
         let disk_sizes = InfoDiskSizes::new(disk_size, vmdk_flat, ignore_quirks);
 
+        // For child file length, qemu-img reports the larger of:
+        // 1. The actual filesystem size
+        // 2. The calculated size based on internal metadata (e.g., L1 table for QCOW2)
+        // This handles both files with data beyond metadata (use actual size) and
+        // minimal files where metadata calculation exceeds actual size.
+        // With --ignore-quirks, use the actual filesystem size instead.
+        let child_file_length = if ignore_quirks {
+            file_size
+        } else {
+            std::cmp::max(file_size, info.actual_size)
+        };
+        // Rounded here, before any line is printed, so a length with no
+        // rounded value is refused rather than reported half way through.
+        // `actual_size` is the guest's report, so this is not a length a
+        // filesystem bounded. A format whose length is reported exactly
+        // never consumes the rounded figure, so it is not refused for it.
+        let refuse = |len| image_unroundable(filename, len);
+        let rounds_length = vmdk_flat.is_some()
+            || matches!(
+                info.format.as_str(),
+                "raw" | "unknown" | "parallels" | "bochs" | "cloop" | "dmg" | "qcow"
+            );
+        let (rounded_file_size, rounded_child_file_length) = if rounds_length {
+            (
+                sector_rounded_length(file_size).ok_or_else(|| refuse(file_size))?,
+                sector_rounded_length(child_file_length)
+                    .ok_or_else(|| refuse(child_file_length))?,
+            )
+        } else {
+            (file_size, child_file_length)
+        };
+
         if output_format == "json" {
-            // For child file length, qemu-img reports the larger of:
-            // 1. The actual filesystem size
-            // 2. The calculated size based on internal metadata (e.g., L1 table for QCOW2)
-            // This handles both files with data beyond metadata (use actual size) and
-            // minimal files where metadata calculation exceeds actual size.
-            // With --ignore-quirks, use the actual filesystem size instead.
-            let child_file_length = if ignore_quirks {
-                file_size
-            } else {
-                std::cmp::max(file_size, info.actual_size)
-            };
             print_info_result_json(
                 info,
                 &abs_path,
                 child_file_length,
+                rounded_child_file_length,
                 &disk_sizes,
                 extra_detail,
                 profile,
                 vmdk_flat,
                 remote_input,
             );
-            return;
+            return Ok(());
         }
 
         // Every string below that came from the guest is image data, or
@@ -3629,7 +3653,7 @@ fn print_info_result(
         // rounded up to 512-byte sectors. For structured formats (qcow2, vmdk, etc.),
         // use the virtual size from headers.
         let effective_virtual_size = if info.format == "raw" || info.format == "unknown" {
-            sector_rounded_length(file_size)
+            rounded_file_size
         } else if let Some(resolved) = vmdk_flat {
             // The guest sums the spans the descriptor declares; qemu-img
             // sums each sparse extent's own header capacity, which the host
@@ -3684,7 +3708,7 @@ fn print_info_result(
             let backing_file_str = info.backing_file.as_str();
             // If backing file is relative, show both the stored name and actual path
             // (qemu-img shows "backing file: <name> (actual path: <resolved>)").
-            // A Windows absolute reference is not relative, whatever POSIX says.
+            // A reference in Windows convention is not relative, whatever POSIX says.
             // A remote input has no directory to resolve against, so only
             // the recorded name is printed for it.
             match resolved_backing_filename(backing_file_str, &abs_path, remote_input)
@@ -3864,17 +3888,6 @@ fn print_info_result(
                 }
             }
 
-            // For file length, qemu-img reports the larger of:
-            // 1. The actual filesystem size
-            // 2. The calculated size based on internal metadata (e.g., L1 table for QCOW2)
-            // This handles both files with data beyond metadata (use actual size) and
-            // minimal files where metadata calculation exceeds actual size.
-            // With --ignore-quirks, use the actual filesystem size instead.
-            let child_file_length = if ignore_quirks {
-                file_size
-            } else {
-                std::cmp::max(file_size, info.actual_size)
-            };
             // qemu-img reports the protocol-node length rounded up to a
             // 512-byte sector for the container formats whose driver opens the
             // underlying file at 512-sector granularity: raw, the VMDK flat
@@ -3891,7 +3904,7 @@ fn print_info_result(
                 "raw" | "parallels" | "bochs" | "cloop" | "dmg" | "qcow"
             ) || vmdk_flat.is_some();
             let effective_child_file_length = if rounds_protocol_length {
-                sector_rounded_length(child_file_length)
+                rounded_child_file_length
             } else {
                 child_file_length
             };
@@ -3909,6 +3922,7 @@ fn print_info_result(
             );
         }
     }
+    Ok(())
 }
 
 /// Print info result in JSON format (matching qemu-img info --output=json)
@@ -3921,6 +3935,7 @@ fn print_info_result_json(
     info: &guest_::InfoResultMessage,
     abs_path: &str,
     child_file_length: u64,
+    rounded_child_file_length: u64,
     disk_sizes: &InfoDiskSizes,
     extra_detail: bool,
     profile: &version::OutputProfile,
@@ -3938,7 +3953,7 @@ fn print_info_result_json(
     // VMM must use the real file length instead.
     let is_unstructured = info.format == "raw" || info.format == "unknown";
     let effective_virtual_size = if is_unstructured {
-        sector_rounded_length(child_file_length)
+        rounded_child_file_length
     } else if let Some(resolved) = vmdk_flat {
         // As in the human output: the host's header-capacity sum, not the
         // guest's sum of the descriptor's spans.
@@ -3963,7 +3978,7 @@ fn print_info_result_json(
             "parallels" | "bochs" | "cloop" | "dmg" | "qcow"
         );
     let effective_child_file_length = if rounds_protocol_length {
-        sector_rounded_length(child_file_length)
+        rounded_child_file_length
     } else {
         child_file_length
     };
@@ -4026,7 +4041,7 @@ fn print_info_result_json(
         // descriptor file as unstructured (qemu-img does) and round
         // its virtual-size up to a sector.
         let descriptor_vsize = if vmdk_flat.is_some() {
-            sector_rounded_length(effective_child_file_length)
+            rounded_child_file_length
         } else {
             effective_child_file_length
         };
@@ -4861,15 +4876,15 @@ enum ParentWalk {
 /// propagates every error instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnresolvedParent {
-    /// The reference is a Windows absolute path -- a drive-letter path
-    /// or a `\\`-rooted UNC or volume path. VHDX reports the
-    /// `absolute_win32_path` and `volume_path` locator keys verbatim,
-    /// by design, and there is no correct way to turn one into a host
-    /// path: a drive letter names a volume this host has no mapping
-    /// for. Rewriting one into POSIX convention would invent a host
-    /// path and then hand that invention to the allowlist check, so
-    /// the walk stops instead.
-    WindowsAbsolutePath,
+    /// The reference is written in Windows convention -- a drive-letter
+    /// path (absolute or drive-relative) or a `\\`-rooted UNC or volume
+    /// path. VHDX reports the `absolute_win32_path` and `volume_path`
+    /// locator keys verbatim, by design, and there is no correct way to
+    /// turn one into a host path: a drive letter names a volume this
+    /// host has no mapping for. Rewriting one into POSIX convention
+    /// would invent a host path and then hand that invention to the
+    /// allowlist check, so the walk stops instead.
+    WindowsPath,
     /// The reference carries a URL scheme. A reference inside an image
     /// is data its author chose, so a scheme there is never a request
     /// instar honours: only an input the operator names on the command
@@ -4877,7 +4892,7 @@ enum UnresolvedParent {
     /// [`UnresolvedParent::Unresolvable`] because the refusal knows
     /// exactly why, and reporting it as a generic failure would throw
     /// that away -- the same reasoning as
-    /// [`UnresolvedParent::WindowsAbsolutePath`].
+    /// [`UnresolvedParent::WindowsPath`].
     SchemeReference,
     /// The reference resolved to a path outside the backing file
     /// allowlist. The check ran and rejected it; nothing was opened.
@@ -4903,8 +4918,8 @@ impl UnresolvedParent {
     /// says which happened.
     fn describe(self) -> &'static str {
         match self {
-            UnresolvedParent::WindowsAbsolutePath => {
-                "is a Windows absolute path and cannot be resolved on this host"
+            UnresolvedParent::WindowsPath => {
+                "is written in Windows convention and cannot be resolved on this host"
             }
             UnresolvedParent::SchemeReference => {
                 "carries a URL scheme, which instar never fetches from inside an image"
@@ -4951,9 +4966,11 @@ fn resolved_backing_filename(
 /// down the relative branch and printed a joined path such as
 /// `/images/C:\parent.vhdx`, a file that cannot exist (issue #658).
 /// Such a reference is absolute in its own convention, and like a POSIX
-/// absolute one it is reported only as the image records it.
+/// absolute one it is reported only as the image records it. A
+/// drive-relative `C:base.qcow2` is counted with them: it is no more a
+/// path on this host, and qemu-img prints it with no resolved path.
 fn backing_reference_is_absolute(reference: &str) -> bool {
-    Path::new(reference).is_absolute() || is_windows_absolute_reference(reference)
+    Path::new(reference).is_absolute() || is_windows_reference(reference)
 }
 
 /// The stderr line a reporting walk prints when it stops at a
@@ -5002,8 +5019,8 @@ fn resolve_reported_parent(
     depth_after_child: usize,
     seen_paths: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, UnresolvedParent> {
-    if is_windows_absolute_reference(reference) {
-        return Err(UnresolvedParent::WindowsAbsolutePath);
+    if is_windows_reference(reference) {
+        return Err(UnresolvedParent::WindowsPath);
     }
     if check_chain_depth(depth_after_child, security_config).is_err() {
         return Err(UnresolvedParent::TooDeep);
@@ -5304,7 +5321,10 @@ fn discover_backing_chain(
         // 65536 bytes while `instar info`, which applies this rule for
         // itself when it prints, said 1536 for the same file.
         let virtual_size = if matches!(image_format, ImageFormat::Raw | ImageFormat::Unknown) {
-            sector_rounded_length(file_size)
+            sector_rounded_length(file_size).ok_or_else(|| ChainError::UnroundableLength {
+                image: current.clone(),
+                length: file_size,
+            })?
         } else {
             info_result.virtual_size
         };
@@ -7177,12 +7197,12 @@ mod output_config_writer_tests {
         let table = layout_output_extents(
             &[
                 request(DEVICE_SECTOR, Flat),
-                request(2 * DEVICE_SECTOR, Sparse),
+                request_with_metadata(2 * DEVICE_SECTOR, Sparse, DEVICE_SECTOR),
             ],
             DEVICE_SECTOR,
         )
         .expect("layout");
-        assert_eq!(table.device_capacity(), 3 * DEVICE_SECTOR);
+        assert_eq!(table.device_capacity(), 4 * DEVICE_SECTOR);
         write_output_config(&guest_mem, &table).expect("write the page");
 
         let at_u32 = |offset: u64| {
@@ -7209,7 +7229,7 @@ mod output_config_writer_tests {
         assert_eq!(at_u32(40), shared::OutputExtent::KIND_FLAT);
         assert_eq!(at_u32(44), 0);
         assert_eq!(at_u64(48), DEVICE_SECTOR);
-        assert_eq!(at_u64(56), 2 * DEVICE_SECTOR);
+        assert_eq!(at_u64(56), 3 * DEVICE_SECTOR);
         assert_eq!(at_u64(64), 2 * DEVICE_SECTOR);
         assert_eq!(at_u32(72), shared::OutputExtent::KIND_SPARSE);
         assert_eq!(at_u32(76), 0);
@@ -7222,16 +7242,17 @@ mod output_config_writer_tests {
     fn output_config_the_host_writes_is_one_the_guest_accepts() {
         let guest_mem = config_memory();
         let spans = [2 * DEVICE_SECTOR, 5 * DEVICE_SECTOR, DEVICE_SECTOR];
+        let metadata = DEVICE_SECTOR;
         let table = layout_output_extents(
             &[
                 request(spans[0], Flat),
-                request(spans[1], Sparse),
+                request_with_metadata(spans[1], Sparse, metadata),
                 request(spans[2], Flat),
             ],
             DEVICE_SECTOR,
         )
         .expect("layout");
-        assert_eq!(table.device_capacity(), 8 * DEVICE_SECTOR);
+        assert_eq!(table.device_capacity(), 9 * DEVICE_SECTOR);
         assert_eq!(table.sector_size(), DEVICE_SECTOR);
         write_output_config(&guest_mem, &table).expect("write");
 
@@ -7253,12 +7274,12 @@ mod output_config_writer_tests {
                 (0, spans[0], spans[0], shared::OutputExtent::KIND_FLAT),
                 (
                     spans[0],
-                    spans[1],
+                    spans[1] + metadata,
                     spans[1],
                     shared::OutputExtent::KIND_SPARSE
                 ),
                 (
-                    spans[0] + spans[1],
+                    spans[0] + spans[1] + metadata,
                     spans[2],
                     spans[2],
                     shared::OutputExtent::KIND_FLAT
@@ -10677,7 +10698,13 @@ fn describe_standalone_image(
     // rounded up to a 512-byte sector is what qemu-img reports, the same
     // rule chain discovery applies to a raw member.
     let virtual_size = if matches!(format, ImageFormat::Raw | ImageFormat::Unknown) {
-        sector_rounded_length(opened.apparent_size)
+        sector_rounded_length(opened.apparent_size).ok_or_else(|| {
+            format!(
+                "{}: {}",
+                terminal_safe(name),
+                unroundable("file length", opened.apparent_size, 512)
+            )
+        })?
     } else {
         described.virtual_size
     };
@@ -17711,7 +17738,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                                     &args.output,
                                     vmdk_flat_resolved.as_ref(),
                                     matches!(input_source, fetch::InputSource::Url(_)),
-                                );
+                                )?;
                             } else {
                                 debug!("{}", format_message(&msg));
                             }
@@ -21057,6 +21084,15 @@ fn execute_convert(
     };
 
     let is_structured_output = structured_convert_target(target_format, is_vmdk_flat_output);
+    // A structured `--no-create` target is held to its format and its
+    // declared virtual size, as qemu-img holds it.
+    if exec.no_create && is_structured_output {
+        check_structured_no_create_target(
+            &exec.output,
+            image_format_name(target_format),
+            out_vsize,
+        )?;
+    }
     // The guest VHD writer declares a CHS-rounded virtual size for a
     // windowed dd copy (it stamps `chs_rounded_size(out_vsize)`, matching
     // qemu-img dd; see convert/main.rs ImageFormat::Vhd). That rounding can
@@ -21132,6 +21168,7 @@ fn execute_convert(
             output_capacity
         } else {
             sector_rounded(out_vsize, exec.sector_size)
+                .ok_or_else(|| unroundable("virtual size", out_vsize, exec.sector_size.into()))?
         };
         // A raw target shorter than the conversion needs is refused,
         // as qemu-img refuses it ("output file is smaller than input
@@ -21140,8 +21177,8 @@ fn execute_convert(
         // extending it past the size they set is the same class of
         // surprise as truncating it. For a raw target the file's length
         // is its virtual size, so the comparison can be made here; a
-        // structured target's declared virtual size is not read, which
-        // is recorded in docs/convert.md.
+        // structured target was held to its declared virtual size
+        // above.
         //
         // Three things the length of a path is not:
         //
@@ -21305,7 +21342,13 @@ fn execute_convert(
             // file that ends inside one is a padded full sector. The device
             // has to take it; the file is cut back to its real length once
             // the guest finishes.
-            sector_rounded(geometry.fixed_file_length, exec.sector_size),
+            sector_rounded(geometry.fixed_file_length, exec.sector_size).ok_or_else(|| {
+                unroundable(
+                    "VHDX file length",
+                    geometry.fixed_file_length,
+                    exec.sector_size.into(),
+                )
+            })?,
             &mut opened,
         )?
     } else if is_structured_output {
@@ -21325,7 +21368,8 @@ fn execute_convert(
         // (write beyond capacity) and the conversion stalls. Round the
         // backing capacity up to the output sector size; the file is
         // truncated back to out_vsize after the guest finishes.
-        let raw_capacity = sector_rounded(out_vsize, exec.sector_size);
+        let raw_capacity = sector_rounded(out_vsize, exec.sector_size)
+            .ok_or_else(|| unroundable("virtual size", out_vsize, exec.sector_size.into()))?;
         BackingStore::open(
             &output_file_path,
             false,
@@ -22031,7 +22075,8 @@ fn execute_convert(
     // the truncate-on-open this path used to do (issue #951).
     if !is_structured_output && flat_extent_path.is_none() && !exec.no_create {
         if exec.window.is_some() {
-            let rounded = sector_rounded(out_vsize, exec.sector_size);
+            let rounded = sector_rounded(out_vsize, exec.sector_size)
+                .ok_or_else(|| unroundable("virtual size", out_vsize, exec.sector_size.into()))?;
             let f = std::fs::OpenOptions::new().write(true).open(&exec.output)?;
             f.set_len(rounded)?;
         } else if skip_zeros {
@@ -27525,7 +27570,7 @@ fn refuse_windows_backing_argument(
     op: &str,
     reference: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if is_windows_absolute_reference(reference) {
+    if is_windows_reference(reference) {
         return Err(format!(
             "{op}: backing reference '{}' is written in Windows convention, which names \
              no file on this host; it would record a reference that instar and qemu-img \
