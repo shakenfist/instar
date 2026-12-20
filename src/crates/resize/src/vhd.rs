@@ -123,7 +123,7 @@ fn compute_new_max_entries(new_virtual_size: u64, block_size: u32) -> u32 {
 /// block's host byte offset. None if every entry is unallocated.
 fn first_allocated_block_offset(bat_bytes: &[u8], block_size: u32) -> Option<u64> {
     let mut min: Option<u64> = None;
-    for chunk in bat_bytes.chunks_exact(4) {
+    for chunk in bat_bytes.as_chunks::<4>().0 {
         let entry = be_u32(chunk, 0);
         if entry == BAT_UNALLOCATED {
             continue;
@@ -206,11 +206,8 @@ fn build_bat_extension(
     if buf.len() < bytes {
         return Err(ResizeError::ScratchTooSmall);
     }
-    for chunk in buf[..bytes].chunks_exact_mut(4) {
-        chunk[0] = 0xFF;
-        chunk[1] = 0xFF;
-        chunk[2] = 0xFF;
-        chunk[3] = 0xFF;
+    for chunk in buf[..bytes].as_chunks_mut::<4>().0 {
+        *chunk = [0xFF; 4];
     }
     Ok(bytes)
 }
@@ -370,11 +367,8 @@ fn plan_dynamic_grow_relocate<'a>(
             .min(old_bat_bytes)
             .min(bat_buf.len());
         bat_buf[..copy_len].copy_from_slice(&opts.existing_bat[..copy_len]);
-        for chunk in bat_buf[copy_len..].chunks_exact_mut(4) {
-            chunk[0] = 0xFF;
-            chunk[1] = 0xFF;
-            chunk[2] = 0xFF;
-            chunk[3] = 0xFF;
+        for chunk in bat_buf[copy_len..].as_chunks_mut::<4>().0 {
+            *chunk = [0xFF; 4];
         }
     }
 

@@ -1961,10 +1961,8 @@ pub fn count_allocated_in_l2_standard(l2_bytes: &[u8], cluster_size: u64) -> u64
     if cluster_size == 0 {
         return 0;
     }
-    let allocated = l2_bytes
-        .chunks_exact(8)
-        .filter(|c| u64::from_be_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) != 0)
-        .count() as u64;
+    let (l2, _) = l2_bytes.as_chunks::<8>();
+    let allocated = l2.iter().filter(|c| u64::from_be_bytes(**c) != 0).count() as u64;
     allocated.saturating_mul(cluster_size)
 }
 
@@ -2071,10 +2069,8 @@ pub fn walk_l2_standard(
         return Ok(0);
     }
     let mut allocated_bytes: u64 = 0;
-    for (i, chunk) in l2_bytes.chunks_exact(8).enumerate() {
-        let entry = u64::from_be_bytes([
-            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-        ]);
+    for (i, chunk) in l2_bytes.as_chunks::<8>().0.iter().enumerate() {
+        let entry = u64::from_be_bytes(*chunk);
         let v = base_virtual_offset.saturating_add((i as u64).saturating_mul(cluster_size));
         if v >= virtual_size {
             // OOB: cluster starts at or past virtual_size; no
@@ -2405,7 +2401,7 @@ pub fn count_allocated_in_l2_extended(
     }
     let subcluster_size = cluster_size / QCOW_EXTL2_SUBCLUSTERS_PER_CLUSTER as u64;
     let mut total: u64 = 0;
-    for (i, chunk) in l2_bytes.chunks_exact(16).enumerate() {
+    for (i, chunk) in l2_bytes.as_chunks::<16>().0.iter().enumerate() {
         let l2_entry = u64::from_be_bytes([
             chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
         ]);

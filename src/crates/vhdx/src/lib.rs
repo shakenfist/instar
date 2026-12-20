@@ -1904,7 +1904,7 @@ pub(crate) fn for_each_payload_bat_entry(
     let group = chunk_ratio as u64 + 1;
     let total_payload = total_payload_blocks as u64;
     let mut payload_seen = payload_seen_in;
-    for (offset, chunk) in bat_bytes.chunks_exact(8).enumerate() {
+    for (offset, chunk) in bat_bytes.as_chunks::<8>().0.iter().enumerate() {
         let i = start_entry_index + offset as u64;
         let slot_in_group = i % group;
         if slot_in_group >= chunk_ratio as u64 {
@@ -3330,7 +3330,7 @@ impl VhdxState {
             let aligned_len = meaningful_len - (meaningful_len % 8);
             let aligned = &meaningful[..aligned_len];
 
-            for (offset, raw) in aligned.chunks_exact(8).enumerate() {
+            for (offset, raw) in aligned.as_chunks::<8>().0.iter().enumerate() {
                 let i = entry_index + offset as u64;
                 let slot_in_group = i % group;
                 if slot_in_group >= self.chunk_ratio as u64 {
@@ -4546,7 +4546,12 @@ pub fn fill_fixed_bat(
         .and_then(|bytes| bytes.checked_add(layout.fixed_data_start))
         .ok_or(BatFillError::Overflow)?;
 
-    for (slot, index) in out.chunks_exact_mut(ENTRY_LEN).zip(first_entry..end) {
+    for (slot, index) in out
+        .as_chunks_mut::<ENTRY_LEN>()
+        .0
+        .iter_mut()
+        .zip(first_entry..end)
+    {
         let entry = if index >= bat_entries {
             // Padding: past the last entry the image needs.
             0
@@ -4572,7 +4577,7 @@ pub fn fill_fixed_bat(
                 }
             }
         };
-        slot.copy_from_slice(&entry.to_le_bytes());
+        *slot = entry.to_le_bytes();
     }
     Ok(())
 }
