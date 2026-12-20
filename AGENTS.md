@@ -217,7 +217,9 @@ Per-format feature detail is in
   Never buy the lines back by deleting comments or docstrings. A
   comment block over fifteen lines is ratcheted the same way, against
   `tools/comment-block-baseline`: lengthening or adding one fails the
-  hook until its entry is raised by hand. See "Source file size" in
+  hook until the block is rewritten to the `comment-proportion` rule or
+  its entry is raised by hand. Rewriting a bloated comment is not the
+  same as deleting a reason. See "Source file size" in
   [docs/development/conventions.md](docs/development/conventions.md).
 
 - **A function over 320 lines must say why it is long.** The workspace

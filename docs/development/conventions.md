@@ -199,8 +199,9 @@ had run `pre-commit install`.
 The same script carries a second pass, over comment blocks, which is
 the enforcement half of `PUSH-AUDIT.md`'s `comment-proportion` block in
 the way this one is of `source-file-size`. A comment block is a run of
-full-line `#` or `//` comments (not `///` or `//!` doc comments) with
-no code line between them, and one over fifteen lines is oversize.
+full-line `#` or `//` comments (not `///` or `//!` doc comments, though
+a `////` ruler is a comment line and does not split a block) with no
+code line between them, and one over fifteen lines is oversize.
 Blank lines neither end a block nor count towards its length, so
 comment paragraphs separated only by blank lines are one block, and a
 file of nothing but comments is a single block. A first-line `#!` is a
@@ -228,7 +229,9 @@ oversize block lands in a new file, needs the entry moved to the new
 path by hand: `--update` drops the old entry but never adds the new
 one. A block the rule would accept can still fail the hook by
 outgrowing its entry; that asks for a raised entry and a reason, not a
-shorter comment.
+shorter comment. A header block that doubles as `--help` text
+(`tools/test-package-functional.sh`) is ratcheted like any other, and
+extending that help text is a legitimate raised entry.
 
 `tools/comment-block-exclude` is the comment pass's own exclude file,
 in the same format as `tools/source-size-exclude` below. It holds
