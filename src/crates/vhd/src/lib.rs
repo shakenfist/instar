@@ -5374,8 +5374,8 @@ mod tests {
     fn a_block_on_a_parent_locator_overlaps_a_declared_region() {
         // A block clear of the footer copy, the dynamic header and the
         // BAT, so a locator is the only region it can touch (#910).
+        // The guard never reads `disk_type`; only parse gates regions.
         let mut state = arithmetic_only_state(4096);
-        state.disk_type = DISK_TYPE_DIFFERENCING;
         let (start, len) = (0x10_0000, 512 + 4096);
         assert!(!state.block_overlaps_a_declared_region(start, len));
 

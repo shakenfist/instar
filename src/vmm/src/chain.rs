@@ -464,7 +464,7 @@ impl std::fmt::Display for ChainError {
                 write!(
                     f,
                     "{}: {}",
-                    terminal_safe(&image.to_string_lossy()),
+                    crate::escape::terminal_safe_path(image),
                     crate::sector_rounding::unroundable("file length", *length, 512)
                 )
             }

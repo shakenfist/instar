@@ -52,6 +52,16 @@ pub(crate) fn unroundable(what: &str, length: u64, sector_size: u64) -> String {
     )
 }
 
+/// [`unroundable`] for an image's own file length, prefixed with the
+/// image's name as the chain and standalone refusals are.
+pub(crate) fn image_unroundable(image: &str, length: u64) -> String {
+    format!(
+        "{}: {}",
+        crate::escape::terminal_safe(image),
+        unroundable("file length", length, 512)
+    )
+}
+
 const QEMU_SECTOR: u64 = 512;
 
 #[cfg(test)]

@@ -174,7 +174,9 @@ reference when it reads one back, so recording one would author an
 image whose chain neither instar nor `qemu-img` can walk.
 `qemu-img` writes it and leaves the failure to whoever opens the
 image next; instar is deliberately the stricter of the two here.
-`create -b` refuses the same spellings.
+`create -b` refuses the same spellings. A POSIX file genuinely named
+`c:base.qcow2` is referenced as `./c:base.qcow2`, which the classifier
+does not match.
 
 A qcow2 overlay also records its backing's *format*, in a header
 extension, and a reader trusts that field over probing the file. So

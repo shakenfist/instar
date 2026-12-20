@@ -71,7 +71,7 @@ use output_finish::{
     check_structured_no_create_target, flush_error, flush_one_output, open_finished_output,
     output_paths_to_flush, structured_convert_target, FinishedOutput, NoCreateFinish,
 };
-use sector_rounding::{sector_rounded, sector_rounded_length, unroundable};
+use sector_rounding::{image_unroundable, sector_rounded, sector_rounded_length, unroundable};
 use stats::VmmStats;
 use virtio::VirtioBlockDevice;
 use vmdk_create::{
@@ -2612,7 +2612,7 @@ mod differencing_parent_classification_tests {
 
     #[test]
     fn backing_reference_is_absolute_in_either_convention() {
-        // #658: a Windows absolute reference must not be joined onto
+        // #658: a reference in Windows convention must not be joined onto
         // the image directory as though it were relative.
         assert!(backing_reference_is_absolute("/abs/parent.vhdx"));
         assert!(backing_reference_is_absolute(r"C:\images\parent.vhdx"));
@@ -3475,7 +3475,7 @@ fn measure_extent_files<'a>(
 /// stood in for the length until sparse extents resolved; a sparse
 /// extent's file is nothing like its span. An extent that cannot be
 /// stat'd, or whose length has no rounded value, falls back to its
-/// declared span.
+/// declared span (no local file is near `u64::MAX` long to be refused).
 fn measure_extent_lengths<'a>(extents: impl Iterator<Item = (&'a Path, u64)>) -> Vec<u64> {
     extents
         .map(|(path, declared)| {
@@ -3605,6 +3605,7 @@ fn print_info_result(
         // `actual_size` is the guest's report, so this is not a length a
         // filesystem bounded. A format whose length is reported exactly
         // never consumes the rounded figure, so it is not refused for it.
+        let refuse = |len| image_unroundable(filename, len);
         let rounds_length = vmdk_flat.is_some()
             || matches!(
                 info.format.as_str(),
@@ -3612,10 +3613,9 @@ fn print_info_result(
             );
         let (rounded_file_size, rounded_child_file_length) = if rounds_length {
             (
-                sector_rounded_length(file_size)
-                    .ok_or_else(|| unroundable("file length", file_size, 512))?,
+                sector_rounded_length(file_size).ok_or_else(|| refuse(file_size))?,
                 sector_rounded_length(child_file_length)
-                    .ok_or_else(|| unroundable("file length", child_file_length, 512))?,
+                    .ok_or_else(|| refuse(child_file_length))?,
             )
         } else {
             (file_size, child_file_length)
@@ -3708,7 +3708,7 @@ fn print_info_result(
             let backing_file_str = info.backing_file.as_str();
             // If backing file is relative, show both the stored name and actual path
             // (qemu-img shows "backing file: <name> (actual path: <resolved>)").
-            // A Windows absolute reference is not relative, whatever POSIX says.
+            // A reference in Windows convention is not relative, whatever POSIX says.
             // A remote input has no directory to resolve against, so only
             // the recorded name is printed for it.
             match resolved_backing_filename(backing_file_str, &abs_path, remote_input)

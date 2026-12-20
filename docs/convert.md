@@ -353,17 +353,17 @@ host parses nothing of the target itself. A target whose format is
 wrong, or whose declared size is smaller than the source's, is left
 exactly as it was.
 
-Only a regular file is read this way. A structured image written onto a
-block device is not, because the probe measures its input with `stat`,
-which reports 0 for a device node
-([#1045](https://github.com/shakenfist/instar/issues/1045)); such a
-target is written into unchecked, as every structured `-n` target was
-before.
+> **Divergence.** Only a regular file is read this way. A structured
+> image written onto a block device is not, because the probe measures
+> its input with `stat`, which reports 0 for a device node
+> ([#1045](https://github.com/shakenfist/instar/issues/1045)); such a
+> target is written into unchecked, as every structured `-n` target was
+> before. qemu-img checks the target whatever it is.
 
-Converting into a target in the right format that declares *more* than
-the source still differs from qemu-img: qemu writes through the target's
-own metadata and keeps its declared size, where instar writes a fresh
-image of the source's size over it.
+> **Divergence.** Converting into a target in the right format that
+> declares *more* than the source: qemu writes through the target's own
+> metadata and keeps its declared size, where instar writes a fresh
+> image of the source's size over it.
 
 > **Divergence.** A structured `-n` target longer than the image this
 > run writes keeps its trailing bytes, which are the previous image's.
