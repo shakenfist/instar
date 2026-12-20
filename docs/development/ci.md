@@ -249,6 +249,19 @@ audit reads, and points back at this section; that file is a statement
 of what the setting is, and nothing in the repository can prove it, so
 the two are kept in step by whoever changes either.
 
+**What approving a run starts is listed in
+`.github/fork-exposure.json`.** It has one entry per self-hosted job a
+fork's pull request can reach, keyed `<workflow file>:<job id>`, giving
+an `exposure` level (`RUNS_PR_CODE`, `READS_PR_CODE`, `NO_CHECKOUT`,
+`ELSEWHERE` or `UNREACHABLE`) and a `reason` saying what the job runs
+from the checkout. Nearly every lane is `RUNS_PR_CODE`, because nearly
+every lane runs `make instar` or a script from `tools/`, and that is
+what a maintainer is agreeing to by approving the run. A new
+self-hosted `pull_request` job needs an entry, or the fleet's
+`fork-inventory` consistency audit fails. A changed job needs its entry
+re-read, because the audit checks only that each entry exists and is
+well formed, not that it is true.
+
 ### apt and its locks
 
 A runner can still be running its own apt job (`apt-daily`, or an

@@ -1,0 +1,70 @@
+{
+  "agent-context.yml:skillsaw": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out the branch, pip installs the branch's tools/ci/pre-commit-requirements.txt into a venv, and runs the skillsaw hook as the branch's .pre-commit-config.yaml defines it, so the branch chooses both the packages and the hook revision. Unguarded; a fork's run waits for approval."
+  },
+  "codeql-analysis.yml:analyze": {
+    "exposure": "READS_PR_CODE",
+    "reason": "Checks out the branch and runs CodeQL init and analyze for python and actions only, with no autobuild step and no build of the Rust workspace, so the extractor reads the sources as data. The job's own condition is false when the head repository is not this one, so a fork's run skips it even after approval; the guard is in a file the pull request can edit, so the approval gate is still the boundary."
+  },
+  "coverage-fuzz.yml:coverage-fuzz": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/ci/prepare-testdata.sh from the checkout clones instar-testdata with GITLAB_TESTDATA_TOKEN in its environment (a secret a fork's pull_request run is not given), tools/ci/install-docker.sh and scripts/extract-fuzz-corpus.py from the checkout, builds the branch's instar-build devcontainer, and runs cargo fuzz build and the fuzz targets from the branch's src/fuzz in it with GITHUB_TOKEN (issues: write) passed to the crash reporter. The corpus push and its GitLab push token are limited to schedule and workflow_dispatch. Unguarded; a fork's run waits for approval."
+  },
+  "differential-fuzz.yml:differential-fuzz": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "make instar builds the instar-release image from the branch's src/.devcontainer/build Dockerfile and compiles the branch's workspace in it, so the branch chooses the crates and its build scripts and proc-macros execute, then builds the branch's instar-build devcontainer and runs the branch's scripts/differential-fuzz.py in it against /dev/kvm with GITHUB_TOKEN (issues: write) in its environment; on a pull request it passes no --create-issues. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:check_paths": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out the branch and runs its repository guards from the checkout: tools/ci/check-no-changelog.sh, tools/source-size-ratchet.py, tools/ci/check-doc-links.py and the other tools/ci check scripts, and tools/ci/apt-get.sh under sudo if python3 is missing; then a pinned dorny/paths-filter reads the diff. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:ci-tooling": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/ci/apt-get.sh under sudo and some sixty guard and self-test scripts from the checkout's tools/ci, tools/audit, tools/mutate and tools/, plus python3 -m unittest over tools/ci. Every script it runs is the branch's copy. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:build-and-test": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "make instar builds the instar-release image from the branch's src/.devcontainer/build Dockerfile and compiles the branch's workspace in it, so the branch chooses the crates and its build scripts and proc-macros execute; then builds the branch's instar-build devcontainer and runs the branch's Rust tests in it, tools/ci/check-glibc-floor.sh, tools/ci/check-devcontainer-pins.sh and tools/ci/rust-feature-tests.sh, and the instar binary it built. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:package-smoke": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/ci/install-docker.sh from the checkout, builds instar and its .deb and .rpm with make instar and make package, and runs the branch's tools/test-package-install.sh to install them in ubuntu:22.04 and rockylinux:9 containers. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:integration-core": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/ci/prepare-testdata.sh from the checkout clones instar-testdata with GITLAB_TESTDATA_TOKEN in its environment (a secret a fork's pull_request run is not given) and the resparsify and install-docker scripts, then make instar builds the instar-release image from the branch's src/.devcontainer/build Dockerfile and compiles the branch's workspace in it, so the branch chooses the crates and its build scripts and proc-macros execute, then make test-container-core runs the branch's tests/ against the binaries under /dev/kvm, followed by tools/sweep-qemu-create.py and tools/ci/check-stestr-run.sh from the checkout. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:integration-convert-qcow2": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/ci/prepare-testdata.sh from the checkout clones instar-testdata with GITLAB_TESTDATA_TOKEN in its environment (a secret a fork's pull_request run is not given) and the resparsify and install-docker scripts, then make instar builds the instar-release image from the branch's src/.devcontainer/build Dockerfile and compiles the branch's workspace in it, so the branch chooses the crates and its build scripts and proc-macros execute, then make test-container-convert-qcow2 runs the branch's tests/ against the binaries under /dev/kvm. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:integration-convert-vhd": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/ci/prepare-testdata.sh from the checkout clones instar-testdata with GITLAB_TESTDATA_TOKEN in its environment (a secret a fork's pull_request run is not given) and the resparsify and install-docker scripts, then make instar builds the instar-release image from the branch's src/.devcontainer/build Dockerfile and compiles the branch's workspace in it, so the branch chooses the crates and its build scripts and proc-macros execute, then make test-container-convert-vhd runs the branch's tests/ against the binaries under /dev/kvm. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:snapshot-harnesses": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/ci/install-docker.sh from the checkout, then make instar builds the instar-release image from the branch's src/.devcontainer/build Dockerfile and compiles the branch's workspace in it, so the branch chooses the crates and its build scripts and proc-macros execute, then make snapshot-harnesses builds the branch's instar-build devcontainer and runs the branch's tools/snapshot-*.sh in it under /dev/kvm. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:oslo-crossval-master": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/ci/prepare-testdata.sh from the checkout clones instar-testdata with GITLAB_TESTDATA_TOKEN in its environment (a secret a fork's pull_request run is not given) and the install-docker script, then make instar builds the instar-release image from the branch's src/.devcontainer/build Dockerfile and compiles the branch's workspace in it, so the branch chooses the crates and its build scripts and proc-macros execute, then pip installs the branch's tests/requirements.txt and oslo.utils from openstack/oslo.utils master into a venv in the branch's instar-build devcontainer and runs the branch's test_oslo_crossval under /dev/kvm. Unguarded; a fork's run waits for approval."
+  },
+  "functional-tests.yml:can_enqueue": {
+    "exposure": "NO_CHECKOUT",
+    "reason": "Gate job: a jq expression over toJSON(needs) and a test of its result. No checkout step, so no branch content reaches the runner."
+  },
+  "lint.yml:lint": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Runs tools/ci/install-docker.sh from the checkout, then make lint builds the branch's .devcontainer/rust-lint image and runs rustfmt and clippy in it over the branch's workspace, so the branch chooses the crates and its build scripts and proc-macros execute. Unguarded; a fork's run waits for approval."
+  },
+  "mermaid-lint.yml:mermaid-lint": {
+    "exposure": "READS_PR_CODE",
+    "reason": "Checks out the branch without persisted credentials and runs shakenfist/actions' mermaid-lint composite action, whose checker and entry point come from that repository at a moving ref and which reads the branch's markdown and tools/mermaid-lint-exclude as data. The job's own condition is false when the head repository is not this one, so a fork's run skips it even after approval; the guard is in a file the pull request can edit, so the approval gate is still the boundary."
+  },
+  "supply-chain.yml:gitleaks": {
+    "exposure": "RUNS_PR_CODE",
+    "reason": "Checks out the branch's full history and installs gitleaks from Debian through the branch's tools/ci/apt-get.sh, which runs sudo apt-get, then runs gitleaks detect over the history with the branch's .gitleaks.toml. The scanner is the distribution's, but the wrapper it is installed through and the rules it applies are the branch's. Unguarded; a fork's run waits for approval."
+  }
+}
