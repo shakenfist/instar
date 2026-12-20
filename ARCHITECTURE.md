@@ -149,36 +149,35 @@ chain, the new backing chain, and so on. See
 [docs/chain-discovery.md](docs/chain-discovery.md) for how the VMM
 discovers backing chains in the first place.
 
-Writing an output as a set of extent files concatenated behind a
-single device, mirroring the read side, is how the split VMDK
-subformats are written. The ABI
-is defined — an `OutputConfig` structure at `OUTPUT_CONFIG_ADDR` that
-states each extent's reserved run of the device — the host
-lays out those runs, writes the page, and routes a write to the one
-extent whose run contains it, refusing rather than dividing one that
-would span two, and the guest resolves a position in that table and
-gates it before use (`OutputConfig::locate_virtual` and
-`verify_output_config` in `src/shared`). `create -f vmdk -o
-subformat=twoGbMaxExtentSparse` and `convert -O vmdk --subformat
-twoGbMaxExtentSparse` are its callers: the host cuts the disk into
-extents and writes the descriptor last, the guest writes each extent's
-header and both of its grain directories (and, for convert, its grain
-tables), and the image is several files. Every other output is still a single file, or — for
-`create`'s flat VMDK subformats — several files the host writes with no
-guest and no extent table. `convert`'s flat path runs the guest against a
-Raw target over the concatenated store, with the table published. How a span of the
-virtual disk differs from the run reserved for it is set out in
-[docs/vmdk/vmdk-format.md](docs/vmdk/vmdk-format.md). What such an
-output's failure leaves behind is decided by ordering rather than by a
-cleanup policy: the descriptor is written last, and is not written at
-all if an extent write or the per-extent finalise failed. So each
-operation keeps the cleanup it already had — `create` removes the files
-it made, `convert` keeps a partial output for parity with qemu-img — and
-neither can leave a descriptor pointing at a half-written set. See
-[docs/plans/PLAN-multi-extent-vmdk.md](docs/plans/PLAN-multi-extent-vmdk.md)
-for the plan and
-[docs/vmdk/vmdk-extents.md](docs/vmdk/vmdk-extents.md) for the read
+Writing one output as several extent files mirrors the read side: the
+host concatenates the files behind a single output device, and an
+`OutputConfig` structure at `OUTPUT_CONFIG_ADDR` states each extent's
+reserved run of that device. The host lays out the runs, writes the
+page, and routes each write to the one extent whose run contains it,
+refusing rather than dividing a write that would span two. The guest
+resolves a position in that table and gates it before use
+(`OutputConfig::locate_virtual` and `verify_output_config` in
+`src/shared`). How a span of the virtual disk differs from the run
+reserved for it is set out in
+[docs/vmdk/vmdk-format.md](docs/vmdk/vmdk-format.md);
+[docs/vmdk/vmdk-extents.md](docs/vmdk/vmdk-extents.md) covers the read
 side.
+
+Its callers are the split VMDK writers. For
+`create -f vmdk -o subformat=twoGbMaxExtentSparse` and
+`convert -O vmdk --subformat twoGbMaxExtentSparse`, the host cuts the
+disk into extents and the guest writes each extent's header and both
+of its grain directories (and, for convert, its grain tables).
+`convert`'s flat path runs the guest against a Raw target over the
+concatenated store, with the table published. `create`'s flat VMDK
+subformats are several files the host writes with no guest and no
+table; every other output is a single file. What a failed output
+leaves behind is decided by ordering rather than by a cleanup policy:
+the host writes the descriptor last, and not at all if an extent write
+or the per-extent finalise failed. So each operation keeps the cleanup
+it already had — `create` removes the files it made, `convert` keeps a
+partial output for parity with qemu-img — and neither can leave a
+descriptor pointing at a half-written set.
 
 Commit is the only v1 operation that opens an **input** device RW: the
 overlay attaches at input slot 0 RW so the guest's overlay-clear pass
