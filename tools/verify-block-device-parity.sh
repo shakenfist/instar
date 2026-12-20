@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Prove that `info`, `map` and `measure` read a block device as qemu-img
-# does: put a qcow2 on a loop device and diff each operation's output from
-# the two tools.
+# Prove that instar reads a block device as qemu-img does: put a qcow2 on
+# a loop device and diff each operation's output from the two tools.
+# `info`, `map`, `measure` and `check` are diffed as printed; `convert`
+# and `dd`, which before #1045 measured a device as empty through chain
+# discovery, are diffed by their outputs, and `compare` by its verdict.
 #
 # No pull-request job can run this: a loop device needs a privileged
 # container, and CI runs the suite unprivileged. That is the gap this
@@ -47,7 +49,8 @@ normalise_json() {
 }
 
 failed=0
-for cmd in 'info' 'info --output=json' 'map' 'map --output=json' 'measure -O qcow2' 'measure -O raw'; do
+for cmd in 'info' 'info --output=json' 'map' 'map --output=json' 'measure -O qcow2' 'measure -O raw' \
+        'check' 'compare img.qcow2'; do
     # shellcheck disable=SC2086 # the operation's words are split on purpose
     qemu-img ${cmd} "${dev}" > qemu.out 2>&1
     # shellcheck disable=SC2086
@@ -64,6 +67,25 @@ for cmd in 'info' 'info --output=json' 'map' 'map --output=json' 'measure -O qco
     else
         echo "DIFF  rc=${rc}  ${cmd}"
         cat diff.out
+        failed=1
+    fi
+done
+
+# Outputs rather than messages: each tool writes its own file, and the two
+# must hold the same bytes.
+for cmd in 'convert -O raw DEV OUT' 'dd if=DEV of=OUT bs=64k count=32'; do
+    rm -f qemu.raw instar.raw
+    qcmd="${cmd/DEV/${dev}}"
+    # shellcheck disable=SC2086
+    qemu-img ${qcmd/OUT/qemu.raw} > /dev/null 2>&1
+    # shellcheck disable=SC2086
+    timeout 60 "${instar}" ${qcmd/OUT/instar.raw} > instar.out 2>&1
+    rc=$?
+    if cmp qemu.raw instar.raw > /dev/null 2>&1; then
+        echo "SAME  rc=${rc}  ${cmd}"
+    else
+        echo "DIFF  rc=${rc}  ${cmd}"
+        cat instar.out
         failed=1
     fi
 done

@@ -4497,9 +4497,8 @@ fn execute_info_operation(
     sector_size: u32,
     unsafe_quirks: bool,
 ) -> Result<InfoOperationResult, Box<dyn std::error::Error>> {
-    // Get input file metadata
-    let input_metadata = std::fs::metadata(input_path)?;
-    let input_size = input_metadata.len();
+    // Not the stat's length, which is zero for a device node (#1045).
+    let input_size = input_byte_length(input_path)?;
 
     // Open backing store (input only, read-only)
     let input_backing = BackingStore::open(input_path, true, None, false)?;
@@ -4539,10 +4538,6 @@ struct DescribedInput {
 /// reach its bytes is the fetcher already serving them. The caller passes
 /// the store it opened, the length the protocol reported for it, and the
 /// name a failure should be reported under.
-///
-/// The split is deliberately not a widening of the path-based entry point:
-/// the length it takes is still the stat's, so chain discovery measures a
-/// block-device member exactly as it did (issue #1045).
 ///
 /// The store returns on the success path only. Every failure drops it, and
 /// so reaps a remote input's fetcher, because a failure here ends the
@@ -5256,13 +5251,12 @@ fn discover_backing_chain(
         // format readers can locate structures relative to EOF (e.g.
         // streamOptimized VMDK footer).
         //
-        // A stat failure is reported rather than read as a zero length:
-        // a raw or unknown member's virtual size is derived from this
-        // below, and a zero there surfaces downstream as "input image
-        // has zero virtual size", which names neither the file nor the
-        // real fault. The info operation has already opened the file by
-        // this point, so this is a guard, not an expected path.
-        let file_size = std::fs::metadata(&current)?.len();
+        // A failure to measure is reported rather than read as a zero
+        // length: a raw or unknown member's virtual size is derived from
+        // this below, and a member wrongly measured as empty converts to
+        // an empty image. Measured by seeking, because a device node's
+        // stat says zero (#1045).
+        let file_size = input_byte_length(&current)?;
         let actual_size = if info_result.actual_size > 0 {
             info_result.actual_size
         } else {
@@ -5875,7 +5869,7 @@ fn open_chain_image_backing(
         return Ok((BackingStore::open_concatenated(&members, true)?, capacity));
     }
     let backing = BackingStore::open(&image.path, true, None, false)?;
-    let capacity = std::fs::metadata(&image.path)?.len();
+    let capacity = input_byte_length(&image.path)?;
     Ok((backing, capacity))
 }
 
@@ -6157,7 +6151,7 @@ fn open_chain_devices(
         // keeps a 26-extent image's slot count at one.
         for data_file in image.data_devices() {
             let data_backing = BackingStore::open(&data_file.path, true, None, false)?;
-            let data_size = std::fs::metadata(&data_file.path)?.len();
+            let data_size = input_byte_length(&data_file.path)?;
             let mmio = device_mmio_base(idx);
             let vq = device_vq_base(idx);
             let device = VirtioBlockDevice::new(
@@ -6288,7 +6282,11 @@ fn open_chain_devices_rw(
             } else {
                 BackingStore::open(&data_file.path, true, None, false)?
             };
-            let data_size = std::fs::metadata(&data_file.path)?.len();
+            let data_size = if is_rw {
+                std::fs::metadata(&data_file.path)?.len()
+            } else {
+                input_byte_length(&data_file.path)?
+            };
             let mmio = device_mmio_base(idx);
             let vq = device_vq_base(idx);
             let device =
@@ -27617,10 +27615,11 @@ fn validate_vhdx_fixed_create_args(args: &CreateArgs) -> Result<(), Box<dyn std:
 /// The length of an input image in bytes, for a path that may name a
 /// device node: `backing::input_length` of the file the path opens.
 ///
-/// Only `info`, `map` and `measure` call this. The guest `info` probe
-/// that chain discovery runs, `check` and `commit` still take an input's
-/// length from the stat, so every other operation still sees a block
-/// device as a source with no bytes (issue #1045).
+/// Every host path that sizes an image it reads calls this: `info`,
+/// `map` and `measure`, the guest `info` probe that chain discovery and
+/// `commit` run, and the devices, data files included, that a composed
+/// chain attaches (#1030, #1045). An in-place operation's writable target
+/// keeps the stat; see `BackingStore::open`.
 ///
 /// The measurement is of the path, like the stat it replaces, so it
 /// carries the same window as every other pre-open stat of an input. The
