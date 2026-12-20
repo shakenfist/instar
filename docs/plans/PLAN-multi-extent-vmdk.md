@@ -737,7 +737,7 @@ this table whether it is merged.
 | 13. check and resize | [PLAN-multi-extent-vmdk-phase-13-check-resize.md](PLAN-multi-extent-vmdk-phase-13-check-resize.md) | Complete | b17bbcd9 |
 | 14. Baselines across the version matrix | [PLAN-multi-extent-vmdk-phase-14-baselines.md](PLAN-multi-extent-vmdk-phase-14-baselines.md) | Complete | 3d74551a |
 | 15. Integration tests | [PLAN-multi-extent-vmdk-phase-15-integration.md](PLAN-multi-extent-vmdk-phase-15-integration.md) | Complete | d4dab571 |
-| 16. Fuzzing | [PLAN-multi-extent-vmdk-phase-16-fuzz.md](PLAN-multi-extent-vmdk-phase-16-fuzz.md) | In progress | |
+| 16. Fuzzing | [PLAN-multi-extent-vmdk-phase-16-fuzz.md](PLAN-multi-extent-vmdk-phase-16-fuzz.md) | Complete | 81f2c81f |
 | 17. Documentation | PLAN-multi-extent-vmdk-phase-17-docs.md | Not started | |
 | 18. Push audit | - | Not started | |
 
