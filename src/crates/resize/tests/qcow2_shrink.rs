@@ -980,3 +980,47 @@ fn shrink_preserves_luks_header() {
     assert_eq!(exts.luks_header_offset, luks_ptr.0);
     assert_eq!(exts.luks_header_len, luks_ptr.1);
 }
+
+#[test]
+fn shrink_refuses_an_l1_slice_shorter_than_the_entry_count() {
+    // Issues #911 and #1049: the shrink walk indexed the L1 slice by
+    // entry number and panicked past its end. 4 GiB has 8 L1 entries
+    // at the default cluster, and the walk visits every one above
+    // 1 GiB, so dropping only the last entry is enough to reach it.
+    let (bytes, header) = build_starting_image(4u64 << 30, 65536);
+    let full = opts_from_image(&bytes, &header, 1u64 << 30, true, &[]);
+    let l1_len = full.existing_l1_bytes.len();
+    for short in [&full.existing_l1_bytes[..l1_len - 8], &[][..]] {
+        let opts = Qcow2ResizeOpts {
+            existing_l1_bytes: short,
+            ..full
+        };
+        let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+        assert!(matches!(
+            plan_resize_qcow2(&opts, &mut scratch),
+            Err(ResizeError::HeaderMismatch)
+        ));
+    }
+}
+
+#[test]
+fn shrink_refuses_an_l1_table_too_small_for_the_virtual_size() {
+    // The straddling L1 entry is indexed from the requested size, not
+    // the entry count: 4 GiB with 512 MiB per L1 entry shrunk to
+    // 1.5 GiB + 4096 straddles entry 3, past the end of a 2- or
+    // 3-entry table whose slice is exactly as long as it claims.
+    let (bytes, header) = build_starting_image(4u64 << 30, 65536);
+    let full = opts_from_image(&bytes, &header, (3u64 << 29) + 4096, true, &[]);
+    for entries in [2u32, 3] {
+        let opts = Qcow2ResizeOpts {
+            existing_l1_bytes: &full.existing_l1_bytes[..entries as usize * 8],
+            current_l1_entries: entries,
+            ..full
+        };
+        let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+        assert!(matches!(
+            plan_resize_qcow2(&opts, &mut scratch),
+            Err(ResizeError::HeaderMismatch)
+        ));
+    }
+}

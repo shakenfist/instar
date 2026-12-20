@@ -198,7 +198,15 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
             1 => {
-                // QCOW2: four byte slices + two indices slices.
+                // QCOW2: four byte slices + two indices slices. The
+                // planner refuses an entry count the L1 slice cannot
+                // hold, so drawing the two independently would stop
+                // nearly every input at that check; draw the count
+                // over the range the slice can describe instead.
+                let existing_l1_bytes = slice(0, 4096);
+                let l1_entries_held = (existing_l1_bytes.len() / 8) as u32;
+                let current_l1_entries =
+                    u32::from_le_bytes(data[24..28].try_into().unwrap()) % (l1_entries_held + 1);
                 let opts = Qcow2ResizeOpts {
                     current_virtual_size,
                     new_virtual_size,
@@ -207,14 +215,12 @@ fuzz_target!(|data: &[u8]| {
                     extended_l2,
                     preallocation,
                     allow_shrink,
-                    existing_l1_bytes: slice(0, 4096),
+                    existing_l1_bytes,
                     existing_refcount_table_bytes: slice(4096, 4096),
                     existing_refcount_block_bytes: slice(8192, 32 * 1024),
                     existing_refcount_block_indices: &small_indices_u64,
                     current_file_size,
-                    current_l1_entries: u32::from_le_bytes(
-                        data[24..28].try_into().unwrap(),
-                    ),
+                    current_l1_entries,
                     current_l1_table_offset: current_file_size
                         .wrapping_sub(8192),
                     current_refcount_table_offset: current_file_size

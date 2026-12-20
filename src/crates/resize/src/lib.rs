@@ -71,6 +71,11 @@ pub enum ResizeError {
     /// * a qcow2 refcount-table entry the planner needs to update
     ///   is zero (a pre-pass / planner accounting bug, or a
     ///   pathological image);
+    /// * a qcow2 `existing_l1_bytes` shorter than
+    ///   `current_l1_entries * 8` (a staging bug);
+    /// * a qcow2 shrink of an image whose L1 table is too small
+    ///   to cover its own virtual size (a crafted image qemu
+    ///   refuses to open);
     /// * vhd / vhdx / vmdk header or footer fields that disagree
     ///   with what the host pre-probed.
     ///
@@ -385,7 +390,8 @@ pub struct Qcow2ResizeOpts<'a> {
     /// reads `current_l1_entries * 8` bytes starting at
     /// `current_l1_table_offset` into scratch before calling the
     /// planner; the planner copies these bytes verbatim into the
-    /// new L1 region.
+    /// new L1 region. A shorter slice is refused with
+    /// [`ResizeError::HeaderMismatch`].
     pub existing_l1_bytes: &'a [u8],
     /// Read-only view of the existing image's refcount table.
     /// The guest reads `current_refcount_table_clusters *
@@ -734,6 +740,16 @@ pub fn plan_resize_qcow2<'a>(
     opts: &Qcow2ResizeOpts<'_>,
     scratch: &'a mut [u8],
 ) -> Result<ResizePlan<'a>, ResizeError> {
+    // Every arm trusts `current_l1_entries` to describe
+    // `existing_l1_bytes`: the shrink walk indexes the slice by entry
+    // number and would panic past its end, and the grow arms copy only
+    // what the slice holds, so a short one would write zeros over live
+    // L1 entries in the rebuilt table. The guest always stages exactly
+    // `current_l1_entries * 8` bytes; a shorter slice is a caller bug.
+    let l1_bytes_needed = u64::from(opts.current_l1_entries) * 8;
+    if (opts.existing_l1_bytes.len() as u64) < l1_bytes_needed {
+        return Err(ResizeError::HeaderMismatch);
+    }
     qcow2::plan_grow(opts, scratch)
 }
 
