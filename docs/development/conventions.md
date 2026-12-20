@@ -205,7 +205,14 @@ code line between them, and one over fifteen lines is oversize.
 Blank lines neither end a block nor count towards its length, so
 comment paragraphs separated only by blank lines are one block, and a
 file of nothing but comments is a single block. A first-line `#!` is a
-shebang, not a comment. The pass reads the source extensions (less
+shebang, not a comment. The detector matches bytes at the start of a
+line and parses nothing else, so a line beginning with the marker
+inside a heredoc, a YAML block scalar or a multi-line string counts as
+a comment line though it is not one; such a false positive is stable,
+because the baseline was written by the same detector. Docstrings,
+`/* */` block comments and `.cfg` `;` comments are not counted, and
+moving a header comment into a docstring is not a way to clear the
+hook. The pass reads the source extensions (less
 `.css`) plus shell, YAML, TOML and `.cfg`, which is why workflow YAML
 and `.gitleaks.toml` carry entries. It never reads a file with no
 extension or a markdown file, so an extensionless script escapes it.

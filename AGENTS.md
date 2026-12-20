@@ -217,8 +217,8 @@ Per-format feature detail is in
   Never buy the lines back by deleting comments or docstrings. A
   comment block over fifteen lines is ratcheted the same way, against
   `tools/comment-block-baseline`: lengthening or adding one fails the
-  hook until the block is rewritten to the `comment-proportion` rule or
-  its entry is raised by hand. Rewriting a bloated comment is not the
+  hook until the block is back within its entry -- by rewriting it to
+  the `comment-proportion` rule -- or the entry is raised by hand. Rewriting a bloated comment is not the
   same as deleting a reason. See "Source file size" in
   [docs/development/conventions.md](docs/development/conventions.md).
 
