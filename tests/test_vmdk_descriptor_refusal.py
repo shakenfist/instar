@@ -18,9 +18,9 @@ exit, the command named, the VMDK descriptor named as the thing refused, and
 these; a refusal that stops saying what it refused, or stops offering a way
 out, does.
 
-`FORBIDDEN_IN_REFUSALS` is deliberately not applied. That tuple bans
-`\byet\b`, and both messages say "not yet supported", so the convention and
-these two messages disagree (#1125); the messages are the documented ones.
+The split suites' `FORBIDDEN_IN_REFUSALS` applies here as well: a refusal says
+what it will not do and never promises when that changes, so neither message
+may say "yet", a plan, a phase or a date.
 
 The sources are the stored `vmdk-multi-flat` and `vmdk-split-sparse-5g`
 fixtures, both written by `qemu-img`. The refusal is host-side and fires before
@@ -32,6 +32,7 @@ import re
 import subprocess
 
 from base import InstarTestBase
+from test_create_vmdk_split_flat import FORBIDDEN_IN_REFUSALS
 
 FLAT = 'vmdk-multi-flat'
 SPARSE = 'vmdk-split-sparse-5g'
@@ -65,6 +66,9 @@ class _RefusalBase(InstarTestBase):
         self.assertRegex(stderr, re.compile(r'VMDK\s+descriptor', re.IGNORECASE),
                          f'the refusal must name the VMDK descriptor: {stderr}')
         self.assertRegex(stderr, r'qemu-img', f'the refusal must point the user at qemu-img: {stderr}')
+        refusal = re.search(rf'(?m)^(?:Error:\s*)?"?{self.command}:.*$', stderr).group(0)
+        for pattern in FORBIDDEN_IN_REFUSALS:
+            self.assertIsNone(pattern.search(refusal), f'the refusal must not say {pattern.pattern!r}: {refusal}')
         self.assertEqual(before, after, 'a refusal must not leave files behind')
 
 

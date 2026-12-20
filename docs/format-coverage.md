@@ -465,8 +465,8 @@ shipped version. Coverage is via
 version) and `TestRebaseRoundTrip` (live cross-tool diff).
 
 For vmdk — which `qemu-img rebase` rejects entirely with
-`Image format driver does not support rebase` — coverage is
-via instar's smoke tests (`TestRebaseSuccessPaths`)
+`Could not change the backing file to '<path>': Operation not
+supported` (wording as measured on 10.0.13) — coverage is via instar's smoke tests (`TestRebaseSuccessPaths`)
 asserting the post-rebase descriptor records the new
 `parentFileNameHint`. See [docs/rebase.md](rebase.md) and
 [Known divergences from `qemu-img rebase`](rebase.md#known-divergences-from-qemu-img-rebase).

@@ -603,7 +603,7 @@ fn vhd_opts_from<'a>(
     // creation `timestamp`, so a reader can tell whether the parent it
     // resolved is the parent the child was written against. With no
     // backing file the planner writes no parent fields at all, so the
-    // zeroes below are never read. See docs/plans/PLAN-differencing.md.
+    // zeroes below are never read.
     // Matched on both dimensions. An identity present with no backing
     // ref cannot happen -- `probe` is `Some` exactly when
     // `config.has_backing()`, which is exactly when `backing_ref` is
@@ -889,7 +889,7 @@ pub unsafe extern "C" fn _start() -> u64 {
     // so gating the probe on a missing size let a user skip all of them
     // by passing one. It also makes the parent's identity available to
     // the differencing planners regardless of how the size was
-    // resolved. See docs/plans/PLAN-differencing.md.
+    // resolved.
     let probe = if config.has_backing() {
         match probe_backing(
             call_table,
@@ -1015,7 +1015,7 @@ pub unsafe extern "C" fn _start() -> u64 {
     // user passes one -- and when the user did pass one that the
     // parent's bytes disprove, refuse rather than silently prefer the
     // bytes. qcow2 and vmdk accept mixed-format parents and are
-    // untouched. See docs/plans/PLAN-differencing.md.
+    // untouched.
     if let Some(probe) = probe.as_ref() {
         // An unreadable header is reported as `Unknown`, which the
         // format check below would refuse as a *mismatch* -- a wrong

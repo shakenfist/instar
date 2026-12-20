@@ -752,7 +752,6 @@ const WINDOWS_RELATIVE_PREFIX: &[u8] = br".\";
 /// path has no honest Windows rendering — fabricating a drive letter
 /// would be worse than the divergence — so absolute paths keep their
 /// bytes and the emitters do not call this. See
-/// [PLAN-differencing.md](docs/plans/PLAN-differencing.md) and
 /// `docs/quirks/differencing.md`.
 ///
 /// # Buffer sizing, and the `None` arm
@@ -1197,10 +1196,12 @@ pub fn plan_vhd<'a>(
     const DYN_HEADER_BYTES: usize = vhd::DYNAMIC_HEADER_SIZE;
     const UUID_ZERO: [u8; 16] = [0; 16];
     /// Bytes reserved for the parent locator platform data of a
-    /// differencing child: one sector, which is `platform_data_space`.
-    /// A byte count, not a sector count — SPEC(VHD)'s wording implies
-    /// the latter and measurement against Hyper-V's own differencing
-    /// VHDs showed it to be the former (docs/plans/PLAN-differencing.md).
+    /// differencing child: one sector (512), which is what instar
+    /// writes as `platform_data_space`. The 4096 below is cited only
+    /// for the units, not as the size. It is a byte count, not the sector count SPEC(VHD)'s wording implies:
+    /// Hyper-V's `W2ku` locator at `0x1000` has `data_space = 4096`,
+    /// which as bytes ends exactly at the BAT at `0x2000`, and as
+    /// sectors would run 2 MiB over the BAT and the first data block.
     const LOCATOR_DATA_BYTES: usize = SECTOR as usize;
 
     match opts.subformat {
@@ -1337,8 +1338,7 @@ pub fn plan_vhd<'a>(
                 // `.\` — which is what the Hyper-V fixtures contain; a
                 // POSIX-absolute path has no honest `W2ku` rendering
                 // and keeps its bytes. See
-                // `windows_relative_parent_path` and
-                // [PLAN-differencing.md](docs/plans/PLAN-differencing.md).
+                // `windows_relative_parent_path`.
                 //
                 // This is the locator only. The parent unicode name
                 // field written just above keeps the typed bytes,

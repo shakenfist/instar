@@ -2509,15 +2509,13 @@ class TestResizeQcow2Version(TestResizeSmoke):
     and ``test_create.py``), and an instar-created fixture would
     therefore never be v2 to begin with.
 
-    One case cannot be written here yet. A v2 header's extension
-    chain starts at offset 72, where v3 keeps its feature words, so a
-    v2 *overlay* is what proves the rebuild lays the backing-format
-    record out at the right place end to end -- and resize still
-    refuses any qcow2 with a backing file (#1009). That layout is
-    pinned at the crate level instead, by
-    ``qcow2::create::tests::v2_header_round_trips_through_parser``,
-    which asserts the record lands at 72 and walks back out of the
-    rebuilt header.
+    A v2 header's extension chain starts at offset 72, where v3 keeps
+    its feature words, so a v2 *overlay* is what proves the rebuild
+    lays the backing-format record out at the right place end to end.
+    That case is a backed overlay and lives with the others, in
+    ``TestResizeBackedOverlay.test_a_v2_overlay_keeps_its_parent_and_format_record``;
+    ``qcow2::create::tests::v2_header_round_trips_through_parser`` pins
+    the same layout at the crate level.
     """
 
     def setUp(self):

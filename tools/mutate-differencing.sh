@@ -8,7 +8,7 @@
 # that still passes against a deliberately broken emitter is not
 # guarding what its name says it guards.
 #
-# See docs/testing/differencing.md and docs/plans/PLAN-differencing.md.
+# See docs/testing/differencing.md.
 #
 # Vocabulary, which is the whole point of the script:
 #

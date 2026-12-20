@@ -9,8 +9,7 @@
 # under audit have already merged into develop and the branch being
 # audited carries little or none of the work itself -- the range is
 # then small or empty, and an empty range reads exactly like a clean
-# audit. See docs/plans/PLAN-differencing-phase-18-push-audit.md,
-# "The audit scripts would have audited nothing".
+# audit.
 #
 # This file is meant to be sourced, not executed. Usage, from either
 # script, immediately after `cd` to the repo root:

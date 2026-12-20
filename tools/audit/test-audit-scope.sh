@@ -8,9 +8,7 @@
 # develop...HEAD`, which is silently wrong on a push-audit branch
 # (every audited phase has already merged, so the range covers only
 # what the branch itself adds -- small, or empty, either of which
-# reads as a clean audit). See
-# docs/plans/PLAN-differencing-phase-18-push-audit.md, "The audit
-# scripts would have audited nothing".
+# reads as a clean audit).
 #
 # Every case builds its own throwaway repository under $WORK and runs
 # the resolver there. An earlier version asserted against this

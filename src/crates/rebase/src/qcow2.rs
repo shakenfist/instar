@@ -105,23 +105,6 @@ pub struct Qcow2RebaseOpts<'a> {
     /// to compute relocation targets for the path string and
     /// the Append patch offset.
     pub overlay_file_size: u64,
-    /// Raw refcount-table bytes (an array of u64 BE entries
-    /// pointing at refcount blocks). Retained for API
-    /// stability; unconsumed since safe-mode allocation moved
-    /// into `crates/qcow2-write`. Pass an empty slice.
-    pub refcount_table: &'a [u8],
-    /// Host byte offsets of each refcount block. Retained for
-    /// API stability; unconsumed (see `refcount_table`). Pass
-    /// an empty slice.
-    pub refblock_host_offsets: &'a [u64],
-    /// Concatenated refcount-block bytes. Retained for API
-    /// stability; unconsumed (see `refcount_table`). Pass an
-    /// empty slice.
-    pub refcount_blocks: &'a [u8],
-    /// Number of refcount blocks present in
-    /// `refcount_blocks`. Retained for API stability;
-    /// unconsumed (see `refcount_table`). Pass zero.
-    pub refblock_count: u32,
     /// New backing file's virtual size in bytes. Used for
     /// compatibility checking.
     pub new_backing_virtual_size: u64,
@@ -720,10 +703,6 @@ mod tests {
             mode: RebaseMode::Unsafe,
             overlay_header: header,
             overlay_file_size,
-            refcount_table: &[],
-            refblock_host_offsets: &[],
-            refcount_blocks: &[],
-            refblock_count: 0,
             new_backing_virtual_size: 1 << 20,
             new_backing_path: path,
             detach,
@@ -762,10 +741,6 @@ mod tests {
             mode: RebaseMode::Safe,
             overlay_header: &h,
             overlay_file_size: 1 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &[],
-            refcount_blocks: &[],
-            refblock_count: 0,
             new_backing_virtual_size: 1 << 20,
             new_backing_path: b"/tmp/new.qcow2",
             detach: false,
@@ -785,10 +760,6 @@ mod tests {
             mode: RebaseMode::Safe,
             overlay_header: &h,
             overlay_file_size: 1 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &[],
-            refcount_blocks: &[],
-            refblock_count: 0,
             new_backing_virtual_size: 1 << 20,
             new_backing_path: b"/tmp/new.qcow2",
             detach: false,
@@ -806,10 +777,6 @@ mod tests {
             mode: RebaseMode::Safe,
             overlay_header: &h,
             overlay_file_size: 2 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &[],
-            refcount_blocks: &[],
-            refblock_count: 0,
             new_backing_virtual_size: 1 << 20, // smaller
             new_backing_path: b"/tmp/new.qcow2",
             detach: false,
@@ -828,10 +795,6 @@ mod tests {
             mode: RebaseMode::Safe,
             overlay_header: &h,
             overlay_file_size: 1 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &[],
-            refcount_blocks: &[],
-            refblock_count: 0,
             new_backing_virtual_size: 1 << 20,
             new_backing_path: &too_long,
             detach: false,
@@ -847,16 +810,10 @@ mod tests {
         // bytes. New path is 14 bytes; fits.
         let h = make_header(1 << 20, 112, 32);
         let mut scratch = [0u8; 65536 * 4];
-        let one_block_of_refcounts = [0u8; 65536];
-        let offsets = [65536u64];
         let opts = Qcow2RebaseOpts {
             mode: RebaseMode::Safe,
             overlay_header: &h,
             overlay_file_size: 1 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &offsets,
-            refcount_blocks: &one_block_of_refcounts,
-            refblock_count: 1,
             new_backing_virtual_size: 1 << 20,
             new_backing_path: b"/tmp/new.qcow2", // 14 bytes
             detach: false,
@@ -901,16 +858,10 @@ mod tests {
     fn safe_mode_detach_writes_zero_pointer() {
         let h = make_header(1 << 20, 112, 32);
         let mut scratch = [0u8; 65536 * 4];
-        let one_block_of_refcounts = [0u8; 65536];
-        let offsets = [65536u64];
         let opts = Qcow2RebaseOpts {
             mode: RebaseMode::Safe,
             overlay_header: &h,
             overlay_file_size: 1 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &offsets,
-            refcount_blocks: &one_block_of_refcounts,
-            refblock_count: 1,
             new_backing_virtual_size: 0,
             new_backing_path: b"",
             detach: true,
@@ -950,10 +901,6 @@ mod tests {
             mode: RebaseMode::Unsafe,
             overlay_header: &h,
             overlay_file_size: 1 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &[],
-            refcount_blocks: &[],
-            refblock_count: 0,
             new_backing_virtual_size: 1 << 20,
             new_backing_path: b"/tmp/new.qcow2",
             detach: false,
@@ -992,10 +939,6 @@ mod tests {
             mode: RebaseMode::Unsafe,
             overlay_header: &h,
             overlay_file_size: 1 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &[],
-            refcount_blocks: &[],
-            refblock_count: 0,
             new_backing_virtual_size: 0,
             new_backing_path: b"",
             detach: true,
@@ -1036,10 +979,6 @@ mod tests {
                 mode,
                 overlay_header: &h,
                 overlay_file_size: 8 * 1024 * 1024,
-                refcount_table: &[],
-                refblock_host_offsets: &[],
-                refcount_blocks: &[],
-                refblock_count: 0,
                 new_backing_virtual_size: 1 << 20,
                 new_backing_path: &path,
                 detach: false,
@@ -1065,10 +1004,6 @@ mod tests {
                 mode,
                 overlay_header: &h,
                 overlay_file_size: 8 * 1024 * 1024,
-                refcount_table: &[],
-                refblock_host_offsets: &[],
-                refcount_blocks: &[],
-                refblock_count: 0,
                 new_backing_virtual_size: 1 << 20,
                 new_backing_path: &path,
                 detach: false,
@@ -1091,10 +1026,6 @@ mod tests {
                 mode,
                 overlay_header: &h,
                 overlay_file_size: 8 * 1024 * 1024,
-                refcount_table: &[],
-                refblock_host_offsets: &[],
-                refcount_blocks: &[],
-                refblock_count: 0,
                 new_backing_virtual_size: 1 << 20,
                 new_backing_path: b"/tmp/new.qcow2",
                 detach: false,
@@ -1117,10 +1048,6 @@ mod tests {
                 mode,
                 overlay_header: &h,
                 overlay_file_size: 8 * 1024 * 1024,
-                refcount_table: &[],
-                refblock_host_offsets: &[],
-                refcount_blocks: &[],
-                refblock_count: 0,
                 new_backing_virtual_size: 1 << 20,
                 new_backing_path: b"/tmp/new.qcow2",
                 detach: false,
@@ -1266,10 +1193,6 @@ mod tests {
             mode: RebaseMode::Unsafe,
             overlay_header: &h[..512],
             overlay_file_size: 1 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &[],
-            refcount_blocks: &[],
-            refblock_count: 0,
             new_backing_virtual_size: 1 << 20,
             new_backing_path: b"new.raw",
             detach: false,
@@ -1308,10 +1231,6 @@ mod tests {
             mode: RebaseMode::Unsafe,
             overlay_header: &h,
             overlay_file_size: 1 << 20,
-            refcount_table: &[],
-            refblock_host_offsets: &[],
-            refcount_blocks: &[],
-            refblock_count: 0,
             new_backing_virtual_size: 1 << 20,
             new_backing_path: b"/tmp/new.qcow2", // 14 bytes > 4
             detach: false,

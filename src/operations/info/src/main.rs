@@ -807,7 +807,7 @@ fn parse_vhd_footer(buffer: &[u8], result: &mut InfoResult) {
 /// immediately follows the footer, which every VHD in the test corpus
 /// does. The name is UTF-16 **big** endian, the opposite of the parent
 /// locator platform data further into the same header (see
-/// `docs/plans/PLAN-differencing-phase-03-parse.md`).
+/// `vhd::DYN_PARENT_NAME_OFFSET`).
 ///
 /// The sector-spanning read below mirrors `VhdState::init`'s
 /// (`crates/vhd/src/lib.rs`) because the call table reads whole sectors and

@@ -98,10 +98,10 @@ pub const DYN_BLOCK_SIZE_OFFSET: usize = 32;
 pub const DYN_CHECKSUM_OFFSET: usize = 36;
 
 // ----------------------------------------------------------------------------
-// Differencing-only dynamic header fields. Offsets and endiannesses are
-// pinned in docs/plans/PLAN-differencing-phase-01-pin.md, "VHD — the
-// dynamic header of a differencing child"; every row there is backed by an
-// xxd of a Hyper-V image.
+// Differencing-only dynamic header fields. Offsets and endiannesses were
+// measured with xxd on Hyper-V-produced differencing VHDs (the dfvfs
+// `fat-differential.vhd` and `ntfs-differential.vhd` chains, which agree on
+// every structural value), not taken from SPEC(VHD) alone.
 // ----------------------------------------------------------------------------
 
 /// Parent unique id offset: 16 opaque bytes, the parent footer's bytes
@@ -477,10 +477,11 @@ impl VhdDynamicHeader {
 // VHD parent locator parsing (differencing images)
 // ============================================================================
 //
-// Layout authority: docs/plans/PLAN-differencing-phase-01-pin.md, sections
-// "VHD — the dynamic header of a differencing child" and "VHD — the eight
-// parent locator entries". Every offset there is backed by an xxd of a
-// Hyper-V-produced image; do not rediscover them.
+// Layout authority: the dynamic header and the eight parent locator
+// entries of the Hyper-V-produced dfvfs `fat-differential.vhd` and
+// `ntfs-differential.vhd`, measured with xxd. Where SPEC(VHD) and Hyper-V
+// disagree -- `platform_data_space` is a byte count, not the sector count
+// the spec describes -- the field's interpretation follows Hyper-V.
 
 /// Bytes the caller has read out of the image, tagged with the absolute
 /// file offset of `bytes[0]`.
@@ -658,10 +659,13 @@ pub struct VhdParentLocator {
     /// Raw platform code bytes, exactly as they lie at `+0`.
     pub platform_code: [u8; 4],
     /// Platform data space at `+4`. A **byte** count, not the 512-byte
-    /// sector count SPEC(VHD)'s wording implies — see the pin's "Where
-    /// SPEC(VHD) and Hyper-V disagree: platform data space", where the
-    /// sector reading is shown to be arithmetically impossible on both
-    /// measured Hyper-V images.
+    /// sector count SPEC(VHD)'s wording implies. On both measured
+    /// Hyper-V images the sector reading is arithmetically impossible:
+    /// `fat-differential.vhd`'s `W2ku` locator at `0x1000` has
+    /// `data_space = 4096`, which as bytes ends exactly at the BAT at
+    /// `0x2000` and as sectors would run 2 MiB to `0x201000`, over the
+    /// BAT, the second locator at `0x3000` and the first data block at
+    /// `0x13e00`.
     pub platform_data_space: u32,
     /// Platform data length at `+8`, in bytes, with no terminator.
     pub platform_data_length: u32,
@@ -2622,8 +2626,7 @@ pub fn build_dynamic_header(
 //
 // Offset authority: every field written below is cited to the parsing
 // constants at the top of this module, which were derived from an xxd
-// of a Hyper-V-produced differencing image
-// (docs/plans/PLAN-differencing-phase-01-pin.md). Nothing outside instar
+// of a Hyper-V-produced differencing image. Nothing outside instar
 // reads most of what these functions write: libvhdi never parses the VHD
 // parent locator table at all and resolves a parent from the unicode name
 // field alone, and qemu's block/vpc.c does the same. A wrong offset or a
@@ -2650,8 +2653,7 @@ pub enum VhdBuildError {
     /// room for a terminating NUL, which is exactly the image that trips
     /// libvhdi defect C, so the parent filename reads back through the
     /// oracle with a stray character borrowed from the locator table
-    /// below it (PLAN-differencing-phase-01-pin.md, "A length rule phase
-    /// 5 must add"). The parse-side bound is the full 256 — see
+    /// below it. The parse-side bound is the full 256 — see
     /// [`DYN_PARENT_NAME_SIZE`]; the two numbers are opposite directions
     /// of the same field. Counted during encoding, never estimated from
     /// the UTF-8 length: a character outside the BMP costs two code
@@ -2940,10 +2942,8 @@ mod tests {
     // copied out of those files at `len - 512`. Bytes 84..512 of each
     // real footer are zero (the saved-state byte plus reserved), so the
     // fixtures carry only the meaningful head and `sector_with_footer`
-    // supplies the zero tail. The three files are rows 1/2, 4 and 3 of
-    // the measured table in survey finding 3 of
-    // `docs/plans/PLAN-differencing-phase-07-guest-host.md`, and the
-    // sector layouts asserted below are those files' real layouts:
+    // supplies the zero tail. The sector layouts asserted below are
+    // those files' real layouts:
     // lengths 2560, 8391168 and 133632 against a capacity of
     // `div_ceil(len, sector_size)`.
     // ====================================================================
@@ -3456,7 +3456,7 @@ mod tests {
     /// left zero; `put_locator` populates them.
     fn make_diff_header(name: &str) -> [u8; 1024] {
         let mut buf = make_dynamic_header(1536, 512, DEFAULT_BLOCK_SIZE);
-        // The parent unique id from the pin's xxd of fat-differential.vhd.
+        // The parent unique id from an xxd of Hyper-V's fat-differential.vhd.
         buf[DYN_PARENT_UNIQUE_ID_OFFSET..DYN_PARENT_UNIQUE_ID_OFFSET + 16].copy_from_slice(&[
             0x5f, 0xa2, 0x1a, 0x55, 0xf3, 0x94, 0xaa, 0x4d, 0x99, 0x58, 0x19, 0x51, 0xa6, 0x7d,
             0x55, 0x40,
@@ -3549,7 +3549,7 @@ mod tests {
 
     #[test]
     fn parent_name_is_utf16_big_endian() {
-        // The exact leading bytes of the pin's xxd at offset 576.
+        // The exact leading bytes of fat-differential.vhd at offset 576.
         let buf = make_diff_header("C:");
         assert_eq!(
             &buf[DYN_PARENT_NAME_OFFSET..DYN_PARENT_NAME_OFFSET + 4],
@@ -3853,7 +3853,7 @@ mod tests {
             b"W2ku",
             "C:\\Projects\\fat-parent.vhd",
         );
-        // The exact leading bytes of the pin's xxd at offset 4096.
+        // The exact leading bytes of fat-differential.vhd at offset 4096.
         assert_eq!(&win[..4], &[0x43, 0x00, 0x3a, 0x00]);
 
         let info = VhdParentInfo::parse(&buf, &TEST_BOUNDS).unwrap();

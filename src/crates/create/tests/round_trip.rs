@@ -387,8 +387,7 @@ fn sweep_vhdx_dynamic() {
 // ---------------------------------------------------------------------------
 //
 // Everything below covers `plan_vhd` with a backing reference — the
-// differencing emitter added by
-// docs/plans/PLAN-differencing-phase-05-vhd-emitter.md. The per-field
+// differencing emitter. The per-field
 // raw-byte assertions for the `crates/vhd` builders live in that crate's
 // own unit tests; what these add is that `plan_vhd` calls them with the
 // right arguments, in the right layout, and surfaces their refusals.
@@ -412,8 +411,7 @@ const DIFF_PARENT_PATH: &str = "parent.vhd";
 ///
 /// `W2ru` is a Windows-defined platform code, so a relative path is
 /// emitted in the Windows convention the measured Hyper-V fixtures use:
-/// separators flipped and a leading `.\`
-/// ([PLAN-differencing.md](docs/plans/PLAN-differencing.md)). The parent
+/// separators flipped and a leading `.\`. The parent
 /// unicode name field 1024 bytes earlier keeps [`DIFF_PARENT_PATH`]
 /// itself — the tests below assert both, because the two fields
 /// deliberately disagree now.
@@ -733,8 +731,8 @@ fn parent_unicode_name(bytes: &[u8]) -> Vec<u8> {
 /// out in the Windows convention the Hyper-V-made differencing fixtures
 /// use: `/` becomes `\` and the result is prefixed `.\`, with a leading
 /// `./` replaced by that prefix rather than doubled. A POSIX-absolute path
-/// has no honest `W2ku` rendering, so it keeps its bytes — see
-/// [PLAN-differencing.md](docs/plans/PLAN-differencing.md).
+/// has no honest `W2ku` rendering — a fabricated drive letter would be
+/// worse than the divergence — so it keeps its bytes.
 ///
 /// Every case also asserts the parent unicode name is untouched. That
 /// field is the one qemu's `block/vpc.c` and libvhdi actually resolve a
@@ -1283,9 +1281,9 @@ fn vhd_differencing_refuses_a_non_utf8_parent_path() {
 // describes the item it actually wrote, and that a non-differencing image
 // is untouched by any of it.
 
-/// The parent `DataWriteGuid` measured from a real Hyper-V parent in
-/// `docs/plans/PLAN-differencing-phase-01-pin.md`, whose child's
-/// `parent_linkage` was measured to be [`VHDX_PARENT_LINKAGE`].
+/// The parent `DataWriteGuid` measured from a real Hyper-V parent, the
+/// `fat-parent.vhdx` of the dfvfs `fat-differential.vhdx` chain, whose
+/// child's `parent_linkage` was measured to be [`VHDX_PARENT_LINKAGE`].
 ///
 /// Used here rather than an invented constant because the bytes_le
 /// rendering reorders the first eight bytes, and a renderer that read
@@ -1306,8 +1304,7 @@ const VHDX_PARENT_PATH: &str = "parent.vhdx";
 ///
 /// `relative_path` is as Windows-defined as VHD's `W2ru`, so a relative
 /// path is emitted in the Windows convention the measured Hyper-V
-/// fixtures use — see
-/// [PLAN-differencing.md](docs/plans/PLAN-differencing.md).
+/// fixtures use: separators flipped and a leading `.\`.
 const VHDX_PARENT_PATH_EMITTED: &str = r".\parent.vhdx";
 
 /// The item's exact length for [`VHDX_PARENT_PATH`] under
@@ -1621,9 +1618,9 @@ fn vhdx_differencing_locator_misplacement_is_detected() {
 /// A relative path goes out in the Windows convention `relative_path` is
 /// defined in — `/` to `\`, leading `.\`, a leading `./` replaced rather
 /// than doubled — matching the Hyper-V-made differencing fixtures. A
-/// POSIX-absolute path has no honest `absolute_win32_path` rendering and
-/// keeps its bytes; see
-/// [PLAN-differencing.md](docs/plans/PLAN-differencing.md).
+/// POSIX-absolute path has no honest `absolute_win32_path` rendering — a
+/// fabricated drive letter would be worse than the divergence — and keeps
+/// its bytes.
 ///
 /// Checked against the raw UTF-16LE key bytes as well as through the
 /// parser: `preferred_path` prefers `relative_path`, so a emitter that
