@@ -534,6 +534,9 @@ both modes; see [The report](../check.md#the-report).
   with leaks that qemu-img does not see, because instar's walk does not
   visit the clusters only those structures reference
   ([#1143](https://github.com/shakenfist/instar/issues/1143)).
+- A qcow2 with more clusters than the scratch tracking bitmap can hold
+  is not leak-scanned, so its image end offset is the walk's alone and
+  can be lower than qemu-img's.
 
 ## A raw source's virtual size is its file length, rounded to a sector
 

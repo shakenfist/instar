@@ -3549,10 +3549,10 @@ unsafe fn check_qcow2(
                                 Some(v) => v,
                                 None => continue,
                             };
-                            highest_refcounted = Some(match highest_refcounted {
-                                Some(h) if h > cidx => h,
-                                _ => cidx,
-                            });
+                            // Past the end of the file is a leak, not an image end.
+                            if cidx < total_host_clusters {
+                                highest_refcounted = highest_refcounted.max(Some(cidx));
+                            }
                             if !bmp.test(cidx) {
                                 result.leaks += 1;
                                 result.total_errors += 1;
