@@ -21073,13 +21073,13 @@ fn execute_convert(
         }
     }
 
-    // Get virtual size from top of chain. Convert sizes the output to
-    // the input's virtual size; dd overrides it with its windowed
-    // out_vsize (output_vsize_override). The input virtual size is still
-    // needed for chain semantics, so keep both.
+    // Convert sizes the output to the top image's virtual size; dd overrides
+    // it with its window (output_vsize_override), but chain reads need both.
+    // Zero converts to an empty output, as in qemu-img, but not from a sparse
+    // VMDK, which qemu-img and the guest's reader both refuse: this says why.
     let virtual_size = exec.images.top_virtual_size();
-    if virtual_size == 0 {
-        return Err("input image has zero virtual size".into());
+    if virtual_size == 0 && exec.images.top_format() == ImageFormat::Vmdk4 {
+        return Err("input is an empty sparse VMDK, which qemu-img cannot open either".into());
     }
     // Output virtual size: input's for convert, dd's out_vsize otherwise.
     let out_vsize = exec.output_vsize_override.unwrap_or(virtual_size);

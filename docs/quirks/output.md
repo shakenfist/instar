@@ -617,15 +617,16 @@ Four things to know about the answers:
 |---|---|---|
 | `bench` | `error discovering backing chain for <file>: ...`, and no header | the header, then `Failed request: Input/output error` -- what `qemu-img bench` prints for such a source |
 | `compare` | the same discovery failure | `Images are identical.` for two sources of no bytes, which is what qemu-img says |
-| `convert`, `dd` | the same discovery failure | still refused, but by the host and under its own name: `input image has zero virtual size`, where qemu-img writes a zero-byte output (#1040) |
+| `convert`, `dd` | the same discovery failure | a zero-byte output, as qemu-img writes (#1040); see "The size of the output" in [convert.md](../convert.md) |
 
 `bench`'s divergence registry carried the old behaviour as
 `zero-byte-early-failure` and no longer does. The parity both it and
 `compare` now have is pinned by
 `TestBenchReadBehaviour.test_zero_byte_source_fails_like_qemu_img` and
-by `TestCompareZeroLengthSource`. `check` does not discover a chain
-for a plain input, so none of this reached it: it still answers `image
-check failed: no result received` where qemu-img exits 63 (#1041).
+by `TestCompareZeroLengthSource`; that of `convert` and `dd` by
+`tests/test_zero_length_source.py`. `check` does not discover a chain
+for a plain input, so none of this reached it; it detects such a source
+as raw and exits 63, as qemu-img does (#1041).
 
 `map` also splits the final partial sector, as qemu-img does, because
 the file's own bytes end before the virtual size does:

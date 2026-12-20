@@ -897,8 +897,8 @@ new module is added here in the same change.
   `tests/helpers/vmdk_structure.py` against qemu-img, never against instar,
   and `check_consistency`, which reports where one image disagrees with
   itself, one test per rule
-- `tests/test_zero_length_source.py` - `check` given a source with no
-  bytes, compared with qemu-img
+- `tests/test_zero_length_source.py` - `check`, `convert` and `dd` given
+  a source with no bytes, compared with qemu-img
 
 Supporting files:
 
