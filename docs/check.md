@@ -243,7 +243,8 @@ sparse extents:
   extent holds them: "1 errors were found on the image" is the same
   for damage in the first extent and the sixty-fourth, and the JSON
   names no extent either. To find which, run `instar check` on each
-  extent file on its own.
+  extent file on its own
+  ([#1119](https://github.com/shakenfist/instar/issues/1119)).
 
 An extent cut off inside its grain data, with its metadata intact, is
 not an error at the default 64 KiB sector size, and `qemu-img check`

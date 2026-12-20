@@ -164,6 +164,9 @@ both subformats; this was checked at 1, 4 and 5 GiB.
   [VMDK split convert writes its descriptor last](#vmdk-split-convert-writes-its-descriptor-last).
 - **The descriptor is exactly its text, not padded.** See
   [VMDK split convert does not pad its descriptor](#vmdk-split-convert-does-not-pad-its-descriptor).
+- **The descriptor carries the `ddb.*` block** that convert's
+  monolithicFlat descriptor omits; see
+  [VMDK descriptors omit qemu's DDB lines](create.md#vmdk-descriptors-omit-qemus-ddb-lines).
 
 ## The size of the output
 
