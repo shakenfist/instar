@@ -35,30 +35,14 @@ host-side read of image bytes belongs in that list.
 
 ## Repository structure
 
-```
-instar/
-├── .devcontainer/  # Development containers (rust-lint)
-├── src/            # Main instar implementation
-│   ├── vmm/        # Virtual machine monitor (host-side)
-│   ├── fetch/      # instar-fetch, the untrusted host-side byte server
-│   ├── core/       # Core guest initialization
-│   ├── crates/     # Shared format crates (qcow2, raw, vmdk, vhd, vhdx, luks, vdi, parallels, qcow1, dmg) and fetch-protocol
-│   ├── shared/     # Shared library code (byte-order helpers, configs)
-│   ├── operations/ # Pluggable operations (info, copy, check, compare, convert, measure, create, resize, rebase, commit, map, snapshot, amend, bitmap, bench; dd runs convert's binary)
-│   └── build.sh    # Build script
-├── crates/         # Shared Rust crates (guest-protocol)
-├── prototypes/     # Experimental implementations (11 KVM prototypes)
-├── scripts/        # Build, check, and test image generation scripts
-├── tests/          # Integration tests (Python/testtools)
-├── docs/           # Design documents, research notes, and Lions-style commentary
-└── Makefile        # Build and development automation
-```
-
-Test images live in the separate `instar-testdata` repository, cloned
-beside this one (see [docs/testing/test-images.md](docs/testing/test-images.md)).
-
-The `info` prototype was promoted into `src/`; the rest of
-`prototypes/` remains as reference material, not shipped code.
+The annotated directory tree is "Directory structure" in
+[docs/development/building.md](docs/development/building.md). Two
+things it does not make obvious: the test images live in the separate
+`instar-testdata` repository, cloned beside this one (see
+[docs/testing/test-images.md](docs/testing/test-images.md)), and
+`prototypes/` is reference material, not shipped code -- only the
+`info` prototype was promoted into `src/`. A new prototype is added as
+"Adding a prototype" in the same page describes.
 
 ## Supported formats
 
@@ -259,12 +243,6 @@ Per-format feature detail is in
   written on the GitHub release at release time. A pre-commit hook
   fails if the file reappears. See "Releases" in
   [docs/development/releases.md](docs/development/releases.md).
-
-## Adding a prototype
-
-1. Create a subdirectory under `prototypes/` with a descriptive name
-2. Include a README explaining the approach being tested
-3. Document any dependencies or build requirements
 
 ## Planning documents
 
