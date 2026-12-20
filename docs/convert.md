@@ -141,8 +141,7 @@ of virtual size, the last covering the remainder. Extents are named as
 `out-s001.vmdk` and so on for sparse. Each sparse extent is a VMDK of its
 own with its own header and grain directories. The output is byte-identical
 to qemu-img 10.0.13's, apart from the descriptor's length (below), for
-both subformats; this was checked at 1, 4 and 5 GiB. `measure` still
-refuses both.
+both subformats; this was checked at 1, 4 and 5 GiB.
 
 - **At most 64 extents, 128 GiB.** The limit is instar's own: the guest's
   extent table is a fixed 64-entry array, and an image instar could not read
