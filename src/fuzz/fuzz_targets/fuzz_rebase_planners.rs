@@ -76,12 +76,12 @@ use rebase::{
 /// ```text
 ///   0:      format selector (bit 0), mode selector (bit 1)
 ///   1:      flags: bit 0 detach
-///   2:      refblock_count
+///   2:      num_gd_entries (vmdk)
 ///   3:      allocated_gt_count
 ///   4:      cluster-size selector (3 bits)
 ///   5:      num_gtes_per_gt selector (2 bits)
 ///   6:      descriptor-size shape selector (bits 0-1),
-///           refblock_host_offsets length (bits 2-7)
+///           unused (bits 2-7)
 ///   7:      descriptor-offset shape selector (bits 0-1),
 ///           allocated_gt_host_sectors length (bits 2-7)
 ///   8..16:  overlay_file_size
@@ -159,18 +159,13 @@ fuzz_target!(|data: &[u8]| {
     // The counts range over a whole byte rather than a nibble, so
     // a count above `SYNTHETIC_HOST_OFFSETS` is reachable: the
     // planner is told it has more grain tables than the harness
-    // hands it. `refblock_count` also reaches the vmdk arm's
-    // `num_gd_entries`, so widening it widens the grain-directory
-    // geometry; it reaches no qcow2 refusal, because
-    // `plan_rebase_qcow2` reads neither `refblock_count` nor
-    // `refblock_host_offsets`, `refcount_table` or
-    // `refcount_blocks`. The refblock staging those four
-    // described moved to `crates/qcow2-write` and the opts fields
-    // stayed behind, which is why the qcow2 half of this harness
-    // has no capacity refusal to reach.
-    let refblock_count = data[2] as u32;
+    // hands it. Byte 2 is the vmdk arm's `num_gd_entries`, so
+    // widening it widens the grain-directory geometry. The qcow2
+    // planner takes no refcount state at all -- safe-mode
+    // allocation is `crates/qcow2-write`'s -- so the qcow2 half of
+    // this harness has no capacity refusal to reach.
+    let num_gd_entries = data[2] as u32;
     let allocated_gt_count = data[3] as u32;
-    let refblock_offsets_len = ((data[6] >> 2) as usize) % (SYNTHETIC_HOST_OFFSETS + 1);
     let gt_sectors_len = ((data[7] >> 2) as usize) % (SYNTHETIC_HOST_OFFSETS + 1);
 
     let cluster_size = match data[4] & 0b111 {
@@ -286,18 +281,9 @@ fuzz_target!(|data: &[u8]| {
         }
     };
 
-    // Synthesised ascending sequences for the host-offset
-    // arrays. The planner returns ScratchTooSmall or
-    // HeaderMismatch if these don't line up with the staged
-    // refcount blocks; either outcome is silently ignored.
-    let small_refblock_host_offsets: [u64; SYNTHETIC_HOST_OFFSETS] = [
-        0x1_0000, 0x2_0000, 0x3_0000, 0x4_0000,
-        0x5_0000, 0x6_0000, 0x7_0000, 0x8_0000,
-        0x9_0000, 0xa_0000, 0xb_0000, 0xc_0000,
-        0xd_0000, 0xe_0000, 0xf_0000, 0x10_0000,
-    ];
-    let refblock_host_offsets = &small_refblock_host_offsets[..refblock_offsets_len];
-
+    // A synthesised ascending sequence for the vmdk grain-table
+    // host sectors, cut to a length drawn independently of
+    // `allocated_gt_count` (see above).
     let small_gt_host_sectors: [u64; SYNTHETIC_HOST_OFFSETS] = [
         0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700, 0x800,
         0x900, 0xa00, 0xb00, 0xc00, 0xd00, 0xe00, 0xf00, 0x1000,
@@ -336,10 +322,6 @@ fuzz_target!(|data: &[u8]| {
                     mode,
                     overlay_header: slice(0, 4096),
                     overlay_file_size,
-                    refcount_table: slice(4096, 4096),
-                    refblock_host_offsets,
-                    refcount_blocks: slice(8192, 32 * 1024),
-                    refblock_count,
                     new_backing_virtual_size,
                     new_backing_path,
                     new_backing_format_name,
@@ -377,7 +359,7 @@ fuzz_target!(|data: &[u8]| {
                     detach,
                     overlay_grain_size_sectors: (cluster_size / 512).max(1),
                     num_gtes_per_gt,
-                    num_gd_entries: refblock_count.max(1),
+                    num_gd_entries: num_gd_entries.max(1),
                     gd_offset_sectors: 1,
                     overlay_file_size,
                     overlay_grain_directory: slice(11 * 1024, 4 * 1024),
