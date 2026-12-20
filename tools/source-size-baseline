@@ -29,7 +29,7 @@
 1835 src/fetch/src/remote/tests.rs
 1629 src/operations/bench/src/main.rs
 2009 src/operations/bitmap/src/main.rs
-4799 src/operations/check/src/main.rs
+4802 src/operations/check/src/main.rs
 2058 src/operations/commit/src/main.rs
 5770 src/operations/convert/src/main.rs
 1691 src/operations/create/src/main.rs
