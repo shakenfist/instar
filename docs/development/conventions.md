@@ -200,20 +200,28 @@ The same script carries a second pass, over comment blocks, which is
 the enforcement half of `PUSH-AUDIT.md`'s `comment-proportion` block in
 the way this one is of `source-file-size`. A comment block is a run of
 full-line `#` or `//` comments (not `///` or `//!` doc comments) with no
-code line between them, and one over fifteen lines is oversize.
+code line between them, and one over fifteen lines is oversize. Blank
+lines neither end a block nor count towards its length, so comment
+paragraphs separated only by blank lines are one block, and a file of
+nothing but comments is a single block. A first-line `#!` is a shebang,
+not a comment.
 `tools/comment-block-baseline` lists every file holding an oversize
 block with two numbers: the total length of its oversize blocks and the
 length of its longest. Either rising past its entry fails, so
 lengthening a long comment, or adding a new one, is the same hand edit
 to the baseline as growing a long file, with the reason in the pull
 request description. The baseline was written from the tree as it
-stood on adoption (148 files; `--report` lists every oversize block
+stood on adoption (every file outside the exclude file with an oversize
+block; `--report` lists every oversize block
 with its file and line) and is a starting point rather than an
 endorsement: rewriting one of those blocks to the `comment-proportion`
 rule is welcome, and `--update` then tightens its entry. Deleting or
 moving the code between two comment blocks merges them into one,
 measured as a single block, so the hook can fail with no comment line
-added. A block the rule would accept can still fail the hook by
+added. Renaming a file, or splitting one so an oversize block lands in
+a new file, needs the entry moved to the new path by hand for the same
+reason: `--update` drops the old entry but never adds the new one. A
+block the rule would accept can still fail the hook by
 outgrowing its entry; that asks for a raised entry and a reason, not a
 shorter comment. `tools/comment-block-exclude` is the comment pass's
 own exclude file, in the same format as `tools/source-size-exclude`
