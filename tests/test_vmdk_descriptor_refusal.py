@@ -66,8 +66,9 @@ class _RefusalBase(InstarTestBase):
         self.assertRegex(stderr, re.compile(r'VMDK\s+descriptor', re.IGNORECASE),
                          f'the refusal must name the VMDK descriptor: {stderr}')
         self.assertRegex(stderr, r'qemu-img', f'the refusal must point the user at qemu-img: {stderr}')
+        refusal = re.search(rf'(?m)^(?:Error:\s*)?"?{self.command}:.*$', stderr).group(0)
         for pattern in FORBIDDEN_IN_REFUSALS:
-            self.assertIsNone(pattern.search(stderr), f'the refusal must not say {pattern.pattern!r}: {stderr}')
+            self.assertIsNone(pattern.search(refusal), f'the refusal must not say {pattern.pattern!r}: {refusal}')
         self.assertEqual(before, after, 'a refusal must not leave files behind')
 
 

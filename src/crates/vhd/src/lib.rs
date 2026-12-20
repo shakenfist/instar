@@ -481,7 +481,7 @@ impl VhdDynamicHeader {
 // entries of the Hyper-V-produced dfvfs `fat-differential.vhd` and
 // `ntfs-differential.vhd`, measured with xxd. Where SPEC(VHD) and Hyper-V
 // disagree -- `platform_data_space` is a byte count, not the sector count
-// the spec describes -- the offsets follow Hyper-V.
+// the spec describes -- the field's interpretation follows Hyper-V.
 
 /// Bytes the caller has read out of the image, tagged with the absolute
 /// file offset of `bytes[0]`.

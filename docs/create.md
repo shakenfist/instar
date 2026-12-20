@@ -1169,8 +1169,8 @@ both write not-present entries, and differ at the default and at
 instar's are still not-present. The two read identically and both are
 valid, so nothing downstream breaks, but they are neither byte-equal
 nor structurally equal, and qemu-img's allocates the BAT region where
-instar's leaves it sparse. `convert`
-is outside this entry: it parses no `-o`, and its `--subformat dynamic`
+instar's leaves it sparse. `convert` is outside this entry: it parses
+no `-o`, and its `--subformat dynamic`
 has no block-state switch. `measure -O vhdx` accept-ignores
 `block_state_zero` for either subformat, which changes no measured
 number — a fixed target is dense either way, and qemu-img cannot

@@ -109,18 +109,17 @@ use rebase::{
 /// narrower fix.
 const HEADER_BYTES: usize = 48;
 
-/// Length of the synthesised ascending host-offset arrays. The
-/// counts the planners are told range over a whole byte, so a
-/// count above this is the shape where the planner is handed
-/// fewer offsets than it was told to expect.
+/// Length of the synthesised ascending host-offset array (the vmdk
+/// grain tables). The count the planner is told ranges over a whole
+/// byte, so a count above this is the shape where the planner is
+/// handed fewer offsets than it was told to expect.
 const SYNTHETIC_HOST_OFFSETS: usize = 16;
 
 /// Scratch buffer size. Sized generously to cover both formats'
 /// worst case in v1: qcow2 stages up to
-/// `MAX_REBASE_PATCHES * cluster_size` for relocations plus the
-/// safe-mode refcount-block staging (capped at ~32 KiB per block
-/// times a handful of blocks); vmdk safe-mode stages GT bytes
-/// for every allocated GT plus the dirty bitmap. 8 MiB is
+/// `MAX_REBASE_PATCHES * cluster_size` for relocations; vmdk
+/// safe-mode stages GT bytes for every allocated GT plus the
+/// dirty bitmap. 8 MiB is
 /// well over the v1 ceiling and keeps the harness's allocator
 /// quiet.
 const SCRATCH_BYTES: usize = 8 * 1024 * 1024;
