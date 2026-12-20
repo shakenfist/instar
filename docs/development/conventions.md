@@ -199,35 +199,49 @@ had run `pre-commit install`.
 The same script carries a second pass, over comment blocks, which is
 the enforcement half of `PUSH-AUDIT.md`'s `comment-proportion` block in
 the way this one is of `source-file-size`. A comment block is a run of
-full-line `#` or `//` comments (not `///` or `//!` doc comments) with no
-code line between them, and one over fifteen lines is oversize. Blank
-lines neither end a block nor count towards its length, so comment
-paragraphs separated only by blank lines are one block, and a file of
-nothing but comments is a single block. A first-line `#!` is a shebang,
-not a comment.
+full-line `#` or `//` comments (not `///` or `//!` doc comments) with
+no code line between them, and one over fifteen lines is oversize.
+Blank lines neither end a block nor count towards its length, so
+comment paragraphs separated only by blank lines are one block, and a
+file of nothing but comments is a single block. A first-line `#!` is a
+shebang, not a comment. The pass reads the source extensions (less
+`.css`) plus shell, YAML, TOML and `.cfg`, which is why workflow YAML
+and `.gitleaks.toml` carry entries. It never reads a file with no
+extension or a markdown file, so an extensionless script escapes it.
+
 `tools/comment-block-baseline` lists every file holding an oversize
 block with two numbers: the total length of its oversize blocks and the
 length of its longest. Either rising past its entry fails, so
 lengthening a long comment, or adding a new one, is the same hand edit
 to the baseline as growing a long file, with the reason in the pull
 request description. The baseline was written from the tree as it
-stood on adoption (every file outside the exclude file with an oversize
-block; `--report` lists every oversize block
-with its file and line) and is a starting point rather than an
-endorsement: rewriting one of those blocks to the `comment-proportion`
-rule is welcome, and `--update` then tightens its entry. Deleting or
+stood on adoption (every file outside the exclude file with an
+oversize block; `--report` lists every oversize block with its file
+and line) and is a starting point rather than an endorsement:
+rewriting one of those blocks to the `comment-proportion` rule is
+welcome, and `--update` then tightens its entry.
+
+Some changes fail the hook without adding a comment line. Deleting or
 moving the code between two comment blocks merges them into one,
-measured as a single block, so the hook can fail with no comment line
-added. Renaming a file, or splitting one so an oversize block lands in
-a new file, needs the entry moved to the new path by hand for the same
-reason: `--update` drops the old entry but never adds the new one. A
-block the rule would accept can still fail the hook by
+measured as a single block. Renaming a file, or splitting one so an
+oversize block lands in a new file, needs the entry moved to the new
+path by hand: `--update` drops the old entry but never adds the new
+one. A block the rule would accept can still fail the hook by
 outgrowing its entry; that asks for a raised entry and a reason, not a
-shorter comment. `tools/comment-block-exclude` is the comment pass's
-own exclude file, in the same format as `tools/source-size-exclude`
-below. It holds `prototypes/`, for the same reason the length pass
-skips it, and the byte-identical copies of shakenfist/development
-templates, whose comments can only change in the template.
+shorter comment.
+
+`tools/comment-block-exclude` is the comment pass's own exclude file,
+in the same format as `tools/source-size-exclude` below. It holds
+`prototypes/`, for the same reason the length pass skips it, and the
+byte-identical copies of shakenfist/development templates, whose
+comments can only change in the template. A path belongs there only
+when a change reviewed here cannot alter its comments (a template
+copy) or its comments are not reviewed here at all (`prototypes/`). A
+merely long comment belongs in the baseline, where its length is
+visible. Files only partly synced from a template (`release.yml`,
+`propose-release.sh`, `release-version.sh`) stay baselined, and a
+re-sync that lengthens their shared comments is a hand edit naming the
+re-sync as the reason.
 
 There is no cap and nothing is ever forced to split. Every tracked
 source file over 1,500 lines is listed in `tools/source-size-baseline`
