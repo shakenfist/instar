@@ -4312,27 +4312,15 @@ pub const FIXED_DATA_GAP: u64 = 5 * MB_ALIGN;
 ///    boundary after the log, the metadata region straight after the
 ///    BAT, 1 MiB long.
 ///
-/// One rule differs from qemu on purpose: the BAT region is never
-/// shorter than 1 MiB. It matters only at a virtual size of zero, where
-/// there are no payload blocks and so no entries, and sizing the region
-/// from the count alone would declare an empty BAT region. qemu refuses
-/// a file whose BAT region is empty (measured: `qemu-img info` from
-/// qemu 6.0.0, 10.0.13 and 10.2.0 fails with "Invalid argument" on an
-/// image patched to a zero-length BAT region, at virtual size 0 and at
-/// 64 MiB alike).
-///
-/// qemu does not take the floor itself. At zero blocks its
-/// `vhdx_calc_bat_entries` computes `data_blocks_cnt +
-/// ((data_blocks_cnt - 1) >> chunk_ratio_bits)` in `uint32_t`, so the
-/// subtraction wraps and the count is `0xFFFFFFFF >> chunk_ratio_bits`
-/// (8388607 at its 8 MiB default), and `qemu-img create -f vhdx z 0`
-/// writes a 64 MiB BAT region for an image with no blocks. Its open
-/// path then demands a region that large (`vhdx_open` refuses when
-/// `bat_entries > bat_rt.length / sizeof(VHDXBatEntry)`), which is why
-/// qemu also refuses a zero-size image with a 1 MiB BAT region
-/// (measured on the same three builds). Matching qemu there means
-/// copying an integer underflow into the geometry, so instar does not:
-/// a zero-size image gets the smallest BAT region that is not empty.
+/// An image with no payload blocks has no BAT entries, but its region
+/// is not sized from that. With no parent it is the size qemu's reader
+/// demands: `vhdx_calc_bat_entries` computes `n + ((n - 1) >>
+/// chunk_ratio_bits)` in `uint32_t`, which wraps at `n = 0`, and
+/// `vhdx_open` refuses a region too short for the result (64 MiB at the
+/// 8 MiB default block size, measured with qemu-img 10.0.13). The
+/// entries stay zero, so only the padding differs from the spec. With
+/// a parent the region is never shorter than 1 MiB, because qemu
+/// refuses an empty one (qemu 6.0.0, 10.0.13 and 10.2.0).
 ///
 /// Every step is checked arithmetic, and nothing here panics on any
 /// input.
@@ -4365,7 +4353,14 @@ pub fn layout(
         calculate_bat_layout(virtual_size, block_size, LOGICAL_SECTOR_SIZE, has_parent)
             .ok_or(LayoutError::Overflow)?;
 
-    let bat_bytes = u64::from(bat_entries)
+    // `chunk_ratio` is a power of two from 16 to 4096 for every block
+    // size that passed the check above, so the shift is in range.
+    let region_entries = if payload_blocks == 0 && !has_parent {
+        u32::MAX >> chunk_ratio.trailing_zeros()
+    } else {
+        bat_entries
+    };
+    let bat_bytes = u64::from(region_entries)
         .checked_mul(8)
         .ok_or(LayoutError::Overflow)?;
     let bat_region_len = bat_bytes
@@ -5218,18 +5213,20 @@ mod tests {
     }
 
     #[test]
-    fn layout_zero_size_has_a_1_mib_bat_region() {
-        for has_parent in [false, true] {
-            let l = layout(0, 0, has_parent).unwrap();
-            assert_eq!(l.virtual_size, 0);
-            assert_eq!(l.block_size, 8 * 1024 * 1024);
-            assert_eq!(l.payload_blocks, 0);
-            assert_eq!(l.bat_entries, 0);
-            assert_eq!(l.bat_offset, 2 * MIB);
-            assert_eq!(u64::from(l.bat_region_len), MIB, "has_parent {has_parent}");
-            assert_eq!(l.metadata_offset, 3 * MIB);
-            assert_eq!(l.data_start, 4 * MIB);
+    fn layout_zero_size_bat_region_is_what_qemu_opens() {
+        // Region lengths read back from `qemu-img create -f vhdx -o
+        // block_size=B z 0` (qemu-img 10.0.13); 256 MiB blocks give 2 GiB.
+        for (bs, mib) in [(0u32, 64u64), (1, 8), (32, 256), (256, 2048)] {
+            let l = layout(0, bs * MIB as u32, false).unwrap();
+            assert_eq!((l.payload_blocks, l.bat_entries), (0, 0), "block size {bs}");
+            assert_eq!(u64::from(l.bat_region_len), mib * MIB, "block size {bs}");
+            assert_eq!(l.data_start, (3 + mib) * MIB, "block size {bs}");
         }
+        // A differencing image's count does not wrap: the 1 MiB floor.
+        let child = layout(0, 0, true).unwrap();
+        assert_eq!(child.block_size, 8 * MIB as u32);
+        assert_eq!(u64::from(child.bat_region_len), MIB);
+        assert_eq!(child.data_start, 4 * MIB);
     }
 
     #[test]

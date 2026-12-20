@@ -31783,9 +31783,9 @@ mod dd_format_tests {
 
     #[test]
     fn capacity_vhdx_zero_vsize() {
-        // vsize=0 → no blocks, and the layout's 1 MiB BAT region floor:
-        // the file ends with the metadata region at 4 MiB.
-        assert_eq!(compute_output_capacity(6, 0, 0, false), 4 * MIB);
+        // vsize=0 → no blocks, but the 64 MiB BAT region qemu demands:
+        // the file ends with the metadata region at 67 MiB.
+        assert_eq!(compute_output_capacity(6, 0, 0, false), 67 * MIB);
     }
 
     #[test]

@@ -21,12 +21,6 @@ Format naming:
   ``_INSTAR_DD_OUTPUT_FORMAT`` at call time. The info_json normaliser
   also uses 'vpc'.
 
-Special case ``1M-raw-count0-vhdx``: instar's empty (0-virtual-size)
-vhdx is rejected by ``qemu-img info``, while qemu's own empty vhdx is
-readable. This is a known, still-open limitation, tracked as
-https://github.com/shakenfist/instar/issues/917. For that case only
-``instar dd`` exit 0 is asserted; the info comparison is skipped.
-
 Known writer divergences (``KNOWN_DD_DIVERGENCES``):
   none at present. Cases listed there are skipped rather than compared.
   Do NOT add new entries to this dict to silence genuine regressions;
@@ -137,17 +131,6 @@ _FMT_SUFFIX = {
 # test skips. Do NOT add new entries here to silence genuine regressions;
 # these cover only pre-existing, documented design differences.
 KNOWN_DD_DIVERGENCES = {}
-
-
-# ---------------------------------------------------------------------------
-# The single special-cased case (count=0 vhdx known limitation).
-# ---------------------------------------------------------------------------
-
-# count=0 -O vhdx: instar's empty vhdx is rejected by qemu-img info
-# (known open limitation; qemu's empty vhdx is readable, so the baseline
-# would never match). Assert instar exit 0 only; do not run qemu-img
-# info or compare against the baseline.
-_SKIP_INFO_COMPARE = {'1M-raw-count0-vhdx'}
 
 
 # ---------------------------------------------------------------------------
@@ -299,8 +282,6 @@ def _make_dd_baseline_test(case):
     # info_json normaliser uses 'vpc' for the VHD format.
     info_fmt = _INSTAR_TO_INFO_JSON_FMT.get(output_format, output_format)
 
-    skip_info = case_name in _SKIP_INFO_COMPARE
-
     out_suffix = _FMT_SUFFIX.get(output_format, f'.{output_format}')
     in_suffix = _FMT_SUFFIX.get(input_format, f'.{input_format}')
 
@@ -336,34 +317,6 @@ def _make_dd_baseline_test(case):
                 f'qemu-img dd could not produce output — '
                 f'no comparable baseline available.'
             )
-
-        # Special case: count=0 vhdx — instar's empty vhdx is rejected
-        # by qemu-img info (known open limitation). Assert exit 0 only.
-        if skip_info:
-            with (
-                ScratchFile(suffix=in_suffix) as tmp_in,
-                ScratchFile(suffix=out_suffix) as tmp_out,
-            ):
-                subprocess.run(
-                    ['qemu-img', 'create', '-f', input_format,
-                     tmp_in.name, input_size],
-                    capture_output=True, check=True,
-                )
-                _stdout, _stderr, rc = self.run_instar_dd(
-                    window_operands + [
-                        f'if={tmp_in.name}',
-                        f'of={tmp_out.name}',
-                    ],
-                    output_format=instar_out_fmt,
-                )
-                # Known limitation: instar empty vhdx (count=0) is rejected
-                # by qemu-img info. Assert exit 0 only; do not compare info.
-                self.assertEqual(
-                    rc, 0,
-                    f'[{case_name}] instar dd exit {rc} != 0; '
-                    f'stderr={_stderr!r}',
-                )
-            return
 
         # Normal path: create fixture, run instar dd, info-compare.
         with (
