@@ -23068,6 +23068,12 @@ fn measure_error_detail(code: u32) -> String {
     }
 }
 
+/// What `measure` says when its source is a VMDK descriptor. Like every
+/// refusal, it says what will not be done and where to go instead, and
+/// never when that might change.
+const MEASURE_VMDK_DESCRIPTOR_REFUSAL: &str =
+    "measure: VMDK descriptor source images are not supported (use convert -f / qemu-img instead)";
+
 /// Run the measure operation (predict output size for a target format).
 #[expect(
     clippy::too_many_lines,
@@ -23311,11 +23317,7 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // only way to read a byte of it.
     if let Some(input_path) = input_source.as_ref().and_then(|s| s.local_path().ok()) {
         if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
-            return Err(
-                "measure: VMDK descriptor source images are not yet supported \
-                 (use convert -f / qemu-img instead)"
-                    .into(),
-            );
+            return Err(MEASURE_VMDK_DESCRIPTOR_REFUSAL.into());
         }
     }
 
@@ -23390,11 +23392,7 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         // path to put it to; the path-based peek above has already answered
         // it for every other source.
         if source.local_path().is_err() && fetch::reads_as_vmdk_descriptor(&mut opened.backing) {
-            return Err(
-                "measure: VMDK descriptor source images are not yet supported \
-                 (use convert -f / qemu-img instead)"
-                    .into(),
-            );
+            return Err(MEASURE_VMDK_DESCRIPTOR_REFUSAL.into());
         }
         source_is_qcow2_v3 = match source.local_path() {
             Ok(path) => path.to_str().is_some_and(peek_is_qcow2_v3),
@@ -23807,6 +23805,10 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+/// `map`'s counterpart of [`MEASURE_VMDK_DESCRIPTOR_REFUSAL`].
+const MAP_VMDK_DESCRIPTOR_REFUSAL: &str =
+    "map: VMDK descriptor source images are not supported (use qemu-img map instead)";
+
 /// Entry point for the `map` subcommand.
 ///
 /// Streams the source image's allocation map by launching the
@@ -23866,9 +23868,7 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // target looks like would be a guess about somebody else's naming.
     if let Ok(input_path) = input_source.local_path() {
         if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
-            return Err("map: VMDK descriptor source images are not yet supported \
-                 (use qemu-img map instead)"
-                .into());
+            return Err(MAP_VMDK_DESCRIPTOR_REFUSAL.into());
         }
     }
 
@@ -23936,9 +23936,7 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     // its first bytes, and for a remote input the only way to read a byte is
     // through the fetcher.
     if input_source.local_path().is_err() && fetch::reads_as_vmdk_descriptor(&mut input.backing) {
-        return Err("map: VMDK descriptor source images are not yet supported \
-             (use qemu-img map instead)"
-            .into());
+        return Err(MAP_VMDK_DESCRIPTOR_REFUSAL.into());
     }
 
     // --- KVM / VM / guest memory setup ----------------------------------
