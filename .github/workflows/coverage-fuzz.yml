@@ -202,6 +202,8 @@ jobs:
               fuzz_qcow2_refcount
               fuzz_qcow2_decompress
               fuzz_vmdk_header
+              fuzz_vmdk_extents
+              fuzz_vmdk_split_plan
               fuzz_vmdk_grain
               fuzz_vhd_footer
               fuzz_vhd_bat

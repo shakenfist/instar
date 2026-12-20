@@ -51,15 +51,25 @@ from helpers.snapshot_readback import snapshot_readback  # noqa: E402
 # uses, rather than through a copy of it. A copy has to be kept in step
 # by hand, and the rule for the sibling file a multi-file create
 # subformat writes beside its output reached only one of the two.
-from helpers.info_json import normalise_info_json  # noqa: E402
+from helpers.info_json import decompose_name, normalise_info_json  # noqa: E402
 # The VHDX structural comparator and the committed record of what each
 # qemu-img build writes, by the same mechanism. `convert -O vhdx` output is
 # compared through these as well as by content, because a raw flatten
 # cannot see a container's layout.
 from helpers.qemu_pins import CASES as PIN_CASES  # noqa: E402
-from helpers.qemu_pins import KIND_VHDX_CREATE, PinError, expected, load_pin  # noqa: E402
+from helpers.qemu_pins import (KIND_VHDX_CREATE, KIND_VMDK_MULTI, STEM_PLACEHOLDER,  # noqa: E402
+                               PinError, expected, load_pin)
 from helpers.vhdx_structure import (VhdxParseError, parse_vhdx, structural_diff,  # noqa: E402
                                     summarise, truncated_inside_region)
+# The split VMDK comparator reads the same helper eleven test modules do,
+# aliased because both structure helpers export a `structural_diff` and a
+# `summarise` of their own. `check_consistency` is the second oracle of the
+# two the split arm carries, and the only one that judges an image no pinned
+# case describes.
+from helpers.vmdk_structure import (VmdkParseError, check_consistency,  # noqa: E402
+                                    parse_vmdk)
+from helpers.vmdk_structure import structural_diff as vmdk_structural_diff  # noqa: E402
+from helpers.vmdk_structure import summarise as vmdk_summarise  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -567,7 +577,7 @@ LIBYAL_PACKAGES = {
 # detect_libyal_tools() and .github/workflows/differential-fuzz.yml.
 REQUIRE_LIBYAL_ENV = 'INSTAR_REQUIRE_LIBYAL'
 
-# The same contract for the VHDX structural comparison: an environment
+# The same contract for the structural comparisons: an environment
 # that sets this has declared the pin able to referee the geometries
 # this run produces, so a run whose structural oracle compared nothing
 # fails instead of reporting a clean pass. See
@@ -1143,7 +1153,7 @@ _VHDX_PIN = None
 # the summary key is better stable than appearing and disappearing.
 KNOWN_DEFECT_SKIPS = {}
 
-# What became of each structural comparison, by operation and outcome.
+# What became of each structural comparison, by arm and outcome.
 # The same reasoning as KNOWN_DEFECT_SKIPS, applied to the other ways a
 # comparison does not happen: an iteration that parsed its output and
 # then found no pinned case to judge it against returns no divergence,
@@ -1154,54 +1164,57 @@ KNOWN_DEFECT_SKIPS = {}
 STRUCTURAL_OUTCOMES = {}
 
 
-def _count_structural_outcome(operation, outcome):
-    key = f'{operation}:{outcome}'
+def _count_structural_outcome(arm, outcome):
+    # An arm, not an operation: create has two (`create` for VHDX,
+    # `create_vmdk_split`), counted apart so neither vouches for the other.
+    key = f'{arm}:{outcome}'
     STRUCTURAL_OUTCOMES[key] = STRUCTURAL_OUTCOMES.get(key, 0) + 1
 
 
 def structural_oracle_problems(outcomes):
-    """Operations whose structural comparison ran and compared nothing.
+    """Arms whose structural comparison ran and compared nothing.
 
     `STRUCTURAL_OUTCOMES` was written, logged and put in the run
     summary, and nothing read it. A nightly in which every comparison
     ended `no_pin_for_geometry` -- a pin set that has stopped matching
     the geometries the fuzzer generates, which that code's own comment
     names as the risk -- logged one INFO line and exited 0, with the
-    VHDX structural oracle comparing nothing (#892).
+    structural oracle comparing nothing (#892).
 
-    The rule is "this operation compared nothing" rather than a minimum
+    The rule is "this arm compared nothing" rather than a minimum
     ratio, for the reason tools/ci/check-stestr-run.sh gives for its
     skip floor: there is no legitimate ratio to compare against. How
     many iterations land on a pinned geometry depends on the seed and
     the generator, so any fraction would need tuning and would
     eventually be tuned down. Zero needs none, and is the shape every
     realistic cause takes -- a pin that stopped matching, a probe that
-    stopped answering, a comparator wired to the wrong operation.
+    stopped answering, a comparator wired to the wrong arm.
 
-    An operation with no outcomes at all is not reported: the run did
-    not reach its structural comparison, which a short run or one that
-    generated no vhdx target legitimately does not. That is the limit
+    An arm with no outcomes at all is not reported: the run did
+    not reach its structural comparison, which a short run, or one that
+    drew neither a vhdx target nor a split vmdk subformat, legitimately
+    does not. That is the limit
     of what the counters can say by themselves; what they do catch is
     the comparison running throughout a run and refereeing none of it.
 
-    Returns a list of human-readable problems, empty when every
-    operation that recorded an outcome compared at least once.
+    Returns a list of human-readable problems, empty when every arm
+    that recorded an outcome compared at least once.
     """
-    by_operation = {}
+    by_arm = {}
     for key, count in outcomes.items():
-        operation, _, outcome = key.partition(':')
-        by_operation.setdefault(operation, {})[outcome] = count
+        arm, _, outcome = key.partition(':')
+        by_arm.setdefault(arm, {})[outcome] = count
 
     problems = []
-    for operation in sorted(by_operation):
-        counts = by_operation[operation]
+    for arm in sorted(by_arm):
+        counts = by_arm[arm]
         if counts.get('compared'):
             continue
         reasons = ', '.join(
             f'{name} x{count}' for name, count in sorted(counts.items())
         )
         problems.append(
-            f'{operation}: {sum(counts.values())} structural outcome(s), '
+            f'{arm}: {sum(counts.values())} structural outcome(s), '
             f'none compared ({reasons})'
         )
     return problems
@@ -1236,14 +1249,14 @@ def report_structural_problems(problems, log_dir, divergence_count,
         # already in the log and the run summary.
         return False
     print(
-        '\nFAILED: the VHDX structural oracle compared nothing in this run:',
+        '\nFAILED: a structural oracle compared nothing in this run:',
         file=stream,
     )
     for problem in problems:
         print(f'  {problem}', file=stream)
     print(
         f'\n{REQUIRE_STRUCTURAL_ENV} is set, which declares the pin able to '
-        f'referee\nthe geometries this run produces. An operation that '
+        f'referee\nthe geometries this run produces. An arm that '
         f'reached the\nstructural comparison throughout a run and compared '
         f'none of it is a\ndegraded oracle, and a degraded oracle reports the '
         f'same clean pass as\na working one. The usual cause is a pin set '
@@ -1459,6 +1472,254 @@ def compare_vhdx_structure(image, subformat, virtual_size, operation, context, b
                 vhdx_subformat=subformat, pin_case=case,
                 virtual_size=geometry[0], block_size=geometry[1],
                 differences=differences)
+
+
+# ---------------------------------------------------------------------------
+# Split VMDK output: the structural oracle
+# ---------------------------------------------------------------------------
+
+# A split VMDK is several files, and `qemu-img info` reports almost nothing
+# about how they relate: the extent count and the names come out of the
+# descriptor, and the lengths, the headers and whether an extent exists at
+# all do not appear anywhere in it. Both tools' `info` reports the same
+# virtual size and create type whether the image is one file or eleven,
+# whether an extent was created at its full declared length or never
+# created, and whether a sparse extent's header describes the sectors its
+# descriptor line claims.
+#
+# The arm carries two oracles. The pin says what qemu-img wrote at each
+# pinned size across 80 builds, which is a stronger answer than a live
+# qemu-img and a free one. `check_consistency` holds an image to itself,
+# needs no reference at all, and is therefore the one that judges a draw
+# combination no pinned case describes.
+
+# The largest virtual size the arm draws and referees. The pin covers 21 GiB
+# as well, where an image is eleven extent files; the pin tests run that size
+# once, and a fuzzer that wrote it every few iterations would pay for a
+# repeat. Everything at or below this is drawn.
+_VMDK_SPLIT_MAX_VIRTUAL_SIZE = 5 * 1024 * 1024 * 1024
+
+# The subformats the arm draws and referees. Written out rather than taken
+# from the pin alone, so that the draw space can be read at the picker and
+# a pin case for some third layout cannot widen it without a decision; the
+# geometries under each are still read out of the pin.
+_VMDK_SPLIT_SUBFORMATS = (
+    'twoGbMaxExtentSparse',
+    'twoGbMaxExtentFlat',
+)
+
+_VMDK_SPLIT_PIN_GEOMETRIES = None
+
+
+def _vmdk_split_pin_cases():
+    """The pinned split create cases: `{name: (subformat, size_str)}`.
+
+    Read off each case's own `-o subformat=` rather than off its name, as
+    `_vhdx_pin_case_subformats` does and for the same reason: a name is
+    built from the options and would stop matching if they were ever
+    written in another order.
+
+    A case that puts a file where an extent goes is not one of these. It
+    pins what the writer does to a file it did not create, which the
+    fuzzer never arranges, so its result describes a situation no
+    iteration is in.
+    """
+    wanted = {}
+    for case in PIN_CASES:
+        if case.get('kind') != KIND_VMDK_MULTI or case.get('existing'):
+            continue
+        args = case.get('args', [])
+        at = args.index('-o') + 1 if '-o' in args else len(args)
+        options = args[at].split(',') if at < len(args) else []
+        subformat = next((option.split('=', 1)[1] for option in options
+                          if option.startswith('subformat=')), None)
+        if subformat in _VMDK_SPLIT_SUBFORMATS and case.get('size'):
+            wanted[case['name']] = (subformat, case['size'])
+    return wanted
+
+
+def _vmdk_split_pin_geometries():
+    """Pinned split geometries: `{subformat: {virtual_size: entry}}`.
+
+    Each entry holds the case's name, the size string qemu-img was given
+    -- so the picker asks for a geometry in the spelling it was pinned in
+    -- and `want`, the compared fields reduced out of the pinned result.
+    Built once and used by both the picker and the comparator, so a size
+    the comparator cannot referee cannot be drawn.
+
+    A case qualifies when qemu created it successfully, its virtual size
+    is small enough to write many times over, and every pinned qemu
+    version agrees on the fields this arm compares. That last rule is
+    `expected()`'s own contract -- a comparison must not depend on which
+    build the pin was taken from -- narrowed to the compared fields,
+    because `expected()` itself refuses every split case: each has two
+    results, qemu 6.0.0 to 6.1.1 and 6.2.0 onwards, and they differ in the
+    descriptor text alone, which this arm deliberately does not compare.
+    Narrowing it rather than asking for one version keeps the rule: a
+    future build that changed an extent's length or name would drop its
+    case out of the comparison instead of reporting instar as diverging
+    from whichever build was picked.
+    """
+    global _VMDK_SPLIT_PIN_GEOMETRIES
+    if _VMDK_SPLIT_PIN_GEOMETRIES is not None:
+        return _VMDK_SPLIT_PIN_GEOMETRIES
+
+    geometries = {}
+    try:
+        pin = load_pin()
+    except (OSError, ValueError) as e:
+        _log_once('vmdk-split-pin',
+                  'no split VMDK structural comparison: the qemu pin could not be read: %s', e)
+        _VMDK_SPLIT_PIN_GEOMETRIES = geometries
+        return geometries
+
+    for name, (subformat, size) in _vmdk_split_pin_cases().items():
+        groups = pin['cases'].get(name)
+        if not groups:
+            continue
+        wants = [_vmdk_split_want(group['result']) for group in groups]
+        if any(want is None or want != wants[0] for want in wants):
+            continue
+        virtual_size = _resize_parse_qemu_size(size)
+        if virtual_size > _VMDK_SPLIT_MAX_VIRTUAL_SIZE:
+            continue
+        geometries.setdefault(subformat, {})[virtual_size] = {
+            'case': name, 'size': size, 'want': wants[0]}
+
+    _VMDK_SPLIT_PIN_GEOMETRIES = geometries
+    return geometries
+
+
+def _vmdk_split_want(result):
+    """The compared fields of one pinned result, or None if it pins no image.
+
+    The compared set is the extent count, each extent's name as a naming
+    scheme, each extent's length, and -- only where the pin recorded a
+    sparse extent's header -- the header fields it recorded. The
+    descriptor text is excluded deliberately: its `ddb.*` lines are #964,
+    which would fire on every iteration, and the pinned builds differ on
+    them among themselves; at these sizes the descriptor follows from the
+    geometry, which the pin tests already compare. Compare the text once
+    #964 is fixed, taking the `ddb.*` block per pinned build.
+
+    A flat layout has no sparse extent, so the pin records no structure
+    for it. That is "no header to compare", not "no pin": its extent
+    count, names and lengths are pinned as firmly as a sparse image's,
+    and they are what a flat writer gets wrong.
+    """
+    if result.get('rc') != 0:
+        return None
+    names = result.get('extent_names')
+    lengths = result.get('extent_lengths')
+    if not names or lengths is None or len(names) != len(lengths):
+        return None
+    structure = result.get('structure')
+    headers = None
+    if structure is not None:
+        if 'parse_error' in structure:
+            return None
+        extents = structure.get('extents') or []
+        if len(extents) != len(names):
+            return None
+        headers = [extent.get('header') for extent in extents]
+    extents = []
+    for index, name in enumerate(names):
+        extent = {'filename': name, 'file_length': lengths[index]}
+        if headers is not None:
+            extent['header'] = headers[index]
+        extents.append(extent)
+    return {'extent_count': len(extents), 'extents': extents}
+
+
+def _vmdk_split_got(summary, image, compare_headers):
+    """The same fields, read out of the image instar wrote.
+
+    An extent's name is reduced to the naming scheme the pin records, so
+    that `create-instar-s001.vmdk` and the pinned `$STEM-s001.vmdk` are
+    the same answer and a descriptor naming something else is not. A name
+    not built from the output's own stem is kept verbatim, which is what
+    that difference looks like.
+    """
+    stem, _ = decompose_name(os.path.basename(image))
+    extents = []
+    for extent in summary['extents']:
+        filename = extent.get('filename')
+        if filename is not None and filename.startswith(stem):
+            filename = STEM_PLACEHOLDER + filename[len(stem):]
+        reduced = {'filename': filename, 'file_length': extent.get('file_length')}
+        if compare_headers:
+            reduced['header'] = extent.get('header')
+        extents.append(reduced)
+    return {'extent_count': summary['extent_count'], 'extents': extents}
+
+
+def compare_vmdk_structure(image, subformat, virtual_size, operation, context):
+    """Compare a split VMDK `image` instar wrote with what its geometry pins.
+
+    Returns a divergence dict, or None when the image agrees with itself
+    and with the pin. `virtual_size` is the size that was asked for, in
+    bytes, and `subformat` the subformat that was asked for, so an image
+    whose descriptor claims something else is reported as a difference
+    rather than moving off the pinned geometry and silencing the
+    comparison -- the reason `compare_vhdx_structure` keys on the request
+    too.
+
+    Consistency is checked first, and on every image, pinned geometry or
+    not. It is the oracle that generalises: it holds the extents to what
+    the descriptor says about them -- a flat extent's span inside its
+    file, a sparse extent's header capacity against its declared sectors,
+    both grain directories addressing consecutive tables -- without a
+    reference image. An image that fails it is reported as that, because "the image disagrees with
+    itself" is a better finding than the list of fields it then differs
+    from the pin in. Every size the split arm draws is pinned today, so
+    here it is a second opinion; it is the oracle that will carry any
+    unpinned draw a later arm adds.
+
+    `operation` names the op in the divergence `type` and in the outcome
+    counters, keyed apart from the VHDX arm's: both arms run under
+    `create`, and a run where one compared nothing and the other compared
+    everything must not read as a working oracle.
+    """
+    counter = f'{operation}_vmdk_split'
+
+    try:
+        report = check_consistency(image)
+    except OSError as e:
+        _count_structural_outcome(counter, 'parse_failure')
+        return dict(context, type=f'{operation}_vmdk_split_parse_failure',
+                    vmdk_subformat=subformat, virtual_size=virtual_size,
+                    parse_error=str(e))
+    if report.findings:
+        _count_structural_outcome(counter, 'inconsistent')
+        return dict(context, type=f'{operation}_vmdk_split_inconsistent',
+                    vmdk_subformat=subformat, virtual_size=virtual_size,
+                    findings=list(report.findings), unchecked=list(report.unchecked))
+
+    try:
+        summary = vmdk_summarise(parse_vmdk(image))
+    except (VmdkParseError, OSError) as e:
+        # Reached only for a failure the consistency rules have no rule
+        # for, since they read the same descriptor and the same extents
+        # and report rather than raise.
+        _count_structural_outcome(counter, 'parse_failure')
+        return dict(context, type=f'{operation}_vmdk_split_parse_failure',
+                    vmdk_subformat=subformat, virtual_size=virtual_size,
+                    parse_error=str(e))
+
+    entry = _vmdk_split_pin_geometries().get(subformat, {}).get(virtual_size)
+    if entry is None:
+        _count_structural_outcome(counter, 'no_pin_for_geometry')
+        return None
+    _count_structural_outcome(counter, 'compared')
+
+    want = entry['want']
+    got = _vmdk_split_got(summary, image, 'header' in want['extents'][0])
+    differences = vmdk_structural_diff(got, want)
+    if not differences:
+        return None
+    return dict(context, type=f'{operation}_vmdk_split_structure_divergence',
+                vmdk_subformat=subformat, pin_case=entry['case'],
+                virtual_size=virtual_size, differences=differences)
 
 
 def _convert_vhdx_shape(rng, source, timeout):
@@ -2079,10 +2340,12 @@ def _create_option_picker(rng):
     The vhdx block size is drawn from no block_size (qemu's size-scaled
     default, which instar matches) as well as explicit values, and the
     arm also draws both subformats, both block_state_zero values for a
-    fixed image, and the no-op preallocation modes. The vmdk arm draws
-    monolithicFlat as well as the single-file subformats; its descriptor
-    names a sibling extent, which the two sides write under different
-    temp names and normalise_info_json reduces to $FILENAME-flat.
+    fixed image, and the no-op preallocation modes. The vmdk arm draws the
+    multi-file subformats as well as the single-file ones: a
+    monolithicFlat descriptor names one sibling extent and a
+    twoGbMaxExtent one names a numbered extent per 2 GiB, which the two
+    sides write under different temp names and normalise_info_json
+    reduces to $FILENAME-flat and to $FILENAME-s001 onwards.
     """
     target = rng.choice(['qcow2', 'vmdk', 'vhdx', 'raw'])
 
@@ -2131,13 +2394,29 @@ def _create_option_picker(rng):
 
     if target == 'vmdk':
         # monolithicFlat writes a descriptor plus a sparse flat extent
-        # beside it, so the two sides' info output names different
-        # files; the shared normaliser derives the sibling from the
-        # primary's own name.
+        # beside it, and the two twoGbMaxExtent subformats write a
+        # numbered extent per 2 GiB of virtual size, so the two sides'
+        # info output names different files; the shared normaliser
+        # derives each name from the primary's own.
+        split = _vmdk_split_pin_geometries()
         subformat = rng.choice(
-            ['monolithicSparse', 'streamOptimized', 'monolithicFlat'])
-        size = rng.choice(['1M', '16M', '64M', '256M'])
+            ['monolithicSparse', 'streamOptimized', 'monolithicFlat'] + sorted(split))
         options = [f'subformat={subformat}']
+        if subformat in split:
+            # Only a geometry the pin referees, for the reason the vhdx
+            # arm draws half of its geometries from the pin: a size the
+            # comparator cannot judge is an iteration that writes
+            # gigabytes and counts a `no_pin_for_geometry`.
+            #
+            # No preallocation. Both tools treat it as a no-op on every
+            # non-qcow2 target, so the draw buys nothing here, and `full`
+            # on a split image is the one place that no-op would cost
+            # real gigabytes per iteration if either tool ever stopped
+            # ignoring it.
+            virtual_size = rng.choice(sorted(split[subformat]))
+            return (target, split[subformat][virtual_size]['size'], options,
+                    {'subformat': subformat, 'virtual_size': virtual_size})
+        size = rng.choice(['1M', '16M', '64M', '256M'])
         options.extend(_create_noop_preallocation(rng))
         return target, size, options, None
 
@@ -2257,6 +2536,19 @@ def op_create(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
     target, size_str, options_list, structural_shape = _create_option_picker(rng)
 
     iter_dir = instar_copy.parent
+    if target == 'vmdk' and structural_shape is not None:
+        # A split create writes an extent per 2 GiB under a name it derives
+        # from the output's, and instar refuses to write over an extent it
+        # was not asked about where qemu-img truncates one in place -- a
+        # deliberate difference, pinned by the existing-extent case, and
+        # the thing a user hits after a failed create. An iteration that
+        # drew create more than once would lay the second draw's extents on
+        # the first draw's and report that difference as an exit-code
+        # divergence, so each split draw writes into a directory of its
+        # own, emptied first as the snapshot ops empty theirs.
+        iter_dir = iter_dir / 'create-split'
+        shutil.rmtree(iter_dir, ignore_errors=True)
+        iter_dir.mkdir(parents=True, exist_ok=True)
     ext = {'qcow2': 'qcow2', 'vmdk': 'vmdk', 'vhdx': 'vhdx',
            'raw': 'raw'}[target]
     inst_path = iter_dir / f'create-instar.{ext}'
@@ -2344,17 +2636,30 @@ def op_create(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
     # wired to `op_convert` only, leaving instar's *created* fixed VHDX
     # resting on `fuzz_vhdx_fixed_bat`, whose oracle is a specification
     # model rather than qemu, and on the Python pin tests.
+    #
+    # `info` cannot see a split VMDK's layout either, for a different
+    # reason: it is several files, and `info` reports neither their
+    # lengths nor whether each exists -- so the split arm below compares
+    # them against the pin instead.
     if structural_shape is not None:
-        div = compare_vhdx_structure(
-            str(inst_path),
-            structural_shape['subformat'],
-            structural_shape['virtual_size'],
-            'create',
-            {'target_format': target,
-             'size': size_str,
-             'options': options_list},
-            block_size=structural_shape['block_size'],
-        )
+        context = {'target_format': target, 'size': size_str, 'options': options_list}
+        if target == 'vmdk':
+            div = compare_vmdk_structure(
+                str(inst_path),
+                structural_shape['subformat'],
+                structural_shape['virtual_size'],
+                'create',
+                context,
+            )
+        else:
+            div = compare_vhdx_structure(
+                str(inst_path),
+                structural_shape['subformat'],
+                structural_shape['virtual_size'],
+                'create',
+                context,
+                block_size=structural_shape['block_size'],
+            )
         if div:
             return div
     return None
@@ -5736,7 +6041,7 @@ SHAPE_FIELDS = (
     'target_format', 'format', 'tool', 'field', 'compress',
     'preallocation', 'apply_shrink', 'note', 'reason',
     'shape', 'corruption', 'tier', 'is_detach',
-    'vhdx_subformat', 'pin_case', 'region',
+    'vhdx_subformat', 'vmdk_subformat', 'pin_case', 'region',
     # Which side or image of a multi-image scenario differed, and whether
     # a commit named its base explicitly. A scenario's `shape` says what
     # was built; these say where in it the finding is.
@@ -5774,6 +6079,7 @@ PER_ITERATION_FIELDS = frozenset({
     # pin case in SHAPE_FIELDS already names the geometry these describe.
     'differences', 'parse_error', 'structure_also_diverged',
     'structure_differences', 'structure_parse_error',
+    'findings', 'unchecked',
 })
 
 
@@ -6206,7 +6512,7 @@ def main():
             )
         if STRUCTURAL_OUTCOMES:
             logger.info(
-                'VHDX structural comparisons by outcome (anything but "compared" is not a pass): %s',
+                'Structural comparisons by outcome (anything but "compared" is not a pass): %s',
                 ', '.join(f'{name} x{count}' for name, count in sorted(STRUCTURAL_OUTCOMES.items())),
             )
         structural_problems = structural_oracle_problems(STRUCTURAL_OUTCOMES)

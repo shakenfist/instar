@@ -57,11 +57,19 @@ set -euo pipefail
 # dozen branches, the other classifies sixteen bytes against a fixed
 # table of prefixes. Neither has an input space a longer run explores
 # further.
+#
+# fuzz_vmdk_extents and fuzz_vmdk_split_plan are fast as well, and
+# neither opens an image: one parses descriptor text against a grammar
+# of three access tokens, five extent kinds and a quoted name, and the
+# other builds a descriptor from a bounded virtual size and reads it
+# back. Both run entirely in memory with no I/O layer under them.
 FAST_TIER=(
   fuzz_dd_window
   fuzz_chs_rounded_size
   fuzz_measure_calc
   fuzz_create_emitters
+  fuzz_vmdk_extents
+  fuzz_vmdk_split_plan
   fuzz_vhdx_fixed_bat
   fuzz_vhd_parent
   fuzz_vhdx_parent

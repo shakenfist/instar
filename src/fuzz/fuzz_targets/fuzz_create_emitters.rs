@@ -25,6 +25,16 @@
 //! `ScratchTooSmall`, `PreallocationUnsupported`) are silently
 //! ignored; libFuzzer's only oracle is panic.
 //!
+//! The VMDK selector draws only the two subformats `plan_vmdk`
+//! accepts, so that a draw reaches an emitter rather than its first
+//! match arm. The other three are refused there for two different
+//! reasons: a flat extent has no metadata to emit at all, and a split
+//! sparse image is planned one extent at a time by
+//! `plan_vmdk_sparse_extent`, because `plan_vmdk` returns one plan and
+//! describes one file. The split descriptor emitter and the parser
+//! that reads it back are covered by `fuzz_vmdk_split_plan` and
+//! `fuzz_vmdk_extents`.
+//!
 //! A header re-parse round-trip is layered on top: when the
 //! plan's `minimum_file_size` fits within `REPARSE_BUFFER_CAP`
 //! (16 MiB), the harness assembles the emitted writes into a
@@ -103,7 +113,7 @@ fuzz_target!(|data: &[u8]| {
     let rcb_sel = data[1] % 8;
     let flag_bits = data[2];
     let prealloc_sel = data[3] % 4;
-    let vmdk_sub = data[4] % 5;
+    let vmdk_sub = data[4] % 2;
     let vhd_sub = data[5] % 2;
     let backing_flag = data[6];
     let backing_path_len_sel = data[7];
@@ -133,9 +143,6 @@ fuzz_target!(|data: &[u8]| {
     };
     let vmdk_subformat = match vmdk_sub {
         1 => VmdkSubformat::StreamOptimized,
-        2 => VmdkSubformat::MonolithicFlat,
-        3 => VmdkSubformat::TwoGbMaxExtentSparse,
-        4 => VmdkSubformat::TwoGbMaxExtentFlat,
         _ => VmdkSubformat::MonolithicSparse,
     };
     let vhd_subformat = if vhd_sub == 1 {
