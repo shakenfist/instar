@@ -262,7 +262,64 @@ Run from the worktree root. Each item states its expected output.
 
 ## Execution notes
 
-Not yet executed.
+Executed 2026-12-21 (AEDT), in step-table order, with each step's work
+reviewed and committed by the management session.
+
+The back brief was answered before any step ran. The `ddb.*` section
+stays in `docs/create.md` (decision 3 as proposed). Issue #964's body
+may be edited, pointers only. This session may push the branch and open
+the pull request once the definition of done passes.
+
+Each step's review changed something small, recorded in that step's
+commit message.
+- **17a:** its 64-extent bound was a stand-alone list item in
+  `format-internals.md` that read as a fourth subformat, so it was
+  folded into the twoGbMaxExtentSparse entry, and the two entries'
+  ragged wrapping was evened out. Its `vmdk-format.md` caller sentence
+  ("calls it from") had no clear antecedent and was reworded. 17a also
+  named the two convert split test modules beside the create one, which
+  its brief allowed. It checked that "the other three shapes" is still
+  right: the `convert.md` section lists five, and the sentence already
+  names two.
+- **17b:** left two over-long lines in `create.md` and `measure.md`,
+  which were rewrapped. It also added a second stand-alone list item to
+  `format-internals.md`, folded the same way. It checked `map.md` for
+  the quoted "not yet supported" refusal and found the page describes
+  it without quoting it, so #1125 is linked from `measure.md` only.
+- **17c:** found nothing inaccurate in the old paragraph, having checked
+  each fact against `src/shared`, `vmdk_create.rs` and
+  `vmdk_convert.rs`. Its opening of the second paragraph, "The split
+  VMDK subformats are its callers", counted `create`'s flat subformat
+  among the table's users, which it is not, and was reworded.
+
+Step 17d edited #964's body: both `docs/quirks.md` pointers now name
+`docs/create.md`, and nothing else changed. One consequence for #964
+itself, recorded here rather than added to the issue: `convert.md`,
+`format-coverage.md` and `format-internals.md` now each carry a sentence
+saying only the split descriptors carry `ddb.*`. Those sentences go
+stale when the retrofit lands, along with the `create.md` section the
+issue body names.
+
+Local `pre-commit` needs shellcheck on PATH, and this host has none.
+Every run used `shellcheck-py==0.11.0.1` from a scratch venv. 0.12.0
+adds SC2337, which flags `functional-tests.yml` and
+`test-drift-fix.yml`, files this branch does not touch; CI's older
+shellcheck does not.
+
+Definition of done, run by the management session on 4dbfac59. All 13
+pass:
+
+| Item | Result |
+|---|---|
+| 1-5 | Each grep prints nothing |
+| 6 | The output-extent paragraphs are 29 lines, against 30 at db22b918; the fact checklist was ticked by the step agent and re-read in review |
+| 7 | One pointer in each of the three pages; the `create.md` section names `convert -O vmdk` |
+| 8 | Five anchors in added lines, each resolving to a heading: `check.md#vmdk-validation`, `convert.md#split-vmdk-output`, `convert.md#vmdk-extents-instar-refuses-and-qemu-img-reads`, `create.md#vmdk-descriptors-omit-qemus-ddb-lines`, `vmdk/vmdk-extents.md#instar-support` |
+| 9 | Prints nothing |
+| 10 | 1, 1, 1 |
+| 11 | 0 |
+| 12 | `pre-commit run --all-files` exits 0 |
+| 13 | No `CHANGELOG.md` |
 
 ## Back brief
 
