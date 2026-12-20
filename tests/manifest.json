@@ -225,7 +225,7 @@
             "run_in_ci": false,
             "skip_qemu_img": true,
             "sha256": "487b2837bb05194bd73096437dab46f949102f6825bbda1988d34a328132fa90",
-            "description": "Differencing VHD child of vhd-diff-parent.vhd whose sector bitmap keeps every child-owned sector in a bitmap byte of its own, with no parent-owned sector sharing that byte. No bitmap byte mixes ownership, which is what makes this chain's composition safe for content-exact assertions even under libvhdi's sector-bitmap decoder defect (docs/plans/PLAN-differencing-phase-01-pin.md, defect A)",
+            "description": "Differencing VHD child of vhd-diff-parent.vhd whose sector bitmap keeps every child-owned sector in a bitmap byte of its own, with no parent-owned sector sharing that byte. No bitmap byte mixes ownership, which is what makes this chain's composition safe for content-exact assertions even under libvhdi's sector-bitmap decoder defect (defect A: libvhdi decodes each VHD bitmap byte with an unmasked shift, so once a higher bit in a byte is set every later sector in that byte reads as present in the child)",
             "tags": ["vhd", "differencing", "differencing-chain", "content-exact", "format-coverage"],
             "generated_by": "scripts/create-vhd-testdata.sh"
         },
@@ -237,7 +237,7 @@
             "run_in_ci": false,
             "skip_qemu_img": true,
             "sha256": "ae398e23898378ca35418937b28a56d25818782cb3eeab66410d61778a9f08e9",
-            "description": "Differencing VHD child of vhd-diff-parent.vhd whose sector bitmap deliberately lets parent-owned and child-owned sectors share sector-bitmap bytes, as a real Hyper-V-produced differencing disk does. libvhdi's VHD sector-bitmap decoder is buggy (unmasked shift, docs/plans/PLAN-differencing-phase-01-pin.md, defect A) and mis-composes exactly sector 2 of this chain as a result: a content-exact assertion of this chain's composition against libvhdi must account for that one sector, which is a known oracle defect and not an instar regression",
+            "description": "Differencing VHD child of vhd-diff-parent.vhd whose sector bitmap deliberately lets parent-owned and child-owned sectors share sector-bitmap bytes, as a real Hyper-V-produced differencing disk does. libvhdi's VHD sector-bitmap decoder is buggy (defect A: libvhdi decodes each VHD bitmap byte with an unmasked shift, so once a higher bit in a byte is set every later sector in that byte reads as present in the child) and mis-composes exactly sector 2 of this chain as a result: a content-exact assertion of this chain's composition against libvhdi must account for that one sector, which is a known oracle defect and not an instar regression",
             "tags": ["vhd", "differencing", "differencing-chain", "libvhdi-defect-a", "format-coverage"],
             "generated_by": "scripts/create-vhd-testdata.sh"
         },
@@ -261,7 +261,7 @@
             "run_in_ci": false,
             "unsafe_quirks_required": true,
             "sha256": "b0c615abedf4885669a2f16a6010009d8d3dac89ecd11358efd2691d4e09ec40",
-            "description": "Intended composition of vhd-diff-parent.vhd and vhd-diff-child-aligned.vhd, recorded so later phases compare against recorded intent rather than against whatever the oracle reports on the day",
+            "description": "Intended composition of vhd-diff-parent.vhd and vhd-diff-child-aligned.vhd, recorded so tests compare against recorded intent rather than against whatever the oracle reports on the day",
             "tags": ["vhd", "differencing", "differencing-chain", "composed", "no-partition-table", "format-coverage"],
             "generated_by": "scripts/create-vhd-testdata.sh"
         },
@@ -273,7 +273,7 @@
             "run_in_ci": false,
             "unsafe_quirks_required": true,
             "sha256": "1b0f03dbe721288ad9edae3eb17add6f8f8812d6fe8efa1cd48c6fd9415536c0",
-            "description": "Intended composition of vhd-diff-parent.vhd and vhd-diff-child-mixed.vhd, recorded so later phases compare against recorded intent rather than against whatever the oracle reports on the day. libvhdi's own composition of this chain diverges from this file at sector 2 because of the sector-bitmap decoder defect described on vhd-diff-child-mixed.vhd (docs/plans/PLAN-differencing-phase-01-pin.md, defect A); that divergence is expected and is not an instar regression",
+            "description": "Intended composition of vhd-diff-parent.vhd and vhd-diff-child-mixed.vhd, recorded so tests compare against recorded intent rather than against whatever the oracle reports on the day. libvhdi's own composition of this chain diverges from this file at sector 2 because of the sector-bitmap decoder defect described on vhd-diff-child-mixed.vhd (defect A); that divergence is expected and is not an instar regression",
             "tags": ["vhd", "differencing", "differencing-chain", "composed", "no-partition-table", "format-coverage"],
             "generated_by": "scripts/create-vhd-testdata.sh"
         },
@@ -344,7 +344,7 @@
             "run_in_ci": false,
             "unsafe_quirks_required": true,
             "sha256": "a126bdd6e44c12cae5dd4845ddf62267b2cc81ba832a2ecd60a28526a5efcacc",
-            "description": "Intended composition of vhdx-diff-parent.vhdx and vhdx-diff-child.vhdx, recorded so later phases compare against recorded intent rather than against whatever the oracle reports on the day",
+            "description": "Intended composition of vhdx-diff-parent.vhdx and vhdx-diff-child.vhdx, recorded so tests compare against recorded intent rather than against whatever the oracle reports on the day",
             "tags": ["vhdx", "differencing", "differencing-chain", "composed", "no-partition-table", "format-coverage"],
             "generated_by": "scripts/create-vhd-testdata.sh"
         },
@@ -1607,7 +1607,7 @@
             "run_in_ci": false,
             "skip_qemu_img": true,
             "sha256": "0b4c0ca0428873d7587bd09c0ac18e51b39ad4266a1e7145b17b001b5326fd3f",
-            "description": "Structurally valid differencing VHD, in the shape of vhd-diff-child-aligned.vhd and differing from it only in its own child unique id, the two checksums that forces, and its parent unicode name, which fills the entire 512-byte field at offset 576 with no NUL terminator (256 UTF-16 code units), and its locator entries carry the same over-long path. Exercises that a reader must stop at the field boundary rather than scanning past it for a terminator. This image also trips libvhdi defect C (docs/plans/PLAN-differencing-phase-01-pin.md): vhdiinfo over-reads two bytes past the unterminated name into the following locator table and reports a 257th character, so a content-exact assertion of the parent filename against libvhdi must account for that stray character",
+            "description": "Structurally valid differencing VHD, in the shape of vhd-diff-child-aligned.vhd and differing from it only in its own child unique id, the two checksums that forces, and its parent unicode name, which fills the entire 512-byte field at offset 576 with no NUL terminator (256 UTF-16 code units), and its locator entries carry the same over-long path. Exercises that a reader must stop at the field boundary rather than scanning past it for a terminator. This image also trips libvhdi defect C: vhdiinfo over-reads two bytes past the unterminated name into the following locator table and reports a 257th character, so a content-exact assertion of the parent filename against libvhdi must account for that stray character",
             "tags": ["vhd", "differencing", "parent-locator-attack", "overlong", "libvhdi-defect-c"],
             "generated_by": "scripts/create-vhd-testdata.sh"
         },

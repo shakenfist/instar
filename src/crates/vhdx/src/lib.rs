@@ -423,10 +423,10 @@ pub fn parse_region_table(buf: &[u8]) -> Option<([VhdxRegionEntry; 2], u32)> {
 // VHDX parent locator metadata item
 // ============================================================================
 //
-// The layout parsed here is pinned, offset by offset, in
-// `docs/plans/PLAN-differencing-phase-01-pin.md` under "VHDX — the
-// parent locator metadata item", against `xxd` of real Hyper-V
-// images. That section is the authority; nothing here rediscovers it.
+// The layout parsed here was checked, offset by offset, against `xxd`
+// of the parent locator item in real Hyper-V images (the dfvfs
+// `fat-differential.vhdx` and `ntfs-differential.vhdx`), not taken
+// from SPEC(VHDX) alone.
 //
 // Item layout (SPEC(VHDX) 2.6.2.6.1 and 2.6.2.6.2), all offsets
 // relative to the start of the metadata item:
@@ -541,12 +541,11 @@ pub const MAX_PARENT_LOCATOR_ITEM: usize = 4096;
 ///
 /// **A spec limit, not a parser resource bound**, which is why it has
 /// no "measured Hyper-V value clears it" note: SPEC(VHDX) 2.6.1.2
-/// requires the offset be at least 64 KB and that items not overlap,
-/// as recorded in `docs/plans/PLAN-differencing-phase-01-pin.md`,
-/// "The metadata table entry" — the first 64 KB of the region is
-/// reserved for the table. Hyper-V's measured parent locator sits at
-/// `0x10028`, immediately above the floor, and so does the one
-/// instar's own [`build_parent_locator`] writes.
+/// requires the offset be at least 64 KB and that items not overlap
+/// — the first 64 KB of the region is reserved for the table.
+/// Hyper-V's measured parent locator sits at `0x10028`, immediately
+/// above the floor, and so does the one instar's own
+/// [`build_parent_locator`] writes.
 pub const METADATA_ITEMS_MIN_OFFSET: u32 = 0x10000;
 
 /// Offset, relative to the metadata region start, at which
@@ -564,16 +563,16 @@ pub const METADATA_ITEMS_MIN_OFFSET: u32 = 0x10000;
 /// 8 + 8 + 16 + 4 + 4 = 40 bytes ([`METADATA_ITEMS_LEN`]), so the next
 /// free byte is `0x10028`.
 /// Hyper-V's measured `fat-differential.vhdx` puts its parent locator
-/// at the same offset for the same reason
-/// (`docs/plans/PLAN-differencing-phase-01-pin.md`, "VHDX -- the parent
-/// locator metadata item"), which is a coincidence worth knowing about
+/// at the same offset for the same reason, which is a coincidence worth
+/// knowing about
 /// rather than a constraint: SPEC(VHDX) 2.6.1.2 requires only that an
 /// item start at or above 64 KB and that items not overlap.
 pub const PARENT_LOCATOR_ITEM_OFFSET: u32 = 0x10028;
 
-/// The keys instar cares about, per
-/// `PLAN-differencing-phase-01-pin.md`, "VHDX — which keys instar
-/// should write".
+/// The keys instar cares about. instar writes `parent_linkage` and
+/// exactly one path key, chosen from the typed backing path the way
+/// VHD's platform code is: `relative_path` for a relative path,
+/// `absolute_win32_path` for an absolute one.
 ///
 /// `parent_linkage` is required by SPEC(VHDX) 2.6.2.6.3 and is the
 /// parent's `DataWriteGuid` rendered as a braced GUID string. At least
@@ -585,7 +584,7 @@ pub const KEY_RELATIVE_PATH: &[u8] = b"relative_path";
 pub const KEY_VOLUME_PATH: &[u8] = b"volume_path";
 /// Absolute Windows path. Note that Hyper-V's own value lacks the
 /// `\\?\` prefix SPEC(VHDX) requires, so a parser must not reject a
-/// value for missing it (pin, "Which keys Hyper-V writes").
+/// value for missing it.
 pub const KEY_ABSOLUTE_WIN32_PATH: &[u8] = b"absolute_win32_path";
 
 /// Why a parent locator item that the metadata table *does* list was
@@ -3764,9 +3763,9 @@ fn write_hex_pair(dst: &mut [u8], byte: u8) {
 /// through instar perfectly -- [`VhdxParentLocator::linkage_matches`]
 /// compares it as an opaque byte string -- and is rejected by Hyper-V,
 /// which is why this is one function rather than something each caller
-/// spells out. The worked example pinned by measurement
-/// (`docs/plans/PLAN-differencing-phase-01-pin.md`, "parent_linkage is
-/// the parent's DataWriteGuid") is parent header bytes
+/// spells out. The worked example, measured from the dfvfs
+/// `fat-parent.vhdx` and the `parent_linkage` its Hyper-V child
+/// carries, is parent header bytes
 /// `92 4d 8d f8 cc 6f 8d 40 9b ef 9b 7c 89 f1 5c 89` rendering as
 /// `{f88d4d92-6fcc-408d-9bef-9b7c89f15c89}`.
 ///
@@ -3777,7 +3776,7 @@ pub fn render_guid_braced(guid: &[u8; 16]) -> [u8; GUID_STRING_LEN] {
     // The first three groups read their bytes backwards -- 3,2,1,0 then
     // 5,4 then 7,6 -- and the last two read them in stored order, which
     // is the whole of the bytes_le rule written out where it can be
-    // checked against the pin by eye.
+    // checked against the measured worked example above by eye.
     const PAIRS: [(usize, usize); 16] = [
         (3, 1),
         (2, 3),
@@ -4015,7 +4014,7 @@ pub fn build_parent_locator(
     write_le_u32(metadata, e + 16, item_offset);
     write_le_u32(metadata, e + 20, item_len as u32);
     // Flags: bit 2, IsRequired, and nothing else -- measured from
-    // Hyper-V's own entry, whose raw bytes are in the pin. IsUser (bit
+    // Hyper-V's own entry in `fat-differential.vhdx`. IsUser (bit
     // 0) and IsVirtualDisk (bit 1) stay clear: a parent locator is
     // neither user metadata nor a property of the virtual disk the
     // image presents.
@@ -6554,9 +6553,8 @@ mod tests {
     // ====================================================================
     //
     // All in memory: the crate is no_std and must test without
-    // instar-testdata present. The shapes are modelled on the Hyper-V
-    // item measured in PLAN-differencing-phase-01-pin.md, "VHDX — the
-    // parent locator metadata item".
+    // instar-testdata present. The shapes are modelled on the parent
+    // locator item measured in Hyper-V's `fat-differential.vhdx`.
 
     /// Encode `text` as UTF-16 little endian, returning bytes written.
     fn utf16le(text: &str, dst: &mut [u8]) -> usize {
@@ -8333,9 +8331,8 @@ mod tests {
         buf
     }
 
-    /// The parent's DataWriteGuid measured in
-    /// `docs/plans/PLAN-differencing-phase-01-pin.md`, whose child's
-    /// `parent_linkage` was measured to be
+    /// The DataWriteGuid measured in the dfvfs `fat-parent.vhdx`,
+    /// whose Hyper-V child's `parent_linkage` was measured to be
     /// `{f88d4d92-6fcc-408d-9bef-9b7c89f15c89}`.
     const PIN_PARENT_DATA_WRITE_GUID: [u8; 16] = [
         0x92, 0x4d, 0x8d, 0xf8, 0xcc, 0x6f, 0x8d, 0x40, 0x9b, 0xef, 0x9b, 0x7c, 0x89, 0xf1, 0x5c,
@@ -8344,7 +8341,7 @@ mod tests {
 
     #[test]
     fn render_guid_braced_matches_pin_worked_example() {
-        // Asserted against the *measured* pair in the pin -- a real
+        // Asserted against the *measured* pair -- a real
         // parent's header bytes and the string a real Hyper-V child
         // carries for them -- and not against instar's own output,
         // because a wrong group order round-trips through instar

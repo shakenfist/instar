@@ -496,8 +496,7 @@ class TestCreateSmoke(_CreateCommandHelpers, InstarTestBase):
         the create operation refused `-b` outright. It now reads the
         parent's identity -- a VHD parent's footer `uuid` and
         `timestamp`, a VHDX parent's active-header `DataWriteGuid` --
-        and records it in the child. See
-        docs/plans/PLAN-differencing.md.
+        and records it in the child.
 
         The parents are third-party fixtures rather than images this
         test creates, deliberately. Every image instar writes today

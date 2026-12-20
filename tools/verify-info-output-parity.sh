@@ -2,7 +2,7 @@
 # Prove that a change under review does not alter `instar info` output.
 #
 # Written for the change that taught crates/vhd and crates/vhdx to parse a
-# differencing image's parent locators (docs/plans/PLAN-differencing.md).
+# differencing image's parent locators.
 # That change's premise was that parsing alone changes nothing about what
 # any operation *does* with what it now knows. Any later change that
 # touches those two crates without meaning to change info output can use

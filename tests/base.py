@@ -501,7 +501,7 @@ class InstarTestBase(testtools.TestCase):
         parent were absent, so it cannot say whether a child names the
         parent instar meant it to name. `vhdiinfo` can, and it is an
         independent implementation, which is the whole point of using
-        it. See docs/plans/PLAN-differencing.md.
+        it.
 
         It is packaged as `libvhdi-utils` and is not installed
         everywhere, so a developer machine without it skips rather than

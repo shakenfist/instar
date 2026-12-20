@@ -15,8 +15,8 @@
 # something that greps for the pattern on every change. This is that
 # something. (Concrete before/after examples are not reproduced here:
 # doing so would itself match the pattern this script exists to
-# catch. The survey in docs/plans/PLAN-differencing-phase-10-docs.md
-# lists real ones.)
+# catch. tools/ci/test-check-doc-phrases.sh builds fixtures that carry
+# them.)
 #
 # Scope is every tracked file except two directories, because the
 # corruption lands in any prose that names a plan file -- AGENTS.md,
