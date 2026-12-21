@@ -41,8 +41,8 @@ things it does not make obvious: the test images live in the separate
 `instar-testdata` repository, cloned beside this one (see
 [docs/testing/test-images.md](docs/testing/test-images.md)), and
 `prototypes/` is reference material, not shipped code -- only the
-`info` prototype was promoted into `src/`. A new prototype is added as
-"Adding a prototype" in the same page describes.
+`info` prototype was promoted into `src/`. To add a prototype, see
+"Adding a prototype" on the same page.
 
 ## Supported formats
 
@@ -185,7 +185,9 @@ Per-format feature detail is in
   and `mermaid-lint.yml` are separate workflow files, which `needs:`
   cannot reach. Both of those are path-filtered and neither is a
   required check, so a red result on either is visible on the pull
-  request and blocks nothing automatically.
+  request and blocks nothing automatically. A new self-hosted
+  `pull_request` job also needs an entry in `.github/fork-exposure.json`,
+  or the fleet's fork-inventory audit fails.
 
 - **The call table is append-at-end and versioned.** Adding an entry
   bumps `VERSION`; never reorder or reuse an index. The entries and

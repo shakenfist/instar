@@ -319,6 +319,12 @@ instar/
 │   ├── pluggable2/     # Separate binary loading for operations
 │   └── info/           # Image format detection (qemu-img info)
 ├── scripts/        # Build and check scripts
+├── tools/          # CI guards, audits and development helpers
+│   ├── ci/         # Guard scripts and their tests, run in ci-tooling
+│   ├── audit/      # Audit helpers
+│   └── mutate/     # Mutation-testing helpers
+├── .github/        # Workflows and the fork posture and exposure inventories
+├── .claude/        # Agent skills and settings
 ├── tests/          # Integration tests (Python/testtools)
 │   ├── base.py         # Base test class
 │   ├── manifest.json   # Test image definitions

@@ -254,7 +254,10 @@ the two are kept in step by whoever changes either.
 fork's pull request can reach, keyed `<workflow file>:<job id>`, giving
 an `exposure` level (`RUNS_PR_CODE`, `READS_PR_CODE`, `NO_CHECKOUT`,
 `ELSEWHERE` or `UNREACHABLE`) and a `reason` saying what the job runs
-from the checkout. Nearly every lane is `RUNS_PR_CODE`, because nearly
+from the checkout. `ELSEWHERE` is a job whose runner and guards come
+from a reusable workflow in another repository (`automated_reviewer`),
+and `UNREACHABLE` a self-hosted job no fork `pull_request` event can
+start; no job is currently the second. Nearly every lane is `RUNS_PR_CODE`, because nearly
 every lane runs `make instar` or a script from `tools/`, and that is
 what a maintainer is agreeing to by approving the run. A new
 self-hosted `pull_request` job needs an entry, or the fleet's
