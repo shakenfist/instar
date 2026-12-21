@@ -434,11 +434,11 @@ session before being recorded; a reader can check each at the cited
 line. Per decision 5 the fixes land as their own pull request, which
 records this phase's merge commit.
 
-Five findings go to issues rather than to that pull request, because
-each needs a decision before it needs a diff: findings 1, 3, 6, 8 and
-9. The issue numbers are added here once they are filed, which is a
-separate step from this record -- an audit that has not yet filed
-says so rather than implying otherwise.
+Five findings went to issues rather than to that pull request, because
+each needs a decision before it needs a diff: finding 1 is **#1163**,
+finding 3 is **#1164**, finding 6 is **#1165**, finding 8 is **#1166**
+and finding 9 is **#1167**. The rest are documentation and comment
+corrections and land in the follow-up pull request itself.
 
 ### Medium
 
@@ -455,8 +455,8 @@ says so rather than implying otherwise.
    diagnostic. `run_guest` never consults `is_finished()`, and the host
    build is not `panic=abort`, so a panic in `process_queue` has the
    same shape. This is the most consequential finding of the audit and
-   it is a consequence of the plan's own first phase. Goes to an issue; the number is
-   recorded below once it is filed.
+   it is a consequence of the plan's own first phase. Filed as
+   **#1163**.
 
 2. **`docs/info.md` documents a limitation the plan fixed.**
    `docs/info.md:366-391` states that a failure part-way through a
@@ -484,9 +484,8 @@ says so rather than implying otherwise.
    for the first input read (`src/operations/info/src/main.rs:140`,
    `:167`) but many later `send_info_result*` sites. If it cannot, the
    documents are true by an invariant neither states; if it can, this
-   is a wrong result rather than a wrong sentence. Goes to an issue, naming that
-   question as the first thing to settle; the number is recorded below
-   once it is filed.
+   is a wrong result rather than a wrong sentence. Filed as **#1164**,
+   naming that question as the first thing to settle.
 
 ### Low
 
@@ -517,7 +516,7 @@ says so rather than implying otherwise.
    the install smoke test. The package *build* would fail on a missing
    asset source, so the exposure is the installed file and its
    permissions. This is a gap the plan created: before phase 2 there
-   was no non-operation binary to miss. Goes to an issue; the number is recorded below once it is filed.
+   was no non-operation binary to miss. Filed as **#1165**.
 
 7. **A private address is in plan prose.**
    `docs/plans/PLAN-http-input-phase-05-http.md:1155` records an
@@ -537,14 +536,14 @@ says so rather than implying otherwise.
    and `EVERY_REACH` covers only socket, socketpair, connect, bind,
    openat and open. The plan's own premise is that the confinement
    denies what it says it denies, so this is the gap that matters
-   most among the test findings. Goes to an issue; the number is recorded below once it is filed.
+   most among the test findings. Filed as **#1166**.
 
 9. **`create -o data_file=<URL>` is not classified.**
    `src/vmm/src/fetch/scope.rs` classifies `backing_file` only
    (`:249-252`), so other path-shaped option keys bypass
    `check_url_scope`. The operator types these, so it is not an
    attacker boundary, and what `create` then does with the value was
-   not traced. Goes to an issue; the number is recorded below once it is filed.
+   not traced. Filed as **#1167**.
 
 10. **Nine smaller contradictions and duplications**, all fixed in the
     follow-up: the `--chain` refusal is "permanent" in
