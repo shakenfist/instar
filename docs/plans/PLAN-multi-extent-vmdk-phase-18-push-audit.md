@@ -326,7 +326,8 @@ finding below was reproduced here before it was recorded.
 ### Blocking
 
 **F1. A VMDK descriptor over 8192 bytes is silently truncated, so
-instar and qemu-img read different disks.** `src/vmm/src/chain.rs:1390`
+instar and qemu-img read different disks.** Filed as
+[#1158](https://github.com/shakenfist/instar/issues/1158). `src/vmm/src/chain.rs:1390`
 does one `file.read` into a `[0u8; MAX_DESCRIPTOR_BYTES]` and never
 checks whether the file ended. Reproduced in this session: a 15,257-byte
 descriptor whose second extent line begins at offset 15,209 is read by
@@ -343,7 +344,8 @@ rather than to raise the cap. Filed, and fixed in the follow-up pull
 request rather than here, per the shared block.
 
 **F2. `tools/verify-info-output-parity.sh` computes its own comparison
-base, so wave 1's parity gate tested nothing on this branch.** The
+base, so wave 1's parity gate tested nothing on this branch.** Filed as
+[#1159](https://github.com/shakenfist/instar/issues/1159). The
 script takes `BASE="$(git merge-base origin/develop HEAD)"` at line 74,
 which on a push-audit branch resolves to current `develop` — here
 `5089a282`, which differs from `HEAD` only in four `docs/plans` files.
@@ -366,7 +368,8 @@ than papered over.
 ### Advisory, filed as issues
 
 **F3. `OutputConfig::extent_of` and `locate_virtual` have no caller
-outside tests.** Defined at `src/shared/src/lib.rs:6566` and `:6623`
+outside tests.** Filed as
+[#1160](https://github.com/shakenfist/instar/issues/1160). Defined at `src/shared/src/lib.rs:6566` and `:6623`
 with `OutputLocation` at `:6428`, built by phase 7. Phases 10 and 11
 then wrote their guest writers to walk `output.extents()` directly, and
 `src/operations/create/src/main.rs:1502` documents the bypass in so
@@ -562,8 +565,8 @@ corrected at its source above rather than only noted here:
 
 ### Deferred work
 
-* F1's fix, in the follow-up pull request that this phase's merge
-  commit will head.
+* #1158's fix, in the follow-up pull request that this phase's merge
+  commit will head. #1159 and #1160 are filed and not worked here.
 * The advisory items above that no issue covers, which `retire-plans`
   files when this plan retires.
 * Phase 16's five Future-work items without issues and phase 15's two
