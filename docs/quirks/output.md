@@ -595,19 +595,21 @@ Four things to know about the answers:
   node, and the disk size is `0 B`, which is what qemu-img reports for
   a device's allocation. No block device is reachable from the test
   environment, so the suite asserts this on `/dev/null` and regular
-  files, and `tools/verify-block-device-parity.sh` diffs all three
-  operations against qemu-img on a loop device in a privileged
-  container, by hand. A seek that *fails* on a block device is
+  files, and `tools/verify-block-device-parity.sh` diffs these
+  operations, and the ones below, against qemu-img on a loop device in
+  a privileged container, by hand. A seek that *fails* on a block device is
   reported as an error rather than as a length of zero, since a block
   device always has one; only a character device answers zero when it
   cannot seek.
-* **the host half of the fix is those three operations only.** The
-  guest `info` probe that chain discovery runs, `check` and `commit`
-  still take an input's length from `stat`, so `convert`, `compare`,
-  `dd`, `bench`, `check` and `commit` still see a block device as a
-  source with no bytes, and the answers in the table below are what
-  they give for one too (#1045).
-* **the guest half of the fix reaches past those three operations**,
+* **every operation measures a device it reads by the same seek.**
+  The guest `info` probe that chain discovery and `commit` run, and the
+  devices a composed chain attaches, external data files included,
+  took an input's length from `stat` until #1045, so `convert`,
+  `compare`, `dd`, `bench` and `commit` saw a block device as a source
+  with no bytes; `check` measured it by the seek already. An in-place
+  operation's writable target is still measured by `stat`.
+* **the guest half of the #1030 fix reaches past `info`, `map` and
+  `measure`**,
   because backing-chain discovery probes an image by running the guest
   `info` operation. Every operation that discovers a chain therefore
   stopped failing on a source with no bytes at the same moment `info`
@@ -617,15 +619,16 @@ Four things to know about the answers:
 |---|---|---|
 | `bench` | `error discovering backing chain for <file>: ...`, and no header | the header, then `Failed request: Input/output error` -- what `qemu-img bench` prints for such a source |
 | `compare` | the same discovery failure | `Images are identical.` for two sources of no bytes, which is what qemu-img says |
-| `convert`, `dd` | the same discovery failure | still refused, but by the host and under its own name: `input image has zero virtual size`, where qemu-img writes a zero-byte output (#1040) |
+| `convert`, `dd` | the same discovery failure | a zero-byte output, as qemu-img writes (#1040); see "The size of the output" in [convert.md](../convert.md) |
 
 `bench`'s divergence registry carried the old behaviour as
 `zero-byte-early-failure` and no longer does. The parity both it and
 `compare` now have is pinned by
 `TestBenchReadBehaviour.test_zero_byte_source_fails_like_qemu_img` and
-by `TestCompareZeroLengthSource`. `check` does not discover a chain
-for a plain input, so none of this reached it: it still answers `image
-check failed: no result received` where qemu-img exits 63 (#1041).
+by `TestCompareZeroLengthSource`; that of `convert` and `dd` by
+`tests/test_zero_length_source.py`. `check` does not discover a chain
+for a plain input, so none of this reached it; it detects such a source
+as raw and exits 63, as qemu-img does (#1041).
 
 `map` also splits the final partial sector, as qemu-img does, because
 the file's own bytes end before the virtual size does:

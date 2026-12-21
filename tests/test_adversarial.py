@@ -862,9 +862,9 @@ class TestAdversarialDmgManifest(InstarTestBase):
     issue #444 introduced for unread formats no longer fires for it.  The
     empirical convert behaviour, pinned below per fixture, is:
 
-      dmg-truncated-koly     info reports vsize 0; convert refuses
-                             host-side ("input image has zero virtual
-                             size"), exit 1.
+      dmg-truncated-koly     info reports vsize 0, as qemu-img does;
+                             convert writes an empty output and exits
+                             0, as qemu-img convert does (#1040).
       dmg-sectorcount-negative  the negative SectorCount collapses koly
                              *detection* to ``unknown`` (dmg_sector_count
                              refuses it), so info/convert fall through to
@@ -930,9 +930,9 @@ class TestAdversarialDmgManifest(InstarTestBase):
         )
 
     def test_convert_dmg_truncated_koly(self):
-        # info reports vsize 0 → host refuses ("input image has zero
-        # virtual size") before opening the reader.
-        self._assert_convert_refused_clean('dmg-truncated-koly')
+        # As qemu-img does, convert reads vsize 0 and writes an empty output (#1040).
+        _, stderr, rc = self._run_convert(self.get_adversarial_image('dmg-truncated-koly').path)
+        self.assertEqual(rc, 0, stderr)
 
     # --- dmg-sectorcount-negative: top bit set, collapses to unknown ---
 
@@ -1425,14 +1425,14 @@ class TestAdversarialQcow1Manifest(InstarTestBase):
     and the info arm falls back to the default/empty result -- detection
     still routes the image to ``qcow`` (magic + version 1 are intact), so
     info prints ``file format: qcow`` with ``virtual size: 0 B (0 bytes)``
-    and exits 0 (empirically pinned 2026-07-18).  This zero virtual size is exactly
-    why convert and dd refuse: they surface "input image has zero virtual
-    size" rather than a format-detection failure.
+    and exits 0 (empirically pinned 2026-07-18).  convert and dd refuse
+    them because the guest's qcow1 reader re-validates the header; since
+    #1040 the host no longer refuses a zero virtual size first.
 
     The adversarial contract for info is the standard no-hang / no-crash
     / non-empty output; additionally, because the behaviour is uniform
-    and load-bearing (it is the mechanism behind the convert/dd
-    refusals), each info result is pinned to exactly ``file format:
+    and load-bearing (a failed parse must not read as a real empty
+    image), each info result is pinned to exactly ``file format:
     qcow`` + ``virtual size: 0 B (0 bytes)`` + rc 0.
     """
 

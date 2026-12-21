@@ -312,10 +312,6 @@ pub unsafe extern "C" fn _start() -> u64 {
     // Get virtual size from top-of-chain device
     let top_dev = &chain_config.devices[0];
     let virtual_size = top_dev.virtual_size;
-    if virtual_size == 0 {
-        (call_table.send_complete)(b"convert\0".as_ptr(), 0, false);
-        return 0;
-    }
 
     // Native LUKS container: decrypt and convert inner payload
     if top_dev.format == ImageFormat::Luks as u32 {

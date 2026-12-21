@@ -180,6 +180,13 @@ so a 100-byte source converts to 512 bytes. A length within 511 bytes of
 with "cannot be rounded up to a whole 512-byte sector" rather than
 converted; `instar info` refuses it the same way.
 
+A source of no bytes, or an image whose header records a virtual size
+of zero, converts to an empty image of the output format, as qemu-img
+converts one: a zero-byte raw file, or a qcow2, VHD or VHDX that
+`qemu-img info` reads with a virtual size of 0. The exception is a
+sparse VMDK of zero virtual size, which instar refuses by name because
+qemu-img cannot open one either (`Unsupported image type`).
+
 `dd` is the exception, because its `count`, `skip` and `seek` operands
 describe a window of the source rather than the whole of it; see
 [dd.md](dd.md).
@@ -446,6 +453,14 @@ that size. A partial output is not a valid image in any case, so
 nothing reads that length, but it is not the length the layout states.
 
 ## Known divergences from `qemu-img convert`
+
+### An empty source written as VMDK
+
+`instar convert -O vmdk` of an empty source exits 0 and writes a
+monolithicSparse VMDK of zero capacity that `qemu-img info` cannot
+open. `qemu-img convert` writes the same kind of file and then exits 1,
+because it cannot reopen it. `dd` with an empty window behaves the same
+way; see [dd.md](dd.md).
 
 ### `--snapshot` resolves ID-then-name over a bounded 16-entry table
 

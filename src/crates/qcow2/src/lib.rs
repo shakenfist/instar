@@ -2904,9 +2904,9 @@ impl Qcow2State {
             bytes_read,
         )?;
 
-        // Validate L1 table bounds
+        // Validate L1 table bounds; an empty table (a zero-size image) records offset 0.
         let actual_size = input_capacity.saturating_mul(sector_size as u64);
-        if l1_table_offset == 0 || l1_table_offset >= actual_size {
+        if l1_size > 0 && (l1_table_offset == 0 || l1_table_offset >= actual_size) {
             return None;
         }
         let l1_table_end = l1_table_offset.checked_add((l1_size as u64).saturating_mul(8))?;

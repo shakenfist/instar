@@ -1235,10 +1235,9 @@ pub struct VhdxOpts {
 /// for an image with no parent: see the call site for why a
 /// differencing target is not a shape `measure` can be asked for.
 ///
-/// At a virtual size of zero there are no BAT entries, and the layout
-/// still declares a 1 MiB BAT region, as the convert writer does, so the
-/// prediction is 4 MiB rather than the 3 MiB a region sized from the
-/// count alone would give.
+/// At a virtual size of zero there are no BAT entries, but the layout
+/// still declares the BAT region qemu's reader demands (`vhdx::layout`
+/// says why), so the prediction is 67 MiB at the default block size.
 ///
 /// # Fixed VHDX
 ///
@@ -3660,12 +3659,11 @@ mod tests {
     }
 
     #[test]
-    fn vhdx_zero_virtual_size_has_a_1_mib_bat_region() {
+    fn vhdx_zero_virtual_size_has_the_bat_region_qemu_opens() {
         // virtual_size = 0: no payload blocks and no BAT entries. The
-        // convert writer still declares a 1 MiB BAT region, because an
-        // empty one makes qemu refuse the file, so the prediction is
-        // 2 MiB + 1 MiB BAT + 1 MiB metadata = 4 MiB, not the 3 MiB a
-        // region sized from the entry count alone would give.
+        // convert writer still declares the BAT region qemu's reader
+        // demands of an empty image, 256 MiB at 32 MiB blocks, so the
+        // prediction is 2 MiB + 256 MiB BAT + 1 MiB metadata = 259 MiB.
         let s = AllocationSummary {
             virtual_size: 0,
             allocated_bytes: 0,
@@ -3678,8 +3676,8 @@ mod tests {
         assert_eq!(
             measure_vhdx(&s, &opts),
             Ok(MeasureOutput {
-                required: 4 * MIB,
-                fully_allocated: 4 * MIB,
+                required: 259 * MIB,
+                fully_allocated: 259 * MIB,
             })
         );
     }

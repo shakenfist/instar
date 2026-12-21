@@ -521,10 +521,8 @@ Window semantics: `bs` (default 512), `count` (clamps down;
 `count=0` ⇒ empty), `skip` (subtracts from front; skip-past-EOF
 ⇒ empty, exit 0). Output is always dense.
 
-Known divergences from `qemu-img dd`: `count=0 -O vmdk` (qemu-img
-itself exits 1); `count=0 -O vhdx` (instar's empty vhdx is
-rejected by `qemu-img info`). See [docs/dd.md](dd.md) for the
-full reference.
+Known divergence from `qemu-img dd`: `count=0 -O vmdk` (qemu-img
+itself exits 1). See [docs/dd.md](dd.md) for the full reference.
 
 ---
 

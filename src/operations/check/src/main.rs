@@ -254,13 +254,15 @@ pub unsafe extern "C" fn _start() -> u64 {
     // Buffer for reading data
     let mut buffer = [0u8; MAX_SECTOR_SIZE];
 
-    // Read first sector (device 0, sector 0)
-    if !(call_table.read_input_sector)(0, 0, buffer.as_mut_ptr(), input_sector_size) {
+    // Read sector 0. An empty device has none; zeros detect as raw, as qemu-img's probe.
+    if input_capacity > 0
+        && !(call_table.read_input_sector)(0, 0, buffer.as_mut_ptr(), input_sector_size)
+    {
         (call_table.send_error)(b"check\0".as_ptr(), b"input\0".as_ptr(), 0, 1);
         return 0;
     }
 
-    let mut bytes_read = input_sector_size as u64;
+    let mut bytes_read = input_capacity.min(1) * input_sector_size as u64;
 
     // Initialize result structure
     let mut result = CheckResult::new();

@@ -93,6 +93,9 @@ exits 0, because the leak count the exit code is computed from has been
 decremented by what was freed. An `all`-tier rebuild that was declined
 still exits 2 or 3 according to what it left behind.
 
+A source with no bytes detects as raw, as qemu-img probes it, and so
+exits 63 with `This image format (raw) does not support checks`.
+
 Exit 1 is the ordinary failure code and is distinct from 2: a refused
 image is not a corrupt one. The differencing refusal below is the case
 where that distinction is easiest to trip over.

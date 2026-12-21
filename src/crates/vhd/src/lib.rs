@@ -1810,7 +1810,8 @@ impl VhdState {
         if (dyn_header.block_size & (dyn_header.block_size - 1)) != 0 {
             return None;
         }
-        if dyn_header.max_table_entries == 0 {
+        // Only a zero-size disk may have an empty BAT (qemu: "Page table too small").
+        if dyn_header.max_table_entries == 0 && footer.current_size != 0 {
             return None;
         }
 
