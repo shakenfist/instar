@@ -32,6 +32,8 @@
 #![no_std]
 #![no_main]
 
+mod inactive_refs;
+
 use core::panic::PanicInfo;
 
 use shared::{
@@ -3431,6 +3433,28 @@ unsafe fn check_qcow2(
 
     // ---- Leak detection: scan refcount blocks ----
     if bmp.can_track {
+        let inactive = inactive_refs::mark_inactive_references(
+            call_table,
+            header,
+            &hdr,
+            &inactive_refs::Geometry {
+                cluster_size,
+                cluster_bits,
+                extended_l2: hdr.extended_l2,
+                has_external_data,
+                sector_size,
+                input_capacity,
+                actual_size,
+            },
+            &bmp,
+            &mut bytes_read,
+        );
+        if !inactive.snapshots_complete || !inactive.bitmaps_complete {
+            (call_table.verbose_print)(
+                b"check: snapshot or bitmap references not fully walked\n\0".as_ptr(),
+            );
+        }
+
         (call_table.verbose_print)(b"check: scanning refcounts for leaks\n\0".as_ptr());
 
         let entries_per_block = (cluster_size * 8) / refcount_bits as u64;
@@ -3589,29 +3613,22 @@ unsafe fn check_qcow2(
 
             // ---- Leak reclamation (repair, safe leaks tier) ----
             //
-            // A SEPARATE pass, after the complete reference bitmap is
-            // built and the read-only detection sweep above has run
-            // byte-identically. Guarded by `repair`; qcow2-only (we are
-            // inside check_qcow2). It re-iterates the refcount table and
-            // frees only clusters the whole-image walk proved
-            // unreferenced — crash-safe, no corrupt-bit action. The
-            // post-repair result reflects the reclaimed leaks (matching
-            // qemu's re-check-after-repair), without a second full walk.
-            // The `all` tier's bmp-as-count identity (every correct
-            // refcount is 0 or 1) holds only for a snapshot-free,
-            // uncompressed, single-file, structurally-sound image whose
-            // corrupt bit is clear: a writer that set the bit saw damage
-            // this walk need not recognise. When
-            // any of those is false we either refuse all repair (the
-            // snapshot guard below) or fall back to the safe leaks tier
-            // and report INCOMPLETE. Compute the support gate up front.
-            // `INCOMPAT_COMPRESSION` only flags zstd; standard zlib
-            // compression sets no incompatible-feature bit, so the gate
-            // also keys off `uses_compression`, set by the L2 walk when
-            // it sees any OFLAG_COMPRESSED entry. Without this a zlib
-            // image would pass the bit check and the all tier would
-            // corrupt it (wrong refcounts on shared compressed host
-            // clusters; illegal COPIED on compressed entries).
+            // A separate pass, after the reference bitmap is complete and
+            // the read-only sweep above has run unchanged. It frees only
+            // clusters the whole-image walk proved unreferenced, with no
+            // corrupt-bit action, and the result then reflects what it
+            // reclaimed, as qemu's re-check after a repair does.
+            //
+            // The `all` tier uses `bmp` as the count (every correct refcount
+            // is 0 or 1), which holds only with no snapshots, compression,
+            // external data, persistent bitmaps (whose clusters it was not
+            // written to count), corrupt bit (a writer saw damage this walk
+            // may not recognise) or corruption found. Otherwise repair is
+            // refused (the snapshot guard below) or falls back to the leaks
+            // tier, reported INCOMPLETE. `INCOMPAT_COMPRESSION` flags only
+            // zstd, so `uses_compression`, any OFLAG_COMPRESSED entry the walk
+            // saw, keeps zlib images out: their shared host clusters would
+            // get wrong refcounts, and COPIED would be set on them.
             let all_supported = repair_all
                 && hdr.nb_snapshots == 0
                 && !uses_compression
@@ -3619,22 +3636,30 @@ unsafe fn check_qcow2(
                     & (qcow2::INCOMPAT_COMPRESSION | qcow2::INCOMPAT_EXTERNAL_DATA))
                     == 0
                 && !hdr.corrupt
+                && !inactive.has_bitmaps
                 && result.corruptions == 0;
 
             if repair && hdr.nb_snapshots > 0 {
-                // SAFETY: the detection walk does not traverse snapshot L1/L2
-                // tables, so the reference bitmap `bmp` omits clusters
-                // referenced only by an internal snapshot (e.g. clusters the
-                // active image has since diverged from via copy-on-write).
-                // Such a cluster has refcount > 0 but tests `!bmp`, so leak
-                // reclamation would free it and corrupt the snapshot. Refuse
-                // repair on snapshotted images and report it incomplete; a
-                // snapshot-aware recount is not yet implemented (instar
-                // issue #993; see "Refuse rather than guess" in
+                // SAFETY: a cluster only a snapshot references is marked
+                // by inactive_refs, but its tables are walked for their
+                // references and not validated, so a snapshot whose tables
+                // could not be walked leaves its clusters reading as leaks
+                // that reclamation would free. Refuse repair on snapshotted
+                // images and report it incomplete; a snapshot-aware
+                // recount is not yet implemented (instar issue #993; see
+                // "Refuse rather than guess" in
                 // docs/qcow2/qcow2-refcount.md). Takes precedence over
                 // the all tier, which requires nb_snapshots == 0.
                 (call_table.debug_print)(
                     b"check: refusing leak repair on snapshotted image\n\0".as_ptr(),
+                );
+                result.flags |= CheckResult::FLAG_REPAIR_INCOMPLETE;
+            } else if repair && inactive.has_bitmaps && !inactive.bitmaps_complete {
+                // A bitmap cluster left unmarked reads as a leak, and the
+                // leaks tier would free it while the bitmap still names
+                // it, leaving an image qemu-img calls corrupt.
+                (call_table.debug_print)(
+                    b"check: refusing leak repair; bitmap references unwalked\n\0".as_ptr(),
                 );
                 result.flags |= CheckResult::FLAG_REPAIR_INCOMPLETE;
             } else if repair_all && all_supported {

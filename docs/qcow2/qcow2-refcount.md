@@ -286,11 +286,21 @@ metadata. The safe `leaks` reclamation is lossless, so it still runs in these
 cases (the image is only guaranteed byte-identical for snapshotted images,
 where both tiers refuse):
 
-- **Snapshotted images** (`nb_snapshots > 0`) — the detection walk does not
-  traverse snapshot L1/L2 tables, so a cluster referenced only by an internal
-  snapshot looks unreferenced; freeing it would corrupt the snapshot. This
-  guard refuses **both** tiers (it takes precedence over the `all` tier), so a
-  snapshotted image is left byte-identical.
+- **Snapshotted images** (`nb_snapshots > 0`) — the detection walk marks the
+  clusters snapshots reference, but walks their tables for references only
+  and does not validate them, and a snapshot whose tables cannot be walked
+  leaves clusters that look unreferenced; freeing one would corrupt the
+  snapshot. This guard refuses **both** tiers (it takes precedence over the
+  `all` tier), so a snapshotted image is left byte-identical.
+- **Images with persistent bitmaps** (the bitmaps header extension or the
+  autoclear bitmaps bit) — the `all` tier was not written to account for a
+  bitmap's directory, tables and data, so it declines. The `leaks` tier runs
+  once every bitmap has been walked and its clusters marked; when one cannot
+  be — an extension the header buffer does not hold, a directory or table
+  past the end of the file, bitmaps whose autoclear bit is clear — both tiers
+  refuse and the image is left byte-identical, because an unmarked bitmap
+  cluster reads as a leak and freeing it leaves the bitmap naming a free
+  cluster.
 - **Compressed and external-data images** (zstd `INCOMPAT_COMPRESSION`,
   `INCOMPAT_EXTERNAL_DATA`, or any `OFLAG_COMPRESSED` cluster) — shared
   compressed host clusters and the COPIED-on-compressed rule fall outside the

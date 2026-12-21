@@ -2415,25 +2415,26 @@ class TestCheckQcow2Snapshots(InstarTestBase):
             f'Expected snapshot count: {stdout}'
         )
 
-    def test_check_with_snapshots_reports_leaks(self):
-        """Check on snapshot images should report leaked
-        clusters (snapshot L1/L2/data clusters have refcount
-        but are not referenced by the active L1 table)."""
+    def test_check_with_snapshots_matches_qemu_img(self):
+        """A snapshot's clusters are referenced, not leaked.
+
+        The snapshot table and each snapshot's L1, L2 and data clusters
+        are marked before the leak scan, so the report is qemu-img's
+        (#1143).
+        """
         image = self.get_image('qcow2-snapshots')
         if not image.path.exists():
             self.skipTest(
                 f'Image not found: {image.path}'
             )
 
+        qemu_stdout, _qemu_stderr, qemu_rc = self.run_qemu_img_check(
+            image.path)
         stdout, stderr, rc = self.run_instar_check(
             image.path
         )
-        # Leaked clusters are expected — snapshot metadata
-        # has refcount > 0 but no active L2 reference
-        self.assertIn(
-            'leaked', stdout,
-            f'Expected leaked clusters: {stdout}'
-        )
+        self.assertEqual(qemu_rc, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertEqual(qemu_stdout, stdout)
 
     def test_info_no_snapshots_for_normal_image(self):
         """Info should not report snapshot count for images

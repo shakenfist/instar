@@ -484,3 +484,109 @@ class TestRepairCounters(_RepairTestBase):
         )
         self.assertIn('Repaired', stdout)
         self.assertIn('1 leaked cluster', stdout)
+
+
+class TestInactiveReferences(_RepairTestBase):
+    """Clusters only a snapshot or a persistent bitmap references (#1143).
+
+    The leak scan counted them as leaked, because only the active L1
+    table was walked: check exited 3 where qemu-img check exits 0, and
+    ``--repair=leaks`` freed a bitmap's clusters while the bitmap still
+    named them, which qemu-img then called corrupt.
+    """
+
+    def _image(self, kind: str) -> Path:
+        """A 4 MiB qcow2 with data and either a snapshot or a bitmap.
+
+        The snapshot's image is written again afterwards, so the
+        snapshot alone references the cluster it diverged from. The
+        bitmap is added before the write, so it records dirty bits and
+        has a data cluster of its own, not only a table.
+        """
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = Path(td.name) / f'{kind}.qcow2'
+        write = ['qemu-io', '-f', 'qcow2', '-c', 'write -P 3 0 128k',
+                 str(path)]
+        commands = [
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', str(path), '4M'],
+        ]
+        if kind == 'snapshot':
+            commands += [
+                write,
+                ['qemu-img', 'snapshot', '-c', 'one', str(path)],
+                ['qemu-io', '-f', 'qcow2', '-c', 'write -P 5 0 64k',
+                 str(path)],
+            ]
+        else:
+            commands += [
+                ['qemu-img', 'bitmap', '--add', str(path), 'b0'],
+                write,
+            ]
+        for cmd in commands:
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=60)
+            self.assertEqual(0, r.returncode, f'{cmd}: {r.stderr}')
+        return path
+
+    def _assert_report_matches_qemu(self, path: Path):
+        qemu_stdout, _qemu_stderr, qemu_rc = self.run_qemu_img_check(path)
+        stdout, stderr, rc = self.run_instar_check(path)
+        self.assertEqual(0, qemu_rc, qemu_stdout)
+        self.assertEqual(qemu_rc, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertEqual(qemu_stdout, stdout)
+
+    def test_snapshot_only_clusters_are_not_leaks(self):
+        self._assert_report_matches_qemu(self._image('snapshot'))
+
+    def test_bitmap_clusters_are_not_leaks(self):
+        self._assert_report_matches_qemu(self._image('bitmap'))
+
+    def test_leaks_repair_keeps_a_bitmaps_clusters(self):
+        path = self._image('bitmap')
+        sha_before = self.sha256(path)
+        stdout, stderr, rc = self.run_instar_check(
+            path, output_format='json', repair='leaks')
+        self.assertEqual(0, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertEqual(sha_before, self.sha256(path),
+                         'nothing was leaked, so nothing may be freed')
+        self._assert_qemu_clean(path)
+
+    def test_all_repair_declines_a_bitmap_image(self):
+        """The lossy tier was not written to account for bitmaps."""
+        path = self._image('bitmap')
+        sha_before = self.sha256(path)
+        stdout, _stderr, _rc = self.run_instar_check(
+            path, output_format='json', repair='all')
+        self.assertTrue(json.loads(stdout).get('repair-incomplete'), stdout)
+        self.assertEqual(sha_before, self.sha256(path))
+        self._assert_qemu_clean(path)
+
+    def test_leaks_repair_refused_when_bitmaps_cannot_be_walked(self):
+        """A bitmap directory past the end of the file is not walked.
+
+        Its clusters are then unmarked and read as leaks, so the leaks
+        tier must refuse rather than free them.
+        """
+        path = self._image('bitmap')
+        data = bytearray(path.read_bytes())
+        # Walk the header extensions from header_length to the bitmaps
+        # extension (0x23852875); its directory offset is the u64 at
+        # body offset 16.
+        offset = int.from_bytes(data[100:104], 'big')
+        while True:
+            ext_type = int.from_bytes(data[offset:offset + 4], 'big')
+            ext_len = int.from_bytes(data[offset + 4:offset + 8], 'big')
+            self.assertNotEqual(0, ext_type, 'no bitmaps extension found')
+            if ext_type == 0x23852875:
+                break
+            offset += 8 + ((ext_len + 7) & ~7)
+        directory = offset + 8 + 16
+        data[directory:directory + 8] = (1 << 40).to_bytes(8, 'big')
+        path.write_bytes(bytes(data))
+
+        sha_before = self.sha256(path)
+        stdout, _stderr, _rc = self.run_instar_check(
+            path, output_format='json', repair='leaks')
+        self.assertTrue(json.loads(stdout).get('repair-incomplete'), stdout)
+        self.assertEqual(sha_before, self.sha256(path))

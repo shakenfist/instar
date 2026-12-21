@@ -29,7 +29,7 @@
 1835 src/fetch/src/remote/tests.rs
 1629 src/operations/bench/src/main.rs
 2009 src/operations/bitmap/src/main.rs
-4821 src/operations/check/src/main.rs
+4846 src/operations/check/src/main.rs
 2058 src/operations/commit/src/main.rs
 5770 src/operations/convert/src/main.rs
 1691 src/operations/create/src/main.rs
@@ -46,7 +46,7 @@
 1520 tests/test_adversarial.py
 2259 tests/test_bench.py
 1553 tests/test_bitmap.py
-2732 tests/test_check_formats.py
+2733 tests/test_check_formats.py
 2023 tests/test_commit.py
 1858 tests/test_compare.py
 8474 tests/test_convert.py

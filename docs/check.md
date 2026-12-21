@@ -37,7 +37,15 @@ For QCOW2 images, check validates:
 - Overlap detection (two L2 entries referencing same host cluster)
 - Refcount validation for all widths (1/2/4/8/16/32/64-bit refcounts)
 - Leak detection (clusters with refcount > 0 but no L2 reference),
-  including correct handling of compressed cluster host ranges
+  including correct handling of compressed cluster host ranges. A
+  cluster that only an internal snapshot or a persistent dirty bitmap
+  references is not a leak: the snapshot table, each snapshot's L1 and
+  L2 tables and the data they map, and the bitmap directory, tables and
+  data are walked for their references before the scan, as `qemu-img
+  check` counts them. They are walked for references only; a fault
+  inside a snapshot's tables is not reported. Bitmaps whose autoclear
+  bit is clear are not counted, because qemu treats them as absent and
+  reports their clusters as leaked too
 - Cluster sizes from 512B to 2MB (cluster_bits 9-21)
 - Dirty/corrupt incompatible feature flags. Both are reported as flags
   (`"dirty"` and `"corrupt"` in the JSON report), not counted as errors:
@@ -57,9 +65,11 @@ image in place: the safe `leaks` tier reclaims unreferenced clusters
 (crash-safe, lossless), and the lossy `all` tier rebuilds refcounts and
 reconciles COPIED flags under a crash-safe `corrupt`-bit write ordering —
 mirroring `qemu-img check -r leaks`/`-r all`. It refuses rather than guessing:
-snapshotted images are repaired by neither tier, and the lossy `all` tier
-declines its rebuild on compressed, external-data, or already-corrupt images
-(the safe leak reclamation still runs, and the result is reported incomplete).
+snapshotted images are repaired by neither tier, nor is an image whose
+persistent bitmaps could not be walked, and the lossy `all` tier declines its
+rebuild on compressed, external-data, already-corrupt or bitmap-carrying
+images (the safe leak reclamation still runs, and the result is reported
+incomplete).
 See
 [qcow2/qcow2-refcount.md](qcow2/qcow2-refcount.md#repairing-refcount-inconsistencies).
 

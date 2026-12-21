@@ -533,10 +533,6 @@ both modes; see [The report](../check.md#the-report).
   image, and keeps corruptions and leaks separate.
 - `refcount-errors` is instar's own count. qemu-img folds refcount
   errors into `corruptions`.
-- A qcow2 with an internal snapshot or a persistent bitmap is reported
-  with leaks that qemu-img does not see, because instar's walk does not
-  visit the clusters only those structures reference
-  ([#1143](https://github.com/shakenfist/instar/issues/1143)).
 - A qcow2 with more clusters than the scratch tracking bitmap can hold
   is not leak-scanned, so its image end offset is the walk's alone and
   can be lower than qemu-img's.
