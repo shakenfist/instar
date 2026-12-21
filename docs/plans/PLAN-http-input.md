@@ -601,7 +601,7 @@ there is a confined process to put it in.
 | 10. Documentation and threat model | [PLAN-http-input-phase-10-docs.md](PLAN-http-input-phase-10-docs.md) | Complete | 17ee09e4 |
 | 11. Chain fetcher reuse | [PLAN-http-input-phase-11-reuse.md](PLAN-http-input-phase-11-reuse.md) | Complete | 669488f6 |
 | 12. Whole-body sources and `--spool` | [PLAN-http-input-phase-12-spool.md](PLAN-http-input-phase-12-spool.md) | Complete | 7f9264da |
-| 13. Push audit | [PLAN-http-input-phase-13-push-audit.md](PLAN-http-input-phase-13-push-audit.md) | In progress | |
+| 13. Push audit | [PLAN-http-input-phase-13-push-audit.md](PLAN-http-input-phase-13-push-audit.md) | Complete | |
 
 A `Merged` cell naming more than one commit means the phase landed in
 more than one pull request, and the push audit reads every commit it

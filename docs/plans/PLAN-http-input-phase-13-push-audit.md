@@ -1,6 +1,6 @@
 # Phase 13: the push audit
 
-## Status: In progress
+## Status: Complete
 
 Phase 13 of [PLAN-http-input.md](PLAN-http-input.md), the last row of
 its Execution table. Read the `plan-push-audit-phase` shared block in
@@ -321,7 +321,7 @@ the management session.
 |------|--------|-------|-----------|---------------------|
 | 1 | medium | sonnet | none | Materialise the audit scope and run the mechanical waves. Write the fifteen merge commits from this plan's Scope section, one per line, to `audit-commits.txt` in the session scratch directory (NOT in the worktree, and not under `docs/`). Then run `tools/audit/wave1.sh --commits-file <that file>` and, if and only if wave 1 passes, `tools/audit/wave2-mechanical.sh --commits-file <that file>`. Note `tools/audit/audit-scope.sh` is *sourced* by those scripts, not executed -- do not run it directly, it prints nothing and exits quietly. Each script prints the resolved count: it must read `audit scope: 127 files`, with a note that 2 are no longer on disk so content checks read 125. If the count differs, stop and report rather than continuing, because a different count means the scope is wrong. `wave1.sh` runs `make instar` before `make test-rust`, which is the required order on a cold target directory -- they share one target dir with different container images and the reverse order dies with a glibc error. For test totals read the `Ran:` and `Failed:` lines, never the exit code; better still, classify the run with `tools/ci/check-stestr-run.sh`. Do NOT run `make test-integration` or `make test-ci` under any circumstances: they take this host down (instar#996). Also run `tools/audit/scope-patch.sh --commits-file <that file> > <scratch>/scope.patch` and report its path and line count (expect about 67,639) -- the judgement steps read that patch rather than recomputing it. Save every script's full output to the scratch directory, never piping through `head` or `tail`, and give the paths. Change no file in the worktree. |
 | 2a | high | opus | none | Wave 2a, code quality, per `PUSH-AUDIT.md`'s 2a section, over the Rust in the audit scope: 19 files under `src/vmm/`, 17 under `src/fetch/`, 8 under `src/crates/fetch-protocol/`, 3 under `src/crates/confine-probe/`, 4 under `src/fuzz/` and three others (`src/core/src/virtio.rs`, `src/shared/src/lib.rs`, `src/operations/convert/src/main.rs`). Read the scope patch the management session gives you, NOT a `git diff develop...HEAD`, which on this branch covers only the plan file. State the resolved count you saw. The thing to look for across twelve phases is what the phases did to each other rather than what each did alone: a helper duplicated once two phases had both landed, a constant defined twice, an invariant one phase established and a later one quietly weakened. Three specific ones are worth starting from, because the phases themselves recorded them: the 60 s reply deadline is meant to be derivable as a 45 s read budget plus a 10 s connect timeout and asserted against one shared constant rather than a copy (phase 8); phase 11 removed the second open of a remote input so that one open is one HTTP validator pin, and that property is structural rather than tested-for, so check nothing since has reintroduced a second pin; and phase 6's readahead is deliberately synchronous and below the protocol, with no concurrency anywhere, so a stray thread, `clone` or queued second request is a finding. `src/vmm/src/main.rs` carries +2736/-718 and is where to spend the most time. Report findings with file, symbol, severity and evidence; report "nothing" explicitly if that is the answer. Change no file. |
-| 2b | high | opus | none | Wave 2b, tests, per `PUSH-AUDIT.md`'s 2b section, over the 15 files under `tests/`, the Rust test modules inside the scope patch (notably `src/fetch/src/remote/tests.rs` at 1841 churn lines, `src/crates/fetch-protocol/src/wire/tests.rs` at 1511, `src/fetch/src/confine/tests.rs` at 1335, `src/fetch/tests/remote_source.rs` at 1032) and the 4 files under `src/fuzz/`. Read the scope patch; state the count you saw. Three fuzz targets are in scope (`fuzz_fetch_protocol.rs`, `fuzz_fetch_url.rs`, `fuzz_fetch_address.rs`): confirm each is registered everywhere it must be -- the `.rs` file, `src/fuzz/Cargo.toml`, `coverage-fuzz.yml`'s target list -- and that `tools/ci/check-fuzz-targets.sh` passes; the tree has 47 targets and three documents state that count. Two specific risks the phases recorded: `src/fetch/src/remote/address.rs`'s module doc requires a newly denied range to be mirrored in `fuzz_fetch_address.rs`, so check the mirror is real and not merely asserted; and the fork-denial test silently SKIPs on a privileged harness unless `INSTAR_REQUIRE_UNPRIVILEGED` is set, which is the shape of a guard that cannot fail. The plan's central claim is that the confinement denies what it says it denies, so pick the three denial or refusal tests you trust least and say, for each, whether a regression would actually fail it. You may run `cargo`-level Rust tests via `make test-rust`; you must NOT run `make test-integration` or `make test-ci` (instar#996), so state plainly which Python tests you therefore did not run. Note `wave1.sh` has no integration-test step either: anything neither of you runs is unrun. Change no file. |
+| 2b | high | opus | none | Wave 2b, tests, per `PUSH-AUDIT.md`'s 2b section, over the 15 files under `tests/`, the Rust test modules inside the scope patch (notably `src/fetch/src/remote/tests.rs` at 1841 churn lines, `src/crates/fetch-protocol/src/wire/tests.rs` at 1511, `src/fetch/src/confine/tests.rs` at 1335, `src/fetch/tests/remote_source.rs` at 1032) and the 4 files under `src/fuzz/`. Read the scope patch; state the count you saw. Three fuzz targets are in scope (`fuzz_fetch_protocol.rs`, `fuzz_fetch_url.rs`, `fuzz_fetch_address.rs`): confirm each is registered everywhere it must be -- the `.rs` file, `src/fuzz/Cargo.toml`, `coverage-fuzz.yml`'s target list -- and that `tools/ci/check-fuzz-targets.sh` passes; the tree has 49 targets and three documents state that count. Two specific risks the phases recorded: `src/vmm/src/fetch/address.rs`'s module doc requires a newly denied range to be mirrored in `fuzz_fetch_address.rs`, so check the mirror is real and not merely asserted; and the fork-denial test silently SKIPs on a privileged harness unless `INSTAR_REQUIRE_UNPRIVILEGED` is set, which is the shape of a guard that cannot fail. The plan's central claim is that the confinement denies what it says it denies, so pick the three denial or refusal tests you trust least and say, for each, whether a regression would actually fail it. You may run `cargo`-level Rust tests via `make test-rust`; you must NOT run `make test-integration` or `make test-ci` (instar#996), so state plainly which Python tests you therefore did not run. Note `wave1.sh` has no integration-test step either: anything neither of you runs is unrun. Change no file. |
 | 2c | high | sonnet | none | Wave 2c, documentation, per `PUSH-AUDIT.md`'s 2c section, over the 24 `docs/` files outside `docs/plans/` in the audit scope, plus `README.md`, `AGENTS.md` and `ARCHITECTURE.md`. Read the scope patch; state the count you saw. Do not audit the 15 files under `docs/plans/` as documentation -- they are the plan record, and `docs/plans/` is deliberately excluded from the docs-line-references hook. Twelve phases swept these pages repeatedly, so the question is not whether they were updated but whether any fact about remote input is now stated two different ways. The four that moved most and are where to look first: what `--spool` does and where it writes (phase 12 reversed what phases 5 and 8 said about it); the deadline values, which phase 8 changed and made derivable; which operations accept a URL and which refuse one, which phase 7 made per-argument and per-mode and phase 7's own execution then corrected for `bench -w` and `dd`; and whether the fetcher can write a file, which the tree said it could not until phase 12 measured that it can. Also check no file under `docs/` outside `docs/plans/` cites a source line number or a plan phase, step or decision number -- both are pre-commit-enforced, so a hit is a real escape -- and grep with `--exclude-dir=plans` when you check. Change no file. |
 | 2d | high | opus | none | Wave 2d, security, per `PUSH-AUDIT.md`'s 2d section, over the privileged-side code in the audit scope. Read the scope patch; state the count you saw. Weighting: the runbook says VMM bugs bypass the KVM sandbox and guest bugs are contained, and for this plan almost everything is host-side -- the guest half is 35 added lines in `src/core/src/virtio.rs` -- so weight by whether a finding sits in the privileged process (`src/vmm/`, and the host half of `src/crates/fetch-protocol/`) or in the confined fetcher (`src/fetch/`), where the partition makes a bug cheap. The shapes that matter here: an unchecked length or offset from a protocol message the privileged client decodes, since the fetcher is treated as hostile and its replies are attacker-influenced; arithmetic that wraps on a `Content-Range` total near `u64::MAX`, which phase 8 already found once reporting a virtual size of 0 B; a cast narrowing u64 to u32 in block or sector arithmetic; unbounded allocation driven by an attacker-supplied length, against phase 6's 32 MiB cache bound; and the spool writer's size, disk-full and temp-file safety from phase 12. Apply the embedded path-traversal shared block to the spool path and to any path built from a URL -- the project note says the value that fits it is a backing path read from an image header, and `https://h/out.img` resolving to the relative path `https:/h/out.img` is the shape phase 7 found. List every new `unsafe` block and say for each whether its invariant is documented and sound. Report findings with severity, file, function and the input that would reach them. File any critical or high finding as a `security-audit` GitHub issue per `docs/security-audits.md`, and tell the management session you did. Change no file. |
 | 2e | high | opus | none | Verify the host/fetcher partition against the tree. This step exists because `PUSH-AUDIT.md` is generic and never mentions `instar-fetch` or a second process; do not treat 2d's result as coverage of this. Read standing security property 2, "Host/fetcher partition", at `docs/security-audits.md:245-253`, and the section it links, `docs/security.md#the-hostfetcher-partition`. That ledger's preamble says the properties are verified during every audit, and this is the first audit since the property was written. For each claim the property makes, say whether the code still implements it and cite the file and line: that the host resolves, screens, pins and connects, so the fetcher holds neither `socket` nor `connect`; that the fetcher is started before `/dev/kvm` is opened and so holds no handle to it; that it reaches the host only through a length-checked `SOCK_SEQPACKET` protocol; and that the link-local and RFC1918 deny is a boundary rather than advice. Then the two claims the phase 10 survey recorded as documented but untestable: that a compromised fetcher degrades to the attacker controlling the image, and that the privileged process never parses a response header. The second is checkable by reading -- do that, and name any header field the privileged side touches. The first is an argument, not a test: say whether it still follows from the code as it now stands, given that phase 12 added a drain to a descriptor the privileged side creates and phase 5 has the privileged side resolving and connecting. Note explicitly that the partition is not total and was never claimed to be: the fetcher holds four descriptors across the exec and receives the connected socket afterwards. Change no file. |
@@ -386,6 +386,294 @@ the management session.
 * `pre-commit run --all-files` passes, with any new file `git add`ed
   first -- the hook is blind to untracked files and reports all-Passed
   without them.
+
+## Execution notes
+
+Run on 2026-12-22 (AEDT). The back brief's three gates were answered
+before step 1: findings land as their own pull request, per decision 5
+and the shared block; #1098 stays in the commit list, so the scope is
+fifteen merges; and a critical or high security finding becomes an
+urgent follow-up rather than a blocker on this pull request, because
+all twelve phases are already on `develop` and there is nothing to
+hold back. No gate changed the plan.
+
+Steps ran as planned: step 1 alone, then 2a to 2f in parallel, then
+this record. Step 1 resolved the scope to **127 files** and a
+**67,639-line** `scope.patch`, matching the plan's two predictions
+exactly, which is what distinguishes the fifteen-commit list from the
+thirteen-commit one. Wave 1 passed: `make instar`, the binary-size
+cap, `make fuzz-build`, mermaid-lint, and `make test-rust` at **3950
+passed, 0 failed, 3 ignored** across 85 `test result:` lines. There
+were no `Ran:` or `Failed:` lines to read, because those belong to
+stestr and wave 1 runs no integration tests -- decision 7's point.
+
+Two departures worth recording. Wave 1 first failed at `pre-commit`
+on `workflow-shell-lint`, which reports "shellcheck is not on PATH"
+and otherwise passes whatever the workflows contain; the step re-ran
+the whole script with the cached pre-commit copy of `shellcheck` on
+PATH and it passed. And `tools/audit/wave2-mechanical.sh` reports line
+numbers as they were when each commit landed, not as they are now: it
+cites `#[allow(dead_code)]` at `src/vmm/src/fetch.rs:354`, a file that
+no longer exists, and at `src/vmm/src/main.rs:9730`, which is a struct
+field today. Both were checked by the management session, every
+reading step was told to resolve symbols by name instead, and the
+caveat is recorded here because a reader chasing those numbers lands
+on the wrong line.
+
+Two facts in this plan were wrong and are corrected at source above:
+the address deny list is `src/vmm/src/fetch/address.rs`, not
+`src/fetch/src/remote/address.rs`, and the tree carries **49** fuzz
+targets, not 47 -- `tools/ci/check-fuzz-targets.sh` says so and passes.
+Both errors came from a progress note this session inherited, which is
+a reminder that a carried-forward note ages like any other claim.
+
+## Audit findings
+
+Every finding below was reproduced against the tree by the management
+session before being recorded; a reader can check each at the cited
+line. Per decision 5 the fixes land as their own pull request, which
+records this phase's merge commit.
+
+Five findings go to issues rather than to that pull request, because
+each needs a decision before it needs a diff: findings 1, 3, 6, 8 and
+9. The issue numbers are added here once they are filed, which is a
+separate step from this record -- an audit that has not yet filed
+says so rather than implying otherwise.
+
+### Medium
+
+1. **The I/O thread can exit without recording anything, and the
+   guest's wait is now unbounded.** `src/vmm/src/io_thread.rs`'s
+   `io_loop` has five exits; only the virtqueue-read error at `:398`
+   calls `fatal.record(...)`, which is the single production call in
+   the file. The other four -- no devices configured (`:308`),
+   `setup_epoll` failure (`:322`), an `epoll_wait` error that `break`s
+   (`:354`), and a failed `device.lock()` at `:369` that drops the
+   request silently -- print to stderr or nothing. Phase 1 removed the
+   guest's 100M-iteration spin budget, which previously turned this
+   into a ~1.3 s failure, so the same event is now a hang with no
+   diagnostic. `run_guest` never consults `is_finished()`, and the host
+   build is not `panic=abort`, so a panic in `process_queue` has the
+   same shape. This is the most consequential finding of the audit and
+   it is a consequence of the plan's own first phase. Goes to an issue; the number is
+   recorded below once it is filed.
+
+2. **`docs/info.md` documents a limitation the plan fixed.**
+   `docs/info.md:366-391` states that a failure part-way through a
+   read yields the generic `No info result received from guest` and
+   that making the cause reach the default output "is tracked in the
+   remote-input plan". It is no longer tracked: `info_without_a_result`
+   and `input_read_failure_error` exist (`src/vmm/src/main.rs:1238`
+   and `:1266`) and name the read that stopped the operation, which is
+   what `docs/remote-input.md` says. The two pages contradict each
+   other and the code supports `remote-input.md`. Fixed in the
+   follow-up.
+
+3. **`instar info` can print a result despite a failed read, which
+   both pages promise it will not.** `run_info` consults
+   `device_set.io_error_for(true)` only under `if !saw_info_result`
+   (`src/vmm/src/main.rs:17913`), so a run whose parse produced a
+   result returns `Ok(())` with the result printed. `docs/info.md:546`
+   says "If a read fails while `instar info` parses an image, the
+   command fails", and `docs/remote-input.md:303` says it ends the run
+   "even when the parse still produced a result". #1129 added the
+   refusal to `reclaim_probed_input` (`:1298`) and not to this path,
+   so the class was fixed in one place of two. **What the audit could
+   not determine** is whether the guest `info` operation can in fact
+   send a result after a read failure: it has early `send_error` exits
+   for the first input read (`src/operations/info/src/main.rs:140`,
+   `:167`) but many later `send_info_result*` sites. If it cannot, the
+   documents are true by an invariant neither states; if it can, this
+   is a wrong result rather than a wrong sentence. Goes to an issue, naming that
+   question as the first thing to settle; the number is recorded below
+   once it is filed.
+
+### Low
+
+4. **"Started before `/dev/kvm` is opened" does not hold for
+   `compare`'s second input.** `resolve_image_input`'s doc comment
+   (`src/vmm/src/main.rs:10871`) says the fetcher starts "before
+   `/dev/kvm` is opened in every caller". `compare` calls it twice
+   (`:19538` and `:19549`), and resolving the first input runs an info
+   VM that opens `/dev/kvm` at `:4571`. The boundary still holds, by a
+   second mechanism the documentation calls secondary: the handle is a
+   local that is dropped, and `kvm-ioctls` opens it `O_CLOEXEC`. So
+   the claim is wrong rather than the partition. It is repeated in
+   standing security property 2 (`docs/security-audits.md:245-253`),
+   `docs/security.md` and `docs/crates/fetch-protocol.md`. Fixed in the
+   follow-up, by narrowing the claim to what the code proves.
+
+5. **The descriptor high-water mark is six under `--spool`, not
+   five.** A draining fetcher holds 0, 1, 2, 3, the connection and the
+   spool file. `docs/crates/fetch-protocol.md:616` ("five either
+   way"), `src/vmm/src/fetch/confine.rs:60` and
+   `src/vmm/src/fetch/mod.rs:45` all say five. `RLIMIT_NOFILE` is 8,
+   so nothing breaks. Fixed in the follow-up.
+
+6. **`tools/test-package-install.sh` never checks `instar-fetch`.**
+   `EXPECTED_BINS` is `core.bin` plus one `.bin` per directory under
+   `src/operations/` (`:87-90`), and the fetcher is not an operation,
+   so a package shipping without it, or with the wrong mode, passes
+   the install smoke test. The package *build* would fail on a missing
+   asset source, so the exposure is the installed file and its
+   permissions. This is a gap the plan created: before phase 2 there
+   was no non-operation binary to miss. Goes to an issue; the number is recorded below once it is filed.
+
+7. **A private address is in plan prose.**
+   `docs/plans/PLAN-http-input-phase-05-http.md:1155` records an
+   RFC1918 address of the author's own host, captured from an
+   `ip -o addr` run while measuring which interfaces the deny list has
+   to cover. This is checklist item 3's concern. The address is
+   non-routable and among the most common in existence, so the
+   severity is low, but the rule has no exception for that. The value
+   is deliberately not repeated here. Fixed in the follow-up.
+
+8. **No negative test for `fork`, `exec`, `ptrace` or signal-sending
+   calls.** `the_syscall_layer_kills_a_call_on_neither_of_its_lists`
+   (`src/crates/confine-probe/tests/denials.rs:244`) samples exactly
+   one call, `getpid`. Widening either syscall margin to admit
+   `execve`, `clone`, `ptrace` or `sendmsg` fails nothing: the sibling
+   test that compares the filter to its own list is self-referential,
+   and `EVERY_REACH` covers only socket, socketpair, connect, bind,
+   openat and open. The plan's own premise is that the confinement
+   denies what it says it denies, so this is the gap that matters
+   most among the test findings. Goes to an issue; the number is recorded below once it is filed.
+
+9. **`create -o data_file=<URL>` is not classified.**
+   `src/vmm/src/fetch/scope.rs` classifies `backing_file` only
+   (`:249-252`), so other path-shaped option keys bypass
+   `check_url_scope`. The operator types these, so it is not an
+   attacker boundary, and what `create` then does with the value was
+   not traced. Goes to an issue; the number is recorded below once it is filed.
+
+10. **Nine smaller contradictions and duplications**, all fixed in the
+    follow-up: the `--chain` refusal is "permanent" in
+    `docs/remote-input.md:92-97` but "yet" in `docs/info.md:358-363`
+    and the code; `docs/remote-input.md:98-103` omits `compare` from
+    the differencing-refusal list although it takes the same path
+    (`src/vmm/src/main.rs:19538`); `docs/info.md:130` says "Nothing is
+    written to disk" without qualifying it for `--spool`;
+    `docs/crates/fetch-protocol.md` calls both the 15 s attempt and
+    the 45 s read "one request"; `src/vmm/src/fetch/connect.rs:1096`
+    asserts against a literal 60 rather than `DEFAULT_REPLY_TIMEOUT`,
+    which is the copy-that-keeps-agreeing hazard phase 8 designed
+    against; the `ChainDeviceInfo` entry layout is written by hand
+    with literal offsets in three places (`main.rs:6020`, `:6085`,
+    `:7059`) under a doc comment claiming the offsets come from the
+    shared type; four test copies of a hand-rolled HTTP range
+    responder; `pid()` is gated `#[allow(dead_code)]` where
+    `#[cfg(test)]` is correct (`src/vmm/src/fetch/mod.rs:372`); and
+    two different constants are both named `REQUEST_BUFFER` in
+    `src/fetch/`.
+
+### Informational, recorded and not filed
+
+11. The fetcher runs with a layer missing on a kernel without Landlock
+    or seccomp-kill, and only `--verbose` says so. `docs/security.md`
+    already scopes its "cannot" claims to kernels that have the layer,
+    but the paragraph arguing that a compromised fetcher degrades to
+    image control does not repeat the condition.
+12. The two new `unsafe { read_volatile }` sites in
+    `src/core/src/virtio.rs:292` and `:332` carry no `// SAFETY:`
+    comment. Neither does any other `unsafe` in that file -- the count
+    is zero -- and `AGENTS.md` does not require one, so this is the
+    file's existing practice rather than something the plan changed.
+    `// SAFETY:` appears in 34 of the 74 files that contain `unsafe`.
+13. The remote fetcher's descriptor set is still asserted nowhere;
+    only the file fetcher's is read back from `/proc`
+    (`src/vmm/src/fetch/mod.rs:946-969`). This is already a Future
+    work entry, now confirmed by measurement.
+14. `coverage-fuzz.yml` prints "skipped for lack of time" to the step
+    summary without failing the run, and the plan's three new targets
+    are fast-tier. Pre-existing behaviour, not a regression.
+15. `::ffff:0:0:0/96` is absent from the v6 deny list; a reconnect
+    interleaved with valid reads resets the unanswered count; the
+    spool wait can reach about 4.5 h at a 16 GiB cap; and
+    `SystemResolver`'s `getaddrinfo` has no timeout.
+
+### Negative results
+
+These are results, not silence. **No critical, high or medium security
+finding**, and nothing to file as a `security-audit` issue. Checked and
+clean: protocol decode, where every length is bounded against the
+negotiated block and `read_at` uses `checked_add`; `Content-Range`
+totals near `u64::MAX`, which the privileged side rejects above
+`i64::MAX` and rounds with `checked_next_multiple_of`, the hole phase 8
+found once and closed; the fetcher's 32 MiB cache bound, whose
+arithmetic saturates and which evicts after every fetch; the spool
+file's creation under `O_EXCL | O_NOFOLLOW` at mode 0600 with a
+process-chosen name; path traversal, where nothing in the spool path
+derives from a URL; and address pinning, which resolves once, screens
+every answer and refuses the whole name if any answer is denied, so DNS
+rebinding is structurally absent rather than defended against. The
+`unsafe` inventory was read site by site and every production block has
+a documented, sound invariant.
+
+Standing security property 2, the host/fetcher partition, **holds as
+written** apart from finding 4. The claim that the privileged process
+never parses a response header holds on reading: it touches only
+fixed-width protocol fields, `Status` is a closed enum mapped to fixed
+sentences, and a redirect's `Location` never reaches the host. The
+argument that a compromised fetcher degrades to the attacker
+controlling the image still follows, including across phase 12's
+drain, because the host reaps the fetcher before it measures the spool
+file and then trusts only its own `fstat`, and the fetcher holds no
+`lseek`, `pwrite`, `ftruncate` or `fcntl` against an `O_APPEND`
+descriptor under `RLIMIT_FSIZE`.
+
+Three of the plan's own properties were checked and are intact: one
+open is one HTTP validator pin, with every non-test caller of
+`open_info_input` opening once per input; there is no concurrency
+anywhere in the fetcher, the protocol or the privileged fetch code,
+with `link.rs`'s `Arc<Mutex>` present only because the HTTP client's
+traits require `Sync` and documented as such; and the 60 s reply
+deadline is derived rather than copied, asserted against the shared
+constants in `remote/tests.rs:1609`.
+
+The five shared-block checklist items all pass. The fifteen landings
+take the required form; the unattended work reports its own failures
+through a `always()`-gated step that exits non-zero on an unreported
+crash; no secret, token or high-entropy string entered the repository,
+and every IP literal in the diff is a deny-table entry, a boundary
+case or a documentation example; nothing consumes the removed
+`src/vmm/src/fetch.rs` or `CHANGELOG.md`, with the greps recorded in
+the step's output; and the publishing path fails closed, since every
+artefact step uses `if-no-files-found: error` or
+`fail_on_unmatched_files`, so a break publishes nothing and the worst
+case is a signed tag with no release.
+
+## Coverage this audit did not have
+
+* **The Python integration suite was not run, by anyone.** `wave1.sh`
+  has no integration step, and `make test-integration` and
+  `make test-ci` cannot be run on this host at all -- they take it
+  down through sparse-image page-cache pressure (instar#996). Fifteen
+  files under `tests/` are in the audit scope and the audit has no
+  local evidence for any of them: `test_info_http.py`,
+  `test_http_spool.py`, `test_http_faults.py`,
+  `test_http_one_object.py`, `test_scope_http.py`,
+  `test_remote_progress.py`, `test_remote_redaction.py`,
+  `test_info_safe.py`, `test_differencing.py`,
+  `test_luks_probe_read_failure.py`, `test_slow_host_read.py`,
+  `base.py`, `strace_injection.py`, `helpers/range_server.py` and
+  `helpers/confinement.py`. CI on this branch is the only evidence,
+  and its result is recorded with this phase's pull request.
+* **The mutation harnesses did not run.** `tools/mutate/address-policy.sh`
+  and its siblings are manual; pre-commit runs only `--check-patterns`.
+  No deterministic test ties the fuzz deny tables to the unit table.
+* **The four incidental landings excluded by decision 2** -- #1033,
+  #1092, #1107 and #1130 -- were not read. They are one-line edits to
+  this plan's files inside unrelated pull requests.
+* **`docs/plans/` was not audited as documentation**, by decision. It
+  is the plan record.
+* **Parts of `src/vmm/src/main.rs`.** It is 32,017 lines; the audit
+  read the added functions and the paths tied to the named properties,
+  not the whole file. `src/shared/src/lib.rs` and
+  `src/vmm/src/chain.rs` were read only within their diffs.
+* **`coverage-fuzz.yml`'s live run history** was not pulled; item 2's
+  verdict rests on reading its gating conditions, not on a run.
+* Whether the guest `info` operation can send a result after a failed
+  read, which finding 3 turns on.
 
 ## Back brief
 
