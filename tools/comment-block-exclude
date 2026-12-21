@@ -1,0 +1,20 @@
+# Reference material rather than shipped code, excluded from the
+# length pass in tools/source-size-exclude for the same reason:
+# prototypes/ is kept for the record and not maintained, so a comment
+# there is never lengthened by a change anyone reviews.
+prototypes/
+
+# Byte-identical copies of shakenfist/development templates. Their
+# comments are measured by development's own ratchet and can only be
+# changed there and re-synced, so an entry here would fail every
+# re-sync that lengthens one. A copy edited away from its template
+# is this repository's own again and belongs in the baseline.
+# Nothing checks a listed copy against its template: the exemption
+# is trusted, not verified.
+.github/workflows/mermaid-lint.yml
+.github/workflows/pr-re-review.yml
+.github/workflows/pr-retest.yml
+tools/mermaid-lint.sh
+tools/sign-release-tag.sh
+tools/source-size-ratchet.py
+tools/tag-release.sh

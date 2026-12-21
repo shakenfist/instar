@@ -383,13 +383,10 @@ repos:
       # script: change it in the template and re-sync, so that one
       # review of the template is a review of every copy.
       #
-      # The script also carries a comment-block pass, the enforcement
-      # half of the comment-proportion block. It is not adopted here:
-      # there is no tools/comment-block-baseline, so that pass reports
-      # how many blocks are over fifteen lines and passes. Writing the
-      # baseline with `--init comments` is what turns it on, and is a
-      # decision of its own -- it is a list of every long comment in
-      # the tree, which is a starting point rather than an endorsement.
+      # The same run ratchets comment blocks over fifteen lines against
+      # tools/comment-block-baseline, the enforcement half of the
+      # comment-proportion block: lengthening one, or adding one, is a
+      # hand edit to that baseline with the reason in the pull request.
       - id: source-size-ratchet
         name: source size ratchet
         # python3 rather than relying on the copy's executable bit,

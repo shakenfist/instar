@@ -120,9 +120,10 @@ jobs:
 
       # The source size ratchet, here for the same reason as the
       # changelog guard above: its verdict depends on the whole tree
-      # and on tools/source-size-baseline, and the filter below counts
-      # neither docs/ nor any markdown as code, so a pull request
-      # adding a 2,000-line docs/*.sh would skip ci-tooling entirely.
+      # and on tools/source-size-baseline and tools/comment-block-baseline,
+      # and the filter below counts neither docs/ nor any markdown as
+      # code, so a pull request adding a 2,000-line docs/*.sh would skip
+      # ci-tooling entirely.
       # The pre-commit hook alone is too easy to skip -- it needs
       # `pre-commit install` to have been run -- and this repository
       # does not run `pre-commit run --all-files` in CI, so without
