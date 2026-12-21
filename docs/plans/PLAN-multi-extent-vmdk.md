@@ -742,7 +742,7 @@ this table whether it is merged.
 | 15. Integration tests | [PLAN-multi-extent-vmdk-phase-15-integration.md](PLAN-multi-extent-vmdk-phase-15-integration.md) | Complete | d4dab571 |
 | 16. Fuzzing | [PLAN-multi-extent-vmdk-phase-16-fuzz.md](PLAN-multi-extent-vmdk-phase-16-fuzz.md) | Complete | 81f2c81f |
 | 17. Documentation | [PLAN-multi-extent-vmdk-phase-17-docs.md](PLAN-multi-extent-vmdk-phase-17-docs.md) | Complete | 428af293 |
-| 18. Push audit | [PLAN-multi-extent-vmdk-phase-18-push-audit.md](PLAN-multi-extent-vmdk-phase-18-push-audit.md) | In progress | |
+| 18. Push audit | [PLAN-multi-extent-vmdk-phase-18-push-audit.md](PLAN-multi-extent-vmdk-phase-18-push-audit.md) | Complete | |
 
 ### Phase intents
 
@@ -1717,6 +1717,33 @@ Filled in as the plan runs.
 
   All three are fixed on the phase 2 branch, together with the test
   helper that was masking the first one.
+
+* Eight issues this plan's phases filed and left open, which the push
+  audit found were cited in the Execution table's prose or in a phase
+  plan but were absent from this section, as
+  `PUSH-AUDIT.md`'s plan-file check requires:
+  [#927](https://github.com/shakenfist/instar/issues/927),
+  `info --chain` reporting a VMDK descriptor's allocation without its
+  extents, filed from phase 2's review;
+  [#948](https://github.com/shakenfist/instar/issues/948), host-side
+  VMDK extent header reads happening for every operation rather than
+  only `info`, from phase 3's review;
+  [#973](https://github.com/shakenfist/instar/issues/973), five copies
+  of the testdata-root resolution under `tests/`, from phase 4;
+  [#1028](https://github.com/shakenfist/instar/issues/1028), ten
+  hand-written stub call tables with one outside the workspace, raised
+  by the automated review of phase 6's pull request;
+  [#1110](https://github.com/shakenfist/instar/issues/1110), `measure`
+  refusing VMDK descriptor sources that `info`, `check`, `compare` and
+  `convert` read, from phase 12;
+  [#1115](https://github.com/shakenfist/instar/issues/1115), `info`
+  describing a split VMDK whose sparse extent is truncated where both
+  `qemu-img` and `instar check` refuse it, from phase 13;
+  [#1119](https://github.com/shakenfist/instar/issues/1119), `check`
+  not saying which extent of a split VMDK holds the errors, phase 13's
+  finding filed during phase 14; and
+  [#1134](https://github.com/shakenfist/instar/issues/1134), no fuzz
+  target reaching `plan_vmdk_sparse_extent`, from phase 16's review.
 
 ### Back brief
 
