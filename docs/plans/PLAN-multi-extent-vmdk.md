@@ -726,7 +726,7 @@ this table whether it is merged.
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
 | 1. Pin and measure qemu's output | [PLAN-multi-extent-vmdk-phase-01-pin.md](PLAN-multi-extent-vmdk-phase-01-pin.md) | Complete | 34832d47 |
-| 2. Fixtures and baselines | [PLAN-multi-extent-vmdk-phase-02-fixtures.md](PLAN-multi-extent-vmdk-phase-02-fixtures.md) | Complete | 2e8a3022 |
+| 2. Fixtures and baselines | [PLAN-multi-extent-vmdk-phase-02-fixtures.md](PLAN-multi-extent-vmdk-phase-02-fixtures.md) | Complete | 2e8a3022; shakenfist/instar-testdata 9649f3333f..cfa419d591 |
 | 3. Read side: lift the extent ceiling | [PLAN-multi-extent-vmdk-phase-03-read-ceiling.md](PLAN-multi-extent-vmdk-phase-03-read-ceiling.md) | Complete | 64e6fbc6 |
 | 4. Multi-extent descriptor emitter | [PLAN-multi-extent-vmdk-phase-04-descriptor.md](PLAN-multi-extent-vmdk-phase-04-descriptor.md) | Complete | 3aa85cc5 |
 | 5. Host-only flat create | [PLAN-multi-extent-vmdk-phase-05-flat-create.md](PLAN-multi-extent-vmdk-phase-05-flat-create.md) | Complete | 31e8391c |
@@ -742,7 +742,7 @@ this table whether it is merged.
 | 15. Integration tests | [PLAN-multi-extent-vmdk-phase-15-integration.md](PLAN-multi-extent-vmdk-phase-15-integration.md) | Complete | d4dab571 |
 | 16. Fuzzing | [PLAN-multi-extent-vmdk-phase-16-fuzz.md](PLAN-multi-extent-vmdk-phase-16-fuzz.md) | Complete | 81f2c81f |
 | 17. Documentation | [PLAN-multi-extent-vmdk-phase-17-docs.md](PLAN-multi-extent-vmdk-phase-17-docs.md) | Complete | 428af293 |
-| 18. Push audit | - | Not started | |
+| 18. Push audit | [PLAN-multi-extent-vmdk-phase-18-push-audit.md](PLAN-multi-extent-vmdk-phase-18-push-audit.md) | In progress | |
 
 ### Phase intents
 
