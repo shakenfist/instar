@@ -264,7 +264,9 @@ means each free is already crash-safe on its own, so the bracket would
 buy no atomicity the tier does not have. And step 4 is sound only
 because the `all` tier's gate guarantees the
 image is clean by construction once steps 1-3 complete: `corruptions ==
-0` was a precondition of running at all, and every remaining issue was a
+0` and a clear `corrupt` bit were preconditions of running at all (`check`
+reports the bit as a flag rather than counting it as a corruption, so the
+gate tests it by name), and every remaining issue was a
 refcount, leak or COPIED discrepancy that those steps have just
 corrected to the bitmap ground truth. The leaks tier has no such gate —
 it runs on images carrying unrelated corruptions it makes no claim to

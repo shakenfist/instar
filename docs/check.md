@@ -39,7 +39,12 @@ For QCOW2 images, check validates:
 - Leak detection (clusters with refcount > 0 but no L2 reference),
   including correct handling of compressed cluster host ranges
 - Cluster sizes from 512B to 2MB (cluster_bits 9-21)
-- Dirty/corrupt incompatible feature flags
+- Dirty/corrupt incompatible feature flags. Both are reported as flags
+  (`"dirty"` and `"corrupt"` in the JSON report), not counted as errors:
+  as in `qemu-img check`, a corrupt-flagged image whose walk finds nothing
+  wrong exits 0. The bit says an earlier writer saw corruption, not that
+  the image has any. It still keeps the lossy `all` repair tier off the
+  image
 - External data files: data clusters are bounds-checked against the
   data file's length (when one was provided), and overlap and refcount
   validation is skipped for them, because those track the metadata

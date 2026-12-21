@@ -260,7 +260,6 @@ KNOWN_CHECK_DIVERGENCES = {
     'ova-vmdk-vyos-streamoptimized':
         '#1141: a footer in a partial last sector is refused',
     'vmdk-v3': '#1141: a footer in a partial last sector is refused',
-    'qcow2-corrupt': '#1140: the corrupt bit is counted as an error',
     'qcow2-overlay-chain': '#1142: an unopenable backing file passes',
     'vdi-bmap-past-eof': '#1003: check refuses VDI',
     'vdi-data-dynamic': '#1003: check refuses VDI',

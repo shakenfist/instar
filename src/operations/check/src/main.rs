@@ -2849,10 +2849,12 @@ unsafe fn check_qcow2(
             result.flags |= CheckResult::FLAG_DIRTY;
             (call_table.debug_print)(b"check: image is dirty\n\0".as_ptr());
         }
+        // The bit records that an earlier writer saw corruption, not that
+        // this walk found any: qemu-img check opens such an image and
+        // reports only what its walk finds, so the bit is reported as a
+        // flag and is not counted as an error.
         if hdr.corrupt {
             result.flags |= CheckResult::FLAG_CORRUPT_BIT;
-            result.corruptions += 1;
-            result.total_errors += 1;
             (call_table.debug_print)(b"check: corrupt bit set\n\0".as_ptr());
         }
 
@@ -3582,7 +3584,9 @@ unsafe fn check_qcow2(
             // qemu's re-check-after-repair), without a second full walk.
             // The `all` tier's bmp-as-count identity (every correct
             // refcount is 0 or 1) holds only for a snapshot-free,
-            // uncompressed, single-file, structurally-sound image. When
+            // uncompressed, single-file, structurally-sound image whose
+            // corrupt bit is clear: a writer that set the bit saw damage
+            // this walk need not recognise. When
             // any of those is false we either refuse all repair (the
             // snapshot guard below) or fall back to the safe leaks tier
             // and report INCOMPLETE. Compute the support gate up front.
@@ -3599,6 +3603,7 @@ unsafe fn check_qcow2(
                 && (hdr.incompatible_features
                     & (qcow2::INCOMPAT_COMPRESSION | qcow2::INCOMPAT_EXTERNAL_DATA))
                     == 0
+                && !hdr.corrupt
                 && result.corruptions == 0;
 
             if repair && hdr.nb_snapshots > 0 {

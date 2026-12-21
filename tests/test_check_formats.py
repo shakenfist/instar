@@ -19,21 +19,25 @@ class TestCheckFormatDetection(InstarTestBase):
     """Test that check operation correctly detects and validates formats."""
 
     def test_check_qcow2_corrupt_detected(self):
-        """Check operation should detect corrupt flag in QCOW2 images."""
+        """The corrupt bit is reported as a flag, not counted as an error.
+
+        qemu-img check opens a corrupt-flagged image and reports only what
+        its walk finds, so a structurally sound one exits 0 (#1140).
+        """
         image = self.get_image('qcow2-corrupt')
         stdout, stderr, rc = self.run_instar_check(
             image.path, output_format='json'
         )
 
-        # Should complete (possibly with non-zero exit for corruption)
         self.assertIn('qcow2', stdout.lower())
-
-        # Parse JSON to check corruption flag
         result = json.loads(stdout)
         self.assertTrue(
             result.get('corrupt', False),
             'corrupt flag should be True for qcow2-corrupt.qcow2'
         )
+        self.assertEqual(0, result['check-errors'], stdout)
+        self.assertEqual(0, result['corruptions'], stdout)
+        self.assertEqual(0, rc, f'stdout {stdout!r} stderr {stderr!r}')
 
     def test_check_vmdk_format_detected(self):
         """Check operation should detect VMDK format (not report as raw)."""
