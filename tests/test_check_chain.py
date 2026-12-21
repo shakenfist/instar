@@ -1,6 +1,10 @@
 """Tests for check --chain backing chain validation."""
 
 import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
 from base import InstarTestBase
 
@@ -125,3 +129,61 @@ class TestCheckChain(InstarTestBase):
             'No errors were found', stdout,
             'Clean chain should report no errors in human output'
         )
+
+
+class TestCheckBackingMustOpen(InstarTestBase):
+    """Without --chain, check still requires the backing file to open.
+
+    qemu-img check opens an image's whole chain and exits 1 when a
+    backing file is missing. instar checks only the image it was given,
+    and passed such an overlay (#1142); it now confirms the backing
+    chain resolves, through the same discovery --chain uses.
+    """
+
+    def setUp(self):
+        super().setUp()
+        if shutil.which('qemu-img') is None:
+            self.skipTest('qemu-img not available')
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = Path(td.name)
+        self.base = self.dir / 'base.qcow2'
+        self.top = self.dir / 'top.qcow2'
+        for cmd in (
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', str(self.base), '4M'],
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', '-b', 'base.qcow2',
+             '-F', 'qcow2', str(self.top)],
+        ):
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=60)
+            self.assertEqual(0, r.returncode, r.stderr)
+
+    def test_present_backing_file_passes(self):
+        qemu_stdout, _qemu_stderr, qemu_rc = self.run_qemu_img_check(
+            self.top)
+        stdout, stderr, rc = self.run_instar_check(self.top)
+        self.assertEqual(0, qemu_rc, qemu_stdout)
+        self.assertEqual(0, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertEqual(qemu_stdout, stdout)
+
+    def test_missing_backing_file_is_refused(self):
+        self.base.unlink()
+        _qemu_stdout, _qemu_stderr, qemu_rc = self.run_qemu_img_check(
+            self.top)
+        for output_format in (None, 'json'):
+            stdout, stderr, rc = self.run_instar_check(
+                self.top, output_format=output_format)
+            self.assertEqual(qemu_rc, rc,
+                             f'stdout {stdout!r} stderr {stderr!r}')
+            self.assertEqual('', stdout, 'a refused image has no report')
+            self.assertIn('Backing file not found', stderr)
+
+    def test_repair_is_refused_before_writing(self):
+        """A repair writes, so it is refused before the guest starts."""
+        self.base.unlink()
+        sha_before = self.sha256(self.top)
+        stdout, stderr, rc = self.run_instar_check(
+            self.top, repair='leaks')
+        self.assertEqual(1, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertIn('Backing file not found', stderr)
+        self.assertEqual(sha_before, self.sha256(self.top))

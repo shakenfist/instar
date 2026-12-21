@@ -365,6 +365,9 @@ const CHECK_RESULT_FLAG_NOT_SUPPORTED: u32 = 1 << 6;
 // alongside the per-class repaired_leaks / repaired_refcounts /
 // repaired_corruptions counters carried by the CheckResultMessage protobuf.
 const CHECK_RESULT_FLAG_REPAIR_INCOMPLETE: u32 = 1 << 8;
+// Mirrors shared::CheckResult::FLAG_HAS_BACKING (1 << 9): the image names
+// a backing file, which the host then confirms resolves.
+const CHECK_RESULT_FLAG_HAS_BACKING: u32 = 1 << 9;
 
 // The guest's device budget, which every chain-reading op is checked
 // against. An alias for the shared crate's constant rather than a copy
@@ -18715,6 +18718,17 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         }
     }
 
+    // A repair writes, so it must not start on an image qemu-img would
+    // refuse to open for want of its backing file. The guest reports
+    // whether an image names one only once it has run, which is too late
+    // here, so a repair asks before launch, and pays a probe even when
+    // the image turns out to have no backing file.
+    if args.repair.is_some() && chain.is_none() {
+        if let Some(path) = input_path {
+            confirm_backing_opens(path, args.sector_size)?;
+        }
+    }
+
     // The one image to check, opened here when no chain was discovered.
     //
     // Before `/dev/kvm` is opened, which is the ordering that matters: the
@@ -18997,6 +19011,11 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // Track check result for exit code (default to false - require explicit pass)
     let mut check_passed = false;
 
+    // The report, held until the guest has finished: an image whose
+    // backing file cannot be opened is refused instead of reported.
+    let mut pending_report: Option<guest_::GuestMessage> = None;
+    let mut names_backing = false;
+
     // Capture the post-repair result counts for qemu-img-parity exit-code
     // mapping in the tail. None until a CheckResult arrives; a missing
     // result is treated as a failure (Err) below.
@@ -19054,15 +19073,16 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
                                 // no findings to report; the tail renders
                                 // the refusal instead, so printing a result
                                 // here would only add noise before it.
+                                if let Some(guest_::GuestMessage_::Payload::CheckResult(result)) =
+                                    &msg.payload
+                                {
+                                    names_backing =
+                                        (result.flags & CHECK_RESULT_FLAG_HAS_BACKING) != 0;
+                                }
                                 if (!args.quiet || !check_passed)
                                     && serial_decoder.last_differencing_refusal.is_none()
                                 {
-                                    print_check_result(
-                                        &msg,
-                                        &result_name,
-                                        &args.output,
-                                        args.unsafe_quirks,
-                                    );
+                                    pending_report = Some(msg);
                                 }
                             } else {
                                 debug!("{}", format_message(&msg));
@@ -19144,6 +19164,17 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         vmm_stats.lock().expect("lock poisoned").display();
     }
 
+    // A repair confirmed the backing file before launch, and a chain was
+    // discovered whole, so only a plain check of a local file is left.
+    if vm_error.is_none() && names_backing && chain.is_none() && args.repair.is_none() {
+        if let Some(path) = input_path {
+            confirm_backing_opens(path, args.sector_size)?;
+        }
+    }
+    if let Some(msg) = pending_report {
+        print_check_result(&msg, &result_name, &args.output, args.unsafe_quirks);
+    }
+
     // Return error if VM crashed or failed (genuine VM/I-O failures keep
     // returning Err, i.e. exit 1, regardless of any check counts).
     if let Some(error) = vm_error {
@@ -19221,6 +19252,36 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
 }
 
 /// Print check result in human-readable or JSON format
+/// Refuse an image whose backing file cannot be opened, as qemu-img check
+/// does.
+///
+/// qemu-img check opens the whole chain and exits 1 when a backing file is
+/// missing or unreadable; instar checks only the image it was given, so
+/// without this a missing backing file passed. Confirmed by the same
+/// sandboxed discovery `--chain` uses, which also applies the backing path
+/// allowlist: a backing file outside it is refused here too, and a missing
+/// absolute reference is found beside the image as every chain reader
+/// finds it. Only the top image is read, so an ancestor's external data
+/// file, which a composing read refuses, is not refused here.
+fn confirm_backing_opens(path: &Path, sector_size: u32) -> Result<(), Box<dyn std::error::Error>> {
+    let security_config = config::load_config().config.security;
+    discover_backing_chain(
+        path,
+        sector_size,
+        &security_config,
+        ChainUse::ComposeTopOnly,
+        DifferencingComposition::Unsupported,
+    )
+    .map(|_| ())
+    .map_err(|e| {
+        format!(
+            "check: could not open the backing chain of {}: {e}",
+            terminal_safe_path(path)
+        )
+        .into()
+    })
+}
+
 fn print_check_result(
     msg: &guest_::GuestMessage,
     filename: &str,

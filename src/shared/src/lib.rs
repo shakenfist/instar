@@ -2469,6 +2469,14 @@ impl CheckResult {
     /// NOT_SUPPORTED/CHAIN_ERRORS.
     pub const FLAG_REPAIR_INCOMPLETE: u32 = 1 << 8;
 
+    /// Flag: The image names a backing file.
+    ///
+    /// check validates the image it was given and never opens a
+    /// backing file without `--chain`. qemu-img check does open it, and
+    /// fails when it cannot, so the host confirms the backing file
+    /// resolves when it sees this flag.
+    pub const FLAG_HAS_BACKING: u32 = 1 << 9;
+
     /// Create a new empty result
     pub const fn new() -> Self {
         Self {

@@ -335,6 +335,34 @@ For VHDX images, check validates:
   "Malformed block tables" below.
 - Fragmentation tracking (non-sequential block allocation)
 
+## Backing files
+
+Without `--chain`, `check` validates the image it was given and nothing
+behind it, but it still requires that image's backing chain to open, as
+`qemu-img check` does: qemu opens the whole chain and exits 1 when a
+backing file is missing. When the guest reports that a qcow2 image names a
+backing file, the host runs the same sandboxed discovery `--chain` uses.
+If that fails, `check` prints no report and exits 1, naming the reason:
+
+```
+$ instar check top.qcow2
+Error: "check: could not open the backing chain of top.qcow2: Backing file not found: /images/base.qcow2"
+```
+
+Discovery is instar's, not qemu's, so it differs from qemu in the two ways
+every chain reader does (see [chain-discovery.md](chain-discovery.md)): a
+backing file outside the backing path allowlist is refused, where qemu
+would open it, and a missing absolute reference is found under the same
+name beside the image, where qemu would fail. Only the image itself is
+read, so an ancestor's external data file is not refused.
+
+`--repair` asks before the guest starts, because a repair writes and must
+not write to an image `qemu-img` would refuse to open. The guest cannot say
+whether the image names a backing file until it has run, so a repair
+confirms the chain of every image, at the cost of one more sandboxed probe.
+An image read from a URL has no directory to resolve a backing reference
+against, so its backing file is not confirmed.
+
 ## Chain validation
 
 The `--chain` flag discovers the full backing chain (using the same chain

@@ -2846,6 +2846,10 @@ unsafe fn check_qcow2(
         (call_table.verbose_print)(b"check: image uses LUKS encryption\n\0".as_ptr());
     }
 
+    if hdr.backing_file_offset != 0 && hdr.backing_file_size > 0 {
+        result.flags |= CheckResult::FLAG_HAS_BACKING;
+    }
+
     // Report snapshot count
     if hdr.nb_snapshots > 0 {
         (call_table.verbose_print)(b"check: image has snapshots\n\0".as_ptr());
