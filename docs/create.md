@@ -784,14 +784,16 @@ boundary). instar's descriptors stop at the `#DDB` comment for
 monolithicFlat (from `create` and `convert`), for monolithicSparse and for
 streamOptimized. The two split subformats are the exceptions, and the only
 ones: `create -f vmdk -o subformat=twoGbMaxExtentFlat` and `-o
-subformat=twoGbMaxExtentSparse` each write a descriptor carrying the whole
-`ddb.*` block in the form qemu 6.2.0 and later writes it, matching the pin
-byte for byte apart from the CID. Retrofitting those lines to the other
-subformats is #964. Either way `-o adapter_type`, `hwversion` and
-`toolsversion` are accepted and change nothing — the split descriptor's
-`ddb.*` values are constants too, not the values you pass. `qemu-img info`
-reports the same image either way: the tests compare its JSON for instar's
-and qemu's monolithicFlat images, ignoring only the CID and allocation.
+subformat=twoGbMaxExtentSparse`, and `convert -O vmdk --subformat
+twoGbMaxExtentFlat` and `--subformat twoGbMaxExtentSparse`, each write a
+descriptor carrying the whole `ddb.*` block in the form qemu 6.2.0 and later
+writes it, matching the pin byte for byte apart from the CID. Retrofitting
+those lines to the other subformats is #964. Either way `-o adapter_type`,
+`hwversion` and `toolsversion` are accepted and change nothing — the split
+descriptor's `ddb.*` values are constants too, not the values you pass.
+`qemu-img info` reports the same image either way: the tests compare its
+JSON for instar's and qemu's monolithicFlat images, ignoring only the CID
+and allocation.
 
 Every instar VMDK also carries the constant `CID=fffffffe` where qemu
 writes a random one. That is the same missing identity source as the
