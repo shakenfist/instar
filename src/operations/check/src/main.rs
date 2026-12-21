@@ -248,6 +248,11 @@ pub unsafe extern "C" fn _start() -> u64 {
 
     // Calculate actual file size
     let actual_size = input_capacity.saturating_mul(input_sector_size as u64);
+    // The file's own length. `actual_size` is the device's, rounded up to a
+    // whole input sector, so a footer counted back from it lands in padding.
+    // Only the VMDK footer uses it so far: a fixed VHD's footer is still
+    // read from the last device sector, here and in check_vhd.
+    let file_length = config.file_length(actual_size);
 
     (call_table.verbose_print)(b"check: reading header\n\0".as_ptr());
 
@@ -445,6 +450,7 @@ pub unsafe extern "C" fn _start() -> u64 {
                     call_table,
                     input_sector_size,
                     actual_size,
+                    file_length,
                     0,
                 );
             }
@@ -605,17 +611,19 @@ fn detect_qcow2_only(buffer: &[u8], len: usize) -> ImageFormat {
 ///
 /// The footer is a copy of the VMDK4 header located at EOF - 1024
 /// bytes (between the footer marker and EOS marker). `base` and
-/// `actual_size` place the image's file in device 0, so the footer is
-/// found from the end of that file and not of the device.
+/// `file_length` place the image's file in device 0, so the footer is
+/// found from the end of that file and not of the device. The length
+/// must be the file's own: one rounded up to a device sector puts the
+/// footer in the padding.
 unsafe fn read_vmdk_footer_gd_offset(
     call_table: &CallTable,
     sector_size: usize,
     base: u64,
-    actual_size: u64,
+    file_length: u64,
     input_capacity: u64,
     bytes_read: &mut u64,
 ) -> Option<u64> {
-    let footer_byte_offset = base.checked_add(actual_size.checked_sub(1024)?)?;
+    let footer_byte_offset = base.checked_add(file_length.checked_sub(1024)?)?;
     let footer_sector = footer_byte_offset / sector_size as u64;
     let offset_in_sector = (footer_byte_offset % sector_size as u64) as usize;
 
@@ -775,6 +783,7 @@ unsafe fn check_sparse_extents(
                 call_table,
                 sector_size,
                 bound,
+                extent.file_length,
                 extent.device_offset,
             );
         } else {
@@ -823,13 +832,15 @@ unsafe fn check_sparse_extents(
 /// whole device sector (see `extent_bound`), so an entry more than one
 /// device sector past the file's end is an error, while one inside that
 /// padding reads padding or the next extent's first bytes, as in a
-/// single-file image.
+/// single-file image. `file_length` is the file's own, unrounded
+/// length, which a streamOptimized footer is counted back from.
 unsafe fn check_vmdk(
     header: &[u8],
     result: &mut CheckResult,
     call_table: &CallTable,
     sector_size: usize,
     actual_size: u64,
+    file_length: u64,
     base: u64,
 ) -> u64 {
     let mut bytes_read: u64 = 0;
@@ -954,7 +965,7 @@ unsafe fn check_vmdk(
             call_table,
             sector_size,
             base,
-            actual_size,
+            file_length,
             input_capacity,
             &mut bytes_read,
         ) {
@@ -1261,12 +1272,16 @@ unsafe fn check_vmdk(
                             );
                         }
 
-                        // Validate compressed size doesn't exceed grain size
-                        if (csize as u64) > grain_size_bytes {
+                        // Deflate expands data it cannot compress, so a
+                        // grain of incompressible data is stored larger
+                        // than the grain. qemu's vmdk_read_cluster reads two
+                        // grains' worth and refuses only a size past that,
+                        // so a bound of one grain failed sound images.
+                        if (csize as u64) > grain_size_bytes.saturating_mul(2) {
                             result.corruptions += 1;
                             result.total_errors += 1;
                             (call_table.debug_print)(
-                                b"check: compressed size exceeds grain size\n\0".as_ptr(),
+                                b"check: compressed size exceeds two grains\n\0".as_ptr(),
                             );
                         }
 

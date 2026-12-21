@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import shutil
 import struct
 import subprocess
@@ -164,6 +165,44 @@ class TestCheckFormatDetection(InstarTestBase):
             self.assertEqual(result.get('format', '').lower(), 'vmdk')
             self.assertEqual(result.get('check-errors', -1), 0)
             # A walk counts clusters; a not-supported answer has none.
+            self.assertGreater(result.get('total-clusters', 0), 0, stdout)
+
+    def test_check_stream_optimized_incompressible_grain(self):
+        """A grain that deflates to more than a grain is not a corruption.
+
+        Deflate expands data it cannot compress, and qemu reads a
+        compressed grain of up to two grains' length. check refused any
+        longer than one, which is what failed the vyos image once its
+        footer was found (#1141). The footer half of that issue is
+        proven by the `vmdk-v3` and vyos baselines in
+        test_check_report: qemu-img writes the grain directory's real
+        offset into the header, so an image built here never reaches
+        the footer.
+        """
+        if shutil.which('qemu-img') is None:
+            self.skipTest('qemu-img not available')
+        with tempfile.TemporaryDirectory() as td:
+            raw = Path(td) / 'source.raw'
+            with raw.open('wb') as f:
+                f.truncate(4 * 1024 * 1024)
+                f.seek(1024 * 1024)
+                f.write(random.Random(7).randbytes(114688))
+            image = Path(td) / 'stream.vmdk'
+            r = subprocess.run(
+                ['qemu-img', 'convert', '-q', '-f', 'raw', '-O', 'vmdk',
+                 '-o', 'subformat=streamOptimized', str(raw), str(image)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, r.returncode, r.stderr)
+
+            stdout, stderr, rc = self.run_instar_check(
+                image, output_format='json')
+            qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_check(
+                image)
+            self.assertEqual(
+                0, rc, f'stdout={stdout!r} stderr={stderr!r}')
+            self.assertEqual(rc, qemu_rc, f'qemu said {qemu_stdout!r}')
+            result = json.loads(stdout)
+            self.assertEqual(0, result['check-errors'], stdout)
             self.assertGreater(result.get('total-clusters', 0), 0, stdout)
 
     def test_check_vmdk_unsafe_quirks_raw(self):

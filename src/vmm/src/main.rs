@@ -18799,7 +18799,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     debug!("Loaded operation binary at 0x{OPERATION_LOAD_ADDR:x}");
 
     // Write CheckConfig at OPERATION_CONFIG_ADDR
-    // Layout: magic (u32), flags (u32)
+    // Layout: magic (u32), flags (u32), input_byte_length (u64)
     let mut check_flags: u32 = 0;
     if args.quiet {
         check_flags |= CHECK_CONFIG_FLAG_QUIET;
@@ -18824,9 +18824,28 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
             check_flags |= CHECK_CONFIG_FLAG_REPAIR_ALL;
         }
     }
+    // The length of the file on device 0, which the guest counts a
+    // trailing footer back from: the device's capacity is rounded up to a
+    // whole sector, so it cannot. A descriptor's device 0 holds its extents,
+    // each of which carries its own length, so zero is written for one.
+    let input_byte_length = match (&single_input, &chain) {
+        (Some(input), _) => input.size,
+        (None, Some(chain)) if !force_chain_for_descriptor => {
+            let top = chain
+                .images
+                .first()
+                .ok_or("internal error: check discovered an empty chain")?;
+            input_byte_length(&top.path)?
+        }
+        _ => 0,
+    };
     guest_mem.write_obj(CHECK_CONFIG_MAGIC, GuestAddress(OPERATION_CONFIG_ADDR))?;
     guest_mem.write_obj(check_flags, GuestAddress(OPERATION_CONFIG_ADDR + 4))?;
-    debug!("Wrote check config at 0x{OPERATION_CONFIG_ADDR:x} (flags=0x{check_flags:x})");
+    guest_mem.write_obj(input_byte_length, GuestAddress(OPERATION_CONFIG_ADDR + 8))?;
+    debug!(
+        "Wrote check config at 0x{OPERATION_CONFIG_ADDR:x} (flags=0x{check_flags:x}, \
+         input_byte_length={input_byte_length})"
+    );
 
     // Create device set for managing virtio-block devices
     let mut device_set = DeviceSet::new();

@@ -2252,6 +2252,13 @@ pub struct CheckConfig {
 
     /// Configuration flags
     pub flags: u32,
+
+    /// Length in bytes of the file on device 0, or zero when the host
+    /// did not say. The device's capacity is that length rounded up to a
+    /// whole input sector (64 KiB by default), so a structure found from
+    /// the end of the file -- a streamOptimized VMDK's footer -- has to be
+    /// counted back from this, not from the capacity.
+    pub input_byte_length: u64,
 }
 
 impl CheckConfig {
@@ -2300,12 +2307,28 @@ impl CheckConfig {
         Self {
             magic: Self::MAGIC,
             flags: 0,
+            input_byte_length: 0,
         }
     }
 
     /// Check if config is valid
     pub fn is_valid(&self) -> bool {
         self.magic == Self::MAGIC
+    }
+
+    /// The length of the file on device 0, given its padded `capacity_bytes`.
+    ///
+    /// The host's figure when it gave one that fits the device, otherwise
+    /// the capacity, which was the only length check had before the host
+    /// passed one. A figure past the capacity would point reads at
+    /// sectors the device does not have.
+    pub fn file_length(&self, capacity_bytes: u64) -> u64 {
+        if self.is_valid() && self.input_byte_length > 0 && self.input_byte_length <= capacity_bytes
+        {
+            self.input_byte_length
+        } else {
+            capacity_bytes
+        }
     }
 
     /// Check if repair flag is set
@@ -8748,6 +8771,32 @@ mod tests {
     }
 
     #[test]
+    fn check_config_layout_is_pinned() {
+        // Written field by field by `run_check` at
+        // `OPERATION_CONFIG_ADDR + <offset>`; see the comment on
+        // `map_and_measure_config_layouts_are_pinned`.
+        use core::mem::offset_of;
+
+        assert_eq!(core::mem::size_of::<CheckConfig>(), 16);
+        assert_eq!(offset_of!(CheckConfig, magic), 0);
+        assert_eq!(offset_of!(CheckConfig, flags), 4);
+        assert_eq!(offset_of!(CheckConfig, input_byte_length), 8);
+    }
+
+    #[test]
+    fn check_config_file_length_falls_back_to_the_capacity() {
+        let mut config = CheckConfig::default_config();
+        assert_eq!(config.file_length(65536), 65536);
+        config.input_byte_length = 1536;
+        assert_eq!(config.file_length(65536), 1536);
+        config.input_byte_length = 65537;
+        assert_eq!(config.file_length(65536), 65536);
+        config.magic = 0;
+        config.input_byte_length = 1536;
+        assert_eq!(config.file_length(65536), 65536);
+    }
+
+    #[test]
     fn map_and_measure_config_layouts_are_pinned() {
         // Both of these are written field-by-field at hard-coded
         // guest addresses by the VMM (`run_map` and `run_measure`
@@ -9052,6 +9101,7 @@ mod tests {
         let cfg = CheckConfig {
             magic: CheckConfig::MAGIC,
             flags: CheckConfig::FLAG_REPAIR | CheckConfig::FLAG_REPAIR_ALL,
+            input_byte_length: 0,
         };
         assert!(cfg.should_repair());
         assert!(cfg.should_repair_all());
@@ -9064,6 +9114,7 @@ mod tests {
         let cfg = CheckConfig {
             magic: CheckConfig::MAGIC,
             flags: CheckConfig::FLAG_REPAIR_ALL,
+            input_byte_length: 0,
         };
         assert!(!cfg.should_repair());
         assert!(!cfg.should_repair_all());
@@ -9072,6 +9123,7 @@ mod tests {
         let leaks = CheckConfig {
             magic: CheckConfig::MAGIC,
             flags: CheckConfig::FLAG_REPAIR,
+            input_byte_length: 0,
         };
         assert!(leaks.should_repair());
         assert!(!leaks.should_repair_all());

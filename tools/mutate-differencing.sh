@@ -3978,10 +3978,10 @@ integration_case 'check-split-header-read-from-first-extent' "${CHECK_OP}" \
 # The same confusion one level down: the walk is handed a base of zero,
 # so the tables it reads are extent one's.
 integration_case 'check-split-base-not-passed-to-walk' "${CHECK_OP}" \
-    '                bound,
+    '                extent.file_length,
                 extent.device_offset,
             );' \
-    '                bound,
+    '                extent.file_length,
                 0, // MUTATED
             );' \
     "${SPLIT_CHECK_SOUND}.test_sound_split_sparse_is_clean"
@@ -3994,9 +3994,11 @@ integration_case 'check-split-base-not-passed-to-walk' "${CHECK_OP}" \
 # without the bound.
 integration_case 'check-split-extent-bound-is-the-device' "${CHECK_OP}" \
     '                bound,
+                extent.file_length,
                 extent.device_offset,
             );' \
     '                u64::MAX, // MUTATED
+                extent.file_length,
                 extent.device_offset,
             );' \
     "${SPLIT_CHECK_REFUSED}.test_the_truncation_boundary_is_sharp_to_the_byte"

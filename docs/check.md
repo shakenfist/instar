@@ -171,7 +171,9 @@ via parentFileNameHint), check validates:
   bounds, marker-plus-data within file)
 - Redundant Grain Directory (RGD) cross-check when FLAG_USE_RGD is set
 - Overlap detection via 1-bit-per-grain bitmap (same pattern as QCOW2)
-- streamOptimized footer validation (magic, GD offset)
+- streamOptimized footer validation (magic, GD offset). The footer is
+  found 1024 bytes before the end of the file itself, not of the device the
+  file is served through, whose capacity is rounded up to a whole sector
 - Fragmentation measurement
 
 A flat extent has none of that to walk: it is its own sectors, byte
