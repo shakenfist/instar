@@ -741,7 +741,7 @@ this table whether it is merged.
 | 14. Baselines across the version matrix | [PLAN-multi-extent-vmdk-phase-14-baselines.md](PLAN-multi-extent-vmdk-phase-14-baselines.md) | Complete | 3d74551a |
 | 15. Integration tests | [PLAN-multi-extent-vmdk-phase-15-integration.md](PLAN-multi-extent-vmdk-phase-15-integration.md) | Complete | d4dab571 |
 | 16. Fuzzing | [PLAN-multi-extent-vmdk-phase-16-fuzz.md](PLAN-multi-extent-vmdk-phase-16-fuzz.md) | Complete | 81f2c81f |
-| 17. Documentation | [PLAN-multi-extent-vmdk-phase-17-docs.md](PLAN-multi-extent-vmdk-phase-17-docs.md) | In progress | |
+| 17. Documentation | [PLAN-multi-extent-vmdk-phase-17-docs.md](PLAN-multi-extent-vmdk-phase-17-docs.md) | Complete | 428af293 |
 | 18. Push audit | - | Not started | |
 
 ### Phase intents
