@@ -23,7 +23,7 @@
 21585 src/crates/qcow2/src/lib.rs
 2449 src/crates/resize/src/qcow2.rs
 3280 src/crates/snapshot/src/qcow2.rs
-5654 src/crates/vhd/src/lib.rs
+5655 src/crates/vhd/src/lib.rs
 9416 src/crates/vhdx/src/lib.rs
 4622 src/crates/vmdk/src/lib.rs
 1835 src/fetch/src/remote/tests.rs
