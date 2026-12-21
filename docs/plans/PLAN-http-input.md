@@ -601,7 +601,7 @@ there is a confined process to put it in.
 | 10. Documentation and threat model | [PLAN-http-input-phase-10-docs.md](PLAN-http-input-phase-10-docs.md) | Complete | 17ee09e4 |
 | 11. Chain fetcher reuse | [PLAN-http-input-phase-11-reuse.md](PLAN-http-input-phase-11-reuse.md) | Complete | 669488f6 |
 | 12. Whole-body sources and `--spool` | [PLAN-http-input-phase-12-spool.md](PLAN-http-input-phase-12-spool.md) | Complete | 7f9264da |
-| 13. Push audit | - | Not started | |
+| 13. Push audit | [PLAN-http-input-phase-13-push-audit.md](PLAN-http-input-phase-13-push-audit.md) | In progress | |
 
 A `Merged` cell naming more than one commit means the phase landed in
 more than one pull request, and the push audit reads every commit it
@@ -1106,7 +1106,9 @@ from the byte the body stopped at rather than from the start of the
 block, and that is an optimisation of a 64 KiB retry rather than a
 failure semantic.
 
-*`--spool` is not a flag, and it is not this phase.* The fetcher holds
+*`--spool` is not a flag, and it is not this phase.* **Phase 12
+measured the reasoning below false; it is kept as the record of why the
+split was made, not as a description of the code.** The fetcher holds
 no `open` syscall and a deny-all Landlock ruleset, so it cannot write a
 spool file; and `refusal_at_open` rejects a `200` outright, so there is
 no path on which a whole body is even read. Spooling therefore needs a
@@ -1115,9 +1117,16 @@ and a privileged-side writer with its own size, disk-full and
 temp-file-safety story. The operator split it out on 2026-12-12 as
 **phase 12**, with the push audit moved to 13, on the same reasoning
 that put chain reuse at 11: appending costs no renumbering, and the
-promise already shipped in `client.rs:143` ("reading a source whole
-needs `--spool`, which instar does not have yet") stays honest while
-it waits.
+promise already shipped in `client.rs` ("reading a source whole needs
+`--spool`, which instar does not have yet") stays honest while it
+waits.
+
+What phase 12 found is that the fetcher cannot *open* a file but can
+*write* one: `write`, `writev`, `close` and `recvmsg` are all in its
+allowlist, and the Landlock ruleset governs path-based access and so
+never reaches a descriptor that arrived over a socket. The body
+therefore drains to a descriptor the privileged side creates, and no
+sequential-stream mode was needed. See the phase 12 section.
 
 *Progress is absent for a remote input, and nearly absent for a local
 one.* The guest's call-table progress reaches the host and is rendered
