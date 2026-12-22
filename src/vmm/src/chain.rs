@@ -1409,11 +1409,10 @@ pub fn resolve_vmdk_flat_descriptor(
     use std::io::Read;
 
     let mut file = std::fs::File::open(descriptor_path)?;
-    // The buffer is one byte over the cap: a descriptor exactly on the
-    // limit is accepted, and the first byte past it proves the file is
-    // too long. The read fills to EOF so no trailing extent line is
-    // lost to a short read and a file past the cap is distinguishable
-    // from one that simply ended (issue #1158).
+    // One byte over the cap: a descriptor exactly on the limit is accepted
+    // and the first byte past it proves the file is too long. The read
+    // fills to EOF so a short read cannot lose a trailing extent line or
+    // pass for the end of the file (issue #1158).
     let mut buf = [0u8; MAX_DESCRIPTOR_BYTES + 1];
     let mut n = 0;
     while n < buf.len() {
@@ -1679,7 +1678,8 @@ mod tests {
             limit: MAX_DESCRIPTOR_BYTES,
         };
         let message = err.to_string();
-        assert!(message.contains(&MAX_DESCRIPTOR_BYTES.to_string()), "{message}");
+        let bound = MAX_DESCRIPTOR_BYTES.to_string();
+        assert!(message.contains(&bound), "{message}");
         assert!(message.contains("/images/d"), "{message}");
         assert!(!message.contains('\x1b'), "{message:?}");
     }
@@ -3246,7 +3246,7 @@ mod tests {
         let err = resolve_vmdk_flat_descriptor(&desc, &default_security_config()).unwrap_err();
         match err {
             ChainError::DescriptorTooLong { limit, .. } => {
-                assert_eq!(limit, MAX_DESCRIPTOR_BYTES, "the error carries the bound it refused against");
+                assert_eq!(limit, MAX_DESCRIPTOR_BYTES, "the error carries its bound");
             }
             other => panic!("expected DescriptorTooLong, got {other:?}"),
         }
