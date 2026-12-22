@@ -38,7 +38,7 @@
 2213 src/operations/snapshot/src/main.rs
 11546 src/shared/src/lib.rs
 2806 src/vmm/src/backing.rs
-3511 src/vmm/src/chain.rs
+3536 src/vmm/src/chain.rs
 1523 src/vmm/src/fetch/connect.rs
 32148 src/vmm/src/main.rs
 1919 src/vmm/src/vmdk_create.rs

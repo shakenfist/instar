@@ -1014,6 +1014,8 @@ refusing nothing satisfies the case on the bound, so the direction gets
 a mutant of its own. That the read runs to EOF rather than trusting one
 `read` has no case, because a read of a regular file returns the whole
 request and no unit test can tell the two apart.
+It shares `tools/mutate/backups.sh` with the other four, and
+`--check-patterns` is run by pre-commit and CI.
 
 `tools/check-no-capability-claims.py` is a related but separate tool,
 not one of the five above: it fails, naming the line, if anything in

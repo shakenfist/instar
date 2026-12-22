@@ -555,10 +555,10 @@ text up to its first NUL, never the file's length.
 ### VMDK extents instar refuses and qemu-img reads
 
 **Divergence.** The commands that do read a descriptor --
-`info`, `check`, `compare` and `convert` -- refuse five shapes of
+`info`, `check`, `compare` and `convert` -- refuse six shapes of
 extent that `qemu-img` opens. Each is a refusal on a well-formed
 image rather than a parse failure, so the whole image is refused,
-not the extent. Three are caught on the host as the descriptor
+not the extent. Four are caught on the host as the descriptor
 resolves, and name the descriptor, the extent's index and the
 bound:
 
@@ -580,6 +580,14 @@ bound:
   and qemu-img has none. It is not the sixteen-device-slot ceiling
   of #934, which no longer applies to extents at all: a
   descriptor's extents share its one device.
+- **A descriptor longer than 65536 bytes.** The host reads at most
+  `MAX_DESCRIPTOR_BYTES` of a descriptor and refuses a longer one
+  with "VMDK descriptor '*path*' is longer than 65536 bytes". The
+  bound is instar's own: qemu-img converts a descriptor anywhere in
+  the window up to its own 1 MiB limit, so a descriptor between
+  64 KiB and 1 MiB is refused here and converted there. The refusal
+  replaces silent truncation, which dropped any extent line past
+  the old 8 KiB cap (#1158).
 
 The other two are caught in the guest as the extent's own header
 is read, so the operation fails rather than printing a message

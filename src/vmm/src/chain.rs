@@ -1414,7 +1414,9 @@ pub fn resolve_vmdk_flat_descriptor(
     // One byte over the cap is read: a descriptor exactly on the limit is
     // accepted and the first byte past it proves the file is too long.
     // The read runs to EOF so a short read cannot lose a trailing extent
-    // line or pass for the end of the file (issue #1158).
+    // line or pass for the end of the file (issue #1158). A regular file
+    // is assumed: a FIFO would block here, but it was already unusable
+    // once the format probe consumed its first bytes.
     let mut buf = Vec::new();
     file.take(MAX_DESCRIPTOR_BYTES as u64 + 1)
         .read_to_end(&mut buf)?;
@@ -3207,6 +3209,29 @@ mod tests {
             .checked_sub(head.len() + 2)
             .expect("the requested length holds the descriptor itself");
         format!("{head}#{}\n{tail}", "p".repeat(filler))
+    }
+
+    #[test]
+    fn resolve_descriptor_keeps_an_extent_past_the_old_8k_cap() {
+        // Fixed sizes, not MAX_DESCRIPTOR_BYTES: lowering the cap back
+        // to 8192 must fail here (issue #1158's reproducer shape).
+        assert_eq!(MAX_DESCRIPTOR_BYTES, 65536, "docs and tests quote this value");
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let text = descriptor_padded_to(
+            "foo-f001.vmdk",
+            16 * 1024,
+            "RW 1024 FLAT \"foo-f002.vmdk\" 0\n",
+        );
+        assert!(text.find("foo-f002").unwrap() > 8192);
+        std::fs::write(&desc, &text).unwrap();
+        for name in ["foo-f001.vmdk", "foo-f002.vmdk"] {
+            std::fs::write(tmp.path().join(name), vec![0u8; 512]).unwrap();
+        }
+
+        let resolved = resolve_vmdk_flat_descriptor(&desc, &default_security_config())
+            .expect("a 16 KiB descriptor is within the cap");
+        assert_eq!(resolved.extents.len(), 2);
     }
 
     #[test]
