@@ -19266,9 +19266,8 @@ enum ProbeVerdict {
 /// no read path, an image the sandboxed `info` probe cannot parse, a path
 /// that does not resolve. None of those names a backing file, and a
 /// damaged qcow2 is the very class `--repair` exists for, so they are
-/// left to the guest. Matched
-/// exhaustively so a new variant has to be placed; the data-file and
-/// parent-format variants cannot arise from this caller's arguments.
+/// left to the guest. Matched exhaustively so a new variant has to be
+/// placed; the data-file and parent-format ones cannot arise here.
 fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {
     match error {
         ChainError::BackingFileNotAllowed { .. }
