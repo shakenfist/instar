@@ -1599,10 +1599,31 @@ pub fn resolve_vmdk_flat_descriptor(
 /// descriptor prefix. Returns Ok(false) on short files or files the
 /// VMM can't open; callers should treat that as "not a descriptor"
 /// and proceed to existing format detection.
+///
+/// This is the first opener of a path the operator named, so the open
+/// carries `O_NONBLOCK`: without it a FIFO waits here for a writer
+/// that never comes, with no timeout, and nothing downstream gets to
+/// decide anything. `read_sparse_extent_header` states the same
+/// reasoning for a path a descriptor named.
+///
+/// A file that is not a regular file is not a descriptor. That is the
+/// answer the unguarded read already gave -- a device node's first 64
+/// bytes are not `# Disk DescriptorFile` -- so detection is unchanged
+/// for every path that reached an answer, and what changes is only
+/// that a path which reached none now does. It also stops the peek
+/// consuming the first 64 bytes of a character device that is a pipe,
+/// such as `/dev/stdin`, on the way to the same `false`.
 pub fn peek_is_vmdk_descriptor(path: &Path) -> std::io::Result<bool> {
     use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
 
-    let mut file = std::fs::File::open(path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
     let mut buf = [0u8; 64];
     let n = file.read(&mut buf)?;
     Ok(n >= VMDK_DESCRIPTOR_MAGIC.len()
@@ -2615,6 +2636,39 @@ mod tests {
         std::fs::write(&raw, b"random binary content goes here").unwrap();
 
         assert!(!peek_is_vmdk_descriptor(&raw).unwrap());
+    }
+
+    #[test]
+    fn peek_is_vmdk_descriptor_answers_a_fifo_without_a_writer() {
+        // The peek is the first opener of the path, so a FIFO reaches
+        // it before anything has decided what the input is. The call
+        // runs on its own thread behind a timeout because the failure
+        // being pinned is a wait with no timeout of its own: asserted
+        // directly, a blocking open would hang the test run rather
+        // than fail it.
+        let tmp = TempDir::new().unwrap();
+        let fifo = tmp.path().join("foo.vmdk");
+        let as_c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
+
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(peek_is_vmdk_descriptor(&fifo));
+        });
+        assert!(!answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the open returns without a writer")
+            .expect("a FIFO is answered, not refused"));
+    }
+
+    #[test]
+    fn peek_is_vmdk_descriptor_rejects_a_directory() {
+        // A directory opens for reading and then fails in the read,
+        // so the unguarded form reached the same `false` through an
+        // error every caller flattens with `unwrap_or(false)`. The
+        // file-type test answers instead of erroring.
+        let tmp = TempDir::new().unwrap();
+        assert!(!peek_is_vmdk_descriptor(tmp.path()).unwrap());
     }
 
     /// Build the first 8 bytes of a qcow2 header (magic + u32 BE version).

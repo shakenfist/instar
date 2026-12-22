@@ -250,8 +250,10 @@ case_ 'the-cap-is-the-old-8k' "${CHAIN}" \
 # the one the check serves on a production path; the FIFO case cannot
 # reach it, for the reason the guard's own comment gives.
 case_ 'the-descriptor-need-not-be-a-regular-file' "${CHAIN}" \
-    '    if !file.metadata()?.is_file() {' \
-    '    if false { // MUTATED' \
+    '    if !file.metadata()?.is_file() {
+        return Err(ChainError::PathResolutionError(format!(' \
+    '    if false { // MUTATED
+        return Err(ChainError::PathResolutionError(format!(' \
     "${BOUND}_refuses_a_device_node" \
     "${BOUND}_refuses_a_fifo_without_blocking"
 
