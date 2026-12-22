@@ -1310,37 +1310,40 @@ pub struct SparseExtentHeader {
 /// declares a zero grain size. qemu-img refuses an image whose sparse
 /// extent is any of those at open time.
 ///
-/// Only a regular file is opened. The path is one the descriptor named,
+/// Only a regular file is read. The path is one the descriptor named,
 /// and the allowlist constrains where it may point but not what it may
 /// point at: a FIFO beside the image would block the host inside
 /// `open` until something wrote to it, with no timeout, hanging a
 /// command as ordinary as `instar info` on an image someone uploaded.
-/// `O_NONBLOCK` closes the window between the check and the open, where
-/// the regular file could be replaced by a FIFO; on a regular file it
-/// does nothing.
+/// `O_NONBLOCK` is what makes opening safe, because read-only it
+/// returns on a FIFO or a device instead of waiting for a writer; on a
+/// regular file it does nothing.
+///
+/// The file type is an `fstat` of the descriptor just opened rather
+/// than a `stat` of the path, so the file examined is the file read:
+/// two resolutions of one path are two different files if anything
+/// replaced it in between. `BackingStore::open_concatenated` and
+/// `resolve_vmdk_flat_descriptor` state the same reasoning.
 fn read_sparse_extent_header(path: &Path) -> Result<SparseExtentHeader, String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
-    if !std::fs::metadata(path)
-        .map(|m| m.is_file())
-        .unwrap_or(false)
-    {
-        return Err("is not a regular file".to_string());
-    }
-    let mut header = [0u8; vmdk::HEADER_FULL_SIZE];
-    std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                "is too short to hold a VMDK sparse extent header".to_string()
-            } else {
-                format!("header could not be read: {e}")
-            }
-        })?;
+        .map_err(|e| format!("could not be opened: {e}"))?;
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return Err("is not a regular file".to_string());
+    }
+    let mut header = [0u8; vmdk::HEADER_FULL_SIZE];
+    file.read_exact(&mut header).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            "is too short to hold a VMDK sparse extent header".to_string()
+        } else {
+            format!("header could not be read: {e}")
+        }
+    })?;
     let magic = u32::from_le_bytes(
         header[vmdk::MAGIC_OFFSET..vmdk::MAGIC_OFFSET + 4]
             .try_into()
@@ -3042,6 +3045,20 @@ mod tests {
             .unwrap_err()
             .contains("not a regular file"));
         assert!(read_sparse_extent_header(&tmp.path().join("gone.vmdk")).is_err());
+    }
+
+    #[test]
+    fn an_absent_extent_is_reported_by_the_open_that_failed() {
+        // The file type is read from the descriptor, so a path that
+        // cannot be opened at all never reaches that test and says why
+        // the open failed. Stating the type of a file that is not there
+        // is what the `stat`-first form did, and it sent a reader of
+        // "is not a regular file" looking at a file rather than at the
+        // path it was given.
+        let tmp = TempDir::new().unwrap();
+        let reason = read_sparse_extent_header(&tmp.path().join("gone.vmdk")).unwrap_err();
+        assert!(reason.contains("could not be opened"), "{reason}");
+        assert!(!reason.contains("not a regular file"), "{reason}");
     }
 
     #[test]

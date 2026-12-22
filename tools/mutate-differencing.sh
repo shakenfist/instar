@@ -1953,19 +1953,16 @@ CHAIN_LIB='src/vmm/src/chain.rs'
 BACKING_LIB='src/vmm/src/backing.rs'
 
 rust_case 'vmm-extent-header-read-opens-anything' "${CHAIN_LIB}" \
-    '    if !std::fs::metadata(path)
-        .map(|m| m.is_file())
-        .unwrap_or(false)
-    {
-        return Err("is not a regular file".to_string());
-    }
-    let mut header = [0u8; vmdk::HEADER_FULL_SIZE];
-    std::fs::OpenOptions::new()
+    '    let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(path)' \
-    '    let mut header = [0u8; vmdk::HEADER_FULL_SIZE]; // MUTATED
-    std::fs::File::open(path)' \
+        .open(path)
+        .map_err(|e| format!("could not be opened: {e}"))?;
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        return Err("is not a regular file".to_string());
+    }' \
+    '    let mut file = std::fs::File::open(path) // MUTATED
+        .map_err(|e| format!("could not be opened: {e}"))?;' \
     instar 'chain::tests::a_fifo_extent_reports_no_cluster_size_without_blocking'
 
 rust_case 'vmm-concatenated-member-opens-anything' "${BACKING_LIB}" \
@@ -3797,25 +3794,23 @@ rust_case 'check-split-magic-unchecked' "${CHAIN_LIB}" \
 # returns the bytes there are and leaves the rest of the header zero, so
 # a short file would be judged by what the zeros decode to.
 rust_case 'check-split-header-read-not-exact' "${CHAIN_LIB}" \
-    '        .and_then(|mut file| file.read_exact(&mut header))' \
-    '        .and_then(|mut file| file.read(&mut header).map(|_| ())) // MUTATED' \
+    '    file.read_exact(&mut header).map_err(|e| {' \
+    '    file.read(&mut header).map(|_| ()).map_err(|e| { // MUTATED' \
     instar "${SPLIT_CHECK_NOT_ONE}"
 
 # A short file is named as one rather than reported as an unreadable
 # header, which sends the reader looking for an I/O error.
 rust_case 'check-split-short-file-not-named' "${CHAIN_LIB}" \
-    '            if e.kind() == std::io::ErrorKind::UnexpectedEof {' \
-    '            if false && e.kind() == std::io::ErrorKind::UnexpectedEof { // MUTATED' \
+    '        if e.kind() == std::io::ErrorKind::UnexpectedEof {' \
+    '        if false && e.kind() == std::io::ErrorKind::UnexpectedEof { // MUTATED' \
     instar "${SPLIT_CHECK_NOT_ONE}"
 
-# Only a regular file is opened. A directory opens for reading and then
+# Only a regular file is read. A directory opens for reading and then
 # fails in the read, which is a refusal for the wrong reason, and a FIFO
-# or device would be opened at all.
+# or device would be read at all.
 rust_case 'check-split-regular-file-unchecked' "${CHAIN_LIB}" \
-    '    if !std::fs::metadata(path)
-        .map(|m| m.is_file())' \
-    '    if !std::fs::metadata(path)
-        .map(|_| true) // MUTATED' \
+    '    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {' \
+    '    if !file.metadata().map(|_| true).unwrap_or(false) { // MUTATED' \
     instar "${SPLIT_CHECK_NOT_ONE}"
 
 # The truncation refusal removed outright.
