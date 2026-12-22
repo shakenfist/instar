@@ -556,11 +556,11 @@ text up to its first NUL, never the file's length.
 
 **Divergence.** The commands that do read a descriptor --
 `info`, `check`, `compare` and `convert` -- refuse six shapes of
-extent that `qemu-img` opens. Each is a refusal on a well-formed
+image that `qemu-img` opens. Each is a refusal on a well-formed
 image rather than a parse failure, so the whole image is refused,
 not the extent. Four are caught on the host as the descriptor
-resolves, and name the descriptor, the extent's index and the
-bound:
+resolves, and name the descriptor and the bound, plus the extent's
+index where an extent is at fault:
 
 - **A kind other than `FLAT` or `SPARSE`.** `ZERO`, `VMFS` and
   `VMFSSPARSE` are refused with "extent *N* has kind *K*; only
