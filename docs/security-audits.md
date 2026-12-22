@@ -161,7 +161,7 @@ unrelated code, while the function it was in is still findable.
 | qcow2: L1/L2 index calculations | `as u32` | Guarded | Preceded by checked arithmetic |
 | qcow2: refcount_bits | `as u32` | Bounded | Derived from refcount_order (0..=6) |
 | vmdk: grain marker fields | `as u32` | Bounded | Grain size constant (128 sectors) |
-| vmdk: descriptor parsing | `as u32` | Bounded | Descriptor limited to 20KB |
+| vmdk: descriptor parsing | `as u32` | Bounded | Descriptor limited to `MAX_DESCRIPTOR_BYTES` (64 KiB); a longer one is refused |
 | vhd: CHS geometry | `as u16`, `as u8` | Bounded | Algorithm caps to CHS limits before cast |
 | vhdx: BAT entries | `as u32` | **Fixed** | Was truncating; now uses `u32::try_from()` |
 

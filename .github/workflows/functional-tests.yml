@@ -379,7 +379,8 @@ jobs:
         run: tools/mutate/image-lock.sh --check-patterns
 
       # And for the descriptor-bound harness, whose cases land in the
-      # VMDK descriptor read: one `if` and the bounded `take` above it.
+      # VMDK descriptor read: one `if`, the bounded `take` and the
+      # regular-file check around it, and the constant they bound to.
       - name: Check the descriptor-bound mutation patterns still land
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/mutate/descriptor-bound.sh --check-patterns

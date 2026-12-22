@@ -217,10 +217,11 @@ repos:
         # harness sources it before --check-patterns returns.
         files: ^(src/.*\.rs|docs/security\.md|tools/mutate/(image-lock|backups)\.sh)$
 
-      # The same check for the descriptor-bound harness. Two of its
-      # cases land on one `if` in the VMDK descriptor read, and the
-      # third on the `take` above it, so any rework of that read -- the
-      # kind a later bound change invites -- leaves them nowhere to go.
+      # The same check for the descriptor-bound harness. Its cases land
+      # on one `if` in the VMDK descriptor read, on the `take` and the
+      # regular-file check around it, and on the constant itself, so any
+      # rework of that read -- the kind a later bound change invites --
+      # leaves them nowhere to go.
       - id: descriptor-bound-mutation-patterns
         name: Descriptor-bound mutation literals still have one place to land
         entry: ./tools/mutate/descriptor-bound.sh --check-patterns

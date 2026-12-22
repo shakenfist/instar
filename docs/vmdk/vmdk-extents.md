@@ -336,9 +336,10 @@ instar recognises these VMDK input variants:
   so 64 names under a long relative prefix can still reach the cap
   and be refused where qemu-img converts -- it needs about 1 KB of
   path per extent, and the refusal is the safe direction either way.
-  The three guards -- the comparison, its direction, and the byte read
-  past the bound to tell "longer" from "exactly on it" -- are mutated
-  by `tools/mutate/descriptor-bound.sh`.
+  The five guards -- the comparison, its direction, the cap's own
+  value, the refusal of a path that is not a regular file, and the byte
+  read past the bound to tell "longer" from "exactly on it" -- are
+  mutated by `tools/mutate/descriptor-bound.sh`.
 
   The host also reads the first 79 bytes of each *sparse* extent,
   for the grain size `info` reports as the image's and the extent's

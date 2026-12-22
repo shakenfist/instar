@@ -1006,14 +1006,21 @@ and the suite has none to offer.
 `tools/mutate/descriptor-bound.sh` is a fifth harness, for the bound
 on the VMDK descriptor the host reads (#1158): the comparison that
 refuses a descriptor longer than `MAX_DESCRIPTOR_BYTES`, its direction,
-and the one byte read past the bound that tells "longer than it" from
-"exactly on it". Its three fixtures are all sized off that one
-constant, which is the shape whose tests stop discriminating: a guard
-refusing everything satisfies the two over-the-bound cases, and one
-refusing nothing satisfies the case on the bound, so the direction gets
-a mutant of its own. That the read runs to EOF rather than trusting one
-`read` has no case, because a read of a regular file returns the whole
-request and no unit test can tell the two apart.
+the cap's own value, the check that the path is a regular file, and the
+one byte read past the bound that tells "longer than it" from "exactly
+on it". Most of its fixtures are sized off that one constant, which is
+the shape whose tests stop discriminating: a guard refusing everything
+satisfies the two over-the-bound cases, and one refusing nothing
+satisfies the case on the bound, so the direction gets a mutant of its
+own. The cap's value needs the one fixture that is not sized off it -- a
+fixed 16 KiB descriptor with an extent line past the old 8 KiB cap,
+which is the shape #1158 was reported as -- because every fixture that
+scales with the constant survives a cap put back to 8 KiB. The
+regular-file check needs its message asserted rather than its refusal,
+since a FIFO reads as an empty descriptor and is refused for declaring
+no extents either way. That the read runs to EOF rather than trusting
+one `read` has no case, because a read of a regular file returns the
+whole request and no unit test can tell the two apart.
 It shares `tools/mutate/backups.sh` with the other four, and
 `--check-patterns` is run by pre-commit and CI.
 

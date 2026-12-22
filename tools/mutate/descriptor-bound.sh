@@ -4,14 +4,14 @@
 #
 # Each case breaks one part of the guard that refuses a descriptor
 # longer than MAX_DESCRIPTOR_BYTES, rebuilds the crate, and requires a
-# named Rust test to fail. The three fixtures the tests use are all
-# sized off that one constant, which is the shape whose tests stop
-# discriminating: a guard refusing everything satisfies the two
-# over-the-bound cases, and one refusing nothing satisfies the case on
-# the bound. So the comparison, its direction and the byte read past the
-# bound each get a mutant. That the read runs to EOF has none: a read of
-# a regular file returns the whole request, so no unit test can tell
-# that from one `read`.
+# named Rust test to fail. Five parts have a mutant: the comparison, its
+# direction, the cap's own value, the regular-file check, and the byte
+# read past the bound. Most fixtures are sized off that one constant,
+# the shape whose tests stop discriminating: refusing everything
+# satisfies the two over-the-bound cases and refusing nothing the case
+# on the bound. The cap's value needs the one fixture that is not sized
+# off it. That the read runs to EOF has no case: a read of a regular
+# file returns the whole request, and no unit test can tell.
 #
 # Every file is restored from a copy taken before the run, never with
 # `git checkout`, which would discard uncommitted work in the same
@@ -228,6 +228,27 @@ case_ 'the-bound-refuses-a-descriptor-sitting-on-it' "${CHAIN}" \
     '    if buf.len() >= MAX_DESCRIPTOR_BYTES { // MUTATED' \
     "${BOUND}_accepts_one_exactly_at_the_cap"
 
+# The cap put back to the 8 KiB that issue #1158 found. The cases above
+# are sized off the constant and so pass; only the fixed-size test does
+# not.
+case_ 'the-cap-is-the-old-8k' "${CHAIN}" \
+    'pub const MAX_DESCRIPTOR_BYTES: usize = 65536;' \
+    'pub const MAX_DESCRIPTOR_BYTES: usize = 8192; // MUTATED' \
+    "${BOUND}_keeps_an_extent_past_the_old_8k_cap"
+
+# The regular-file check neutered, so a FIFO named as a descriptor is
+# opened and read. What the test sees is the refusal losing its reason:
+# `O_NONBLOCK` keeps the read from blocking, and a FIFO with no writer
+# reads as an empty file, which is refused anyway for declaring no
+# extents. Mutating `unwrap_or` would change nothing -- `metadata` on a
+# FIFO that exists returns `Ok`, so the fallback never runs.
+case_ 'the-descriptor-need-not-be-a-regular-file' "${CHAIN}" \
+    '    if !std::fs::metadata(descriptor_path)
+        .map(|m| m.is_file())' \
+    '    if !std::fs::metadata(descriptor_path)
+        .map(|_| true) // MUTATED' \
+    "${BOUND}_refuses_a_fifo_without_blocking"
+
 # --- The byte that tells the two cases apart --------------------------
 
 # The probe byte dropped, so the read stops at the bound and a file one
@@ -241,13 +262,13 @@ case_ 'the-read-takes-no-probe-byte' "${CHAIN}" \
     "${BOUND}_refuses_rather_than_dropping_an_extent_past_the_cap"
 
 if [ "${CHECK_PATTERNS}" = 'yes' ]; then
-    printf 'every one of the %d mutation search literals has exactly one place to land\n' \
-        "${RAN}"
     if [ "${#SURVIVORS[@]}" -gt 0 ]; then
         printf 'ERROR: %d of them do not:\n' "${#SURVIVORS[@]}" >&2
         printf '  %s\n' "${SURVIVORS[@]}" >&2
         exit 1
     fi
+    printf 'every one of the %d mutation search literals has exactly one place to land\n' \
+        "${RAN}"
     exit 0
 fi
 

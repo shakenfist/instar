@@ -479,9 +479,9 @@ impl std::fmt::Display for ChainError {
                 write!(
                     f,
                     "VMDK descriptor '{}' is longer than {} bytes, which is \
-                     all instar reads of one. An extent line past that \
+                     all instar reads of one; an extent line past that \
                      point would not be seen, so the image is refused \
-                     rather than read as a smaller disk than it is.",
+                     rather than read as a smaller disk than it is",
                     crate::escape::terminal_safe_path(image),
                     limit
                 )
@@ -1409,14 +1409,29 @@ pub fn resolve_vmdk_flat_descriptor(
     security_config: &SecurityConfig,
 ) -> Result<ResolvedVmdkDescriptor, ChainError> {
     use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
 
-    let file = std::fs::File::open(descriptor_path)?;
+    // Only a regular file is read: the path can come from a
+    // `parentFileNameHint`, and a FIFO would block `read_to_end` with no
+    // timeout. `O_NONBLOCK` covers a swap for a FIFO between the check
+    // and the open, and does nothing on a regular file.
+    if !std::fs::metadata(descriptor_path)
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        return Err(ChainError::PathResolutionError(format!(
+            "VMDK descriptor '{}' is not a regular file",
+            crate::escape::terminal_safe_path(descriptor_path)
+        )));
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(descriptor_path)?;
     // One byte over the cap is read: a descriptor exactly on the limit is
     // accepted and the first byte past it proves the file is too long.
     // The read runs to EOF so a short read cannot lose a trailing extent
-    // line or pass for the end of the file (issue #1158). A regular file
-    // is assumed: a FIFO would block here, but it was already unusable
-    // once the format probe consumed its first bytes.
+    // line or pass for the end of the file (issue #1158).
     let mut buf = Vec::new();
     file.take(MAX_DESCRIPTOR_BYTES as u64 + 1)
         .read_to_end(&mut buf)?;
@@ -3215,7 +3230,10 @@ mod tests {
     fn resolve_descriptor_keeps_an_extent_past_the_old_8k_cap() {
         // Fixed sizes, not MAX_DESCRIPTOR_BYTES: lowering the cap back
         // to 8192 must fail here (issue #1158's reproducer shape).
-        assert_eq!(MAX_DESCRIPTOR_BYTES, 65536, "docs and tests quote this value");
+        assert_eq!(
+            MAX_DESCRIPTOR_BYTES, 65536,
+            "docs and tests quote this value"
+        );
         let tmp = TempDir::new().unwrap();
         let desc = tmp.path().join("foo.vmdk");
         let text = descriptor_padded_to(
@@ -3251,6 +3269,47 @@ mod tests {
         let resolved = resolve_vmdk_flat_descriptor(&desc, &default_security_config())
             .expect("a descriptor on the cap is readable whole, so it is accepted");
         assert_eq!(resolved.extents.len(), 1);
+    }
+
+    #[test]
+    fn resolve_descriptor_refuses_a_fifo_without_blocking() {
+        use std::ffi::CString;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let tmp = TempDir::new().unwrap();
+        let fifo = tmp.path().join("foo.vmdk");
+        let as_c = CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a call with a NUL-terminated path and a mode, whose
+        // only effect is to create the node; the return value is checked.
+        let made = unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+
+        // The message, not just the refusal: a FIFO with no writer reads
+        // as an empty file, and an empty descriptor declares no extents,
+        // so it is refused whether or not the check that names the real
+        // fault is there.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                resolve_vmdk_flat_descriptor(&fifo, &default_security_config())
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+            );
+        });
+        match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(answer) => {
+                let message = answer.expect_err("a FIFO descriptor is refused");
+                assert!(
+                    message.contains("is not a regular file"),
+                    "the refusal names the fault: {message}"
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("reading a FIFO descriptor blocked")
+            }
+            Err(other) => panic!("{other}"),
+        }
     }
 
     #[test]
