@@ -411,6 +411,13 @@ pub enum ChainError {
     /// An unstructured image's length has no 512-byte-rounded value,
     /// which is the virtual size it would be given.
     UnroundableLength { image: PathBuf, length: u64 },
+    /// A VMDK descriptor is longer than [`MAX_DESCRIPTOR_BYTES`], so
+    /// the host cannot read all of it. Reading the prefix and carrying
+    /// on would accept the image and describe a smaller disk than it
+    /// is: an extent line past the cut is simply not seen, and
+    /// `convert` then writes a short output and exits 0 (issue #1158).
+    /// Carries the descriptor and the limit it exceeded.
+    DescriptorTooLong { path: PathBuf, limit: usize },
     /// I/O error
     IoError(std::io::Error),
 }
@@ -466,6 +473,17 @@ impl std::fmt::Display for ChainError {
                     "{}: {}",
                     crate::escape::terminal_safe_path(image),
                     crate::sector_rounding::unroundable("file length", *length, 512)
+                )
+            }
+            ChainError::DescriptorTooLong { path, limit } => {
+                write!(
+                    f,
+                    "VMDK descriptor '{}' is longer than {} bytes, which is \
+                     all instar reads of one. An extent line past that \
+                     point would not be seen, so the image is refused \
+                     rather than read as a smaller disk than it is.",
+                    path.display(),
+                    limit
                 )
             }
             ChainError::WindowsReference { image, reference } => {
@@ -1139,10 +1157,15 @@ fn validate_reference(
     )
 }
 
-/// Maximum bytes of descriptor text the VMM will read from disk
-/// when resolving a VMDK monolithicFlat descriptor. qemu-img emits
+/// Maximum bytes of descriptor text the VMM will read from disk when
+/// resolving a VMDK descriptor, of any subformat. qemu-img emits
 /// descriptors well under 4 KB; capping small keeps the host-side
 /// parse cheap and bounds the memory taken by an untrusted file.
+///
+/// A descriptor longer than this is refused, not truncated. qemu-img
+/// reads the whole file, so a host that read a prefix and carried on
+/// would describe a different disk than qemu does from the same
+/// bytes.
 pub const MAX_DESCRIPTOR_BYTES: usize = 8192;
 
 /// How an extent file holds the span its descriptor line declares for
@@ -1387,8 +1410,29 @@ pub fn resolve_vmdk_flat_descriptor(
     use std::io::Read;
 
     let mut file = std::fs::File::open(descriptor_path)?;
-    let mut buf = [0u8; MAX_DESCRIPTOR_BYTES];
-    let n = file.read(&mut buf)?;
+    // One byte more than the cap, so that a descriptor sitting exactly
+    // on the limit is accepted and the first byte past it is what
+    // proves the file is too long. Filling to EOF rather than taking a
+    // single `read` matters twice: a short read would drop a trailing
+    // extent line from a descriptor well inside the cap, and a file
+    // past the cap has to be told apart from one that simply ended
+    // (issue #1158).
+    let mut buf = [0u8; MAX_DESCRIPTOR_BYTES + 1];
+    let mut n = 0;
+    while n < buf.len() {
+        match file.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(got) => n += got,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if n > MAX_DESCRIPTOR_BYTES {
+        return Err(ChainError::DescriptorTooLong {
+            path: descriptor_path.to_path_buf(),
+            limit: MAX_DESCRIPTOR_BYTES,
+        });
+    }
     let text = core::str::from_utf8(&buf[..n]).map_err(|e| {
         ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' is not valid UTF-8: {}",
@@ -3138,6 +3182,95 @@ mod tests {
             }
             _ => panic!("expected PathResolutionError, got {err:?}"),
         }
+    }
+
+    /// A valid one-extent descriptor padded to exactly `len` bytes with
+    /// a comment line, followed by `tail` sitting beyond that length.
+    ///
+    /// The padding is what puts `tail` out of reach of a reader that
+    /// stops at a fixed cap, which is the shape these tests are about.
+    fn descriptor_padded_to(extent: &str, len: usize, tail: &str) -> String {
+        let head = format!(
+            "# Disk DescriptorFile\n\
+             version=1\n\
+             CID=1\n\
+             parentCID=ffffffff\n\
+             createType=\"twoGbMaxExtentFlat\"\n\
+             RW 1024 FLAT \"{extent}\" 0\n"
+        );
+        // The filler line is "#", the padding, and its newline.
+        let filler = len
+            .checked_sub(head.len() + 2)
+            .expect("the requested length holds the descriptor itself");
+        format!("{head}#{}\n{tail}", "p".repeat(filler))
+    }
+
+    #[test]
+    fn resolve_descriptor_accepts_one_exactly_at_the_cap() {
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let flat = tmp.path().join("foo-f001.vmdk");
+        let text = descriptor_padded_to("foo-f001.vmdk", MAX_DESCRIPTOR_BYTES, "");
+        assert_eq!(
+            text.len(),
+            MAX_DESCRIPTOR_BYTES,
+            "the fixture sits on the cap"
+        );
+        std::fs::write(&desc, &text).unwrap();
+        std::fs::write(&flat, vec![0u8; 512]).unwrap();
+
+        let resolved = resolve_vmdk_flat_descriptor(&desc, &default_security_config())
+            .expect("a descriptor on the cap is readable whole, so it is accepted");
+        assert_eq!(resolved.extents.len(), 1);
+    }
+
+    #[test]
+    fn resolve_descriptor_refuses_one_a_byte_past_the_cap() {
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let flat = tmp.path().join("foo-f001.vmdk");
+        let text = descriptor_padded_to("foo-f001.vmdk", MAX_DESCRIPTOR_BYTES, "x");
+        assert_eq!(text.len(), MAX_DESCRIPTOR_BYTES + 1);
+        std::fs::write(&desc, &text).unwrap();
+        std::fs::write(&flat, vec![0u8; 512]).unwrap();
+
+        let err = resolve_vmdk_flat_descriptor(&desc, &default_security_config()).unwrap_err();
+        match err {
+            ChainError::DescriptorTooLong { limit, .. } => {
+                assert_eq!(limit, MAX_DESCRIPTOR_BYTES, "the message names the bound");
+            }
+            other => panic!("expected DescriptorTooLong, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_descriptor_refuses_rather_than_dropping_an_extent_past_the_cap() {
+        // Issue #1158. A single `read` into a fixed buffer could not
+        // tell a file that ended from one that went on, so an extent
+        // line past the cap was simply not seen: `info` described a
+        // disk the size of the extents it had read, and `convert`
+        // wrote that much and exited 0 while qemu-img read the whole
+        // descriptor and wrote more. Refusing is the fix, so what this
+        // guards is that the call fails at all -- a one-extent success
+        // here is the bug back.
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let text = descriptor_padded_to(
+            "foo-f001.vmdk",
+            MAX_DESCRIPTOR_BYTES,
+            "RW 1024 FLAT \"foo-f002.vmdk\" 0\n",
+        );
+        std::fs::write(&desc, &text).unwrap();
+        for name in ["foo-f001.vmdk", "foo-f002.vmdk"] {
+            std::fs::write(tmp.path().join(name), vec![0u8; 512]).unwrap();
+        }
+
+        let err = resolve_vmdk_flat_descriptor(&desc, &default_security_config())
+            .expect_err("an extent line past the cap must refuse, not vanish");
+        assert!(
+            matches!(err, ChainError::DescriptorTooLong { .. }),
+            "expected DescriptorTooLong, got {err:?}"
+        );
     }
 
     #[test]
