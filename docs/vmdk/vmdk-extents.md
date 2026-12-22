@@ -321,16 +321,24 @@ instar recognises these VMDK input variants:
   A descriptor's text is also bounded, at 65536 bytes, and one longer
   than that is **refused with exit 1 rather than read as far as the
   bound**. qemu-img bounds its descriptor read too, at 1 MiB - 1
-  (`vmdk_read_desc()`), but instar's bound is 16 times smaller, and
-  a descriptor between the two is one qemu reads whole. Refusing is
-  what keeps the two reading the same disk, because an extent line
+  (`vmdk_read_desc()`), but instar's bound is 16 times smaller, so
+  instar either reads the descriptor qemu reads or refuses it: for a
+  descriptor between the two bounds instar exits 1 where `qemu-img
+  convert` converts, and past 1 MiB qemu reads a prefix of its own.
+  Refusing is what makes that divergence loud, because an extent line
   beyond the bound would otherwise not be seen at all, and the image
   would be accepted and described as the extents before the cut --
   `convert` writing that much and exiting 0 while `qemu-img convert`
   wrote the whole disk. The bound is set so the 64-extent limit
-  bites first: a split descriptor with maximum-length extent
-  filenames is about 20 KB, so a file over 64 KiB is padded or
-  hand-written rather than something a writer produced.
+  bites first: a split descriptor whose 64 extent names are single
+  filenames at `NAME_MAX` is about 20 KB. Extent names may carry
+  directory components, resolved against the descriptor's directory,
+  so 64 names under a long relative prefix can still reach the cap
+  and be refused where qemu-img converts -- it needs about 1 KB of
+  path per extent, and the refusal is the safe direction either way.
+  The three guards -- the comparison, its direction, and the byte read
+  past the bound to tell "longer" from "exactly on it" -- are mutated
+  by `tools/mutate/descriptor-bound.sh`.
 
   The host also reads the first 79 bytes of each *sparse* extent,
   for the grain size `info` reports as the image's and the extent's

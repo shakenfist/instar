@@ -417,7 +417,7 @@ pub enum ChainError {
     /// is: an extent line past the cut is simply not seen, and
     /// `convert` then writes a short output and exits 0 (issue #1158).
     /// Carries the descriptor and the limit it exceeded.
-    DescriptorTooLong { path: PathBuf, limit: usize },
+    DescriptorTooLong { image: PathBuf, limit: usize },
     /// I/O error
     IoError(std::io::Error),
 }
@@ -475,14 +475,14 @@ impl std::fmt::Display for ChainError {
                     crate::sector_rounding::unroundable("file length", *length, 512)
                 )
             }
-            ChainError::DescriptorTooLong { path, limit } => {
+            ChainError::DescriptorTooLong { image, limit } => {
                 write!(
                     f,
                     "VMDK descriptor '{}' is longer than {} bytes, which is \
                      all instar reads of one. An extent line past that \
                      point would not be seen, so the image is refused \
                      rather than read as a smaller disk than it is.",
-                    crate::escape::terminal_safe_path(path),
+                    crate::escape::terminal_safe_path(image),
                     limit
                 )
             }
@@ -1158,13 +1158,15 @@ fn validate_reference(
 }
 
 /// Maximum bytes of descriptor text the VMM will read when resolving a
-/// VMDK descriptor, of any subformat. Large enough that the 64-extent
-/// bound bites first: a split descriptor with maximum-length extent
-/// filenames runs to about 20 KB. A longer descriptor is refused, not
-/// truncated, because a prefix read would describe a smaller disk than
-/// qemu reads. qemu's own bound is 1 MiB - 1; the test helper mirrors
-/// that under the same name (tests/helpers/vmdk_structure.py), which is
-/// deliberately not this value.
+/// VMDK descriptor, of any subformat. A longer descriptor is refused,
+/// not truncated, because a prefix read would describe a smaller disk
+/// than qemu reads. Large enough that the 64-extent bound bites first:
+/// a split descriptor whose 64 extent names are single filenames at
+/// `NAME_MAX` runs to about 20 KB, though names carrying directory
+/// components can reach the cap. qemu's own bound is 1 MiB - 1; the
+/// test helper mirrors that under the same name
+/// (tests/helpers/vmdk_structure.py), which is deliberately not this
+/// value.
 pub const MAX_DESCRIPTOR_BYTES: usize = 65536;
 
 /// How an extent file holds the span its descriptor line declares for
@@ -1408,28 +1410,21 @@ pub fn resolve_vmdk_flat_descriptor(
 ) -> Result<ResolvedVmdkDescriptor, ChainError> {
     use std::io::Read;
 
-    let mut file = std::fs::File::open(descriptor_path)?;
-    // One byte over the cap: a descriptor exactly on the limit is accepted
-    // and the first byte past it proves the file is too long. The read
-    // fills to EOF so a short read cannot lose a trailing extent line or
-    // pass for the end of the file (issue #1158).
-    let mut buf = [0u8; MAX_DESCRIPTOR_BYTES + 1];
-    let mut n = 0;
-    while n < buf.len() {
-        match file.read(&mut buf[n..]) {
-            Ok(0) => break,
-            Ok(got) => n += got,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    if n > MAX_DESCRIPTOR_BYTES {
+    let file = std::fs::File::open(descriptor_path)?;
+    // One byte over the cap is read: a descriptor exactly on the limit is
+    // accepted and the first byte past it proves the file is too long.
+    // The read runs to EOF so a short read cannot lose a trailing extent
+    // line or pass for the end of the file (issue #1158).
+    let mut buf = Vec::new();
+    file.take(MAX_DESCRIPTOR_BYTES as u64 + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_DESCRIPTOR_BYTES {
         return Err(ChainError::DescriptorTooLong {
-            path: descriptor_path.to_path_buf(),
+            image: descriptor_path.to_path_buf(),
             limit: MAX_DESCRIPTOR_BYTES,
         });
     }
-    let text = core::str::from_utf8(&buf[..n]).map_err(|e| {
+    let text = core::str::from_utf8(&buf).map_err(|e| {
         ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' is not valid UTF-8: {}",
             descriptor_path.display(),
@@ -1674,7 +1669,7 @@ mod tests {
     #[test]
     fn descriptor_too_long_message_names_the_bound_and_escapes_the_path() {
         let err = ChainError::DescriptorTooLong {
-            path: PathBuf::from("/images/d\x1b[2J.vmdk"),
+            image: PathBuf::from("/images/d\x1b[2J.vmdk"),
             limit: MAX_DESCRIPTOR_BYTES,
         };
         let message = err.to_string();

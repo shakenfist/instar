@@ -217,6 +217,19 @@ repos:
         # harness sources it before --check-patterns returns.
         files: ^(src/.*\.rs|docs/security\.md|tools/mutate/(image-lock|backups)\.sh)$
 
+      # The same check for the descriptor-bound harness. Two of its
+      # cases land on one `if` in the VMDK descriptor read, and the
+      # third on the `take` above it, so any rework of that read -- the
+      # kind a later bound change invites -- leaves them nowhere to go.
+      - id: descriptor-bound-mutation-patterns
+        name: Descriptor-bound mutation literals still have one place to land
+        entry: ./tools/mutate/descriptor-bound.sh --check-patterns
+        language: script
+        pass_filenames: false
+        # backups.sh for the reason the hooks above list it: every
+        # harness sources it before --check-patterns returns.
+        files: ^(src/.*\.rs|tools/mutate/(descriptor-bound|backups)\.sh)$
+
       # The ci-tooling job is a pile of independent guards, and GitHub
       # Actions stops a job at its first failing step -- which is how
       # one drifted mutation literal left forty guards reported as

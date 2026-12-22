@@ -143,6 +143,7 @@
 306 74 tools/mutate-differencing.sh
 41 41 tools/mutate/address-policy.sh
 18 18 tools/mutate/backups.sh
+27 27 tools/mutate/descriptor-bound.sh
 34 34 tools/mutate/image-lock.sh
 38 38 tools/mutate/output-integrity.sh
 22 22 tools/probe-qemu-versions.sh

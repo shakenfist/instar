@@ -131,7 +131,9 @@ FLAG_NAMES = (
 
 # The most a standalone descriptor file may be, matching what qemu will
 # read of one. Anything larger is some other file -- a FLAT extent, say --
-# and not a descriptor.
+# and not a descriptor. This is qemu's bound, deliberately not instar's
+# host-side MAX_DESCRIPTOR_BYTES in src/vmm/src/chain.rs, which is 64 KiB
+# and refuses what it cannot read whole.
 MAX_DESCRIPTOR_BYTES = (1 << 20) - 1
 
 # `RW 4194304 SPARSE "image-s001.vmdk"`, or a FLAT line with its start
