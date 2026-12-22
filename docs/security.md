@@ -16,6 +16,7 @@ National Vulnerability Database record.
    - [The KVM sandbox](#the-kvm-sandbox)
    - [Parser vulnerability containment](#parser-vulnerability-containment)
    - [The host/fetcher partition](#the-hostfetcher-partition)
+   - [What a path may name](#what-a-path-may-name)
    - [Concurrent writers](#concurrent-writers)
 2. [Format auto-detection](#format-auto-detection)
 3. [Disclosed vulnerabilities](#disclosed-vulnerabilities)
@@ -212,6 +213,31 @@ resolution without anything noticing (see
 [info.md](info.md#known-limitation-a-source-pinned-by-its-modification-date-has-one-second-resolution)).
 And the partition says nothing about what the guest does with the bytes,
 which is the previous section's subject.
+
+### What a path may name
+
+An argument must name something instar can read. A path naming a FIFO or
+a Unix socket is refused before anything is opened:
+
+```
+Error: "info: instar cannot read 'image.vmdk', because it is a named pipe: it holds no image, and opening one for reading waits for a writer with no timeout, so the command would hang rather than fail; pass a regular file or a device node"
+```
+
+The refusal is at the same gate that decides [which arguments accept a
+URL](remote-input.md#which-arguments-accept-a-url), for the same reason and
+in the same place: before the first open. It is there rather than at any one
+open because a local input is opened three times over before a line of
+format code runs -- to measure it, to attach it, and to ask whether it is a
+VMDK descriptor -- and a read-only open of a FIFO waits for a writer with no
+timeout, so `instar info` on one used to hang with no output at all. A
+regular file and a device node both pass: `instar info /dev/sda` is a
+supported thing to do, and a device carries no length in its stat, which is
+why instar measures one by seeking it.
+
+Only the arguments an operation *reads* are tested. A FIFO named as an
+output is not refused here, because a read-write open of one returns rather
+than waiting: `create -f raw` on a FIFO fails at its `ftruncate` and leaves
+the node alone, which is behaviour the tests pin.
 
 ### Concurrent writers
 

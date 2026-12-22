@@ -164,6 +164,32 @@ impl FinalisedExtents {
     }
 }
 
+/// A file type that holds no image and whose read-only open waits for a
+/// peer rather than returning.
+///
+/// A device node is not one: instar reads block and character devices, which
+/// is why [`input_length`] exists. A FIFO and a socket have no bytes until
+/// something else provides them, and `O_NONBLOCK` turns the wait into a
+/// store whose every read answers zeros -- a wrong answer reported as a
+/// success, which is worse than the wait.
+///
+/// `fetch::scope` asks it of an argument before anything is opened. It is
+/// public because the answer belongs with the file handling rather than
+/// with the gate, and because a path that arrives from an image rather
+/// than from an argument needs the same question asked of it.
+pub fn unreadable_file_type(metadata: &std::fs::Metadata) -> Option<&'static str> {
+    use std::os::unix::fs::FileTypeExt;
+
+    let kind = metadata.file_type();
+    if kind.is_fifo() {
+        Some("a named pipe")
+    } else if kind.is_socket() {
+        Some("a socket")
+    } else {
+        None
+    }
+}
+
 /// The length of an opened input in bytes, for a file that may be a
 /// device node.
 ///

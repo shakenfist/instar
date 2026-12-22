@@ -69,7 +69,12 @@ use crate::{parse_dd_operands, Commands};
 enum Verdict {
     /// Reads them and never writes them, so a URL names something a fetcher
     /// can serve.
-    Accept,
+    ///
+    /// The subcommand is carried because an accepted argument still has a
+    /// refusal of its own to speak: [`check_input_file_type`] names the
+    /// operation that cannot read the file, and an accepted argument is
+    /// exactly one instar reads.
+    Accept { op: &'static str },
     /// Refuses a URL, for a reason that will not change.
     Refuse(Refusal),
 }
@@ -140,12 +145,39 @@ impl Refusal {
     }
 }
 
+impl Verdict {
+    /// The subcommand that reads the bytes behind this argument, or `None`
+    /// if it only writes them.
+    ///
+    /// The distinction exists because the two directions fail differently on
+    /// the same file. Opening a FIFO read-only waits for a writer with no
+    /// timeout, so a read of one hangs; opening one read-write returns at
+    /// once, so a write to one fails at the first `ftruncate` or sector
+    /// write and leaves the node alone, which `tests/test_create.py` pins
+    /// for three formats. Only the reading direction needs refusing here.
+    ///
+    /// Every in-place modification reads its target before it writes it --
+    /// that is what the host-side probes in `main.rs` do -- so it reads, and
+    /// so does a repair and the second image beside one. A backing reference
+    /// is read even where it is later written to, as `commit --base` is.
+    fn reads(&self) -> Option<&'static str> {
+        match *self {
+            Self::Accept { op } => Some(op),
+            Self::Refuse(Refusal::InPlace { op }) => Some(op),
+            Self::Refuse(Refusal::Repair) => Some("check"),
+            Self::Refuse(Refusal::Backing { op, .. }) => Some(op),
+            Self::Refuse(Refusal::SecondImage { op, .. }) => Some(op),
+            Self::Refuse(Refusal::Creates { .. }) | Self::Refuse(Refusal::Output { .. }) => None,
+        }
+    }
+}
+
 /// One classified argument: the string the user typed, and its verdict.
 type Classified<'a> = (Cow<'a, str>, Verdict);
 
 /// An argument whose bytes the operation only reads.
-fn accept(arg: &str) -> Classified<'_> {
-    (Cow::Borrowed(arg), Verdict::Accept)
+fn accept<'a>(op: &'static str, arg: &'a str) -> Classified<'a> {
+    (Cow::Borrowed(arg), Verdict::Accept { op })
 }
 
 /// An argument that may not name a URL, with the refusal if it does.
@@ -180,9 +212,9 @@ fn option_values<'a>(options: &'a [String], key: &'a str) -> impl Iterator<Item 
 /// while every other subcommand's are borrowed.
 fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
     match command {
-        Commands::Info(args) => vec![accept(&args.input)],
+        Commands::Info(args) => vec![accept("info", &args.input)],
         Commands::Copy(args) => vec![
-            accept(&args.input),
+            accept("copy", &args.input),
             refuse(
                 &args.output,
                 Refusal::Output {
@@ -194,13 +226,16 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
         // A repair writes to the image it checked, so the same argument is
         // read-only or not depending on one flag.
         Commands::Check(args) => vec![if args.repair.is_none() {
-            accept(&args.input)
+            accept("check", &args.input)
         } else {
             refuse(&args.input, Refusal::Repair)
         }],
-        Commands::Compare(args) => vec![accept(&args.image1), accept(&args.image2)],
+        Commands::Compare(args) => vec![
+            accept("compare", &args.image1),
+            accept("compare", &args.image2),
+        ],
         Commands::Convert(args) => vec![
-            accept(&args.input),
+            accept("convert", &args.input),
             refuse(
                 &args.output,
                 Refusal::Output {
@@ -219,7 +254,7 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
             args.output_format.clone(),
         ) {
             Ok(parsed) => vec![
-                (Cow::Owned(parsed.input), Verdict::Accept),
+                (Cow::Owned(parsed.input), Verdict::Accept { op: "dd" }),
                 (
                     Cow::Owned(parsed.output),
                     Verdict::Refuse(Refusal::Output {
@@ -232,7 +267,7 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
         },
         // `--size` measures a size with no image at all.
         Commands::Measure(args) => match args.input.as_deref() {
-            Some(input) => vec![accept(input)],
+            Some(input) => vec![accept("measure", input)],
             None => Vec::new(),
         },
         Commands::Create(args) => {
@@ -314,16 +349,16 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
                 if args.write {
                     refuse(f, Refusal::InPlace { op: "bench" })
                 } else {
-                    accept(f)
+                    accept("bench", f)
                 }
             })
             .collect(),
-        Commands::Map(args) => vec![accept(&args.input)],
+        Commands::Map(args) => vec![accept("map", &args.input)],
         Commands::Snapshot(args) => {
             let lists_only =
                 args.list && args.apply.is_none() && args.create.is_none() && args.delete.is_none();
             vec![if lists_only {
-                accept(&args.filename)
+                accept("snapshot", &args.filename)
             } else {
                 refuse(&args.filename, Refusal::InPlace { op: "snapshot" })
             }]
@@ -366,6 +401,50 @@ pub fn check_url_scope(command: &Commands) -> Result<(), String> {
             if names_a_url(&arg) {
                 return Err(refusal.sentence());
             }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an argument this subcommand reads that names a file type it cannot
+/// read.
+///
+/// Consulted beside [`check_url_scope`], for the same reason and in the same
+/// place: before anything is opened. A FIFO given to any command that sizes
+/// its input used to block the host inside `open`, with no output and no
+/// timeout, before one line of format code ran (#1173) -- and that open is
+/// reached three times over for a local path, through `input_byte_length`,
+/// `BackingStore::open` and `peek_is_vmdk_descriptor`, with the in-place
+/// probes in `main.rs` a fourth, so a guard at any one of them moves the
+/// hang rather than closing it. The gate is the one place where every
+/// subcommand's own arguments are already enumerated, so it is the one place
+/// the question can be asked once.
+///
+/// `O_NONBLOCK` is not an alternative here, only a complement: it makes the
+/// open return, and a FIFO with no writer then measures as a zero-length
+/// image, which is a wrong answer reported as a success. The guards inside
+/// the chain code use it because a path an *image* named cannot reach this
+/// gate; the type refusal is what an argument gets.
+///
+/// A path that cannot be stat'ed is left alone. A missing input is the
+/// operation's own error to report, and saying so here would make the gate
+/// speak for every absent file in the tool.
+pub fn check_input_file_type(command: &Commands) -> Result<(), String> {
+    for (arg, verdict) in verdicts(command) {
+        let Some(op) = verdict.reads() else { continue };
+        if names_a_url(&arg) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(std::path::Path::new(arg.as_ref())) else {
+            continue;
+        };
+        if let Some(kind) = crate::backing::unreadable_file_type(&metadata) {
+            return Err(format!(
+                "{op}: instar cannot read '{}', because it is {kind}: it holds no image, and \
+                 opening one for reading waits for a writer with no timeout, so the command \
+                 would hang rather than fail; pass a regular file or a device node",
+                crate::escape::terminal_safe_path(std::path::Path::new(arg.as_ref()))
+            ));
         }
     }
     Ok(())
@@ -451,6 +530,106 @@ mod tests {
         &["instar", "snapshot", "--delete", "snap", "IMAGE"],
         &["instar", "config"],
     ];
+
+    /// Make a FIFO at `path`, the file type the gate exists to refuse.
+    fn mkfifo(path: &std::path::Path) {
+        let as_c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
+    }
+
+    /// Argvs in [`EVERY_ARGUMENT`] whose every `IMAGE` is a file instar
+    /// writes rather than reads, so a FIFO there is not this gate's business.
+    ///
+    /// `create` writes the image it names and `measure --size` and `config`
+    /// name no image at all. Everything else in the inventory reads at least
+    /// one of its arguments, which is why the test asserts against this list
+    /// rather than a list of what must be refused: a subcommand added to the
+    /// inventory has to refuse a FIFO unless somebody says here why it does
+    /// not.
+    const WRITES_EVERY_ARGUMENT: &[&[&str]] = &[
+        &["instar", "measure", "--size", "1G"],
+        &["instar", "create", "IMAGE", "1G"],
+        &["instar", "config"],
+    ];
+
+    #[test]
+    fn every_subcommand_that_reads_an_argument_refuses_a_fifo() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = tmp.path().join("image.vmdk");
+        mkfifo(&fifo);
+        let fifo = fifo.to_str().unwrap();
+
+        for template in EVERY_ARGUMENT {
+            let command = command(&argv(template, fifo));
+            let verdict = check_input_file_type(&command);
+            if WRITES_EVERY_ARGUMENT.contains(template) {
+                assert!(
+                    verdict.is_ok(),
+                    "{template:?} refused a FIFO it only writes"
+                );
+            } else {
+                let sentence = verdict.expect_err(&format!("{template:?} accepted a FIFO"));
+                assert!(sentence.contains("a named pipe"), "{sentence}");
+                assert!(
+                    sentence.contains("would hang rather than fail"),
+                    "{sentence}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_regular_file_and_a_device_node_pass_the_file_type_gate() {
+        // The gate refuses two file types and must leave every other one
+        // alone. A character device is the one that would break a documented
+        // use if it were caught by a blanket regular-file test: instar reads
+        // device nodes, and `input_byte_length` exists because a device
+        // carries no length in its stat.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let image = tmp.path().join("image.qcow2");
+        std::fs::write(&image, b"not really an image").unwrap();
+
+        for path in [image.to_str().unwrap(), "/dev/null"] {
+            let argv = argv(&["instar", "info", "IMAGE"], path);
+            assert!(check_input_file_type(&command(&argv)).is_ok(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_socket_is_refused_as_itself() {
+        // A socket reaches the same blocking open as a FIFO and is named
+        // separately, because "a named pipe" shown for a socket sends the
+        // reader looking at the wrong thing.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("image.qcow2");
+        let _bound = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+
+        let argv = argv(&["instar", "info", "IMAGE"], socket.to_str().unwrap());
+        let sentence = check_input_file_type(&command(&argv)).expect_err("a socket is refused");
+        assert!(sentence.contains("a socket"), "{sentence}");
+    }
+
+    #[test]
+    fn an_absent_input_is_left_to_the_operation() {
+        // The gate stats and says nothing about a path it cannot stat. A
+        // refusal here would speak for every missing file in the tool, and
+        // the operations already report their own.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let argv = argv(
+            &["instar", "info", "IMAGE"],
+            tmp.path().join("gone.qcow2").to_str().unwrap(),
+        );
+        assert!(check_input_file_type(&command(&argv)).is_ok());
+    }
+
+    #[test]
+    fn a_url_is_left_to_the_url_gate() {
+        // A URL names no local path, and `https://host/image.qcow2` read as
+        // one is the relative path `https:/host/image.qcow2`, which this
+        // gate must not stat and must not refuse on behalf of the other.
+        let argv = argv(&["instar", "info", "IMAGE"], "https://host/image.qcow2");
+        assert!(check_input_file_type(&command(&argv)).is_ok());
+    }
 
     /// The subcommand's name, as its `Debug` form opens.
     fn subcommand_name(command: &Commands) -> String {
@@ -562,7 +741,7 @@ mod tests {
             let command = command(&argv(template, "image.qcow2"));
             let accepts = verdicts(&command)
                 .iter()
-                .any(|(_, verdict)| *verdict == Verdict::Accept);
+                .any(|(_, verdict)| matches!(verdict, Verdict::Accept { .. }));
             *reads_a_url
                 .entry(subcommand_name(&command))
                 .or_insert(false) |= accepts;
@@ -714,7 +893,7 @@ mod tests {
             let parsed = command(&argv(template, "unused"));
             let actual: Vec<(String, bool)> = verdicts(&parsed)
                 .into_iter()
-                .map(|(arg, verdict)| (arg.into_owned(), verdict == Verdict::Accept))
+                .map(|(arg, verdict)| (arg.into_owned(), matches!(verdict, Verdict::Accept { .. })))
                 .collect();
             let expected: Vec<(String, bool)> = expected
                 .iter()

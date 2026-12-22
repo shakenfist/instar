@@ -13233,6 +13233,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // `https:/host/out.img`, and an output is opened for truncation.
     fetch::check_url_scope(&cli.command)?;
 
+    // And whether each argument this subcommand *reads* names a file type it
+    // can read. Beside the URL gate because it is the same question asked of
+    // the same table -- what is behind this argument, and may the operation
+    // have it -- and because a FIFO had to be refused before the first open
+    // rather than at it: the first open of a local input is three deep in
+    // `open_info_input`, and it blocked there with no timeout.
+    fetch::check_input_file_type(&cli.command)?;
+
     match cli.command {
         Commands::Info(args) => run_info(args, verbose),
         Commands::Copy(args) => run_copy(args, verbose),
