@@ -28,6 +28,7 @@ mod error;
 mod escape;
 mod fetch;
 mod image_lock;
+mod info_error;
 mod io_thread;
 mod ioevent;
 mod kvm_stats;
@@ -66,6 +67,7 @@ use chain::{
     ExternalDataFile, ImageFormat, InfoOperationResult,
 };
 use escape::{json_escape, terminal_safe, terminal_safe_path};
+use info_error::{ClassifyInfoFailure, InfoOperationError};
 use io_thread::{DeviceRole, IoDevice};
 use ioevent::IoEvent;
 use output_finish::{
@@ -4499,12 +4501,15 @@ fn execute_info_operation(
     input_path: &Path,
     sector_size: u32,
     unsafe_quirks: bool,
-) -> Result<InfoOperationResult, Box<dyn std::error::Error>> {
+) -> Result<InfoOperationResult, InfoOperationError> {
     // Not the stat's length, which is zero for a device node (#1045).
-    let input_size = input_byte_length(input_path)?;
+    // Measuring the file and opening it are the image's own dead ends
+    // -- a parent that was replaced, or one this user cannot read --
+    // rather than the sandbox being unavailable.
+    let input_size = input_byte_length(input_path).not_described()?;
 
     // Open backing store (input only, read-only)
-    let input_backing = BackingStore::open(input_path, true, None, false)?;
+    let input_backing = BackingStore::open(input_path, true, None, false).not_described()?;
 
     // The store is let go here: a path can be opened again for nothing, so
     // there is nobody for it to be handed on to.
@@ -4551,7 +4556,7 @@ fn execute_info_operation_on(
     input_name: &str,
     sector_size: u32,
     unsafe_quirks: bool,
-) -> Result<DescribedInput, Box<dyn std::error::Error>> {
+) -> Result<DescribedInput, InfoOperationError> {
     // Auto-discover binaries in same directory as executable
     let core_path = get_binary_path("core.bin");
     let operation_path = get_binary_path("info.bin");
@@ -4560,24 +4565,28 @@ fn execute_info_operation_on(
     let core_code = load_guest_binary(
         core_path
             .to_str()
-            .ok_or("core binary path is not valid UTF-8")?,
-    )?;
+            .ok_or("core binary path is not valid UTF-8")
+            .sandbox()?,
+    )
+    .sandbox()?;
 
     // Load operation binary (info)
     let operation_code = load_guest_binary(
         operation_path
             .to_str()
-            .ok_or("operation binary path is not valid UTF-8")?,
-    )?;
+            .ok_or("operation binary path is not valid UTF-8")
+            .sandbox()?,
+    )
+    .sandbox()?;
 
     // Open KVM
-    let kvm = Kvm::new()?;
+    let kvm = Kvm::new().sandbox()?;
 
     // Create VM
-    let vm = kvm.create_vm()?;
+    let vm = kvm.create_vm().sandbox()?;
 
     // Create guest memory
-    let guest_mem = create_guest_memory(GUEST_MEM_SIZE)?;
+    let guest_mem = create_guest_memory(GUEST_MEM_SIZE).sandbox()?;
 
     // Get the memory region for KVM registration
     let region = guest_mem
@@ -4598,28 +4607,36 @@ fn execute_info_operation_on(
     // per operation entry point. KVM requires this call to be unsafe but
     // the memory contract is satisfied.
     unsafe {
-        vm.set_user_memory_region(mem_region)?;
+        vm.set_user_memory_region(mem_region).sandbox()?;
     }
 
     // Set up GDT
-    setup_gdt(&guest_mem)?;
+    setup_gdt(&guest_mem).sandbox()?;
 
     // Set up page tables (identity map)
-    setup_page_tables(&guest_mem, GUEST_MEM_SIZE)?;
+    setup_page_tables(&guest_mem, GUEST_MEM_SIZE).sandbox()?;
 
     // Load core binary at GUEST_CODE_BASE (0x10000)
-    guest_mem.write_slice(&core_code, GuestAddress(GUEST_CODE_BASE))?;
+    guest_mem
+        .write_slice(&core_code, GuestAddress(GUEST_CODE_BASE))
+        .sandbox()?;
 
     // Load operation binary at OPERATION_LOAD_ADDR (0x30000)
-    guest_mem.write_slice(&operation_code, GuestAddress(OPERATION_LOAD_ADDR))?;
+    guest_mem
+        .write_slice(&operation_code, GuestAddress(OPERATION_LOAD_ADDR))
+        .sandbox()?;
 
     // Write InfoConfig at OPERATION_CONFIG_ADDR (0x19000)
     let mut info_flags: u32 = INFO_CONFIG_FLAG_DETAILED | INFO_CONFIG_FLAG_SECURITY_CHECK;
     if unsafe_quirks {
         info_flags |= INFO_CONFIG_FLAG_UNSAFE_QUIRKS;
     }
-    guest_mem.write_obj(INFO_CONFIG_MAGIC, GuestAddress(OPERATION_CONFIG_ADDR))?;
-    guest_mem.write_obj(info_flags, GuestAddress(OPERATION_CONFIG_ADDR + 4))?;
+    guest_mem
+        .write_obj(INFO_CONFIG_MAGIC, GuestAddress(OPERATION_CONFIG_ADDR))
+        .sandbox()?;
+    guest_mem
+        .write_obj(info_flags, GuestAddress(OPERATION_CONFIG_ADDR + 4))
+        .sandbox()?;
 
     // Create device set for managing virtio-block devices
     let mut device_set = DeviceSet::new();
@@ -4648,7 +4665,7 @@ fn execute_info_operation_on(
 
     // Set up ioeventfd for queue notifications
     let mut io_thread: Option<io_thread::IoThread> = None;
-    let mut input_evt = IoEvent::new(input_mmio)?;
+    let mut input_evt = IoEvent::new(input_mmio).sandbox()?;
 
     match input_evt.register(&vm) {
         Ok(()) => {
@@ -4668,17 +4685,17 @@ fn execute_info_operation_on(
     }
 
     // Create vCPU
-    let mut vcpu = vm.create_vcpu(0)?;
-    setup_cpuid(&kvm, &vcpu)?;
+    let mut vcpu = vm.create_vcpu(0).sandbox()?;
+    setup_cpuid(&kvm, &vcpu).sandbox()?;
 
     // Set up registers
-    let mut sregs = vcpu.get_sregs()?;
+    let mut sregs = vcpu.get_sregs().sandbox()?;
     setup_sregs(&mut sregs);
-    vcpu.set_sregs(&sregs)?;
+    vcpu.set_sregs(&sregs).sandbox()?;
 
-    let mut regs = vcpu.get_regs()?;
+    let mut regs = vcpu.get_regs().sandbox()?;
     setup_regs(&mut regs);
-    vcpu.set_regs(&regs)?;
+    vcpu.set_regs(&regs).sandbox()?;
 
     // Create serial decoder for protobuf messages from guest
     let mut serial_decoder = SerialDecoder::new();
@@ -4698,7 +4715,10 @@ fn execute_info_operation_on(
 
     // Run the vCPU loop
     loop {
-        match run_guest(&mut vcpu, &io_thread)? {
+        // Both of what this can raise are the host's: the vCPU ioctl
+        // failing, and the failure the I/O thread had no other way to
+        // report. Neither says anything about the image.
+        match run_guest(&mut vcpu, &io_thread).sandbox()? {
             VcpuExit::Hlt => {
                 break;
             }
@@ -4761,22 +4781,30 @@ fn execute_info_operation_on(
                 let value = read_mmio_data(data);
                 if let Some((device_index, should_process)) = device_set.mmio_write(addr, value) {
                     if io_thread.is_none() && should_process {
-                        device_set.process_queue_for_device(
-                            device_index,
-                            &guest_mem,
-                            &vmm_stats,
-                        )?;
+                        device_set
+                            .process_queue_for_device(device_index, &guest_mem, &vmm_stats)
+                            .sandbox()?;
                     }
                 }
             }
+            // A guest that crashed, a vCPU the kernel would not enter,
+            // and an exit this loop does not know are all instar's, not
+            // the image's: an operator whose chain listing stopped here
+            // has a broken instar rather than a short chain.
             VcpuExit::Shutdown => {
-                return Err("VM shutdown (possible triple fault)".into());
+                return Err(InfoOperationError::SandboxUnavailable(
+                    "VM shutdown (possible triple fault)".into(),
+                ));
             }
             VcpuExit::FailEntry(reason, cpu) => {
-                return Err(format!("VM entry failed: reason=0x{reason:x}, cpu={cpu}").into());
+                return Err(InfoOperationError::SandboxUnavailable(
+                    format!("VM entry failed: reason=0x{reason:x}, cpu={cpu}").into(),
+                ));
             }
             exit => {
-                return Err(format!("unexpected VM exit: {exit:?}").into());
+                return Err(InfoOperationError::SandboxUnavailable(
+                    format!("unexpected VM exit: {exit:?}").into(),
+                ));
             }
         }
     }
@@ -4790,7 +4818,9 @@ fn execute_info_operation_on(
         // names and nothing else. An operation that attaches a chain cannot
         // say that, and check says so differently for that reason.
         let reason = device_set.io_error_for(true);
-        return Err(info_without_a_result(&serial_decoder, input_name, reason.as_deref()).into());
+        return Err(InfoOperationError::ImageNotDescribed(
+            info_without_a_result(&serial_decoder, input_name, reason.as_deref()).into(),
+        ));
     };
 
     // `thread.stop()` above joins the I/O thread, and that join -- not the
@@ -4800,7 +4830,7 @@ fn execute_info_operation_on(
     // because it holds one of the clones. The set holds the other, and
     // `reclaim_probed_input` is what reads its reason, drops it and takes the
     // device back, in that order and only in that order.
-    let device = reclaim_probed_input(device_set, input_device, input_name)?;
+    let device = reclaim_probed_input(device_set, input_device, input_name).not_described()?;
 
     Ok(DescribedInput {
         result,
@@ -5184,6 +5214,13 @@ fn discover_backing_chain(
         // of dead end as one that did not resolve.
         let info_result = match execute_info_operation(&current, sector_size, false) {
             Ok(result) => result,
+            // A sandbox that could not start is never a dead end in the
+            // image, so it skips the fail-soft arm entirely and fails
+            // the command. Ending the listing here would report instar's
+            // own breakage as the chain's shape (issue #982).
+            Err(e) if e.is_sandbox_failure() => {
+                return Err(ChainError::InfoOperationFailed(e.to_string()));
+            }
             Err(e) => {
                 if let Some(reason) = differencing_listing_stops(
                     chain_use,
