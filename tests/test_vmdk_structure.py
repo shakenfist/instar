@@ -25,7 +25,7 @@ from unittest import mock
 from base import InstarTestBase
 from helpers import vmdk_structure
 from helpers.vmdk_structure import (
-    MAX_DESCRIPTOR_BYTES,
+    QEMU_MAX_DESCRIPTOR_BYTES,
     SECTOR_SIZE,
     VMDK3_MAGIC,
     VMDK4_MAGIC,
@@ -363,7 +363,7 @@ class TestVmdkStructureRefusals(InstarTestBase):
 
     def test_oversized_standalone_descriptor_is_refused(self):
         path = self.workdir / 'huge.vmdk'
-        path.write_bytes(b'createType="monolithicFlat"\n'.ljust(MAX_DESCRIPTOR_BYTES + 1, b'#'))
+        path.write_bytes(b'createType="monolithicFlat"\n'.ljust(QEMU_MAX_DESCRIPTOR_BYTES + 1, b'#'))
 
         with self.assertRaises(VmdkParseError) as caught:
             parse_vmdk(path)
@@ -372,7 +372,7 @@ class TestVmdkStructureRefusals(InstarTestBase):
     def test_embedded_descriptor_larger_than_the_maximum_is_refused(self):
         # The sector count is the file's own, so without a cap this reads
         # as much of the image as the header asks for and decodes it.
-        sectors = (MAX_DESCRIPTOR_BYTES // SECTOR_SIZE) + 1
+        sectors = (QEMU_MAX_DESCRIPTOR_BYTES // SECTOR_SIZE) + 1
         path = self.sparse_header('oversized.vmdk', descriptor_sectors=sectors, length=4 * MiB)
 
         with self.assertRaises(VmdkParseError) as caught:

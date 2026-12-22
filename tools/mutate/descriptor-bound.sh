@@ -57,11 +57,6 @@ RUST_TEST_TIMEOUT="${RUST_TEST_TIMEOUT:-300}"
 # shellcheck source=tools/mutate/backups.sh
 . "${REPO_ROOT}/tools/mutate/backups.sh"
 
-# Build and test output. Dies with the process: the logs are wanted only
-# while the run is still going, unlike the pristine copies, which have
-# to survive it.
-SCRATCH="$(mktemp -d)"
-
 # Set when a copy back failed, so a run cannot exit 0 over a tree it
 # left mutated.
 RESTORE_FAILED='no'
@@ -130,6 +125,12 @@ if [ "${CHECK_PATTERNS}" = 'no' ]; then
     # `exit 130` on a signal so the EXIT trap runs the restore: an
     # interrupt is exactly when a mutated chain.rs is sitting in the
     # working tree.
+    # Build and test output, created here rather than at the top of the
+    # script: --check-patterns reads nothing of it, and a directory made
+    # on that path would outlive every one of pre-commit's runs, since
+    # the trap that removes it is the one being installed now. Dies with
+    # the process, unlike the pristine copies, which have to survive it.
+    SCRATCH="$(mktemp -d)"
     trap cleanup EXIT
     trap 'exit 130' INT TERM
 fi
@@ -137,6 +138,10 @@ fi
 SURVIVORS=()
 KILLED=0
 RAN=0
+# Every case's name, whether or not this run selected it, so a CASE_NAME
+# that names none of them can be told from one that names a case the run
+# is skipping.
+ALL_CASES=()
 
 # case NAME FILE SEARCH REPLACE TEST...
 #
@@ -147,6 +152,7 @@ case_() {
     local name="$1" file="$2" search="$3" replace="$4"; shift 4
     local tests=("$@")
 
+    ALL_CASES+=("${name}")
     if [ "${#WANTED[@]}" -gt 0 ] && ! printf '%s\n' "${WANTED[@]}" | grep -qxF "${name}"; then
         return 0
     fi
@@ -261,13 +267,33 @@ case_ 'the-read-takes-no-probe-byte' "${CHAIN}" \
     "${BOUND}_refuses_one_a_byte_past_the_cap" \
     "${BOUND}_refuses_rather_than_dropping_an_extent_past_the_cap"
 
+# A mistyped name selects no case, and every count below would then
+# report a clean run of nothing. Checked before the summaries for that
+# reason, and `exit 2` rather than 1 to say the run never happened.
+if [ "${#WANTED[@]}" -gt 0 ]; then
+    UNKNOWN=()
+    for want in "${WANTED[@]}"; do
+        printf '%s\n' "${ALL_CASES[@]}" | grep -qxF "${want}" || UNKNOWN+=("${want}")
+    done
+    if [ "${#UNKNOWN[@]}" -gt 0 ]; then
+        printf 'ERROR: named on the command line but not a case here:\n' >&2
+        printf '  %s\n' "${UNKNOWN[@]}" >&2
+        printf '\nthe cases are:\n' >&2
+        printf '  %s\n' "${ALL_CASES[@]}" >&2
+        exit 2
+    fi
+fi
+
 if [ "${CHECK_PATTERNS}" = 'yes' ]; then
     if [ "${#SURVIVORS[@]}" -gt 0 ]; then
-        printf 'ERROR: %d of them do not:\n' "${#SURVIVORS[@]}" >&2
+        printf '\n%d of %d search literals have drifted:\n' \
+            "${#SURVIVORS[@]}" "${RAN}" >&2
         printf '  %s\n' "${SURVIVORS[@]}" >&2
+        printf '\nA case that cannot land is a guard nothing is checking. Update the\n' >&2
+        printf 'literal to the code as it now stands, or drop the case and say why.\n' >&2
         exit 1
     fi
-    printf 'every one of the %d mutation search literals has exactly one place to land\n' \
+    printf 'descriptor-bound: all %d search literals have exactly one place to land.\n' \
         "${RAN}"
     exit 0
 fi

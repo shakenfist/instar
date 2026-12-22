@@ -1163,10 +1163,9 @@ fn validate_reference(
 /// than qemu reads. Large enough that the 64-extent bound bites first:
 /// a split descriptor whose 64 extent names are single filenames at
 /// `NAME_MAX` runs to about 20 KB, though names carrying directory
-/// components can reach the cap. qemu's own bound is 1 MiB - 1; the
-/// test helper mirrors that under the same name
-/// (tests/helpers/vmdk_structure.py), which is deliberately not this
-/// value.
+/// components can reach the cap. qemu's own bound is 1 MiB - 1, which
+/// the test helper carries as `QEMU_MAX_DESCRIPTOR_BYTES`
+/// (tests/helpers/vmdk_structure.py).
 pub const MAX_DESCRIPTOR_BYTES: usize = 65536;
 
 /// How an extent file holds the span its descriptor line declares for
@@ -1411,10 +1410,15 @@ pub fn resolve_vmdk_flat_descriptor(
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
-    // Only a regular file is read: the path can come from a
-    // `parentFileNameHint`, and a FIFO would block `read_to_end` with no
-    // timeout. `O_NONBLOCK` covers a swap for a FIFO between the check
-    // and the open, and does nothing on a regular file.
+    // Only a regular file is read. What this refuses on the paths
+    // callers take is a device node: a descriptor's text on a block or
+    // character device is read by qemu-img and refused here. It is not
+    // what saves the host from a FIFO, despite reading like it --
+    // every caller arrives through `peek_is_vmdk_descriptor`, and the
+    // input is opened twice before that, none of the three with
+    // `O_NONBLOCK`, so a FIFO has already blocked in `open` with no
+    // timeout (issue #1173). The flag here is defence in depth for a
+    // caller that arrives directly, and does nothing on a regular file.
     if !std::fs::metadata(descriptor_path)
         .map(|m| m.is_file())
         .unwrap_or(false)
@@ -1444,7 +1448,7 @@ pub fn resolve_vmdk_flat_descriptor(
     let text = core::str::from_utf8(&buf).map_err(|e| {
         ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' is not valid UTF-8: {}",
-            descriptor_path.display(),
+            crate::escape::terminal_safe_path(descriptor_path),
             e
         ))
     })?;
@@ -1472,13 +1476,13 @@ pub fn resolve_vmdk_flat_descriptor(
             return ChainError::PathResolutionError(format!(
                 "VMDK descriptor '{}' declares more than the {} extents \
                  a descriptor may have",
-                descriptor_path.display(),
+                crate::escape::terminal_safe_path(descriptor_path),
                 vmdk::MAX_EXTENTS
             ));
         }
         ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' has malformed extent lines: {:?}",
-            descriptor_path.display(),
+            crate::escape::terminal_safe_path(descriptor_path),
             e
         ))
     })?;
@@ -1501,7 +1505,7 @@ pub fn resolve_vmdk_flat_descriptor(
                 return Err(ChainError::PathResolutionError(format!(
                     "VMDK descriptor '{}' extent {} has kind {:?}; \
                      only FLAT and SPARSE extents are supported",
-                    descriptor_path.display(),
+                    crate::escape::terminal_safe_path(descriptor_path),
                     i,
                     extent.kind
                 )));
@@ -1513,7 +1517,7 @@ pub fn resolve_vmdk_flat_descriptor(
                 "VMDK descriptor '{}' extent {} has non-zero \
                  offset ({} sectors); only offset-0 extents \
                  are supported",
-                descriptor_path.display(),
+                crate::escape::terminal_safe_path(descriptor_path),
                 i,
                 extent.offset_sectors
             )));
@@ -1522,7 +1526,7 @@ pub fn resolve_vmdk_flat_descriptor(
         if extent.filename.is_empty() {
             return Err(ChainError::PathResolutionError(format!(
                 "VMDK descriptor '{}' extent {} has no filename",
-                descriptor_path.display(),
+                crate::escape::terminal_safe_path(descriptor_path),
                 i,
             )));
         }
@@ -1539,7 +1543,7 @@ pub fn resolve_vmdk_flat_descriptor(
         let extent_size = extent.size_sectors.checked_mul(512).ok_or_else(|| {
             ChainError::PathResolutionError(format!(
                 "VMDK descriptor '{}' extent {} size overflows u64",
-                descriptor_path.display(),
+                crate::escape::terminal_safe_path(descriptor_path),
                 i,
             ))
         })?;
@@ -1556,7 +1560,7 @@ pub fn resolve_vmdk_flat_descriptor(
             .ok_or_else(|| {
                 ChainError::PathResolutionError(format!(
                     "VMDK descriptor '{}' total virtual size overflows u64",
-                    descriptor_path.display()
+                    crate::escape::terminal_safe_path(descriptor_path)
                 ))
             })?;
 
@@ -3310,6 +3314,25 @@ mod tests {
             }
             Err(other) => panic!("{other}"),
         }
+    }
+
+    /// Every refusal in the resolver names the descriptor, and the path
+    /// it names can come from a `parentFileNameHint` inside an
+    /// untrusted image, so none of them may put a control character on
+    /// the terminal raw. The regular-file refusal above has its own
+    /// assertion; this covers the rest of them through the decode,
+    /// which is the first refusal reached that is about the bytes
+    /// rather than the file.
+    #[test]
+    fn resolve_descriptor_escapes_the_path_in_a_refusal_about_the_bytes() {
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("d\x1b[2J.vmdk");
+        std::fs::write(&desc, [0xff, 0xfe, 0xfd]).unwrap();
+
+        let err = resolve_vmdk_flat_descriptor(&desc, &default_security_config()).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("is not valid UTF-8"), "{message}");
+        assert!(!message.contains('\x1b'), "{message:?}");
     }
 
     #[test]
