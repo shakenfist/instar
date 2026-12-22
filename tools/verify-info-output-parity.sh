@@ -59,10 +59,9 @@ cd "$REPO_ROOT" || exit 2
 
 # shellcheck source=tools/audit/audit-scope.sh
 source "$REPO_ROOT/tools/audit/audit-scope.sh"
-# audit_scope_init exits 9 on a bad invocation, which is neither a
-# difference (1) nor "the gate could not run" (2); wave1.sh reports any
-# other status as the second, and a wrong invocation costing a build is
-# exactly what it should not be reported as.
+# audit_scope_init exits 9 on a bad invocation, with its own message.
+# wave1.sh cannot reach that: it hands on argv it has already parsed with
+# the same library. A direct caller sees the library's message and the 9.
 audit_scope_init "$@"
 
 # The paths `make instar` reads. A scope naming none of them cannot change
@@ -82,7 +81,9 @@ case "$AUDIT_SCOPE_MODE" in
     commits)
         # The audited commits are listed oldest first, as they are for
         # the audit waves, so the tree before the work is the first
-        # one's first parent. `^1` and not `^`: a merge commit's first
+        # one's first parent. The order is checked below: a file from
+        # `git log --format=%H` is newest first, and would put the base
+        # at the last merge alone. `^1` and not `^`: a merge commit's first
         # parent is the branch it landed on, which is the "before" this
         # comparison wants, and a single-parent commit answers the same
         # either way.
@@ -93,6 +94,13 @@ case "$AUDIT_SCOPE_MODE" in
             exit 2
         fi
         BASE_FROM="first parent of $first"
+        last="${AUDIT_SCOPE_COMMITS[-1]}"
+        if ! git merge-base --is-ancestor "$first" "$last"; then
+            echo "error: the first audited commit ($first) is not an ancestor of the" >&2
+            echo "       last ($last). The file must list commits oldest first," >&2
+            echo "       and 'git log --format=%H' emits them newest first (add --reverse)" >&2
+            exit 2
+        fi
         for commit in "${AUDIT_SCOPE_COMMITS[@]}"; do
             if ! git merge-base --is-ancestor "$commit" HEAD; then
                 echo "error: audited commit $commit is not an ancestor of HEAD, so this" >&2
@@ -155,7 +163,8 @@ if [ -z "$BUILD_SCOPE" ]; then
     echo "       ${BUILD_INPUTS[*]}, so both trees build the same binary and" >&2
     echo "       every image would compare equal having proved nothing." >&2
     echo "       On a push-audit branch name the audited merges with" >&2
-    echo "       --commits-file, which is what the audit waves do." >&2
+    echo "       --commits-file, which is what the audit waves do. Only" >&2
+    echo "       committed changes count: commit work in progress first." >&2
     exit 2
 fi
 echo "Base commit ($BASE_FROM): $BASE"

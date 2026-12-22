@@ -824,6 +824,30 @@ else
     sed 's/^/      /' <<< "$out" | head -20 >&2
 fi
 
+# A file from `git log --format=%H` is newest first; taking element 0 as
+# the oldest would silently cover only the last merge.
+printf '%s\n%s\n' "${M2}" "${M1}" > "${WORK}/parity-reversed.txt"
+out="$(parity_in "${FIX}" --commits-file "${WORK}/parity-reversed.txt")"
+rc=$?
+if [ "$rc" -eq 2 ] && [[ "$out" == *"oldest first"* ]]; then
+    ok "--commits-file listed newest first is refused"
+else
+    fail "the parity gate accepted a newest-first --commits-file (rc=$rc)"
+    # shellcheck disable=SC2001  # see the multi-line note in expect_names above
+    sed 's/^/      /' <<< "$out" | head -20 >&2
+fi
+
+# The triple-dot form resolves through git merge-base, not the left side.
+out="$(parity_in "${FIX}" --range "${M2}^1...${M2}")"
+rc=$?
+if [ "$rc" -eq 2 ] && [[ "$out" == *"Base commit (git merge-base ${M2}^1 ${M2}): $(git -C "${FIX}" rev-parse "${M2}^1")"* ]]; then
+    ok "--range A...B takes its base from git merge-base"
+else
+    fail "the parity gate did not resolve a triple-dot base (rc=$rc)"
+    # shellcheck disable=SC2001  # see the multi-line note in expect_names above
+    sed 's/^/      /' <<< "$out" | head -20 >&2
+fi
+
 # The SHA, not just the sentence naming where it came from: a base read
 # off the wrong end of the range prints the same sentence.
 M2_PARENT="$(git -C "${FIX}" rev-parse "${M2}^1")"
