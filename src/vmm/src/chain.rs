@@ -1410,28 +1410,34 @@ pub fn resolve_vmdk_flat_descriptor(
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
-    // Only a regular file is read. What this refuses on the paths
-    // callers take is a device node: a descriptor's text on a block or
-    // character device is read by qemu-img and refused here. It is not
-    // what saves the host from a FIFO, despite reading like it --
-    // every caller arrives through `peek_is_vmdk_descriptor`, and the
-    // input is opened twice before that, none of the three with
-    // `O_NONBLOCK`, so a FIFO has already blocked in `open` with no
-    // timeout (issue #1173). The flag here is defence in depth for a
-    // caller that arrives directly, and does nothing on a regular file.
-    if !std::fs::metadata(descriptor_path)
-        .map(|m| m.is_file())
-        .unwrap_or(false)
-    {
+    // Opened before it is judged, so a failure to open is reported as
+    // itself: an absent descriptor, or a directory that denies
+    // traversal, must not come back as the wrong fault. `O_NONBLOCK` is
+    // what makes opening first safe, because read-only it returns on a
+    // FIFO or a device instead of waiting for a writer.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(descriptor_path)?;
+    // An `fstat` of the descriptor just opened, not a `stat` of the
+    // path, so the file examined is the file read; `backing.rs` states
+    // the same reasoning for the extent opens. `read_sparse_extent_header`
+    // forty lines up still stats the path and carries that window
+    // (issue #1174).
+    //
+    // What this refuses on the paths callers take is a device node: a
+    // descriptor's text on a block or character device is read by
+    // qemu-img and refused here. It is not what saves the host from a
+    // FIFO, despite reading like it -- every caller arrives through
+    // `peek_is_vmdk_descriptor`, and the input is opened twice before
+    // that, none of the three with `O_NONBLOCK`, so a FIFO has already
+    // blocked in `open` with no timeout (issue #1173).
+    if !file.metadata()?.is_file() {
         return Err(ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' is not a regular file",
             crate::escape::terminal_safe_path(descriptor_path)
         )));
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(descriptor_path)?;
     // One byte over the cap is read: a descriptor exactly on the limit is
     // accepted and the first byte past it proves the file is too long.
     // The read runs to EOF so a short read cannot lose a trailing extent
@@ -3233,11 +3239,11 @@ mod tests {
     #[test]
     fn resolve_descriptor_keeps_an_extent_past_the_old_8k_cap() {
         // Fixed sizes, not MAX_DESCRIPTOR_BYTES: lowering the cap back
-        // to 8192 must fail here (issue #1158's reproducer shape).
-        assert_eq!(
-            MAX_DESCRIPTOR_BYTES, 65536,
-            "docs and tests quote this value"
-        );
+        // to 8192 must fail here (issue #1158's reproducer shape). The
+        // constant is asserted at the end rather than here, so that a
+        // mutant lowering it has to get past the resolution below to be
+        // killed: asserted first, the case proves the value is pinned
+        // and never that a 16 KiB descriptor still resolves.
         let tmp = TempDir::new().unwrap();
         let desc = tmp.path().join("foo.vmdk");
         let text = descriptor_padded_to(
@@ -3254,6 +3260,10 @@ mod tests {
         let resolved = resolve_vmdk_flat_descriptor(&desc, &default_security_config())
             .expect("a 16 KiB descriptor is within the cap");
         assert_eq!(resolved.extents.len(), 2);
+        assert_eq!(
+            MAX_DESCRIPTOR_BYTES, 65536,
+            "docs and tests quote this value"
+        );
     }
 
     #[test]
@@ -3314,6 +3324,22 @@ mod tests {
             }
             Err(other) => panic!("{other}"),
         }
+    }
+
+    /// The refusal the regular-file check actually serves, which the
+    /// FIFO case above cannot show: a descriptor's text on a device
+    /// node, read by qemu-img and refused here. `/dev/null` is a
+    /// character device every host has and no test needs root to name.
+    #[test]
+    fn resolve_descriptor_refuses_a_device_node() {
+        let err = resolve_vmdk_flat_descriptor(
+            std::path::Path::new("/dev/null"),
+            &default_security_config(),
+        )
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("is not a regular file"), "{message}");
+        assert!(message.contains("/dev/null"), "{message}");
     }
 
     /// Every refusal in the resolver names the descriptor, and the path

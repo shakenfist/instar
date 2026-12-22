@@ -242,17 +242,17 @@ case_ 'the-cap-is-the-old-8k' "${CHAIN}" \
     'pub const MAX_DESCRIPTOR_BYTES: usize = 8192; // MUTATED' \
     "${BOUND}_keeps_an_extent_past_the_old_8k_cap"
 
-# The regular-file check neutered, so a FIFO named as a descriptor is
-# opened and read. What the test sees is the refusal losing its reason:
-# `O_NONBLOCK` keeps the read from blocking, and a FIFO with no writer
-# reads as an empty file, which is refused anyway for declaring no
-# extents. Mutating `unwrap_or` would change nothing -- `metadata` on a
-# FIFO that exists returns `Ok`, so the fallback never runs.
+# The regular-file check neutered, so a device node or a FIFO named as
+# a descriptor is opened and read. Both tests see the refusal lose its
+# reason rather than disappear: `O_NONBLOCK` keeps the read from
+# blocking, and a device or a writerless FIFO reads as an empty file,
+# which is refused anyway for declaring no extents. The device case is
+# the one the check serves on a production path; the FIFO case cannot
+# reach it, for the reason the guard's own comment gives.
 case_ 'the-descriptor-need-not-be-a-regular-file' "${CHAIN}" \
-    '    if !std::fs::metadata(descriptor_path)
-        .map(|m| m.is_file())' \
-    '    if !std::fs::metadata(descriptor_path)
-        .map(|_| true) // MUTATED' \
+    '    if !file.metadata()?.is_file() {' \
+    '    if false { // MUTATED' \
+    "${BOUND}_refuses_a_device_node" \
     "${BOUND}_refuses_a_fifo_without_blocking"
 
 # --- The byte that tells the two cases apart --------------------------
