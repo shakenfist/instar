@@ -1966,10 +1966,7 @@ rust_case 'vmm-extent-header-read-opens-anything' "${CHAIN_LIB}" \
     instar 'chain::tests::a_fifo_extent_reports_no_cluster_size_without_blocking'
 
 rust_case 'vmm-concatenated-member-opens-anything' "${BACKING_LIB}" \
-    '            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(path)?;' \
+    '            let file = open_without_following(path)?;' \
     '            let file = File::open(path)?; // MUTATED' \
     instar 'test_concatenated_fifo_member_does_not_block'
 

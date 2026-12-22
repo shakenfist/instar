@@ -4493,6 +4493,7 @@ fn get_binary_path(name: &str) -> std::path::PathBuf {
 /// * `input_path` - Path to the image file to analyze
 /// * `sector_size` - Sector size for the virtio-block device
 /// * `unsafe_quirks` - Enable unsafe qemu-img compatibility mode (accepts any file as RAW)
+/// * `origin` - Whether the path was typed or read out of an image
 ///
 /// # Returns
 ///
@@ -4501,15 +4502,27 @@ fn execute_info_operation(
     input_path: &Path,
     sector_size: u32,
     unsafe_quirks: bool,
+    origin: PathOrigin,
 ) -> Result<InfoOperationResult, InfoOperationError> {
-    // Not the stat's length, which is zero for a device node (#1045).
-    // Measuring the file and opening it are the image's own dead ends
-    // -- a parent that was replaced, or one this user cannot read --
-    // rather than the sandbox being unavailable.
-    let input_size = input_byte_length(input_path).not_described()?;
-
-    // Open backing store (input only, read-only)
-    let input_backing = BackingStore::open(input_path, true, None, false).not_described()?;
+    // A walked path is opened once, refusing to follow a symlink that was
+    // not there when the walk proved the path, and measured from that
+    // descriptor. This probe is where the geometry comes from, so a probe
+    // of one file and an attachment of another is the whole of the second
+    // variant in issue #660.
+    //
+    // Measuring the file and opening it are the image's own dead ends -- a
+    // parent that was replaced, or one this user cannot read -- rather than
+    // the sandbox being unavailable.
+    let (input_backing, input_size) = if origin == PathOrigin::Walked {
+        BackingStore::open_proved(input_path).not_described()?
+    } else {
+        // Not the stat's length, which is zero for a device node (#1045).
+        let input_size = input_byte_length(input_path).not_described()?;
+        (
+            BackingStore::open(input_path, true, None, false).not_described()?,
+            input_size,
+        )
+    };
 
     // The store is let go here: a path can be opened again for nothing, so
     // there is nobody for it to be handed on to.
@@ -5136,6 +5149,12 @@ fn discover_backing_chain(
     // (issue #608). Carrying the link is what lets the next iteration
     // judge the parent it is about to examine.
     let mut differencing_child: Option<(std::path::PathBuf, ImageFormat)> = None;
+    // `current` is the path the operator named until the first hop, and a
+    // reference read out of an image after it. Each reassignment below sets
+    // this, rather than it being derived from how far the walk has got,
+    // because the walk has three ways to take a hop and a count would have
+    // to agree with all of them.
+    let mut origin = PathOrigin::Argument;
 
     loop {
         // Check for circular references
@@ -5199,6 +5218,7 @@ fn discover_backing_chain(
             // chain discovery with the parent image.
             if let Some(ref hint) = resolved.parent_hint {
                 current = validate_backing_path(&current, hint, security_config)?;
+                origin = PathOrigin::Walked;
                 continue;
             }
             break;
@@ -5212,7 +5232,7 @@ fn discover_backing_chain(
         // could not resolve. `info` reports and refuses nothing, and a
         // parent that resolved but cannot be described is the same kind
         // of dead end as one that did not resolve.
-        let info_result = match execute_info_operation(&current, sector_size, false) {
+        let info_result = match execute_info_operation(&current, sector_size, false, origin) {
             Ok(result) => result,
             // A sandbox that could not start is never a dead end in the
             // image, so it skips the fail-soft arm entirely and fails
@@ -5534,7 +5554,10 @@ fn discover_backing_chain(
                             chain.len(),
                             &seen_paths,
                         ) {
-                            Ok(backing_resolved) => current = backing_resolved,
+                            Ok(backing_resolved) => {
+                                current = backing_resolved;
+                                origin = PathOrigin::Walked;
+                            }
                             Err(reason) => {
                                 eprintln!(
                                     "instar: backing chain stops at {}: parent '{}' {}",
@@ -5554,6 +5577,7 @@ fn discover_backing_chain(
                         let backing_resolved =
                             validate_backing_path(&current, &backing_path, security_config)?;
                         current = backing_resolved;
+                        origin = PathOrigin::Walked;
                     }
                 }
             }
@@ -5888,6 +5912,37 @@ fn descriptor_device_capacity(extents: &[DescriptorExtent]) -> u64 {
         .map_or(0, |last| last.device_offset + last.device_len)
 }
 
+/// Where a path handed to the host came from, which decides how it may be
+/// opened.
+///
+/// A path the operator typed is theirs to spell as they like, symlinks
+/// included: `instar info /var/images/latest.qcow2` must keep working when
+/// `latest.qcow2` is a link. A path read out of an image is not, and
+/// `chain::validate_backing_path` has already proved it symlink-free and
+/// inside the allowlist -- so the open that follows must find the file that
+/// proof was about, which means refusing to follow a symlink that was not
+/// there when the walk looked (issue #660).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathOrigin {
+    /// An argument, as typed.
+    Argument,
+    /// Read out of an image and resolved by the allowlist walk.
+    Walked,
+}
+
+/// The origin of the path of the chain image at `position`.
+///
+/// `BackingChain::images` is ordered top to base, and only the top was named
+/// by the operator; every other entry is a reference read out of the image
+/// above it and resolved by the allowlist walk.
+fn path_origin(position: usize) -> PathOrigin {
+    if position == 0 {
+        PathOrigin::Argument
+    } else {
+        PathOrigin::Walked
+    }
+}
+
 /// Open the backing store for one chain image's device, and the
 /// capacity to expose for it.
 ///
@@ -5896,8 +5951,15 @@ fn descriptor_device_capacity(extents: &[DescriptorExtent]) -> u64 {
 /// it. Every other image's device is the image's own file. The
 /// descriptor's own bytes are not in the device at all: they are the
 /// descriptor's text, and the disk's content is the extents.
+///
+/// A `Walked` path is opened once, and its length comes from that
+/// descriptor rather than from a second open of the name: the geometry
+/// handed to the guest has to describe the file the guest will read.
+/// Extent files are always image-named, whatever their owner's origin, so
+/// a descriptor's members take the proved open either way.
 fn open_chain_image_backing(
     image: &ChainImage,
+    origin: PathOrigin,
 ) -> Result<(BackingStore, u64), Box<dyn std::error::Error>> {
     if image.is_vmdk_descriptor() {
         let extents = layout_descriptor_extents(image)?;
@@ -5907,6 +5969,9 @@ fn open_chain_image_backing(
             .collect();
         let capacity = descriptor_device_capacity(&extents);
         return Ok((BackingStore::open_concatenated(&members, true)?, capacity));
+    }
+    if origin == PathOrigin::Walked {
+        return Ok(BackingStore::open_proved(&image.path)?);
     }
     let backing = BackingStore::open(&image.path, true, None, false)?;
     let capacity = input_byte_length(&image.path)?;
@@ -6155,8 +6220,11 @@ fn open_chain_devices(
 ) -> Result<usize, Box<dyn std::error::Error>> {
     let mut idx = start_idx;
 
-    for image in chain.images().iter() {
-        let (backing, file_size) = open_chain_image_backing(image)?;
+    // Index 0 is the image the operator named and the rest were read out of
+    // the one above them, as `BackingChain::images` documents, so the origin
+    // is the position.
+    for (position, image) in chain.images().iter().enumerate() {
+        let (backing, file_size) = open_chain_image_backing(image, path_origin(position))?;
         let mmio = device_mmio_base(idx);
         let vq = device_vq_base(idx);
         let device = VirtioBlockDevice::new(
@@ -6190,8 +6258,10 @@ fn open_chain_devices(
         // are never attached as devices of their own, which is what
         // keeps a 26-extent image's slot count at one.
         for data_file in image.data_devices() {
-            let data_backing = BackingStore::open(&data_file.path, true, None, false)?;
-            let data_size = input_byte_length(&data_file.path)?;
+            // An external data file's path is image-derived at every
+            // position in the chain, the top image's included, so it is
+            // opened as proved and measured from that descriptor.
+            let (data_backing, data_size) = BackingStore::open_proved(&data_file.path)?;
             let mmio = device_mmio_base(idx);
             let vq = device_vq_base(idx);
             let device = VirtioBlockDevice::new(
@@ -6258,7 +6328,9 @@ fn open_chain_devices_rw(
     let mut idx = start_idx;
     let mut slot_in_chain: usize = 0;
 
-    for image in chain.images().iter() {
+    // `slot_in_chain` counts devices, data devices included, so the chain
+    // position an origin depends on is the enumeration and not that counter.
+    for (position, image) in chain.images().iter().enumerate() {
         let is_rw = rw_slots.contains(&slot_in_chain);
         // A descriptor's device spans its extent files, and a write
         // across them cannot be routed without saying which file it
@@ -6288,7 +6360,7 @@ fn open_chain_devices_rw(
                 std::fs::metadata(&image.path)?.len(),
             )
         } else {
-            open_chain_image_backing(image)?
+            open_chain_image_backing(image, path_origin(position))?
         };
         let file_size = if is_rw {
             rw_capacity_hint.unwrap_or(on_disk_size).max(on_disk_size)
@@ -6317,15 +6389,13 @@ fn open_chain_devices_rw(
         // them and an `rw_slots` index still counts devices.
         for data_file in image.data_devices() {
             let is_rw = rw_slots.contains(&slot_in_chain);
-            let data_backing = if is_rw {
-                BackingStore::open_rw_existing(&data_file.path, None)?
+            let (data_backing, data_size) = if is_rw {
+                (
+                    BackingStore::open_rw_existing(&data_file.path, None)?,
+                    std::fs::metadata(&data_file.path)?.len(),
+                )
             } else {
-                BackingStore::open(&data_file.path, true, None, false)?
-            };
-            let data_size = if is_rw {
-                std::fs::metadata(&data_file.path)?.len()
-            } else {
-                input_byte_length(&data_file.path)?
+                BackingStore::open_proved(&data_file.path)?
             };
             let mmio = device_mmio_base(idx);
             let vq = device_vq_base(idx);
@@ -8528,7 +8598,8 @@ mod chain_config_writer_tests {
         }
 
         let laid_out = layout_descriptor_extents(&image).expect("layout");
-        let (mut store, capacity) = open_chain_image_backing(&image).expect("device");
+        let (mut store, capacity) =
+            open_chain_image_backing(&image, PathOrigin::Argument).expect("device");
         assert_eq!(capacity, 1024 + 512, "the padded lengths are the device");
         assert_eq!(capacity, descriptor_device_capacity(&laid_out));
 
@@ -8586,7 +8657,8 @@ mod chain_config_writer_tests {
             "the layout is the lengths discovery recorded, not the files as they are now"
         );
 
-        let (mut store, capacity) = open_chain_image_backing(&image).expect("device");
+        let (mut store, capacity) =
+            open_chain_image_backing(&image, PathOrigin::Argument).expect("device");
         assert_eq!(capacity, 1024 + 512);
         let mut buf = [0u8; 4];
         store
@@ -13616,7 +13688,7 @@ fn probe_commit_target(
     forced_format: Option<&str>,
     label: &str,
 ) -> Result<ProbedCommitTarget, Box<dyn std::error::Error>> {
-    let info = execute_info_operation(path, 65536, false)
+    let info = execute_info_operation(path, 65536, false, PathOrigin::Argument)
         .map_err(|e| -> Box<dyn std::error::Error> { format!("commit: {label}: {e}").into() })?;
 
     // Honour an explicit format override. Refuse anything other

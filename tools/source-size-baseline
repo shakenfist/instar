@@ -37,10 +37,10 @@
 2137 src/operations/rebase/src/main.rs
 2213 src/operations/snapshot/src/main.rs
 11546 src/shared/src/lib.rs
-2832 src/vmm/src/backing.rs
+3012 src/vmm/src/backing.rs
 3715 src/vmm/src/chain.rs
 1523 src/vmm/src/fetch/connect.rs
-32236 src/vmm/src/main.rs
+32308 src/vmm/src/main.rs
 1919 src/vmm/src/vmdk_create.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py
@@ -56,4 +56,4 @@
 1715 tests/test_measure.py
 1760 tests/test_rebase.py
 2881 tests/test_resize.py
-4053 tools/mutate-differencing.sh
+4050 tools/mutate-differencing.sh

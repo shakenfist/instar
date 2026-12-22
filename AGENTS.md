@@ -16,6 +16,16 @@ files, and the header fields the in-place operations (resize, rebase,
 amend, bitmap) probe before launch; ARCHITECTURE.md lists them. A new
 host-side read of image bytes belongs in that list.
 
+Two rules bind every host-side open of an image path. The file type is
+tested through the descriptor just opened and never through a `stat` of
+the path before it, because two resolutions of one name are two files if
+anything replaced it in between. And a path read out of an image rather
+than typed by the operator is opened with
+`openat2(RESOLVE_NO_SYMLINKS)`, so that what the backing-path allowlist
+walk proved still holds at the open; `BackingStore::open_proved` is that
+open, and `PathOrigin` is which paths it is for. See
+[docs/security.md](docs/security.md#what-a-path-may-name).
+
 ## Where the documentation lives
 
 | Question | Document |

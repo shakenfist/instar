@@ -173,10 +173,11 @@ impl FinalisedExtents {
 /// store whose every read answers zeros -- a wrong answer reported as a
 /// success, which is worse than the wait.
 ///
-/// `fetch::scope` asks it of an argument before anything is opened. It is
-/// public because the answer belongs with the file handling rather than
-/// with the gate, and because a path that arrives from an image rather
-/// than from an argument needs the same question asked of it.
+/// One predicate for the two places a path arrives from: `fetch::scope`
+/// asks it of an argument before anything is opened, and
+/// [`open_proved_file`] asks it of a reference read out of an image, where
+/// no argument gate can see it. The refusals differ because what the user
+/// can do about them differs; what counts as unreadable does not.
 pub fn unreadable_file_type(metadata: &std::fs::Metadata) -> Option<&'static str> {
     use std::os::unix::fs::FileTypeExt;
 
@@ -188,6 +189,86 @@ pub fn unreadable_file_type(metadata: &std::fs::Metadata) -> Option<&'static str
     } else {
         None
     }
+}
+
+/// Open a path for reading, refusing to follow a symlink in any component.
+///
+/// For a path `chain::validate_backing_path` returned, and only for one.
+/// That function proves every component of a backing path is symlink-free
+/// and inside the allowlist, and hands back the physical path it proved;
+/// the open that follows is a *second* resolution of the same name, so
+/// whatever replaced a component in between is what the second resolution
+/// finds, and the file read is not provably the file proved. The default
+/// allowlist is the directory holding the image the user pointed at, which
+/// in the "inspect an image someone sent me" case is attacker-writable.
+///
+/// `RESOLVE_NO_SYMLINKS` makes the kernel enforce the walk's own finding at
+/// the moment of the open: any component that is a symlink now fails the
+/// open rather than being followed. A component swapped for a different
+/// *real* directory is not refused and does not need to be -- the path is
+/// still the path the allowlist admitted.
+///
+/// `O_NONBLOCK` is set for the reason the extent reads set it: the path is
+/// image-derived, and a FIFO would otherwise wait here for a writer with no
+/// timeout. What is behind the path is then tested through the descriptor
+/// just opened, never through a third resolution of the name.
+///
+/// A kernel without `openat2` (Linux 5.6) fails the open rather than
+/// falling back: the fallback is the unproved open this exists to replace.
+///
+/// The file type is the caller's to test, through the descriptor returned
+/// and never through the path again. [`open_proved_file`] applies the rule
+/// for a whole image; `open_concatenated` applies a stricter one of its own
+/// to a VMDK extent, which has a span to account for and so cannot be a
+/// device node either.
+fn open_without_following(path: &Path) -> io::Result<File> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::FromRawFd;
+
+    let as_c = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL byte"))?;
+    // `open_how` is `#[non_exhaustive]` and the kernel reads it by the size
+    // passed below, so it is zeroed and then filled: a field this build does
+    // not know about has to be zero, which is what the ABI asks of it.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK) as u64;
+    how.resolve = libc::RESOLVE_NO_SYMLINKS;
+    // SAFETY: `as_c` is a NUL-terminated path that outlives the call, `how`
+    // is a fully initialised `open_how` whose size is passed as the kernel
+    // requires, and the descriptor returned is handed straight to `File`,
+    // which owns it from here.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
+            as_c.as_ptr(),
+            &how as *const libc::open_how,
+            std::mem::size_of::<libc::open_how>(),
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd as std::os::unix::io::RawFd) })
+}
+
+/// Open a proved path and refuse what holds no image.
+///
+/// The type test is an `fstat` of the descriptor just opened, so the file
+/// examined is the file read.
+fn open_proved_file(path: &Path) -> io::Result<File> {
+    let file = open_without_following(path)?;
+    if let Some(kind) = unreadable_file_type(&file.metadata()?) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "'{}' is {kind}, which holds no image to read",
+                path.display()
+            ),
+        ));
+    }
+    Ok(file)
 }
 
 /// The length of an opened input in bytes, for a file that may be a
@@ -318,6 +399,33 @@ impl BackingStore {
         })
     }
 
+    /// Open a read-only store over a path `chain::validate_backing_path`
+    /// proved, and measure it from the descriptor that was opened.
+    ///
+    /// Two resolutions of one name are two files if anything replaced it in
+    /// between, so this takes one: the length comes from
+    /// [`input_length`] of this descriptor rather than from a second open
+    /// of the path, which is what `input_byte_length` does and what made
+    /// the geometry handed to the guest describable from a different file
+    /// than the one finally read.
+    ///
+    /// Returns the store and its length, because every caller needs both
+    /// and neither may come from a separate look at the path.
+    pub fn open_proved(path: &Path) -> io::Result<(Self, u64)> {
+        let file = open_proved_file(path)?;
+        let length = input_length(&file)?;
+        Ok((
+            Self {
+                storage: Storage::Single(file),
+                capacity: length,
+                current_size: length,
+                sparse: false,
+                spool: None,
+            },
+            length,
+        ))
+    }
+
     /// Open a read-only backing store spanning several files, read back
     /// to back as one address space.
     ///
@@ -362,11 +470,12 @@ impl BackingStore {
             // what kind of file it may point at. Opening a FIFO blocks
             // until a writer appears, with no timeout, so the operation
             // would hang rather than fail; `O_NONBLOCK` returns
-            // instead. On a regular file the flag does nothing.
-            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(path)?;
+            // instead. On a regular file the flag does nothing. The open
+            // also refuses to follow a symlink in any component, because
+            // these paths were proved symlink-free by a walk that ran
+            // before it and a second resolution of a name is not bound by
+            // what the first one found.
+            let file = open_without_following(path)?;
             // Only a regular file has a length. `metadata().len()` is 0
             // for a FIFO, a block device and a character device, so a
             // member that is any of those would contribute its whole
@@ -1352,6 +1461,77 @@ mod tests {
     // instead of skipping, and a second copy of it is how one of the two
     // would come to skip silently.
     use crate::fetch::test_support::{pattern, spawn_test_fetcher, write_fixture};
+
+    /// A directory whose own path holds no symlink, so that a test of
+    /// `RESOLVE_NO_SYMLINKS` is a test of what it put there and not of
+    /// whatever the system's temporary directory happens to be.
+    fn physical_tempdir() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let physical = tmp.path().canonicalize().unwrap();
+        (tmp, physical)
+    }
+
+    #[test]
+    fn a_proved_path_opens_and_is_measured_from_its_own_descriptor() {
+        let (_tmp, dir) = physical_tempdir();
+        let image = dir.join("backing.qcow2");
+        std::fs::write(&image, vec![7u8; 8192]).unwrap();
+
+        let (store, length) = BackingStore::open_proved(&image).expect("a proved path opens");
+        assert_eq!(length, 8192);
+        assert_eq!(store.capacity, 8192);
+    }
+
+    #[test]
+    fn a_symlinked_component_fails_the_proved_open() {
+        // The walk proves a backing path symlink-free and hands back the
+        // physical path; anything that is a symlink by the time of the open
+        // was not what the walk proved, whether it is the last component or
+        // a directory on the way to it. Both are refused, which is the whole
+        // of the TOCTOU this open closes.
+        let (_tmp, dir) = physical_tempdir();
+        let real_dir = dir.join("images");
+        std::fs::create_dir(&real_dir).unwrap();
+        let image = real_dir.join("backing.qcow2");
+        std::fs::write(&image, vec![0u8; 512]).unwrap();
+
+        let linked_file = dir.join("link.qcow2");
+        std::os::unix::fs::symlink(&image, &linked_file).unwrap();
+        let linked_dir = dir.join("link-dir");
+        std::os::unix::fs::symlink(&real_dir, &linked_dir).unwrap();
+
+        assert!(BackingStore::open_proved(&image).is_ok());
+        for through_a_link in [linked_file, linked_dir.join("backing.qcow2")] {
+            assert!(
+                BackingStore::open_proved(&through_a_link).is_err(),
+                "{} was opened through a symlink",
+                through_a_link.display()
+            );
+        }
+    }
+
+    #[test]
+    fn a_proved_path_naming_a_fifo_is_refused_without_a_writer() {
+        // A backing reference may name any file type inside the allowlist.
+        // `O_NONBLOCK` is what makes the open return at all, and the type
+        // test is what stops the FIFO being served as a zero-length image.
+        // The timeout is here because the failure this pins is a wait, so a
+        // direct assertion would hang the run instead of failing it.
+        let (_tmp, dir) = physical_tempdir();
+        let fifo = dir.join("backing.qcow2");
+        let as_c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
+
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(BackingStore::open_proved(&fifo).map(|_| ()));
+        });
+        let error = answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the open returns without a writer")
+            .expect_err("a FIFO holds no image");
+        assert!(error.to_string().contains("a named pipe"), "{error}");
+    }
 
     #[test]
     fn a_spooled_store_refuses_writes_rather_than_appending() {

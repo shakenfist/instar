@@ -145,6 +145,18 @@ A reference is checked in this order:
    result is "outside allowed paths", even if the absolute path does not
    exist. `instar commit` never uses the fallback for the file it writes
    into; see [Commit](commit.md#-b-resolution).
+4. The file is opened with `openat2(RESOLVE_NO_SYMLINKS)`, which repeats
+   step 2's finding as a condition the kernel enforces at the moment of
+   the open. Validation returns a path, and the open is a second
+   resolution of that name, so a component replaced by a symlink in
+   between would otherwise be followed out of the allowlist; this way the
+   open fails instead. A component replaced by a different *real*
+   directory is not refused, and does not need to be: the path is still
+   one the allowlist admits. The length instar gives the guest comes from
+   that descriptor rather than from a third look at the path. A reference
+   naming a FIFO or a socket is refused here by name, since neither holds
+   an image and a read-only open of one waits for a writer that may never
+   come; see [Security](security.md#what-a-path-may-name).
 
 ### Configuration
 

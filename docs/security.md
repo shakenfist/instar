@@ -216,7 +216,10 @@ which is the previous section's subject.
 
 ### What a path may name
 
-An argument must name something instar can read. A path naming a FIFO or
+Every path instar opens is either one the operator typed or one it read out
+of an image, and the two are trusted differently.
+
+**An argument must name something instar can read.** A path naming a FIFO or
 a Unix socket is refused before anything is opened:
 
 ```
@@ -238,6 +241,19 @@ Only the arguments an operation *reads* are tested. A FIFO named as an
 output is not refused here, because a read-write open of one returns rather
 than waiting: `create -f raw` on a FIFO fails at its `ftruncate` and leaves
 the node alone, which is behaviour the tests pin.
+
+**A path read out of an image is opened as the walk proved it.** The
+allowlist walk establishes that every component of a backing path is
+symlink-free and inside the allowlist, and returns the physical path it
+proved. The open that follows is a second resolution of that name, so
+instar makes it with `openat2(RESOLVE_NO_SYMLINKS)`: a component that is a
+symlink by the time of the open fails the open instead of being followed
+out of the allowlist. The length the guest is given comes from that same
+descriptor rather than from another look at the path, so the geometry
+describes the file the guest reads. The default allowlist is the directory
+holding the image the operator pointed at, which in the "inspect an image
+someone sent me" case is a directory that whoever sent it may be able to
+write.
 
 ### Concurrent writers
 
