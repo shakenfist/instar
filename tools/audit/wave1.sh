@@ -128,7 +128,7 @@ green "PASS: mermaid-lint"
 echo
 
 # The info-output parity gate, for the changes it was written for. It
-# builds the merge-base's instar as well as this tree's and requires
+# builds the base's instar as well as this tree's and requires
 # byte-identical `instar info` output over every differencing fixture,
 # so it is the only check here that can say a parser change left
 # behaviour alone. It was committed as a gate -- its own header says so
@@ -138,7 +138,8 @@ echo
 # Scoped, because it costs a second full build: it runs when the audit
 # scope touches the vhd or vhdx crates, or the script itself. Any
 # change that means to alter info output will fail it, which is the
-# point: say so, by not claiming parity.
+# point: say so, by not claiming parity. The base is the merge-base with
+# origin/develop, or the one the scope option names when one is given.
 if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
     # The pattern is audit-scope.sh's, so tools/audit/test-audit-scope.sh
     # can assert that it selects these crates out of a real scope rather
@@ -154,14 +155,15 @@ if [[ -n "$PARITY_SCOPE" ]]; then
     # push-audit branch it is current develop, which is the whole of
     # issue #1159.
     if [[ "$AUDIT_SCOPE_EXPLICIT" -eq 1 ]]; then
-        PARITY_BASE="explicit"
+        PARITY_CAN_RUN=1
     else
-        PARITY_BASE="$(git merge-base origin/develop HEAD 2>/dev/null || true)"
-        if [[ "$PARITY_BASE" == "$(git rev-parse HEAD)" ]]; then
-            PARITY_BASE=""
+        PARITY_CAN_RUN=0
+        PARITY_MERGE_BASE="$(git merge-base origin/develop HEAD 2>/dev/null || true)"
+        if [[ -n "$PARITY_MERGE_BASE" && "$PARITY_MERGE_BASE" != "$(git rev-parse HEAD)" ]]; then
+            PARITY_CAN_RUN=1
         fi
     fi
-    if [[ -z "$PARITY_BASE" ]]; then
+    if [[ "$PARITY_CAN_RUN" -eq 0 ]]; then
         # Nothing to compare against: on develop itself, or with no
         # origin/develop to compute a merge-base from. Said out loud
         # rather than skipped quietly, because the files that ask for
@@ -185,7 +187,7 @@ if [[ -n "$PARITY_SCOPE" ]]; then
         ./tools/verify-info-output-parity.sh "${WAVE1_ARGV[@]+"${WAVE1_ARGV[@]}"}"
         PARITY_RC=$?
         if [[ "$PARITY_RC" -eq 1 ]]; then
-            red "FAIL: instar info output differs from the merge-base build"
+            red "FAIL: instar info output differs from the base build"
             red "      (if the change means to alter info output, say so and"
             red "       do not claim parity)"
             exit 10

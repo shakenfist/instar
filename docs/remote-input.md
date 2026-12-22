@@ -301,10 +301,10 @@ survives in a message: not its length, not a hash of it. This holds for every
 failure path that names the input, including a mid-read failure in `info` and
 `check`, which name the read that stopped them rather than reporting that no
 result arrived. A read that fails during the header parse ends the run even
-when the parse still produced a result (a read failure found after the
-description was printed leaves it on stdout and exits non-zero): the connection that served the parse
+when the parse still produced a result: the connection that served the parse
 cannot serve the operation, and the run is not restarted against a second open
-of the URL. `create -o backing_file=<URL>` is refused by name, the same
+of the URL. A read failure found after `info` printed its description leaves
+the description on stdout and exits non-zero. `create -o backing_file=<URL>` is refused by name, the same
 as `-b`, rather than being reported as a missing local file.
 
 A server asking to be read more slowly is its own sentence. A `429` or `503`,

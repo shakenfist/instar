@@ -21,8 +21,8 @@
 /// they did before the split.
 #[derive(Debug)]
 pub(crate) enum InfoOperationError {
-    /// instar could not run the guest at all. Says nothing about the
-    /// image.
+    /// The failure is instar's own -- the sandbox could not start, or
+    /// stopped serving the guest -- so it says nothing about the image.
     SandboxUnavailable(Box<dyn std::error::Error>),
     /// The guest ran, or the image could not even be opened to run it
     /// on, and no description came back.

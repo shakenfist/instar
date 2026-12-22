@@ -126,11 +126,11 @@ fn arm_kick_signal() -> bool {
 /// addresses come from its own fixed DMA pool -- so this is about
 /// failing honestly rather than about defence.
 ///
-/// The same applies to every other way the thread can stop serving a
-/// queue, and for the same reason: the guest's wait became unbounded,
-/// so anything that ends the polling without ending the run is a hang.
-/// Each of the loop's exits records here, and [`IoThread::new`] backs
-/// them with a catch for a panic that unwinds past all of them.
+/// Every way the thread can stop serving a queue is carried the same
+/// way, because the guest's wait is unbounded: anything that ends the
+/// polling without ending the run is a hang. Each of the loop's exits
+/// records here, and [`IoThread::new`] backs them with a catch for a
+/// panic that unwinds past all of them.
 pub struct FatalIoError {
     /// The first failure recorded. Later ones are dropped: the first is
     /// the one that explains the run, and the queue may well fail again
@@ -258,6 +258,12 @@ fn record_lost_io_thread(running: &AtomicBool, fatal: &FatalIoError, panicked: b
 ///
 /// Bounded by `running`, which [`IoThread::stop`] clears before it
 /// joins, so the join waits at most one cadence.
+///
+/// For the setup-time exits (no devices, epoll setup) the kick can arrive
+/// before the vCPU has first entered `KVM_RUN`, or while it is still
+/// being configured. That is harmless: `SA_RESTART` is installed and the
+/// setup ioctls are not interrupted by it, and the repeat covers a kick
+/// that lands before the vCPU is in `KVM_RUN`.
 fn kick_until_seen(running: &AtomicBool, fatal: &FatalIoError) {
     while running.load(Ordering::Acquire) && fatal.needs_kick() {
         thread::sleep(Duration::from_millis(POLL_TIMEOUT_MS as u64));
@@ -379,9 +385,9 @@ impl IoThread {
         stats: SharedStats,
         fatal: Arc<FatalIoError>,
     ) {
-        // Recorded rather than printed, like every other exit below: a
-        // message on stderr does not fail the run, and a guest whose
-        // virtqueue nothing is polling waits for ever.
+        // Recorded, never printed: a message on stderr does not fail the
+        // run, and a guest whose virtqueue nothing is polling waits for
+        // ever.
         if devices.is_empty() {
             fatal.record("the host's I/O thread was started with no devices".to_string());
             return;
@@ -456,8 +462,7 @@ impl IoThread {
                     // Process the queue. A poisoned lock means another
                     // thread panicked holding this device, and the
                     // request in the queue is one the guest is waiting
-                    // on: dropping it silently, as this did, leaves that
-                    // wait unbounded (issue #1163).
+                    // on, so it fails the run (issue #1163).
                     let Ok(mut device) = io_device.device.lock() else {
                         fatal.record(format!(
                             "the host could not reach device {dev_idx}: its lock was \

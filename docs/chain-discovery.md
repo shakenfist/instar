@@ -444,9 +444,9 @@ The last row is not the image's business at all. `execute_info_operation`
 raises one error type for two unrelated things: the guest ran and could
 not describe the image, and instar could not run a guest -- `/dev/kvm`
 gone, a guest binary missing, a register ioctl the kernel refused, a
-vCPU that would not enter. Both used to end the listing and exit 0,
-which reported instar's own breakage as the chain's shape. The error now
-says which it is, and only the first is a dead end the walk may swallow
+vCPU that would not enter. The error says which it is, and only the
+first is a dead end the walk may swallow; swallowing the second would
+report instar's own breakage as the chain's shape
 (issue #982). It reaches that arm rarely, because the same environment
 usually fails the top-of-chain call first, which propagates; the window
 is a failure that starts between the child's info run and the parent's.

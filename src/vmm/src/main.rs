@@ -17979,11 +17979,10 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
         )
         .into());
     }
-    // A failure recorded after the result was printed. The gate at the
-    // result itself catches the ordinary case, where the read fails
-    // while the guest is still parsing; this is the same refusal for one
-    // that arrives later, and words it differently because the
-    // description is already on stdout and cannot be taken back.
+    // A failure recorded after the result was printed: the description is
+    // already on stdout and cannot be taken back. No test reaches this arm,
+    // which needs a fault between the result and HLT; HTTP faults key on
+    // request ranges, not guest progress.
     if let Some(reason) = read_failure {
         return Err(input_read_failure_error(
             "info",

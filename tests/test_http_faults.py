@@ -184,9 +184,10 @@ class TestRemoteFailuresPartwayThrough(InstarTestBase):
         would do it too, but only by counting requests, and the count
         moves whenever prefetch or chunking changes.
 
-        Zero-filled and sparse: `info` reports a zeroed raw image as `raw`,
-        which is what the detection below has to reach to probe for a VHD
-        footer at all.
+        Zero-filled and sparse: header detection falls through to raw,
+        which is what reaches the VHD footer probe. The partition-table
+        rule names the file `unknown` only afterwards, once the probe has
+        already read the final sector.
         """
         directory = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, directory, True)

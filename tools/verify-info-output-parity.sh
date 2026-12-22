@@ -44,9 +44,9 @@
 #      reported as an error rather than a pass: a gate that compared no
 #      image that could have changed proves nothing.
 #
-# Exit status: 0 if every compared image matched; non-zero otherwise, so
-# this can be used as a CI/review gate. A build failure in either tree, and a run that compared
-# nothing, both exit 2 rather than falling through to a pass.
+# Exit status: 0 if every image matched; 1 on a difference; 2 on a build
+# failure or a run that compared nothing; 9 on a bad invocation (--range
+# with --commits-file, an unparseable range) from the shared scope library.
 #
 # Requires: docker (for `make instar`), git, jq, diff. Does not require
 # sudo — /dev/kvm must be group-readable/writable by the invoking user (the
@@ -114,6 +114,10 @@ case "$AUDIT_SCOPE_MODE" in
         if [ "$AUDIT_SCOPE_EXPLICIT" -eq 1 ]; then
             left="${AUDIT_SCOPE_RANGE%%..*}"
             right="${AUDIT_SCOPE_RANGE##*..}"
+            if [ -z "$left" ] || [ -z "$right" ]; then
+                echo "error: --range $AUDIT_SCOPE_RANGE has an empty side; pass REV..REV" >&2
+                exit 2
+            fi
             if [ "$AUDIT_SCOPE_RANGE" != "${AUDIT_SCOPE_RANGE/.../}" ]; then
                 BASE="$(git merge-base "$left" "$right")"
                 BASE_FROM="git merge-base $left $right"
