@@ -49,6 +49,7 @@ LIB="${SCRIPT_DIR}/audit-scope.sh"
 WAVE1="${SCRIPT_DIR}/wave1.sh"
 WAVE2="${SCRIPT_DIR}/wave2-mechanical.sh"
 SCOPE_PATCH="${SCRIPT_DIR}/scope-patch.sh"
+PARITY="${SCRIPT_DIR}/../verify-info-output-parity.sh"
 
 # Same idiom as test-inline-script-check.sh: one work directory, removed
 # on any exit, so nothing is left in /tmp and no path is predictable.
@@ -139,6 +140,9 @@ install_tools_into() {
     mkdir -p "${dir}/tools/audit"
     cp "$LIB" "$SCOPE_PATCH" "$WAVE2" "${SCRIPT_DIR}/diff-added-lines.awk" \
         "${SCRIPT_DIR}/source-size.sh" "${dir}/tools/audit/"
+    # One level up, where it lives, so it resolves the same repository
+    # root and sources the copy of the library beside it.
+    cp "$PARITY" "${dir}/tools/"
 }
 
 # expect_names NAME EXPECTED ACTUAL -- compare two newline-delimited
@@ -745,6 +749,114 @@ tools/verify-info-output-parity.sh'
 actual="$(in_fixture "audit_scope_parity_filter < '${WORK}/parity-shapes.txt'")"
 expect_names "selects both crates and the script, and nothing adjacent" \
     "$expected" "$actual"
+
+echo
+start "the info-output parity gate refuses a base that cannot change the binary"
+# The whole of issue #1159. On a push-audit branch the merge-base with
+# origin/develop is current develop and the branch's own commits are
+# plan and record files, so the two trees this gate builds are the same
+# binary and all 222 images compare equal. It reported that as
+# "byte-identical ... for all 222 compared images".
+#
+# The check is on the diff the two *builds* differ by -- base to HEAD --
+# and not on the named scope, because that diff is what either makes the
+# comparison meaningful or makes it vacuous.
+#
+# Every accepted case stops at the manifest check, which these fixtures
+# have not got. That is deliberate: it is the first thing after the base
+# is settled, so reaching it proves the invocation was accepted and that
+# nothing has started a build.
+parity_in() {
+    local dir="$1"
+    shift
+    (cd "${dir}" && ./tools/verify-info-output-parity.sh "$@" 2>&1)
+}
+
+# A copy with an origin/develop, so the default (no-option) path can run
+# at all: the shared fixture has no remote, and giving it one would
+# change what every case above resolves.
+AUDITED="${WORK}/push-audit"
+cp -a "${FIX}" "${AUDITED}"
+git -C "${AUDITED}" update-ref refs/remotes/origin/develop "$(git -C "${FIX}" rev-parse develop)"
+
+out="$(parity_in "${AUDITED}")"
+rc=$?
+if [ "$rc" -eq 2 ] && [[ "$out" == *"src Makefile, so both trees build the same binary"* ]]; then
+    ok "a push-audit branch's own commits are refused instead of reported as parity"
+else
+    fail "the parity gate accepted a branch that cannot change the binary (rc=$rc)"
+    # shellcheck disable=SC2001  # see the multi-line note in expect_names above
+    sed 's/^/      /' <<< "$out" | head -20 >&2
+fi
+
+# The same branch with one line of the build changed: the default path
+# has to keep working, since that is every ordinary pre-push use.
+git -C "${AUDITED}" -c user.email=t@e -c user.name=T -c commit.gpgsign=false \
+    commit -q --allow-empty -m 'touch the build' >/dev/null
+printf 'changed\n' >> "${AUDITED}/src/crates/vhdx/src/lib.rs"
+git -C "${AUDITED}" add -A
+git -C "${AUDITED}" -c user.email=t@e -c user.name=T -c commit.gpgsign=false \
+    commit -q -m 'change the vhdx crate'
+out="$(parity_in "${AUDITED}")"
+rc=$?
+if [ "$rc" -eq 2 ] \
+    && [[ "$out" == *"git merge-base origin/develop HEAD"* ]] \
+    && [[ "$out" == *"manifest not found"* ]]; then
+    ok "the default merge-base path still runs when the branch touches the build"
+else
+    fail "the parity gate stopped accepting an ordinary pre-push branch (rc=$rc)"
+    # shellcheck disable=SC2001  # see the multi-line note in expect_names above
+    sed 's/^/      /' <<< "$out" | head -20 >&2
+fi
+
+# What a push audit is told to pass instead: the audited merges. The
+# base is then the first one's first parent, from before the work.
+printf '%s\n' "${M2}" > "${WORK}/parity-src.txt"
+out="$(parity_in "${FIX}" --commits-file "${WORK}/parity-src.txt")"
+rc=$?
+if [ "$rc" -eq 2 ] \
+    && [[ "$out" == *"Base commit (first parent of ${M2}): $(git -C "${FIX}" rev-parse "${M2}^1")"* ]] \
+    && [[ "$out" == *"manifest not found"* ]]; then
+    ok "--commits-file resolves its base from the first commit's first parent"
+else
+    fail "the parity gate did not resolve a base from --commits-file (rc=$rc)"
+    # shellcheck disable=SC2001  # see the multi-line note in expect_names above
+    sed 's/^/      /' <<< "$out" | head -20 >&2
+fi
+
+# The SHA, not just the sentence naming where it came from: a base read
+# off the wrong end of the range prints the same sentence.
+M2_PARENT="$(git -C "${FIX}" rev-parse "${M2}^1")"
+out="$(parity_in "${FIX}" --range "${M2}^1..${M2}")"
+rc=$?
+if [ "$rc" -eq 2 ] \
+    && [[ "$out" == *"Base commit (left side of ${M2}^1..${M2}): ${M2_PARENT}"* ]]; then
+    ok "--range takes its base from the range's left side"
+else
+    fail "the parity gate did not take its base from --range (rc=$rc)"
+    # shellcheck disable=SC2001  # see the multi-line note in expect_names above
+    sed 's/^/      /' <<< "$out" | head -20 >&2
+fi
+
+# The head side has to be in this worktree, because the worktree is what
+# gets built as the "current" binary. A range off to one side would
+# compare the base against work that is not there.
+git -C "${AUDITED}" checkout -q -b elsewhere develop
+printf 'other\n' > "${AUDITED}/src/crates/vhdx/src/other.rs"
+git -C "${AUDITED}" add -A
+git -C "${AUDITED}" -c user.email=t@e -c user.name=T -c commit.gpgsign=false \
+    commit -q -m 'work on another branch'
+ELSEWHERE="$(git -C "${AUDITED}" rev-parse elsewhere)"
+git -C "${AUDITED}" checkout -q work
+out="$(parity_in "${AUDITED}" --range "develop..${ELSEWHERE}")"
+rc=$?
+if [ "$rc" -eq 2 ] && [[ "$out" == *"not an ancestor of HEAD"* ]]; then
+    ok "a range whose head side this worktree does not contain is refused"
+else
+    fail "the parity gate accepted a range the worktree does not contain (rc=$rc)"
+    # shellcheck disable=SC2001  # see the multi-line note in expect_names above
+    sed 's/^/      /' <<< "$out" | head -20 >&2
+fi
 
 if [ "$FAILURES" -ne 0 ]; then
     echo "${FAILURES} failure(s)" >&2

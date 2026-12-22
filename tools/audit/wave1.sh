@@ -33,6 +33,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT" || exit 6
 
+# Kept before audit_scope_init consumes them, so the scope this script
+# was given can be handed on verbatim to the one gate that runs as its
+# own process. Reconstructing it from AUDIT_SCOPE_DESC would be a second
+# parser of the same options.
+WAVE1_ARGV=("$@")
+
 # shellcheck source=tools/audit/audit-scope.sh
 source "$SCRIPT_DIR/audit-scope.sh"
 audit_scope_init "$@"
@@ -142,14 +148,27 @@ else
     PARITY_SCOPE=""
 fi
 if [[ -n "$PARITY_SCOPE" ]]; then
-    PARITY_BASE="$(git merge-base origin/develop HEAD 2>/dev/null || true)"
-    if [[ -z "$PARITY_BASE" || "$PARITY_BASE" == "$(git rev-parse HEAD)" ]]; then
+    # Only asked when the scope is this script's default. With --range or
+    # --commits-file the parity script resolves its own base from the
+    # same option, and this merge-base says nothing about it -- on a
+    # push-audit branch it is current develop, which is the whole of
+    # issue #1159.
+    if [[ "$AUDIT_SCOPE_EXPLICIT" -eq 1 ]]; then
+        PARITY_BASE="explicit"
+    else
+        PARITY_BASE="$(git merge-base origin/develop HEAD 2>/dev/null || true)"
+        if [[ "$PARITY_BASE" == "$(git rev-parse HEAD)" ]]; then
+            PARITY_BASE=""
+        fi
+    fi
+    if [[ -z "$PARITY_BASE" ]]; then
         # Nothing to compare against: on develop itself, or with no
         # origin/develop to compute a merge-base from. Said out loud
         # rather than skipped quietly, because the files that ask for
         # this check are in the scope.
         echo "SKIP: info-output parity -- no merge-base to compare against"
-        echo "      (run \`git fetch origin\` if origin/develop is stale)"
+        echo "      (run \`git fetch origin\` if origin/develop is stale, or name"
+        echo "      the work with --range / --commits-file)"
         while IFS= read -r scoped; do echo "      scope: $scoped"; done \
             <<< "$PARITY_SCOPE"
     else
@@ -163,7 +182,7 @@ if [[ -n "$PARITY_SCOPE" ]]; then
         # images compared. Reporting both as a difference sends someone
         # whose testdata sibling is simply missing to look for a diff
         # that does not exist.
-        ./tools/verify-info-output-parity.sh
+        ./tools/verify-info-output-parity.sh "${WAVE1_ARGV[@]+"${WAVE1_ARGV[@]}"}"
         PARITY_RC=$?
         if [[ "$PARITY_RC" -eq 1 ]]; then
             red "FAIL: instar info output differs from the merge-base build"
@@ -173,9 +192,10 @@ if [[ -n "$PARITY_SCOPE" ]]; then
         elif [[ "$PARITY_RC" -ne 0 ]]; then
             red "FAIL: could not run the info-output parity gate (exit"
             red "      $PARITY_RC): it needs an ../instar-testdata checkout"
-            red "      holding the differencing fixtures, and a buildable"
-            red "      tree at both this commit and the merge-base. This is"
-            red "      not a statement about info output either way."
+            red "      holding the differencing fixtures, a buildable tree at"
+            red "      both this commit and the base, and a base whose diff to"
+            red "      HEAD reaches the build at all. This is not a statement"
+            red "      about info output either way."
             exit 11
         fi
         green "PASS: info-output parity"

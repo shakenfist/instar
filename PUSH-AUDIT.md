@@ -124,6 +124,26 @@ It performs (and exits non-zero on any failure):
   compare against (on `develop`, or with no
   `origin/develop`)
 
+  wave 1 hands it the same `--range` / `--commits-file` it
+  was given itself, and it takes its base from that: the
+  left side of `A..B`, `git merge-base A B` for `A...B`, or
+  the first audited commit's first parent for a commits
+  file, which is the tree from before the work. Pass one on
+  a push-audit branch. Without it the base is the merge-base
+  with `origin/develop`, which on such a branch is current
+  `develop` -- the two trees then build the same binary and
+  every image compares equal. It reported that as
+  "byte-identical ... for all 222 compared images". It now
+  refuses it instead: a base whose diff to `HEAD` touches
+  neither `src` nor the `Makefile` exits 2, naming what to
+  pass (issue #1159)
+
+  The head side is always this worktree, since that is what
+  it builds as the "current" binary, so every audited commit
+  has to be an ancestor of `HEAD` and a range or commit that
+  is not is refused -- a comparison against work the
+  worktree does not contain proves nothing about it
+
   Its scope is the two differencing parsers and the script,
   and nothing else. A change to the info operation, to the
   vmm's handling of an info result, or to the output
