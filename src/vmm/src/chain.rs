@@ -1157,17 +1157,15 @@ fn validate_reference(
     )
 }
 
-/// Maximum bytes of descriptor text the VMM will read from disk when
-/// resolving a VMDK descriptor, of any subformat. qemu-img emits
-/// descriptors well under 4 KB; capping small keeps the host-side
-/// parse cheap and bounds the memory taken by an untrusted file.
-///
-/// A descriptor longer than this is refused, not truncated. qemu-img
-/// clamps its own read to 1 MiB - 1 (`vmdk_read_desc()`; see
-/// `MAX_DESCRIPTOR_BYTES` in tests/helpers/vmdk_structure.py), so a
-/// descriptor between the two bounds is one qemu reads whole and a
-/// host that read a prefix would describe a different disk.
-pub const MAX_DESCRIPTOR_BYTES: usize = 8192;
+/// Maximum bytes of descriptor text the VMM will read when resolving a
+/// VMDK descriptor, of any subformat. Large enough that the 64-extent
+/// bound bites first: a split descriptor with maximum-length extent
+/// filenames runs to about 20 KB. A longer descriptor is refused, not
+/// truncated, because a prefix read would describe a smaller disk than
+/// qemu reads. qemu's own bound is 1 MiB - 1; the test helper mirrors
+/// that under the same name (tests/helpers/vmdk_structure.py), which is
+/// deliberately not this value.
+pub const MAX_DESCRIPTOR_BYTES: usize = 65536;
 
 /// How an extent file holds the span its descriptor line declares for
 /// it.
@@ -1671,6 +1669,18 @@ mod tests {
             message.contains("only supported on the top image of a chain"),
             "{message}"
         );
+        assert!(!message.contains('\x1b'), "{message:?}");
+    }
+
+    #[test]
+    fn descriptor_too_long_message_names_the_bound_and_escapes_the_path() {
+        let err = ChainError::DescriptorTooLong {
+            path: PathBuf::from("/images/d\x1b[2J.vmdk"),
+            limit: MAX_DESCRIPTOR_BYTES,
+        };
+        let message = err.to_string();
+        assert!(message.contains(&MAX_DESCRIPTOR_BYTES.to_string()), "{message}");
+        assert!(message.contains("/images/d"), "{message}");
         assert!(!message.contains('\x1b'), "{message:?}");
     }
 
@@ -3236,7 +3246,7 @@ mod tests {
         let err = resolve_vmdk_flat_descriptor(&desc, &default_security_config()).unwrap_err();
         match err {
             ChainError::DescriptorTooLong { limit, .. } => {
-                assert_eq!(limit, MAX_DESCRIPTOR_BYTES, "the message names the bound");
+                assert_eq!(limit, MAX_DESCRIPTOR_BYTES, "the error carries the bound it refused against");
             }
             other => panic!("expected DescriptorTooLong, got {other:?}"),
         }
@@ -3244,14 +3254,7 @@ mod tests {
 
     #[test]
     fn resolve_descriptor_refuses_rather_than_dropping_an_extent_past_the_cap() {
-        // Issue #1158. A single `read` into a fixed buffer could not
-        // tell a file that ended from one that went on, so an extent
-        // line past the cap was simply not seen: `info` described a
-        // disk the size of the extents it had read, and `convert`
-        // wrote that much and exited 0 while qemu-img read the whole
-        // descriptor and wrote more. Refusing is the fix, so what this
-        // guards is that the call fails at all -- a one-extent success
-        // here is the bug back.
+        // Issue #1158: a one-extent success here is the bug back.
         let tmp = TempDir::new().unwrap();
         let desc = tmp.path().join("foo.vmdk");
         let text = descriptor_padded_to(

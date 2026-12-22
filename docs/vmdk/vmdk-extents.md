@@ -318,18 +318,19 @@ instar recognises these VMDK input variants:
   at most 64 extents: that is the table's size, instar's own bound,
   and qemu-img has none. See [chain-config.md](../chain-config.md).
 
-  A descriptor's text is also bounded, at 8192 bytes, and one longer
+  A descriptor's text is also bounded, at 65536 bytes, and one longer
   than that is **refused with exit 1 rather than read as far as the
   bound**. qemu-img bounds its descriptor read too, at 1 MiB - 1
-  (`vmdk_read_desc()`), but instar's bound is 128 times smaller, and
+  (`vmdk_read_desc()`), but instar's bound is 16 times smaller, and
   a descriptor between the two is one qemu reads whole. Refusing is
-  what keeps the two reading the same disk, because an extent line beyond the bound
-  would otherwise not be seen at all, and the image would be accepted
-  and described as the extents before the cut -- `convert` writing
-  that much and exiting 0 while `qemu-img convert` wrote the whole
-  disk. qemu-img emits descriptors well under 4 KB, so a file over
-  the bound is padded or hand-written rather than something a writer
-  produced.
+  what keeps the two reading the same disk, because an extent line
+  beyond the bound would otherwise not be seen at all, and the image
+  would be accepted and described as the extents before the cut --
+  `convert` writing that much and exiting 0 while `qemu-img convert`
+  wrote the whole disk. The bound is set so the 64-extent limit
+  bites first: a split descriptor with maximum-length extent
+  filenames is about 20 KB, so a file over 64 KiB is padded or
+  hand-written rather than something a writer produced.
 
   The host also reads the first 79 bytes of each *sparse* extent,
   for the grain size `info` reports as the image's and the extent's
