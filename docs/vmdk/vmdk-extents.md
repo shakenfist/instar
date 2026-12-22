@@ -320,9 +320,10 @@ instar recognises these VMDK input variants:
 
   A descriptor's text is also bounded, at 8192 bytes, and one longer
   than that is **refused with exit 1 rather than read as far as the
-  bound**. The bound is instar's own and qemu-img has none: it reads
-  a descriptor whole however long it is. Refusing is what keeps the
-  two reading the same disk, because an extent line beyond the bound
+  bound**. qemu-img bounds its descriptor read too, at 1 MiB - 1
+  (`vmdk_read_desc()`), but instar's bound is 128 times smaller, and
+  a descriptor between the two is one qemu reads whole. Refusing is
+  what keeps the two reading the same disk, because an extent line beyond the bound
   would otherwise not be seen at all, and the image would be accepted
   and described as the extents before the cut -- `convert` writing
   that much and exiting 0 while `qemu-img convert` wrote the whole

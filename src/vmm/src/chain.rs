@@ -482,7 +482,7 @@ impl std::fmt::Display for ChainError {
                      all instar reads of one. An extent line past that \
                      point would not be seen, so the image is refused \
                      rather than read as a smaller disk than it is.",
-                    path.display(),
+                    crate::escape::terminal_safe_path(path),
                     limit
                 )
             }
@@ -1163,9 +1163,10 @@ fn validate_reference(
 /// parse cheap and bounds the memory taken by an untrusted file.
 ///
 /// A descriptor longer than this is refused, not truncated. qemu-img
-/// reads the whole file, so a host that read a prefix and carried on
-/// would describe a different disk than qemu does from the same
-/// bytes.
+/// clamps its own read to 1 MiB - 1 (`vmdk_read_desc()`; see
+/// `MAX_DESCRIPTOR_BYTES` in tests/helpers/vmdk_structure.py), so a
+/// descriptor between the two bounds is one qemu reads whole and a
+/// host that read a prefix would describe a different disk.
 pub const MAX_DESCRIPTOR_BYTES: usize = 8192;
 
 /// How an extent file holds the span its descriptor line declares for
@@ -1410,13 +1411,11 @@ pub fn resolve_vmdk_flat_descriptor(
     use std::io::Read;
 
     let mut file = std::fs::File::open(descriptor_path)?;
-    // One byte more than the cap, so that a descriptor sitting exactly
-    // on the limit is accepted and the first byte past it is what
-    // proves the file is too long. Filling to EOF rather than taking a
-    // single `read` matters twice: a short read would drop a trailing
-    // extent line from a descriptor well inside the cap, and a file
-    // past the cap has to be told apart from one that simply ended
-    // (issue #1158).
+    // The buffer is one byte over the cap: a descriptor exactly on the
+    // limit is accepted, and the first byte past it proves the file is
+    // too long. The read fills to EOF so no trailing extent line is
+    // lost to a short read and a file past the cap is distinguishable
+    // from one that simply ended (issue #1158).
     let mut buf = [0u8; MAX_DESCRIPTOR_BYTES + 1];
     let mut n = 0;
     while n < buf.len() {
