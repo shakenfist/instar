@@ -187,3 +187,72 @@ class TestCheckBackingMustOpen(InstarTestBase):
         self.assertEqual(1, rc, f'stdout {stdout!r} stderr {stderr!r}')
         self.assertIn('Backing file not found', stderr)
         self.assertEqual(sha_before, self.sha256(self.top))
+
+
+class TestRepairProbeRefusesOnlyBackingFailures(InstarTestBase):
+    """The pre-launch probe ends a repair only for a backing reference.
+
+    A ``--repair`` of a path confirms the backing chain before the guest
+    starts, and discovery refuses plenty that has nothing to do with a
+    backing file: a format it will not describe, an image its ``info``
+    probe cannot parse, a path that does not resolve. None of those
+    images names a backing file at all, and the last is the very class
+    ``--repair`` exists for, so each is left to the guest -- or to the
+    open -- to answer in its own words.
+    """
+
+    def setUp(self):
+        super().setUp()
+        if shutil.which('qemu-img') is None:
+            self.skipTest('qemu-img not available')
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = Path(td.name)
+
+    def test_detect_only_format_still_reports_not_supported(self):
+        """vdi has no read path; check says so and exits 63."""
+        image = self.get_image('vdi-simple')
+        if not image.path.exists():
+            self.skipTest(f'Test image not found: {image.path}')
+        self.skip_if_hash_mismatch(image)
+        copy = self.dir / image.path.name
+        shutil.copy2(str(image.path), str(copy))
+        sha_before = self.sha256(copy)
+
+        stdout, stderr, rc = self.run_instar_check(copy, repair='leaks')
+        self.assertEqual(63, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertIn('does not support checks', (stdout + stderr).lower())
+        self.assertEqual(sha_before, self.sha256(copy))
+
+    def test_missing_image_is_reported_as_missing(self):
+        """A path that is not there is a missing image, not a chain."""
+        missing = self.dir / 'absent.qcow2'
+        stdout, stderr, rc = self.run_instar_check(missing, repair='leaks')
+        self.assertNotEqual(0, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertNotIn('backing chain', stdout + stderr)
+        self.assertIn('No such file or directory', stdout + stderr)
+
+    def test_unparsable_qcow2_reaches_the_guest(self):
+        """The probe cannot describe it; the guest reports the damage.
+
+        An unreadable header is what ``--repair`` is for, so the probe's
+        failure to parse it must not end the command. The guest's own
+        verdict is left unpinned -- the point is that it is the guest's.
+        """
+        path = self.dir / 'damaged.qcow2'
+        r = subprocess.run(
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', str(path), '4M'],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr)
+        data = bytearray(path.read_bytes())
+        # A version no reader accepts, with the magic left intact so the
+        # input is still detected as a qcow2 rather than treated as raw.
+        data[4:8] = (0xFFFF).to_bytes(4, 'big')
+        path.write_bytes(bytes(data))
+        sha_before = self.sha256(path)
+
+        stdout, stderr, rc = self.run_instar_check(path, repair='leaks')
+        self.assertNotEqual(
+            -1, rc, f'check did not finish: stderr {stderr!r}')
+        self.assertNotIn('could not open the backing chain', stdout + stderr)
+        self.assertEqual(sha_before, self.sha256(path))

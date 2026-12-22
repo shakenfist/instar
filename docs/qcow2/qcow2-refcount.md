@@ -301,6 +301,15 @@ where both tiers refuse):
   refuse and the image is left byte-identical, because an unmarked bitmap
   cluster reads as a leak and freeing it leaves the bitmap naming a free
   cluster.
+
+Both walks spend from one read budget of a table entry per eight bytes of the
+file, which no sound image can exhaust: every entry it holds is eight bytes of
+a table that lives in the file, and its header and refcounts are not tables.
+An image that does exhaust the budget has pointed more structures at a table
+than the file can account for — thousands of snapshots or bitmaps naming one
+16M-entry table, which is ~10^9 reads that are each legitimate — and the walk
+stops there and reports itself incomplete, which refuses repair as any other
+unwalked structure does.
 - **Compressed and external-data images** (zstd `INCOMPAT_COMPRESSION`,
   `INCOMPAT_EXTERNAL_DATA`, or any `OFLAG_COMPRESSED` cluster) — shared
   compressed host clusters and the COPIED-on-compressed rule fall outside the

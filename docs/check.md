@@ -363,6 +363,15 @@ confirms the chain of every image, at the cost of one more sandboxed probe.
 An image read from a URL has no directory to resolve a backing reference
 against, so its backing file is not confirmed.
 
+Only the discovery failures that mean a backing reference will not open end
+the command there: a missing backing file, one outside the allowlist, a
+circular reference, a chain past the depth limit, and a reference in Windows
+or URL convention. Discovery refuses plenty besides, and those images name no
+backing file at all — a format it will not describe, which `check` answers
+with exit 63; an image whose probe cannot parse it, which is the very damage
+`--repair` exists for; a path that does not resolve, which is a missing image
+— so each is left to the guest, or to the open, to report in its own words.
+
 ## Chain validation
 
 The `--chain` flag discovers the full backing chain (using the same chain

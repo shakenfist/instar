@@ -536,6 +536,11 @@ both modes; see [The report](../check.md#the-report).
 - A qcow2 with more clusters than the scratch tracking bitmap can hold
   is not leak-scanned, so its image end offset is the walk's alone and
   can be lower than qemu-img's.
+- An overlay whose backing reference is absolute and missing, but whose
+  backing file sits beside the overlay, is checked and exits 0 where
+  qemu-img exits 1. Every instar chain reader finds a backing file
+  beside the image that names it when the recorded path does not
+  resolve; see [chain discovery](../chain-discovery.md).
 
 ## A raw source's virtual size is its file length, rounded to a sector
 

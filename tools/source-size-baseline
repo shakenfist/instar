@@ -29,7 +29,7 @@
 1835 src/fetch/src/remote/tests.rs
 1629 src/operations/bench/src/main.rs
 2009 src/operations/bitmap/src/main.rs
-4850 src/operations/check/src/main.rs
+4858 src/operations/check/src/main.rs
 2058 src/operations/commit/src/main.rs
 5770 src/operations/convert/src/main.rs
 1691 src/operations/create/src/main.rs
@@ -40,7 +40,7 @@
 2806 src/vmm/src/backing.rs
 3381 src/vmm/src/chain.rs
 1523 src/vmm/src/fetch/connect.rs
-32097 src/vmm/src/main.rs
+32148 src/vmm/src/main.rs
 1919 src/vmm/src/vmdk_create.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py

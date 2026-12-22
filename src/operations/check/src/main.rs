@@ -1276,14 +1276,22 @@ unsafe fn check_vmdk(
 
                         // Deflate expands data it cannot compress, so a
                         // grain of incompressible data is stored larger
-                        // than the grain. qemu's vmdk_read_cluster reads two
-                        // grains' worth and refuses only a size past that,
-                        // so a bound of one grain failed sound images.
-                        if (csize as u64) > grain_size_bytes.saturating_mul(2) {
+                        // than the grain. qemu's vmdk_read_cluster reads
+                        // two grains' worth and refuses only a size past
+                        // that, so a bound of one grain failed sound
+                        // images. The marker is read into the same
+                        // buffer, so the size it declares has to leave
+                        // room for it: measured against qemu-img 10.0.13,
+                        // a grain of 2 x 65536 - 11 bytes is refused with
+                        // EINVAL and one of 2 x 65536 - 12 is read.
+                        let max_compressed = grain_size_bytes
+                            .saturating_mul(2)
+                            .saturating_sub(vmdk::GRAIN_MARKER_SIZE as u64);
+                        if (csize as u64) > max_compressed {
                             result.corruptions += 1;
                             result.total_errors += 1;
                             (call_table.debug_print)(
-                                b"check: compressed size exceeds two grains\n\0".as_ptr(),
+                                b"check: compressed grain overflows the read buffer\n\0".as_ptr(),
                             );
                         }
 

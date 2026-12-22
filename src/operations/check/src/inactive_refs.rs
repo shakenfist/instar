@@ -59,6 +59,28 @@ pub struct Geometry {
 /// active walk applies.
 const MAX_L1_ENTRIES: u32 = 16 * 1024 * 1024;
 
+/// Spend one table entry from the walk's read budget, returning false
+/// once it is exhausted.
+///
+/// Every table entry a sound image holds is eight bytes of a table that
+/// lives in the file, so the file's own length bounds how many entries
+/// there can be, and the budget is `actual_size / 8`. Nothing else
+/// bounds these walks: a snapshot's L1 table is read in full for every
+/// snapshot that names it, and a bitmap's table for every bitmap, so
+/// thousands of snapshots or bitmaps pointing at one 16M-entry table
+/// drive ~10^8 reads that are each legitimate -- a hang on an image of
+/// a hundred megabytes. The budget is strictly larger than any sound
+/// image needs, since its header and refcounts are not tables, so
+/// exhausting it means a crafted image; the walk then reports itself
+/// incomplete, which refuses repair.
+fn spend(budget: &mut u64) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    true
+}
+
 /// Mark the clusters covering `len` bytes at `offset`. False, marking
 /// nothing, when the range is empty or leaves the file.
 unsafe fn mark_range(bmp: &BitmapContext, geo: &Geometry, offset: u64, len: u64) -> bool {
@@ -79,6 +101,7 @@ unsafe fn mark_snapshots(
     geo: &Geometry,
     bmp: &BitmapContext,
     bytes_read: &mut u64,
+    budget: &mut u64,
 ) -> bool {
     let mut table_cache = [0u8; MAX_SECTOR_SIZE];
     let mut l1_cache = [0u8; MAX_SECTOR_SIZE];
@@ -116,12 +139,21 @@ unsafe fn mark_snapshots(
                 &mut l2_cached_sector,
                 l2_cache.as_mut_ptr(),
                 &mut walked_bytes,
+                budget,
             );
-            true
+            // Walking on with no budget left would read every remaining
+            // snapshot's L1 table for nothing: the answer is already
+            // incomplete.
+            *budget > 0
         },
     );
     *bytes_read = bytes_read.saturating_add(walked_bytes);
-    visited && complete && mark_range(bmp, geo, hdr.snapshots_offset, table_len)
+    // Marked for as far as the iterator advanced, and unconditionally:
+    // the table's own clusters are referenced however the snapshots it
+    // names walked, and leaving them unmarked reported them as leaks on
+    // top of the ones an unwalked snapshot already causes.
+    let table_marked = mark_range(bmp, geo, hdr.snapshots_offset, table_len);
+    visited && complete && table_marked
 }
 
 /// Mark a snapshot's L1 table, its L2 tables and the data they map.
@@ -129,12 +161,13 @@ unsafe fn mark_snapshots(
 /// An L2 table whose cluster is already marked is not walked again.
 /// Snapshots share the L2 tables of every region neither has written
 /// since, with each other and with the active image, whose walk has
-/// already marked what such a table maps; walking each distinct table
-/// once bounds the work by the file, not by the number of snapshots
-/// times their size, which a crafted image could otherwise make
-/// enormous. A cluster already marked as something else is an overlap
-/// the active walk reports, so skipping it costs only a leak report on
-/// an image already reported corrupt.
+/// already marked what such a table maps, so walking each distinct
+/// table once is both sufficient and much the cheaper. A cluster
+/// already marked as something else is an overlap the active walk
+/// reports, so skipping it costs only a leak report on an image already
+/// reported corrupt. What bounds the work on a crafted image is
+/// `budget`, which the repeated reads of one L1 table spend; see
+/// [`spend`].
 #[allow(clippy::too_many_arguments)]
 unsafe fn mark_l1_table(
     call_table: &CallTable,
@@ -147,6 +180,7 @@ unsafe fn mark_l1_table(
     l2_cached_sector: &mut u64,
     l2_cache: *mut u8,
     bytes_read: &mut u64,
+    budget: &mut u64,
 ) -> bool {
     if l1_size == 0 {
         return true;
@@ -159,6 +193,9 @@ unsafe fn mark_l1_table(
     let mut complete = true;
 
     for i in 0..l1_size as u64 {
+        if !spend(budget) {
+            return false;
+        }
         let l1_entry = match read_u64_be_cached(
             call_table,
             0,
@@ -191,6 +228,9 @@ unsafe fn mark_l1_table(
             continue;
         }
         for j in 0..l2_entries {
+            if !spend(budget) {
+                return false;
+            }
             let l2_entry = match read_u64_be_cached(
                 call_table,
                 0,
@@ -231,6 +271,7 @@ unsafe fn mark_bitmaps(
     geo: &Geometry,
     bmp: &BitmapContext,
     bytes_read: &mut u64,
+    budget: &mut u64,
 ) -> bool {
     if !mark_range(bmp, geo, directory_offset, directory_size) {
         return false;
@@ -261,6 +302,10 @@ unsafe fn mark_bitmaps(
                 return true;
             }
             for k in 0..entries {
+                if !spend(budget) {
+                    complete = false;
+                    return false;
+                }
                 let raw = match read_u64_be_cached(
                     call_table,
                     0,
@@ -308,8 +353,12 @@ pub unsafe fn mark_inactive_references(
     bmp: &BitmapContext,
     bytes_read: &mut u64,
 ) -> InactiveReferences {
-    let snapshots_complete =
-        hdr.nb_snapshots == 0 || mark_snapshots(call_table, hdr, geo, bmp, bytes_read);
+    // One budget for both walks: their tables occupy distinct bytes of
+    // the same file, so the bound holds across the pair.
+    let mut budget = geo.actual_size / 8;
+
+    let snapshots_complete = hdr.nb_snapshots == 0
+        || mark_snapshots(call_table, hdr, geo, bmp, bytes_read, &mut budget);
 
     let extensions = parse_header_extensions(header, hdr);
     let autoclear_bit = autoclear_features(header, hdr) & AUTOCLEAR_BITMAPS_BIT != 0;
@@ -326,6 +375,7 @@ pub unsafe fn mark_inactive_references(
             geo,
             bmp,
             bytes_read,
+            &mut budget,
         )
     } else {
         false

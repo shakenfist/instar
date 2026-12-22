@@ -19068,17 +19068,14 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
                                             & CHECK_RESULT_FLAG_NOT_SUPPORTED)
                                             != 0,
                                     });
+
+                                    names_backing =
+                                        (result.flags & CHECK_RESULT_FLAG_HAS_BACKING) != 0;
                                 }
                                 // A refused differencing source produced
                                 // no findings to report; the tail renders
                                 // the refusal instead, so printing a result
                                 // here would only add noise before it.
-                                if let Some(guest_::GuestMessage_::Payload::CheckResult(result)) =
-                                    &msg.payload
-                                {
-                                    names_backing =
-                                        (result.flags & CHECK_RESULT_FLAG_HAS_BACKING) != 0;
-                                }
                                 if (!args.quiet || !check_passed)
                                     && serial_decoder.last_differencing_refusal.is_none()
                                 {
@@ -19251,7 +19248,50 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     }
 }
 
-/// Print check result in human-readable or JSON format
+/// What a `check` discovery failure is about, for [`confirm_backing_opens`].
+enum ProbeVerdict {
+    /// A backing reference will not open. `qemu-img check` would refuse
+    /// the image too, so the command ends before the guest starts.
+    BackingWillNotOpen,
+    /// The image `check` was given, or the probe of it, rather than a
+    /// reference it names. The guest renders these in its own words.
+    GuestAnswers,
+}
+
+/// Classify a discovery failure, so that only the first kind refuses.
+///
+/// Discovery fails for many reasons that have nothing to do with a
+/// backing reference, and most of them describe the image itself: a
+/// format with no read path, an image the sandboxed `info` probe cannot
+/// parse, a path that does not resolve. None of those images names a
+/// backing file at all, and a damaged qcow2 is the very class `--repair`
+/// exists for, so refusing them here took `--repair` away from the
+/// images that need it most. Matched exhaustively so a new variant has
+/// to be placed rather than falling into whichever default it meets.
+fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {
+    match error {
+        ChainError::BackingFileNotAllowed { .. }
+        | ChainError::BackingFileNotFound(_)
+        | ChainError::ChainTooDeep { .. }
+        | ChainError::CircularReference(_)
+        | ChainError::WindowsReference { .. }
+        | ChainError::SchemeReference { .. }
+        | ChainError::BackingDataFileUnsupported { .. }
+        | ChainError::DifferencingParentFormat { .. } => ProbeVerdict::BackingWillNotOpen,
+        // `ExtentFileNotFound` is a VMDK's own data, not a backing file.
+        // `UnroundableLength` is a length within 511 bytes of
+        // `u64::MAX`, which no file on disk has: the guest refuses the
+        // same value for the top image, and a backing file cannot reach
+        // it.
+        ChainError::InfoOperationFailed(_)
+        | ChainError::ExtentFileNotFound(_)
+        | ChainError::PathResolutionError(_)
+        | ChainError::UnsupportedInputFormat(_)
+        | ChainError::UnroundableLength { .. }
+        | ChainError::IoError(_) => ProbeVerdict::GuestAnswers,
+    }
+}
+
 /// Refuse an image whose backing file cannot be opened, as qemu-img check
 /// does.
 ///
@@ -19265,23 +19305,34 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
 /// file, which a composing read refuses, is not refused here.
 fn confirm_backing_opens(path: &Path, sector_size: u32) -> Result<(), Box<dyn std::error::Error>> {
     let security_config = config::load_config().config.security;
-    discover_backing_chain(
+    match discover_backing_chain(
         path,
         sector_size,
         &security_config,
         ChainUse::ComposeTopOnly,
         DifferencingComposition::Unsupported,
-    )
-    .map(|_| ())
-    .map_err(|e| {
-        format!(
-            "check: could not open the backing chain of {}: {e}",
-            terminal_safe_path(path)
-        )
-        .into()
-    })
+    ) {
+        Ok(_) => Ok(()),
+        Err(e) => match classify_probe_failure(&e) {
+            ProbeVerdict::BackingWillNotOpen => {
+                let message = format!(
+                    "check: could not open the backing chain of {}: {e}",
+                    terminal_safe_path(path)
+                );
+                Err(message.into())
+            }
+            ProbeVerdict::GuestAnswers => {
+                debug!(
+                    "check: backing confirmation left to the guest for {}: {e}",
+                    terminal_safe_path(path)
+                );
+                Ok(())
+            }
+        },
+    }
 }
 
+/// Print check result in human-readable or JSON format
 fn print_check_result(
     msg: &guest_::GuestMessage,
     filename: &str,

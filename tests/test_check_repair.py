@@ -590,3 +590,132 @@ class TestInactiveReferences(_RepairTestBase):
             path, output_format='json', repair='leaks')
         self.assertTrue(json.loads(stdout).get('repair-incomplete'), stdout)
         self.assertEqual(sha_before, self.sha256(path))
+
+
+class TestInactiveWalkIsBounded(_RepairTestBase):
+    """The snapshot and bitmap walks are bounded by the file's length.
+
+    Each walk reads a table in full for every structure that names it:
+    a snapshot's L1 table once per snapshot, a bitmap's table once per
+    bitmap. Nothing in the image bounds how many structures may name one
+    table, so an image of a few megabytes could ask for ~10^9 reads that
+    are each legitimate -- a hang rather than a refusal. A read budget
+    of one entry per eight bytes of the file ends the walk instead, and
+    the incomplete answer refuses repair.
+
+    These images are hand-built rather than fixtures: the shape is a
+    crafted one qemu-img will not produce.
+    """
+
+    # Big enough that the budget is not reached by the two tables a
+    # sound image of this size would hold, small enough to stay sparse.
+    FILE_SIZE = 16 * 1024 * 1024
+    TABLE_OFFSET = 8 * 1024 * 1024
+    DIRECTORY_OFFSET = 1024 * 1024
+    STRUCTURES = 4000
+
+    def _blank(self, name: str) -> Path:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = Path(td.name) / name
+        r = subprocess.run(
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', str(path), '4M'],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr)
+        return path
+
+    @staticmethod
+    def _bitmaps_extension_body(data: bytearray) -> int:
+        """Offset of the bitmaps extension's 24-byte body, or 0."""
+        offset = int.from_bytes(data[100:104], 'big')
+        while True:
+            ext_type = int.from_bytes(data[offset:offset + 4], 'big')
+            ext_len = int.from_bytes(data[offset + 4:offset + 8], 'big')
+            if ext_type == 0:
+                return 0
+            if ext_type == 0x23852875:
+                return offset + 8
+            offset += 8 + ((ext_len + 7) & ~7)
+
+    def _assert_completed(self, path: Path, timeout: int = 120):
+        """Run check and assert it answered rather than running on.
+
+        The budget is what makes this terminate: without it the same
+        image drives on the order of 10^9 sector reads, which is hours.
+        The verdict itself is not the subject -- a hand-built image has
+        no qemu-img answer to agree with -- so only the exit code's
+        reality is asserted.
+        """
+        stdout, stderr, rc = self.run_instar_check(
+            path, output_format='json', timeout=timeout)
+        self.assertNotEqual(
+            -1, rc, f'check did not finish within {timeout}s: {stderr!r}')
+        self.assertIn(rc, (0, 2, 3), f'stdout {stdout!r} stderr {stderr!r}')
+
+    def test_many_snapshots_sharing_one_l1_table(self):
+        """Every snapshot entry names the same file-filling L1 table."""
+        path = self._blank('snapshots.qcow2')
+        data = bytearray(path.read_bytes())
+        data.extend(b'\0' * (self.FILE_SIZE - len(data)))
+        l1_entries = (self.FILE_SIZE - self.TABLE_OFFSET) // 8
+
+        # 40-byte snapshot header, a one-byte id and no name, which
+        # advances the iterator by 48 bytes.
+        entry = bytearray(48)
+        entry[0:8] = self.TABLE_OFFSET.to_bytes(8, 'big')
+        entry[8:12] = l1_entries.to_bytes(4, 'big')
+        entry[12:14] = (1).to_bytes(2, 'big')
+        entry[40:41] = b'1'
+        table = bytes(entry) * self.STRUCTURES
+        end = self.DIRECTORY_OFFSET + len(table)
+        self.assertLess(end, self.TABLE_OFFSET, 'table would overlap the L1')
+        data[self.DIRECTORY_OFFSET:end] = table
+        data[0x3c:0x40] = self.STRUCTURES.to_bytes(4, 'big')
+        data[0x40:0x48] = self.DIRECTORY_OFFSET.to_bytes(8, 'big')
+        path.write_bytes(bytes(data))
+
+        self._assert_completed(path)
+
+    def test_many_bitmaps_sharing_one_table(self):
+        """Every bitmap directory entry names the same bitmap table."""
+        path = self._blank('bitmaps.qcow2')
+        r = subprocess.run(
+            ['qemu-img', 'bitmap', '--add', str(path), 'b0'],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr)
+
+        data = bytearray(path.read_bytes())
+        body = self._bitmaps_extension_body(data)
+        self.assertNotEqual(0, body, 'no bitmaps extension found')
+        data.extend(b'\0' * (self.FILE_SIZE - len(data)))
+        table_entries = (self.FILE_SIZE - self.TABLE_OFFSET) // 8
+
+        # A 24-byte directory entry head and a two-byte name, which
+        # rounds the entry up to 32 bytes. type 1 is dirty-tracking;
+        # flags and extra data must be zero to parse at all.
+        entry = bytearray(32)
+        entry[0:8] = self.TABLE_OFFSET.to_bytes(8, 'big')
+        entry[8:12] = table_entries.to_bytes(4, 'big')
+        entry[16] = 1
+        entry[17] = 16
+        entry[18:20] = (2).to_bytes(2, 'big')
+        entry[24:26] = b'b0'
+        directory = bytes(entry) * self.STRUCTURES
+        end = self.DIRECTORY_OFFSET + len(directory)
+        self.assertLess(end, self.TABLE_OFFSET, 'directory would overlap')
+        data[self.DIRECTORY_OFFSET:end] = directory
+        data[body:body + 4] = self.STRUCTURES.to_bytes(4, 'big')
+        data[body + 8:body + 16] = len(directory).to_bytes(8, 'big')
+        data[body + 16:body + 24] = self.DIRECTORY_OFFSET.to_bytes(8, 'big')
+        path.write_bytes(bytes(data))
+
+        self._assert_completed(path)
+
+        # The walk ran out of budget, so the bitmaps are not fully
+        # marked and their clusters read as leaks; freeing them is what
+        # the leaks tier must not do.
+        sha_before = self.sha256(path)
+        stdout, _stderr, _rc = self.run_instar_check(
+            path, output_format='json', repair='leaks', timeout=120)
+        self.assertTrue(self._repair_incomplete(stdout), stdout)
+        self.assertEqual(sha_before, self.sha256(path))
