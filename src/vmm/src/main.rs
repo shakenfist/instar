@@ -365,6 +365,9 @@ const CHECK_RESULT_FLAG_NOT_SUPPORTED: u32 = 1 << 6;
 // alongside the per-class repaired_leaks / repaired_refcounts /
 // repaired_corruptions counters carried by the CheckResultMessage protobuf.
 const CHECK_RESULT_FLAG_REPAIR_INCOMPLETE: u32 = 1 << 8;
+// Mirrors shared::CheckResult::FLAG_HAS_BACKING (1 << 9): the image names
+// a backing file, which the host then confirms resolves.
+const CHECK_RESULT_FLAG_HAS_BACKING: u32 = 1 << 9;
 
 // The guest's device budget, which every chain-reading op is checked
 // against. An alias for the shared crate's constant rather than a copy
@@ -18715,6 +18718,17 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         }
     }
 
+    // A repair writes, so it must not start on an image qemu-img would
+    // refuse to open for want of its backing file. The guest reports
+    // whether an image names one only once it has run, which is too late
+    // here, so a repair asks before launch, and pays a probe even when
+    // the image turns out to have no backing file.
+    if args.repair.is_some() && chain.is_none() {
+        if let Some(path) = input_path {
+            confirm_backing_opens(path, args.sector_size)?;
+        }
+    }
+
     // The one image to check, opened here when no chain was discovered.
     //
     // Before `/dev/kvm` is opened, which is the ordering that matters: the
@@ -18799,7 +18813,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     debug!("Loaded operation binary at 0x{OPERATION_LOAD_ADDR:x}");
 
     // Write CheckConfig at OPERATION_CONFIG_ADDR
-    // Layout: magic (u32), flags (u32)
+    // Layout: magic (u32), flags (u32), input_byte_length (u64)
     let mut check_flags: u32 = 0;
     if args.quiet {
         check_flags |= CHECK_CONFIG_FLAG_QUIET;
@@ -18824,9 +18838,28 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
             check_flags |= CHECK_CONFIG_FLAG_REPAIR_ALL;
         }
     }
+    // The length of the file on device 0, which the guest counts a
+    // trailing footer back from: the device's capacity is rounded up to a
+    // whole sector, so it cannot. A descriptor's device 0 holds its extents,
+    // each of which carries its own length, so zero is written for one.
+    let input_byte_length = match (&single_input, &chain) {
+        (Some(input), _) => input.size,
+        (None, Some(chain)) if !force_chain_for_descriptor => {
+            let top = chain
+                .images
+                .first()
+                .ok_or("internal error: check discovered an empty chain")?;
+            input_byte_length(&top.path)?
+        }
+        _ => 0,
+    };
     guest_mem.write_obj(CHECK_CONFIG_MAGIC, GuestAddress(OPERATION_CONFIG_ADDR))?;
     guest_mem.write_obj(check_flags, GuestAddress(OPERATION_CONFIG_ADDR + 4))?;
-    debug!("Wrote check config at 0x{OPERATION_CONFIG_ADDR:x} (flags=0x{check_flags:x})");
+    guest_mem.write_obj(input_byte_length, GuestAddress(OPERATION_CONFIG_ADDR + 8))?;
+    debug!(
+        "Wrote check config at 0x{OPERATION_CONFIG_ADDR:x} (flags=0x{check_flags:x}, \
+         input_byte_length={input_byte_length})"
+    );
 
     // Create device set for managing virtio-block devices
     let mut device_set = DeviceSet::new();
@@ -18978,6 +19011,12 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // Track check result for exit code (default to false - require explicit pass)
     let mut check_passed = false;
 
+    // The report, held until the guest has finished: an image whose
+    // backing file cannot be opened is refused instead of reported. A
+    // run produces one result; a later one would replace an earlier.
+    let mut pending_report: Option<guest_::GuestMessage> = None;
+    let mut names_backing = false;
+
     // Capture the post-repair result counts for qemu-img-parity exit-code
     // mapping in the tail. None until a CheckResult arrives; a missing
     // result is treated as a failure (Err) below.
@@ -19030,6 +19069,9 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
                                             & CHECK_RESULT_FLAG_NOT_SUPPORTED)
                                             != 0,
                                     });
+
+                                    names_backing =
+                                        (result.flags & CHECK_RESULT_FLAG_HAS_BACKING) != 0;
                                 }
                                 // A refused differencing source produced
                                 // no findings to report; the tail renders
@@ -19038,12 +19080,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
                                 if (!args.quiet || !check_passed)
                                     && serial_decoder.last_differencing_refusal.is_none()
                                 {
-                                    print_check_result(
-                                        &msg,
-                                        &result_name,
-                                        &args.output,
-                                        args.unsafe_quirks,
-                                    );
+                                    pending_report = Some(msg);
                                 }
                             } else {
                                 debug!("{}", format_message(&msg));
@@ -19125,6 +19162,17 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         vmm_stats.lock().expect("lock poisoned").display();
     }
 
+    // A repair confirmed the backing file before launch, and a chain was
+    // discovered whole, so only a plain check of a local file is left.
+    if vm_error.is_none() && names_backing && chain.is_none() && args.repair.is_none() {
+        if let Some(path) = input_path {
+            confirm_backing_opens(path, args.sector_size)?;
+        }
+    }
+    if let Some(msg) = pending_report {
+        print_check_result(&msg, &result_name, &args.output, args.unsafe_quirks);
+    }
+
     // Return error if VM crashed or failed (genuine VM/I-O failures keep
     // returning Err, i.e. exit 1, regardless of any check counts).
     if let Some(error) = vm_error {
@@ -19198,6 +19246,89 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
             // Clean image => exit 0.
             Ok(())
         }
+    }
+}
+
+/// What a `check` discovery failure is about, for [`confirm_backing_opens`].
+enum ProbeVerdict {
+    /// A backing reference will not open. `qemu-img check` would refuse
+    /// the image too, so the command ends before the guest starts.
+    BackingWillNotOpen,
+    /// The image `check` was given, or the probe of it, rather than a
+    /// reference it names. The guest renders these in its own words.
+    GuestAnswers,
+}
+
+/// Classify a discovery failure, so that only the first kind refuses.
+///
+/// Discovery fails for many reasons that have nothing to do with a
+/// backing reference, and most describe the image itself: a format with
+/// no read path, an image the sandboxed `info` probe cannot parse, a path
+/// that does not resolve. None of those names a backing file, and a
+/// damaged qcow2 is the very class `--repair` exists for, so they are
+/// left to the guest. Matched exhaustively so a new variant has to be
+/// placed; the data-file and parent-format ones cannot arise here.
+fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {
+    match error {
+        ChainError::BackingFileNotAllowed { .. }
+        | ChainError::BackingFileNotFound(_)
+        | ChainError::ChainTooDeep { .. }
+        | ChainError::CircularReference(_)
+        | ChainError::WindowsReference { .. }
+        | ChainError::SchemeReference { .. }
+        | ChainError::BackingDataFileUnsupported { .. }
+        | ChainError::DifferencingParentFormat { .. } => ProbeVerdict::BackingWillNotOpen,
+        // `ExtentFileNotFound` is a VMDK's own data, not a backing file.
+        // `UnroundableLength` is a length within 511 bytes of
+        // `u64::MAX`, which no file on disk has: the guest refuses the
+        // same value for the top image, and a backing file cannot reach
+        // it.
+        ChainError::InfoOperationFailed(_)
+        | ChainError::ExtentFileNotFound(_)
+        | ChainError::PathResolutionError(_)
+        | ChainError::UnsupportedInputFormat(_)
+        | ChainError::UnroundableLength { .. }
+        | ChainError::IoError(_) => ProbeVerdict::GuestAnswers,
+    }
+}
+
+/// Refuse an image whose backing file cannot be opened, as qemu-img check
+/// does.
+///
+/// qemu-img check opens the whole chain and exits 1 when a backing file is
+/// missing or unreadable; instar checks only the image it was given, so
+/// without this a missing backing file passed. Confirmed by the same
+/// sandboxed discovery `--chain` uses, which also applies the backing path
+/// allowlist: a backing file outside it is refused here too, and a missing
+/// absolute reference is found beside the image as every chain reader
+/// finds it. Only the top image is read, so an ancestor's external data
+/// file, which a composing read refuses, is not refused here.
+fn confirm_backing_opens(path: &Path, sector_size: u32) -> Result<(), Box<dyn std::error::Error>> {
+    let security_config = config::load_config().config.security;
+    match discover_backing_chain(
+        path,
+        sector_size,
+        &security_config,
+        ChainUse::ComposeTopOnly,
+        DifferencingComposition::Unsupported,
+    ) {
+        Ok(_) => Ok(()),
+        Err(e) => match classify_probe_failure(&e) {
+            ProbeVerdict::BackingWillNotOpen => {
+                let message = format!(
+                    "check: could not open the backing chain of {}: {e}",
+                    terminal_safe_path(path)
+                );
+                Err(message.into())
+            }
+            ProbeVerdict::GuestAnswers => {
+                debug!(
+                    "check: backing confirmation left to the guest for {}: {e}",
+                    terminal_safe_path(path)
+                );
+                Ok(())
+            }
+        },
     }
 }
 

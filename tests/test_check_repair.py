@@ -220,10 +220,11 @@ class TestRepairRefuse(_RepairTestBase):
     def test_snapshot_leak_refused_identical(self):
         """snapshot-leak + leaks -> byte-identical, snapshot intact.
 
-        instar refuses to repair a snapshotted image (its leak detector
-        is blind to snapshot-owned clusters). The image stays
-        byte-identical, snapshot s1 survives, and qemu-img check (which
-        accounts snapshots correctly) is clean.
+        instar refuses to repair a snapshotted image: snapshot tables are
+        walked for references only, not validated, so a snapshot whose
+        tables cannot be walked would leave clusters reading as leaks.
+        The image stays byte-identical, snapshot s1 survives, and
+        qemu-img check is clean.
         """
         copy, stdout, _stderr, _rc, sha_before, sha_after = \
             self._repair_copy('check-qcow2-snapshot-leak', repair='leaks')
@@ -484,3 +485,238 @@ class TestRepairCounters(_RepairTestBase):
         )
         self.assertIn('Repaired', stdout)
         self.assertIn('1 leaked cluster', stdout)
+
+
+class TestInactiveReferences(_RepairTestBase):
+    """Clusters only a snapshot or a persistent bitmap references (#1143).
+
+    The leak scan counted them as leaked, because only the active L1
+    table was walked: check exited 3 where qemu-img check exits 0, and
+    ``--repair=leaks`` freed a bitmap's clusters while the bitmap still
+    named them, which qemu-img then called corrupt.
+    """
+
+    def _image(self, kind: str) -> Path:
+        """A 4 MiB qcow2 with data and either a snapshot or a bitmap.
+
+        The snapshot's image is written again afterwards, so the
+        snapshot alone references the cluster it diverged from. The
+        bitmap is added before the write, so it records dirty bits and
+        has a data cluster of its own, not only a table.
+        """
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = Path(td.name) / f'{kind}.qcow2'
+        write = ['qemu-io', '-f', 'qcow2', '-c', 'write -P 3 0 128k',
+                 str(path)]
+        commands = [
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', str(path), '4M'],
+        ]
+        if kind == 'snapshot':
+            commands += [
+                write,
+                ['qemu-img', 'snapshot', '-c', 'one', str(path)],
+                ['qemu-io', '-f', 'qcow2', '-c', 'write -P 5 0 64k',
+                 str(path)],
+            ]
+        else:
+            commands += [
+                ['qemu-img', 'bitmap', '--add', str(path), 'b0'],
+                write,
+            ]
+        for cmd in commands:
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=60)
+            self.assertEqual(0, r.returncode, f'{cmd}: {r.stderr}')
+        return path
+
+    def _assert_report_matches_qemu(self, path: Path):
+        qemu_stdout, _qemu_stderr, qemu_rc = self.run_qemu_img_check(path)
+        stdout, stderr, rc = self.run_instar_check(path)
+        self.assertEqual(0, qemu_rc, qemu_stdout)
+        self.assertEqual(qemu_rc, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertEqual(qemu_stdout, stdout)
+
+    def test_snapshot_only_clusters_are_not_leaks(self):
+        self._assert_report_matches_qemu(self._image('snapshot'))
+
+    def test_bitmap_clusters_are_not_leaks(self):
+        self._assert_report_matches_qemu(self._image('bitmap'))
+
+    def test_leaks_repair_keeps_a_bitmaps_clusters(self):
+        path = self._image('bitmap')
+        sha_before = self.sha256(path)
+        stdout, stderr, rc = self.run_instar_check(
+            path, output_format='json', repair='leaks')
+        self.assertEqual(0, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertEqual(sha_before, self.sha256(path),
+                         'nothing was leaked, so nothing may be freed')
+        self._assert_qemu_clean(path)
+
+    def test_all_repair_declines_a_bitmap_image(self):
+        """The lossy tier was not written to account for bitmaps."""
+        path = self._image('bitmap')
+        sha_before = self.sha256(path)
+        stdout, _stderr, _rc = self.run_instar_check(
+            path, output_format='json', repair='all')
+        self.assertTrue(json.loads(stdout).get('repair-incomplete'), stdout)
+        self.assertEqual(sha_before, self.sha256(path))
+        self._assert_qemu_clean(path)
+
+    def test_leaks_repair_refused_when_bitmaps_cannot_be_walked(self):
+        """A bitmap directory past the end of the file is not walked.
+
+        Its clusters are then unmarked and read as leaks, so the leaks
+        tier must refuse rather than free them.
+        """
+        path = self._image('bitmap')
+        data = bytearray(path.read_bytes())
+        # Walk the header extensions from header_length to the bitmaps
+        # extension (0x23852875); its directory offset is the u64 at
+        # body offset 16.
+        offset = int.from_bytes(data[100:104], 'big')
+        while True:
+            ext_type = int.from_bytes(data[offset:offset + 4], 'big')
+            ext_len = int.from_bytes(data[offset + 4:offset + 8], 'big')
+            self.assertNotEqual(0, ext_type, 'no bitmaps extension found')
+            if ext_type == 0x23852875:
+                break
+            offset += 8 + ((ext_len + 7) & ~7)
+        directory = offset + 8 + 16
+        data[directory:directory + 8] = (1 << 40).to_bytes(8, 'big')
+        path.write_bytes(bytes(data))
+
+        sha_before = self.sha256(path)
+        stdout, _stderr, _rc = self.run_instar_check(
+            path, output_format='json', repair='leaks')
+        self.assertTrue(json.loads(stdout).get('repair-incomplete'), stdout)
+        self.assertEqual(sha_before, self.sha256(path))
+
+
+class TestInactiveWalkIsBounded(_RepairTestBase):
+    """The snapshot and bitmap walks are bounded by the file's length.
+
+    Each walk reads a table in full for every structure that names it:
+    a snapshot's L1 table once per snapshot, a bitmap's table once per
+    bitmap. Nothing in the image bounds how many structures may name one
+    table, so an image of a few megabytes could ask for ~10^10 reads that
+    are each legitimate -- a hang rather than a refusal. A read budget
+    of one entry per eight bytes of the file ends the walk instead, and
+    the incomplete answer refuses repair.
+
+    These images are hand-built rather than fixtures: the shape is a
+    crafted one qemu-img will not produce.
+    """
+
+    # Big enough that the budget is not reached by the two tables a
+    # sound image of this size would hold, small enough to stay sparse.
+    FILE_SIZE = 16 * 1024 * 1024
+    TABLE_OFFSET = 8 * 1024 * 1024
+    DIRECTORY_OFFSET = 1024 * 1024
+    STRUCTURES = 4000
+
+    def _blank(self, name: str) -> Path:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = Path(td.name) / name
+        r = subprocess.run(
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', str(path), '4M'],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr)
+        return path
+
+    @staticmethod
+    def _bitmaps_extension_body(data: bytearray) -> int:
+        """Offset of the bitmaps extension's 24-byte body, or 0."""
+        offset = int.from_bytes(data[100:104], 'big')
+        while True:
+            ext_type = int.from_bytes(data[offset:offset + 4], 'big')
+            ext_len = int.from_bytes(data[offset + 4:offset + 8], 'big')
+            if ext_type == 0:
+                return 0
+            if ext_type == 0x23852875:
+                return offset + 8
+            offset += 8 + ((ext_len + 7) & ~7)
+
+    def _assert_completed(self, path: Path, timeout: int = 120):
+        """Run check and assert it answered rather than running on.
+
+        The budget is what makes this terminate: without it the same
+        image drives on the order of 10^10 sector reads, which is hours.
+        The verdict itself is not the subject -- a hand-built image has
+        no qemu-img answer to agree with -- so only the exit code's
+        reality is asserted.
+        """
+        stdout, stderr, rc = self.run_instar_check(
+            path, output_format='json', timeout=timeout)
+        self.assertNotEqual(
+            -1, rc, f'check did not finish within {timeout}s: {stderr!r}')
+        self.assertIn(rc, (0, 2, 3), f'stdout {stdout!r} stderr {stderr!r}')
+
+    def test_many_snapshots_sharing_one_l1_table(self):
+        """Every snapshot entry names the same file-filling L1 table."""
+        path = self._blank('snapshots.qcow2')
+        data = bytearray(path.read_bytes())
+        data.extend(b'\0' * (self.FILE_SIZE - len(data)))
+        l1_entries = (self.FILE_SIZE - self.TABLE_OFFSET) // 8
+
+        # 40-byte snapshot header, a one-byte id and no name, which
+        # advances the iterator by 48 bytes.
+        entry = bytearray(48)
+        entry[0:8] = self.TABLE_OFFSET.to_bytes(8, 'big')
+        entry[8:12] = l1_entries.to_bytes(4, 'big')
+        entry[12:14] = (1).to_bytes(2, 'big')
+        entry[40:41] = b'1'
+        table = bytes(entry) * self.STRUCTURES
+        end = self.DIRECTORY_OFFSET + len(table)
+        self.assertLess(end, self.TABLE_OFFSET, 'table would overlap the L1')
+        data[self.DIRECTORY_OFFSET:end] = table
+        data[0x3c:0x40] = self.STRUCTURES.to_bytes(4, 'big')
+        data[0x40:0x48] = self.DIRECTORY_OFFSET.to_bytes(8, 'big')
+        path.write_bytes(bytes(data))
+
+        self._assert_completed(path)
+
+    def test_many_bitmaps_sharing_one_table(self):
+        """Every bitmap directory entry names the same bitmap table."""
+        path = self._blank('bitmaps.qcow2')
+        r = subprocess.run(
+            ['qemu-img', 'bitmap', '--add', str(path), 'b0'],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr)
+
+        data = bytearray(path.read_bytes())
+        body = self._bitmaps_extension_body(data)
+        self.assertNotEqual(0, body, 'no bitmaps extension found')
+        data.extend(b'\0' * (self.FILE_SIZE - len(data)))
+        table_entries = (self.FILE_SIZE - self.TABLE_OFFSET) // 8
+
+        # A 24-byte directory entry head and a two-byte name, which
+        # rounds the entry up to 32 bytes. type 1 is dirty-tracking;
+        # flags and extra data must be zero to parse at all.
+        entry = bytearray(32)
+        entry[0:8] = self.TABLE_OFFSET.to_bytes(8, 'big')
+        entry[8:12] = table_entries.to_bytes(4, 'big')
+        entry[16] = 1
+        entry[17] = 16
+        entry[18:20] = (2).to_bytes(2, 'big')
+        entry[24:26] = b'b0'
+        directory = bytes(entry) * self.STRUCTURES
+        end = self.DIRECTORY_OFFSET + len(directory)
+        self.assertLess(end, self.TABLE_OFFSET, 'directory would overlap')
+        data[self.DIRECTORY_OFFSET:end] = directory
+        data[body:body + 4] = self.STRUCTURES.to_bytes(4, 'big')
+        data[body + 8:body + 16] = len(directory).to_bytes(8, 'big')
+        data[body + 16:body + 24] = self.DIRECTORY_OFFSET.to_bytes(8, 'big')
+        path.write_bytes(bytes(data))
+
+        self._assert_completed(path)
+
+        # The walk ran out of budget, so the bitmaps are not fully
+        # marked and their clusters read as leaks; freeing them is what
+        # the leaks tier must not do.
+        sha_before = self.sha256(path)
+        stdout, _stderr, _rc = self.run_instar_check(
+            path, output_format='json', repair='leaks', timeout=120)
+        self.assertTrue(self._repair_incomplete(stdout), stdout)
+        self.assertEqual(sha_before, self.sha256(path))

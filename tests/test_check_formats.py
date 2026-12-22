@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import shutil
 import struct
 import subprocess
@@ -19,21 +20,25 @@ class TestCheckFormatDetection(InstarTestBase):
     """Test that check operation correctly detects and validates formats."""
 
     def test_check_qcow2_corrupt_detected(self):
-        """Check operation should detect corrupt flag in QCOW2 images."""
+        """The corrupt bit is reported as a flag, not counted as an error.
+
+        qemu-img check opens a corrupt-flagged image and reports only what
+        its walk finds, so a structurally sound one exits 0 (#1140).
+        """
         image = self.get_image('qcow2-corrupt')
         stdout, stderr, rc = self.run_instar_check(
             image.path, output_format='json'
         )
 
-        # Should complete (possibly with non-zero exit for corruption)
         self.assertIn('qcow2', stdout.lower())
-
-        # Parse JSON to check corruption flag
         result = json.loads(stdout)
         self.assertTrue(
             result.get('corrupt', False),
             'corrupt flag should be True for qcow2-corrupt.qcow2'
         )
+        self.assertEqual(0, result['check-errors'], stdout)
+        self.assertEqual(0, result['corruptions'], stdout)
+        self.assertEqual(0, rc, f'stdout {stdout!r} stderr {stderr!r}')
 
     def test_check_vmdk_format_detected(self):
         """Check operation should detect VMDK format (not report as raw)."""
@@ -160,6 +165,44 @@ class TestCheckFormatDetection(InstarTestBase):
             self.assertEqual(result.get('format', '').lower(), 'vmdk')
             self.assertEqual(result.get('check-errors', -1), 0)
             # A walk counts clusters; a not-supported answer has none.
+            self.assertGreater(result.get('total-clusters', 0), 0, stdout)
+
+    def test_check_stream_optimized_incompressible_grain(self):
+        """A grain that deflates to more than a grain is not a corruption.
+
+        Deflate expands data it cannot compress, and qemu reads a
+        compressed grain of up to two grains' length. check refused any
+        longer than one, which is what failed the vyos image once its
+        footer was found (#1141). The footer half of that issue is
+        proven by the `vmdk-v3` and vyos baselines in
+        test_check_report: qemu-img writes the grain directory's real
+        offset into the header, so an image built here never reaches
+        the footer.
+        """
+        if shutil.which('qemu-img') is None:
+            self.skipTest('qemu-img not available')
+        with tempfile.TemporaryDirectory() as td:
+            raw = Path(td) / 'source.raw'
+            with raw.open('wb') as f:
+                f.truncate(4 * 1024 * 1024)
+                f.seek(1024 * 1024)
+                f.write(random.Random(7).randbytes(114688))
+            image = Path(td) / 'stream.vmdk'
+            r = subprocess.run(
+                ['qemu-img', 'convert', '-q', '-f', 'raw', '-O', 'vmdk',
+                 '-o', 'subformat=streamOptimized', str(raw), str(image)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, r.returncode, r.stderr)
+
+            stdout, stderr, rc = self.run_instar_check(
+                image, output_format='json')
+            qemu_stdout, qemu_stderr, qemu_rc = self.run_qemu_img_check(
+                image)
+            self.assertEqual(
+                0, rc, f'stdout={stdout!r} stderr={stderr!r}')
+            self.assertEqual(rc, qemu_rc, f'qemu said {qemu_stdout!r}')
+            result = json.loads(stdout)
+            self.assertEqual(0, result['check-errors'], stdout)
             self.assertGreater(result.get('total-clusters', 0), 0, stdout)
 
     def test_check_vmdk_unsafe_quirks_raw(self):
@@ -2372,25 +2415,26 @@ class TestCheckQcow2Snapshots(InstarTestBase):
             f'Expected snapshot count: {stdout}'
         )
 
-    def test_check_with_snapshots_reports_leaks(self):
-        """Check on snapshot images should report leaked
-        clusters (snapshot L1/L2/data clusters have refcount
-        but are not referenced by the active L1 table)."""
+    def test_check_with_snapshots_matches_qemu_img(self):
+        """A snapshot's clusters are referenced, not leaked.
+
+        The snapshot table and each snapshot's L1, L2 and data clusters
+        are marked before the leak scan, so the report is qemu-img's
+        (#1143).
+        """
         image = self.get_image('qcow2-snapshots')
         if not image.path.exists():
             self.skipTest(
                 f'Image not found: {image.path}'
             )
 
+        qemu_stdout, _qemu_stderr, qemu_rc = self.run_qemu_img_check(
+            image.path)
         stdout, stderr, rc = self.run_instar_check(
             image.path
         )
-        # Leaked clusters are expected — snapshot metadata
-        # has refcount > 0 but no active L2 reference
-        self.assertIn(
-            'leaked', stdout,
-            f'Expected leaked clusters: {stdout}'
-        )
+        self.assertEqual(qemu_rc, rc, f'stdout {stdout!r} stderr {stderr!r}')
+        self.assertEqual(qemu_stdout, stdout)
 
     def test_info_no_snapshots_for_normal_image(self):
         """Info should not report snapshot count for images

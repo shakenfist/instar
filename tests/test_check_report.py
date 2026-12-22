@@ -253,15 +253,15 @@ class TestCheckReportShapeMatchesQemuImg(InstarTestBase):
         self._assert_unsafe_quirks_json_matches(self._image('qcow2', write=False))
 
 
-# Images whose stored `qemu-img check` baseline instar does not yet match,
-# each with the issue that tracks it. An entry hides its image entirely, so
-# remove it when the issue closes or the fix goes untested.
+# Images whose stored `qemu-img check` baseline instar does not match, each
+# with the issue that tracks it or the reason the difference is deliberate.
+# An entry hides its image entirely, so remove it when the issue closes or
+# the fix goes untested.
 KNOWN_CHECK_DIVERGENCES = {
-    'ova-vmdk-vyos-streamoptimized':
-        '#1141: a footer in a partial last sector is refused',
-    'vmdk-v3': '#1141: a footer in a partial last sector is refused',
-    'qcow2-corrupt': '#1140: the corrupt bit is counted as an error',
-    'qcow2-overlay-chain': '#1142: an unopenable backing file passes',
+    'qcow2-overlay-chain':
+        'its absolute backing path is missing, and instar finds the file '
+        'of that name beside the image, as qemu-img does not; see '
+        'docs/chain-discovery.md',
     'vdi-bmap-past-eof': '#1003: check refuses VDI',
     'vdi-data-dynamic': '#1003: check refuses VDI',
     'vdi-odd-size': '#1003: check refuses VDI',
