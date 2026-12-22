@@ -19261,13 +19261,13 @@ enum ProbeVerdict {
 /// Classify a discovery failure, so that only the first kind refuses.
 ///
 /// Discovery fails for many reasons that have nothing to do with a
-/// backing reference, and most of them describe the image itself: a
-/// format with no read path, an image the sandboxed `info` probe cannot
-/// parse, a path that does not resolve. None of those images names a
-/// backing file at all, and a damaged qcow2 is the very class `--repair`
-/// exists for, so refusing them here took `--repair` away from the
-/// images that need it most. Matched exhaustively so a new variant has
-/// to be placed rather than falling into whichever default it meets.
+/// backing reference, and most describe the image itself: a format with
+/// no read path, an image the sandboxed `info` probe cannot parse, a path
+/// that does not resolve. None of those names a backing file, and a
+/// damaged qcow2 is the very class `--repair` exists for, so refusing
+/// them took `--repair` from the images that need it most. Matched
+/// exhaustively so a new variant has to be placed; the data-file and
+/// parent-format variants cannot arise from this caller's arguments.
 fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {
     match error {
         ChainError::BackingFileNotAllowed { .. }

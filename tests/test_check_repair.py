@@ -220,10 +220,11 @@ class TestRepairRefuse(_RepairTestBase):
     def test_snapshot_leak_refused_identical(self):
         """snapshot-leak + leaks -> byte-identical, snapshot intact.
 
-        instar refuses to repair a snapshotted image (its leak detector
-        is blind to snapshot-owned clusters). The image stays
-        byte-identical, snapshot s1 survives, and qemu-img check (which
-        accounts snapshots correctly) is clean.
+        instar refuses to repair a snapshotted image: snapshot tables are
+        walked for references only, not validated, so a snapshot whose
+        tables cannot be walked would leave clusters reading as leaks.
+        The image stays byte-identical, snapshot s1 survives, and
+        qemu-img check is clean.
         """
         copy, stdout, _stderr, _rc, sha_before, sha_after = \
             self._repair_copy('check-qcow2-snapshot-leak', repair='leaks')
@@ -598,7 +599,7 @@ class TestInactiveWalkIsBounded(_RepairTestBase):
     Each walk reads a table in full for every structure that names it:
     a snapshot's L1 table once per snapshot, a bitmap's table once per
     bitmap. Nothing in the image bounds how many structures may name one
-    table, so an image of a few megabytes could ask for ~10^9 reads that
+    table, so an image of a few megabytes could ask for ~10^10 reads that
     are each legitimate -- a hang rather than a refusal. A read budget
     of one entry per eight bytes of the file ends the walk instead, and
     the incomplete answer refuses repair.
@@ -641,7 +642,7 @@ class TestInactiveWalkIsBounded(_RepairTestBase):
         """Run check and assert it answered rather than running on.
 
         The budget is what makes this terminate: without it the same
-        image drives on the order of 10^9 sector reads, which is hours.
+        image drives on the order of 10^10 sector reads, which is hours.
         The verdict itself is not the subject -- a hand-built image has
         no qemu-img answer to agree with -- so only the exit code's
         reality is asserted.

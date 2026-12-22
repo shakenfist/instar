@@ -68,7 +68,7 @@ const MAX_L1_ENTRIES: u32 = 16 * 1024 * 1024;
 /// bounds these walks: a snapshot's L1 table is read in full for every
 /// snapshot that names it, and a bitmap's table for every bitmap, so
 /// thousands of snapshots or bitmaps pointing at one 16M-entry table
-/// drive ~10^8 reads that are each legitimate -- a hang on an image of
+/// drive ~10^10 reads that are each legitimate -- a hang on an image of
 /// a hundred megabytes. The budget is strictly larger than any sound
 /// image needs, since its header and refcounts are not tables, so
 /// exhausting it means a crafted image; the walk then reports itself
@@ -357,8 +357,8 @@ pub unsafe fn mark_inactive_references(
     // the same file, so the bound holds across the pair.
     let mut budget = geo.actual_size / 8;
 
-    let snapshots_complete = hdr.nb_snapshots == 0
-        || mark_snapshots(call_table, hdr, geo, bmp, bytes_read, &mut budget);
+    let snapshots_complete =
+        hdr.nb_snapshots == 0 || mark_snapshots(call_table, hdr, geo, bmp, bytes_read, &mut budget);
 
     let extensions = parse_header_extensions(header, hdr);
     let autoclear_bit = autoclear_features(header, hdr) & AUTOCLEAR_BITMAPS_BIT != 0;

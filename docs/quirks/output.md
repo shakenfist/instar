@@ -541,6 +541,10 @@ both modes; see [The report](../check.md#the-report).
   qemu-img exits 1. Every instar chain reader finds a backing file
   beside the image that names it when the recorded path does not
   resolve; see [chain discovery](../chain-discovery.md).
+- The post-run confirmation that a named backing file opens covers qcow2
+  only. A VMDK whose `parentFileNameHint`, or a VHD or VHDX whose
+  parent locator, does not resolve is still checked and can exit 0 where
+  qemu-img exits 1.
 
 ## A raw source's virtual size is its file length, rounded to a sector
 

@@ -1278,8 +1278,7 @@ unsafe fn check_vmdk(
                         // grain of incompressible data is stored larger
                         // than the grain. qemu's vmdk_read_cluster reads
                         // two grains' worth and refuses only a size past
-                        // that, so a bound of one grain failed sound
-                        // images. The marker is read into the same
+                        // that. The marker is read into the same
                         // buffer, so the size it declares has to leave
                         // room for it: measured against qemu-img 10.0.13,
                         // a grain of 2 x 65536 - 11 bytes is refused with
