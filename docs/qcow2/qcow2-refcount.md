@@ -314,8 +314,10 @@ where both tiers refuse):
   repair, reported incomplete.
 
 Both walks spend from one read budget of a table entry per eight bytes of the
-file, which no sound image can exhaust: every entry it holds is eight bytes of
-a table that lives in the file, and its header and refcounts are not tables.
+file, which an ordinary image does not approach: every entry it holds is eight
+bytes of a table that lives in the file, and its header and refcounts are not
+tables. An image dominated by allocated but largely empty snapshot-only L2
+tables spends at the rate the file supplies, so it can reach the budget.
 An image that does exhaust the budget has pointed more structures at a table
 than the file can account for — thousands of snapshots or bitmaps naming one
 16M-entry table, which is ~10^10 reads that are each legitimate — and the walk

@@ -2319,8 +2319,7 @@ impl CheckConfig {
     /// The length of the file on device 0, given its padded `capacity_bytes`.
     ///
     /// The host's figure when it gave one that fits the device, otherwise
-    /// the capacity, which was the only length check had before the host
-    /// passed one. A figure past the capacity would point reads at
+    /// the capacity. A figure past the capacity would point reads at
     /// sectors the device does not have.
     pub fn file_length(&self, capacity_bytes: u64) -> u64 {
         if self.is_valid() && self.input_byte_length > 0 && self.input_byte_length <= capacity_bytes

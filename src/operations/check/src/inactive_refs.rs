@@ -3,10 +3,9 @@
 //! The leak scan counts a cluster that has a refcount and that nothing
 //! the walk reached references as leaked. Internal snapshots and
 //! persistent dirty bitmaps hold references the active L1 walk never
-//! sees, so their clusters are marked here, before the scan runs.
-//! Unmarked, they were reported as leaks, and the leaks tier of
-//! `--repair` freed a bitmap's clusters while the bitmap still named
-//! them (issue #1143).
+//! sees, so their clusters are marked here, before the scan runs. An
+//! unmarked cluster is reported as a leak, and the leaks tier of
+//! `--repair` would free it while a bitmap still names it (issue #1143).
 //!
 //! These structures are walked for their references only. Their
 //! contents are not validated, so a fault in a snapshot's tables is not
@@ -71,8 +70,9 @@ const MAX_L1_ENTRIES: u32 = 16 * 1024 * 1024;
 /// drive ~10^10 reads that are each legitimate -- a hang on an image of
 /// a hundred megabytes. The budget is strictly larger than any sound
 /// image needs, since its header and refcounts are not tables, so
-/// exhausting it means a crafted image; the walk then reports itself
-/// incomplete, which refuses repair.
+/// exhausting it means a crafted image or one dominated by snapshot-only
+/// L2 tables; the walk then reports itself incomplete, which refuses
+/// repair.
 fn spend(budget: &mut u64) -> bool {
     if *budget == 0 {
         return false;

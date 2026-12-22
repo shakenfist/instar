@@ -19012,7 +19012,8 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     let mut check_passed = false;
 
     // The report, held until the guest has finished: an image whose
-    // backing file cannot be opened is refused instead of reported.
+    // backing file cannot be opened is refused instead of reported. A
+    // run produces one result; a later one would replace an earlier.
     let mut pending_report: Option<guest_::GuestMessage> = None;
     let mut names_backing = false;
 
@@ -19264,8 +19265,8 @@ enum ProbeVerdict {
 /// backing reference, and most describe the image itself: a format with
 /// no read path, an image the sandboxed `info` probe cannot parse, a path
 /// that does not resolve. None of those names a backing file, and a
-/// damaged qcow2 is the very class `--repair` exists for, so refusing
-/// them took `--repair` from the images that need it most. Matched
+/// damaged qcow2 is the very class `--repair` exists for, so they are
+/// left to the guest. Matched
 /// exhaustively so a new variant has to be placed; the data-file and
 /// parent-format variants cannot arise from this caller's arguments.
 fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {

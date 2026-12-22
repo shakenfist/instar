@@ -545,6 +545,12 @@ both modes; see [The report](../check.md#the-report).
   only. A VMDK whose `parentFileNameHint`, or a VHD or VHDX whose
   parent locator, does not resolve is still checked and can exit 0 where
   qemu-img exits 1.
+- An ancestor whose sandboxed probe fails because the image is corrupt or
+  unparsable is not refused: only the top image is read by the check
+  guest, so a structurally sound overlay over such a base exits 0 where
+  qemu-img exits 1, and `--repair` is not stopped from writing to it.
+  Only a backing reference that does not resolve or is not permitted is
+  refused.
 
 ## A raw source's virtual size is its file length, rounded to a sector
 

@@ -50,7 +50,9 @@ For QCOW2 images, check validates:
 - Dirty/corrupt incompatible feature flags. Both are reported as flags
   (`"dirty"` and `"corrupt"` in the JSON report), not counted as errors:
   as in `qemu-img check`, a corrupt-flagged image whose walk finds nothing
-  wrong exits 0. The bit says an earlier writer saw corruption, not that
+  wrong exits 0. This covers the image under check; with `--chain`, the
+  chain validator (instar's own, with no `qemu-img` equivalent) still
+  counts a backing image's corrupt bit as a chain error. The bit says an earlier writer saw corruption, not that
   the image has any. It still keeps the lossy `all` repair tier off the
   image
 - External data files: data clusters are bounds-checked against the
@@ -359,7 +361,8 @@ read, so an ancestor's external data file is not refused.
 `--repair` asks before the guest starts, because a repair writes and must
 not write to an image `qemu-img` would refuse to open. The guest cannot say
 whether the image names a backing file until it has run, so a repair
-confirms the chain of every image, at the cost of one more sandboxed probe.
+confirms the chain of every image, at the cost of one sandboxed probe per
+image in the chain (at least one, even when no backing file is named).
 An image read from a URL has no directory to resolve a backing reference
 against, so its backing file is not confirmed.
 
