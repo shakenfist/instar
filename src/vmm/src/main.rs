@@ -17798,6 +17798,26 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
                                 Some(guest_::GuestMessage_::Payload::InfoResult(_))
                             );
                             if is_info_result {
+                                // A result arriving says nothing about
+                                // whether the reads behind it worked:
+                                // the guest carries on past a failed
+                                // read of anything but sector zero, the
+                                // VHD footer and DMG trailer probes
+                                // being `if read ... {}`. The failure is
+                                // recorded on the device before that
+                                // read returns to the guest, so it is
+                                // already here (docs/info.md,
+                                // docs/remote-input.md, issue #1164).
+                                if let Some(reason) = device_set.io_error_for(true) {
+                                    return Err(input_read_failure_error(
+                                        "info",
+                                        "the input image",
+                                        &input_display,
+                                        &reason,
+                                        "the image was not described",
+                                    )
+                                    .into());
+                                }
                                 saw_info_result = true;
                                 print_info_result(
                                     &msg,
@@ -17913,11 +17933,29 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     if let Some(error) = vm_error {
         return Err(error.into());
     }
+    let read_failure = device_set.io_error_for(true);
     if !saw_info_result {
-        let reason = device_set.io_error_for(true);
-        return Err(
-            info_without_a_result(&serial_decoder, &input_display, reason.as_deref()).into(),
-        );
+        return Err(info_without_a_result(
+            &serial_decoder,
+            &input_display,
+            read_failure.as_deref(),
+        )
+        .into());
+    }
+    // A failure recorded after the result was printed. The gate at the
+    // result itself catches the ordinary case, where the read fails
+    // while the guest is still parsing; this is the same refusal for one
+    // that arrives later, and words it differently because the
+    // description is already on stdout and cannot be taken back.
+    if let Some(reason) = read_failure {
+        return Err(input_read_failure_error(
+            "info",
+            "the input image",
+            &input_display,
+            &reason,
+            "the description printed above was complete before the failure was known",
+        )
+        .into());
     }
 
     Ok(())
