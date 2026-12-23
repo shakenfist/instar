@@ -699,7 +699,12 @@ bench's own census).
   flush added on a guess is worse than a recorded divergence.
 * `instar create -f raw` issues one flush where `qemu-img create -f raw`
   issues none, so instar is the stricter of the two here. It predates
-  #946 and is left alone.
+  #946 and is left alone. Pinned at exactly one by
+  `test_a_raw_create_flushes_exactly_once`, in both directions: the
+  structured assertions are all "at least one", so a raw create is the
+  one output whose flush could have gone missing without any of them
+  noticing, and aligning with qemu-img by dropping it is a decision
+  rather than a tidy-up.
 
 `instar copy` writes a raw output and flushes none, on the same
 reasoning as `convert -O raw`.
