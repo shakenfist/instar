@@ -414,16 +414,14 @@ apt fails the same way and for the same reason -- a mirror part way
 through publishing answers `Hash Sum mismatch` while its indices
 disagree with what `InRelease` signs, or 404s a payload that index still
 names -- so `tools/ci/apt-get.sh` retries those wordings too, on the
-same five-minute deadline it uses for locks. #943 gave the rpm arms of
-the container legs their wrapper and left the deb arms beside them
-calling `apt-get` directly, which is the gap #955 recorded and this
-closes: the deb arms of `tools/test-package-functional.sh`,
-`tools/test-package-install.sh` and `tools/probe-qemu-versions.sh`, and
-the deb branch of `tools/validate-published-release.sh`, all go through
-the wrapper now. `tools/ci/test-apt-get.sh` fails on any `apt-get` in
-`tools/` or the workflows that does not, unless its line ends in
+same five-minute deadline it uses for locks. Every `apt-get` in
+`tools/` and the workflows goes through the wrapper, including the deb
+arms of the container legs (`tools/test-package-functional.sh`,
+`tools/test-package-install.sh`, `tools/probe-qemu-versions.sh` and the
+deb branch of `tools/validate-published-release.sh`). `tools/ci/test-apt-get.sh`
+fails on any that does not, unless its line ends in
 `# direct apt-get: <reason>`, exactly as `tools/ci/test-dnf.sh` does for
-dnf.
+dnf (#955).
 
 What the wrapper does between attempts depends on the subcommand, which
 is why it has to come first. An `update` is retried as it stands, with

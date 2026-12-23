@@ -122,7 +122,8 @@ jobs:
                  "${{ github.workspace }}/new-images.txt" \
                  "${{ github.workspace }}/claude-logs" \
                  "${{ github.workspace }}/fs-info.txt" \
-                 "${{ github.workspace }}/prior-ci-failures.txt"
+                 "${{ github.workspace }}/prior-ci-failures.txt" \
+                 "${{ github.workspace }}/unknown-prior-state.md"
 
       - name: Set environment variables
         run: |

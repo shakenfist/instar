@@ -121,6 +121,43 @@ class CheckArtifactCleanupTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn('build-log.txt', err)
 
+    def test_a_path_only_in_a_comment_is_not_cleared(self):
+        commented = swap(
+            CLEAN, '          rm -rf \\\n',
+            '          # no longer ${{ github.workspace }}/extra.txt\n'
+            '          rm -rf \\\n')
+        commented = swap(
+            commented, '            ${{ github.workspace }}/claude-logs/\n',
+            '            ${{ github.workspace }}/claude-logs/\n'
+            '            ${{ github.workspace }}/extra.txt\n')
+        status, _, err = run(commented)
+        self.assertEqual(status, 1)
+        self.assertIn('extra.txt', err)
+
+    def test_a_cleanup_that_is_not_the_first_step_fails(self):
+        late = swap(CLEAN, '      - name: Do the work\n',
+                    '      - name: Earlier\n        run: true\n\n'
+                    '      - name: Do the work\n')
+        late = swap(late, 'jobs:\n  fix:\n    steps:\n',
+                    'jobs:\n  fix:\n    steps:\n'
+                    '      - name: Before everything\n        run: true\n\n')
+        status, _, err = run(late)
+        self.assertEqual(status, 1)
+        self.assertIn('not the first step', err)
+
+    def test_a_cleanup_without_if_always_fails(self):
+        gated = swap(CLEAN, '        if: always()\n        run: |\n          rm',
+                     '        run: |\n          rm')
+        status, _, err = run(gated)
+        self.assertEqual(status, 1)
+        self.assertIn('if: always()', err)
+
+    def test_a_duplicated_upload_step_is_an_error(self):
+        doubled = CLEAN + '\n      - name: Upload artifacts\n        run: true\n'
+        status, _, err = run(doubled)
+        self.assertEqual(status, 2)
+        self.assertIn('2 steps named "Upload artifacts"', err)
+
     def test_a_renamed_cleanup_step_is_an_error_not_a_pass(self):
         renamed = swap(CLEAN, 'Clear stale artifacts from an earlier run',
                        'Tidy up')

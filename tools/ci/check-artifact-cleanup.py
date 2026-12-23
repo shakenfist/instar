@@ -78,10 +78,13 @@ def _paths(body):
     """Every workspace-relative path named in a step's body.
 
     A trailing slash is dropped so that `claude-logs/` in the artifact
-    list and `claude-logs` in an `rm -rf` are the same path.
+    list and `claude-logs` in an `rm -rf` are the same path. Comment
+    lines are skipped: a path in prose is not a path removed.
     """
     found = []
     for line in body:
+        if line.lstrip().startswith('#'):
+            continue
         for match in PATH_RE.finditer(line):
             found.append((match.group(1) or match.group(2)).rstrip('/'))
     return found
@@ -100,6 +103,28 @@ def main(argv):
                   f'renamed, in which case rename it here too, or the '
                   f'guard is reading the wrong file.', file=sys.stderr)
             return 2
+
+    for name in (CLEANUP_STEP, UPLOAD_STEP):
+        count = sum(1 for line in lines if line.strip() == f'- name: {name}')
+        if count != 1:
+            print(f'{workflow}: {count} steps named "{name}", expected '
+                  f'exactly one, so this guard would read only the first.',
+                  file=sys.stderr)
+            return 2
+
+    # What the cleanup depends on beyond its list: running before every
+    # other step, and running whether or not an earlier one failed.
+    first = next(line for line in lines if line.strip().startswith('- name:'))
+    if first.strip() != f'- name: {CLEANUP_STEP}':
+        print(f'{workflow}: "{CLEANUP_STEP}" is not the first step, so a '
+              f'step before it can write a file it then clears, or be '
+              f'skipped by a gate it runs behind.', file=sys.stderr)
+        return 1
+    if not any(line.strip() == 'if: always()'
+               for line in _step_body(lines, CLEANUP_STEP)):
+        print(f'{workflow}: "{CLEANUP_STEP}" has no `if: always()`, so it '
+              f'does not run after a failure.', file=sys.stderr)
+        return 1
 
     uploaded = _paths(_step_body(lines, UPLOAD_STEP))
     cleared = set(_paths(_step_body(lines, CLEANUP_STEP)))

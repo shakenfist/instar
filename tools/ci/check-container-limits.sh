@@ -14,7 +14,7 @@
 # no image is built and no container starts.
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO_ROOT="${CHECK_LIMITS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 TARGETS=(test-rust test-rust-one)
 
 FAILURES=0
@@ -30,9 +30,14 @@ for target in "${TARGETS[@]}"; do
         continue
     fi
 
-    # The docker run line and its continuations, up to the first blank
-    # line, so a flag in some other recipe cannot satisfy this.
-    run_line="$(printf '%s\n' "${rendered}" | grep -A3 'docker run')"
+    # The logical `docker run` command: backslash-continuations joined,
+    # then only the lines that start one, so a flag elsewhere in the
+    # recipe cannot satisfy this and the flags may sit on any
+    # continuation line.
+    run_line="$(printf '%s\n' "${rendered}" \
+        | sed -e ':a' -e '/\\$/N;s/\\\n//;ta' \
+        | grep -E '^[[:space:]]*docker run' || true)"
+    [ -n "${run_line}" ] || { fail "${target}: no docker run in the rendered recipe"; continue; }
 
     memory="$(printf '%s\n' "${run_line}" | grep -oE -- '--memory=[^ ]+' | head -1)"
     swap="$(printf '%s\n' "${run_line}" | grep -oE -- '--memory-swap=[^ ]+' | head -1)"

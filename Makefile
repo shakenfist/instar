@@ -155,17 +155,17 @@ STESTR_CONCURRENCY ?= 4
 # host, and that build happens inside the same container. Three
 # quarters would have killed the runaway above while leaving the kernel
 # a quarter of the machine to keep everything else alive. Override for
-# a tighter bound: `make test-rust CONTAINER_MEMORY=8g`. An empty value
-# passes no memory flag at all, which is what happens if /proc/meminfo
-# cannot be read.
+# a tighter bound: `make test-rust CONTAINER_MEMORY=8g`. If
+# /proc/meminfo cannot be read the cap falls back to 8g rather than to
+# no cap at all.
 #
 # Only the two Rust test targets carry these. The containerised Python
 # suites run qemu-img and instar over multi-GB images, where what is
 # legitimate has not been measured, and a cap below that would fail a
 # run that should pass.
-CONTAINER_MEMORY ?= $(shell awk '/^MemTotal:/ { printf "%dm", int($$2 * 3 / 4 / 1024) }' /proc/meminfo 2>/dev/null)
+CONTAINER_MEMORY ?= $(or $(shell awk '/^MemTotal:/ { printf "%dm", int($$2 * 3 / 4 / 1024) }' /proc/meminfo 2>/dev/null),8g)
 CONTAINER_PIDS ?= 4096
-CONTAINER_LIMITS := $(if $(CONTAINER_MEMORY),--memory=$(CONTAINER_MEMORY) --memory-swap=$(CONTAINER_MEMORY)) --pids-limit=$(CONTAINER_PIDS)
+CONTAINER_LIMITS := --memory=$(CONTAINER_MEMORY) --memory-swap=$(CONTAINER_MEMORY) --pids-limit=$(CONTAINER_PIDS)
 
 # Paths
 SRC_DIR := src

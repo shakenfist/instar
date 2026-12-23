@@ -65,8 +65,8 @@ limit, and the container grinds the machine instead of dying.
 make test-rust CONTAINER_MEMORY=8g
 ```
 
-An empty `CONTAINER_MEMORY` passes no memory flag, which is also what
-happens where `/proc/meminfo` cannot be read.
+Where `/proc/meminfo` cannot be read the cap falls back to `8g`; there
+is no way to run the containers uncapped.
 `tools/ci/check-container-limits.sh` asserts that what `make` renders
 still carries the flags, since dropping them has no symptom until the
 next runaway. The containerised Python suites are not capped: they run

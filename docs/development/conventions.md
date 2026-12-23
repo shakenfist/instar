@@ -529,6 +529,9 @@ suite). See [running the tests](../testing/running.md).
 
 - `tools/ci/check-doc-order.py` - Holds each `docs/` directory's `order.yml` to the pages beside it (the `doc-order` hook); its tests, `tools/ci/test_check_doc_order.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
 - `tools/ci/check-test-modules.py` - Holds the "Test modules" list in `docs/testing/harness.md` to the `tests/test_*.py` files on disk (the `test-module-list` hook); its tests, `tools/ci/test_check_test_modules.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
+- `tools/ci/check-artifact-cleanup.py` - Holds the drift-fix workflow's artifact-cleanup list to its upload list, and the cleanup to being the first step with `if: always()` (the `artifact-cleanup` hook); its tests, `tools/ci/test_check_artifact_cleanup.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
+- `tools/ci/check-container-limits.sh` - Asserts `make -n` renders `--memory`, an equal `--memory-swap` and `--pids-limit` on the containerised Rust test targets (see [running the tests](../testing/running.md)); `ci-tooling` runs it
+- `tools/ci/test-check-container-limits.sh` - Tests that guard against throwaway Makefiles that lose each flag; the `ci-tooling` CI job runs it
 - `scripts/differential-fuzz.py` - Differential fuzzing script (instar vs qemu-img + libyal)
 - `scripts/extract-fuzz-corpus.py` - Seeds + restores the coverage-fuzz corpus from instar-testdata
 - `tools/ci/apt-get.sh` - Runs `apt-get`, waiting for apt's locks and retrying a distro mirror that is mid-push rather than failing on either; every `apt-get` in CI goes through it, host-side and in the container legs (see [apt and its locks](ci.md#apt-and-its-locks) and [Distro mirrors, apt and dnf](ci.md#distro-mirrors-apt-and-dnf))
