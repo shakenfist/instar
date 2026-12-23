@@ -47,7 +47,7 @@ except ModuleNotFoundError:  # pragma: no cover - environment, not logic
     sys.exit(2)
 
 #: Where the workflows live when none is named.
-DEFAULT_WORKFLOW_DIR = Path('.github/workflows')
+DEFAULT_WORKFLOW_DIR = Path(__file__).resolve().parents[2] / '.github/workflows'
 
 #: The label that asks the fleet for a runner carrying the testdata disk.
 TESTDATA_LABEL = 'instar'

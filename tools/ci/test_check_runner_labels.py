@@ -259,8 +259,7 @@ class CheckRunnerLabels(unittest.TestCase):
 
     def test_the_tree_it_ships_with_agrees(self):
         done = subprocess.run([sys.executable, str(CHECK)],
-                              capture_output=True, text=True, check=False,
-                              cwd=REPO_ROOT)
+                              capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
 
 

@@ -243,9 +243,11 @@ fn getpid() -> Attempt {
 /// reads exactly like a layer that refuses process creation, whether or not
 /// it does. `SIGCHLD` and no stack is what `fork` asks the kernel for.
 fn fork() -> Attempt {
-    // SAFETY: the argument order (flags, stack, parent_tid, child_tid, tls) is
-    // x86_64's and aarch64's; s390x swaps the first two. A clone that copies the address space rather than sharing it,
-    // so this is fork's own bargain: the child below reaches only `_exit`,
+    // SAFETY: the argument order (flags, stack, parent_tid, child_tid, tls)
+    // is x86_64's; s390x swaps the first two and arm and arm64 the last two.
+    // That cannot matter here, because every argument after `flags` is null
+    // or zero. A clone that copies the address space rather than sharing it
+    // is fork's own bargain: the child below reaches only `_exit`,
     // allocating nothing, taking no lock, running no destructor and never
     // returning into this function, and anything buffered for stdout is
     // dropped with it rather than written twice.
@@ -291,12 +293,13 @@ fn execve() -> Attempt {
 
 /// Try to read another process's memory.
 fn ptrace() -> Attempt {
+    // SAFETY: errno is libc's own per-thread location and this process is
+    // single-threaded. It is cleared because a peeked word of -1 is a
+    // legitimate read, and only errno separates it from a refusal.
+    unsafe { *libc::__errno_location() = 0 };
     // SAFETY: a peek at pid 0, which is no process, so the kernel resolves no
     // target and reads and writes nothing of this process's. ptrace is
-    // variadic and takes its arguments by value. errno is cleared first
-    // because a peeked word of -1 is a legitimate read, and only errno
-    // separates it from a refusal.
-    unsafe { *libc::__errno_location() = 0 };
+    // variadic and takes its arguments by value.
     let peeked = unsafe {
         libc::ptrace(
             libc::PTRACE_PEEKDATA,

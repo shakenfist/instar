@@ -85,9 +85,10 @@ a call nobody made, and one that makes a second call first gets the
 process killed for that call instead, which reads exactly like the denial
 being tested. glibc's `fork` blocks signals around the clone with
 `rt_sigprocmask`: the file-source policy carries no such call and the remote
-one does, so the probe uses the raw clone to let one binary answer for both. Three of the calls are also given arguments the kernel refuses, so
-that an unconfined control can show the call reaching the kernel without
-replacing the process, needing a victim, or needing a socket.
+one does, so the probe uses the raw clone to let one binary answer for both. Three of
+the calls are also given arguments the kernel refuses, so that an
+unconfined control can show the call reaching the kernel without replacing
+the process, needing a victim, or needing a socket.
 
 `INSTAR_REQUIRE_LANDLOCK` and `INSTAR_REQUIRE_SECCOMP` strike it for the
 fetcher's sandbox. A fetcher is only told to apply a layer the running kernel

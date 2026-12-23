@@ -119,23 +119,23 @@ esac
 # An asset spelled in a form the parser above does not match (a renaming
 # dest, a four-digit mode) would otherwise drop out of the roster
 # unchecked, so every line naming an installed path must have parsed.
-ASSET_LINES=$(echo "$SECTION" | grep -cE 'usr/(bin|lib/instar)' || true)
+ASSET_LINES=$(echo "$SECTION" | grep -vE '^[[:space:]]*#' | grep -cE 'usr/(bin|lib/instar)' || true)
 PARSED_LINES=$(echo "$EXPECTED_FILES" | grep -c . || true)
 if [ "$ASSET_LINES" != "$PARSED_LINES" ]; then
     echo "Error: $MANIFEST names $ASSET_LINES installed path(s) for $PKG_FILE but only $PARSED_LINES parsed; candidates:" >&2
-    echo "$SECTION" | grep -E 'usr/(bin|lib/instar)' >&2
+    echo "$SECTION" | grep -vE '^[[:space:]]*#' | grep -E 'usr/(bin|lib/instar)' >&2
     exit 1
 fi
 if [ -z "$EXPECTED_FILES" ]; then
     echo "Error: no /usr/bin or /usr/lib/instar assets for $PKG_FILE in $MANIFEST" >&2
     exit 1
 fi
-if ! echo "$EXPECTED_FILES" | grep -qx '/usr/bin/instar [0-7]*'; then
+if ! echo "$EXPECTED_FILES" | grep -qxE '/usr/bin/instar [0-7]{3}'; then
     echo "Error: $MANIFEST does not install /usr/bin/instar for $PKG_FILE" >&2
     exit 1
 fi
 
-if ! echo "$EXPECTED_FILES" | grep -qx '/usr/lib/instar/instar-fetch [0-7]*'; then
+if ! echo "$EXPECTED_FILES" | grep -qxE '/usr/lib/instar/instar-fetch [0-7]{3}'; then
     echo "Error: $MANIFEST does not install /usr/lib/instar/instar-fetch for $PKG_FILE" >&2
     exit 1
 fi
