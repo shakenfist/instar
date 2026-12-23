@@ -31,6 +31,7 @@ which would otherwise read as "no offending jobs".
 """
 
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -70,20 +71,27 @@ REQUIRE_CACHE_VALUE = '1'
 CONSUMER = re.compile(r'tools/ci/prepare-testdata\.sh')
 
 
-TRAILING_COMMENT = re.compile(r'(^|\s)#.*$')
-
-
 def strip_comments(script):
-    """A `run:` block with its comments removed.
+    """A `run:` block with its shell comments removed.
 
     A step that cites the script's path in a shell comment -- to say
     that an earlier step ran it, or why this one does not -- consumes
     nothing. Counted, it would demand the label for a job that needs no
-    disk, which fails a build for a comment. A `#` that starts a word
-    begins a comment; quoting is not parsed, so a quoted ` #` is also cut.
+    disk, which fails a build for a comment. Each line is tokenised as
+    shell, so a `#` inside quotes is text and not a comment. A line the
+    tokeniser cannot read (a quote left open for a later line) is kept
+    whole: counting a comment as an invocation is the failure that shows.
     """
-    return '\n'.join(TRAILING_COMMENT.sub('', line)
-                     for line in script.splitlines())
+    kept = []
+    for line in script.splitlines():
+        lexer = shlex.shlex(line, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = '#'
+        try:
+            kept.append(' '.join(lexer))
+        except ValueError:
+            kept.append(line)
+    return '\n'.join(kept)
 
 
 def job_labels(job):
@@ -119,10 +127,23 @@ def requires_cache(job, steps, workflow_env=None):
                == REQUIRE_CACHE_VALUE for _, step in steps)
 
 
+class UnreadableWorkflow(Exception):
+    """A workflow file this check cannot take the shape of at all."""
+
+    def __init__(self, path, reason):
+        super().__init__(
+            'check-runner-labels: %s is not a workflow this check can read: '
+            '%s' % (path, reason))
+
+
 def check_workflow(path):
     """Return (problems, consumer_jobs, labelled_jobs) for one workflow."""
-    document = yaml.safe_load(path.read_text()) or {}
-    jobs = document.get('jobs') or {}
+    try:
+        document = yaml.safe_load(path.read_text()) or {}
+        jobs = document.get('jobs') or {}
+        jobs.items()
+    except (yaml.YAMLError, AttributeError) as e:
+        raise UnreadableWorkflow(path, e)
     problems = []
     consumers = 0
     labelled = 0
@@ -187,7 +208,11 @@ def main(argv):
             print('check-runner-labels: no such workflow: %s' % path,
                   file=sys.stderr)
             return 2
-        found, consuming, asking = check_workflow(path)
+        try:
+            found, consuming, asking = check_workflow(path)
+        except UnreadableWorkflow as e:
+            print(e, file=sys.stderr)
+            return 2
         problems.extend(found)
         consumers += consuming
         labelled += asking

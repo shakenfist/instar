@@ -77,13 +77,14 @@ fuzzer's, and `INSTAR_REQUIRE_STRACE` for the latency injection in
 `CAP_SYS_ADMIN`, so a privileged harness skips that test unless the variable
 is set.
 
-Every call `confine-probe` attempts is made as one syscall, by
-`libc::syscall` rather than through its C library wrapper where the two
-differ. A wrapper that answers from a cache makes the filter look as though
-it allowed a call nobody made, and one that makes a second call first -- as
-glibc's `fork` does, blocking signals around the clone -- gets the process
-killed for that call instead, which reads exactly like the denial being
-tested. Three of the calls are also given arguments the kernel refuses, so
+Every call `confine-probe` attempts is one syscall. The `execve`, `ptrace`,
+`kill` and `sendmsg` wrappers are one call each and are used as they are;
+`fork` is the exception, made as a raw `clone` through `libc::syscall`. A
+wrapper that answers from a cache makes the filter look as though it allowed
+a call nobody made, and one that makes a second call first -- as glibc's
+`fork` does, blocking signals around the clone with `rt_sigprocmask` -- gets
+the process killed for that call instead, which reads exactly like the denial
+being tested. Three of the calls are also given arguments the kernel refuses, so
 that an unconfined control can show the call reaching the kernel without
 replacing the process, needing a victim, or needing a socket.
 

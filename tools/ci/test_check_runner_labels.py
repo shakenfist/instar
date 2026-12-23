@@ -154,6 +154,14 @@ class CheckRunnerLabels(unittest.TestCase):
             self.good('other')))
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_a_quoted_hash_does_not_hide_a_consumer(self):
+        done = self.run_check(workflow(
+            job('integration', ('self-hosted', 'debian-13', 'xl', 'instar'),
+                run="|\n          echo 'a # note'; tools/ci/prepare-testdata.sh",
+                step_env={'TESTDATA_REQUIRE_CACHE': '1'}),
+            self.good('other')))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_the_requirement_may_be_set_on_the_workflow(self):
         done = self.run_check(workflow(
             job('integration', ('self-hosted', 'debian-13', 'xl', 'instar')),
@@ -203,6 +211,13 @@ class CheckRunnerLabels(unittest.TestCase):
             capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 2, done.stdout)
         self.assertIn('no such workflow', done.stderr)
+
+    def test_a_workflow_that_is_not_one_exits_two_without_a_traceback(self):
+        for text in ('jobs: [a, b]\n', 'jobs: "x"\n', 'a: [unclosed\n'):
+            done = self.run_check(text)
+            self.assertEqual(done.returncode, 2, text)
+            self.assertIn('not a workflow this check can read', done.stderr)
+            self.assertNotIn('Traceback', done.stderr)
 
     def test_the_tree_it_ships_with_agrees(self):
         done = subprocess.run([sys.executable, str(CHECK)],

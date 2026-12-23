@@ -291,7 +291,7 @@ jobs:
       # costs a 7.46 GiB clone or a scarce runner held for nothing,
       # and on the static fleet it costs a 24-hour queue and a
       # cancellation. None of them fails a build. See "The `instar`
-      # runner label" in docs/testing.md.
+      # runner label" in docs/testing/test-images.md.
       - name: Check the testdata runner labels
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 -I tools/ci/check-runner-labels.py

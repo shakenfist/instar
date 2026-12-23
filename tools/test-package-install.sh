@@ -107,6 +107,10 @@ case "$PKG_FILE" in
         EXPECTED_FILES=$(sed -n '/^\[package.metadata.generate-rpm\]/,/^\[/p' "$MANIFEST" \
             | sed -nE 's#^ *\{ *source = "target/release/[^"]+", *dest = "(/usr/bin/[^"/]+|/usr/lib/instar/[^"/]+)", *mode = "0*([0-7][0-7][0-7])" *\},?$#\1 \2#p')
         ;;
+    *)
+        echo "Error: no manifest parser for $PKG_FILE" >&2
+        exit 1
+        ;;
 esac
 if [ -z "$EXPECTED_FILES" ]; then
     echo "Error: no /usr/bin or /usr/lib/instar assets for $PKG_FILE in $MANIFEST" >&2
@@ -128,7 +132,7 @@ fi
 # one of the two manifests -- pass on whichever package still ships it.
 MISSING_FROM_MANIFEST=""
 for b in $EXPECTED_BINS; do
-    if ! echo "$EXPECTED_FILES" | grep -qx "/usr/lib/instar/$b [0-7]*"; then
+    if ! echo "$EXPECTED_FILES" | cut -d' ' -f1 | grep -Fxq "/usr/lib/instar/$b"; then
         MISSING_FROM_MANIFEST="$MISSING_FROM_MANIFEST $b"
     fi
 done

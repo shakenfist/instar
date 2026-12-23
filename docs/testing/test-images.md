@@ -190,8 +190,8 @@ grepping them — the one invocation it must not count is
 consuming anything — and it asks three things: a consumer has the label
 unless it runs on `claude-code`, a labelled job consumes and carries
 `debian-13` and `TESTDATA_REQUIRE_CACHE`, and no `claude-code` job asks for
-the disk. It reads every `.yml` and `.yaml` file in `.github/workflows`, so a workflow
-added later is covered without being named. The invocation has to be textually
+the disk. It reads every `.yml` and `.yaml` file in `.github/workflows`, so a
+workflow added later is covered without being named. The invocation has to be textually
 in the job's own `run:`: a wrapper script or composite action must keep the
 path in the step, or be added to `CONSUMER`. It exits 2 rather than 0 if it
 finds no consumer or no labelled job at all, because every rule it applies

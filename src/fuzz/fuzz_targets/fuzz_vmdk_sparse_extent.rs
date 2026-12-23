@@ -396,8 +396,8 @@ fn check_header(header: &[u8], geometry: &vmdk::SparseGeometry) {
     // reader sent to the wrong place.
     let flags = read_u32(header, vmdk::FLAGS_OFFSET);
     assert_eq!(
-        flags & vmdk::FLAG_USE_RGD,
-        vmdk::FLAG_USE_RGD,
+        flags,
+        vmdk::FLAG_USE_RGD | vmdk::FLAG_VALID_NEW_LINE,
         "the header does not declare its redundant directory (flags {flags:#x})",
     );
     // The descriptor area is declared, at sector 1 and DESC_SECTORS
