@@ -51,9 +51,9 @@ use libfuzzer_sys::fuzz_target;
 use create::{plan_vmdk_sparse_extent, CreateError, VmdkSparseExtentOpts};
 
 /// Bytes the draw needs: eight for the capacity, four for the grain,
-/// four for the entries per table, eight for the device offset and one
-/// for the mode selector.
-const HEADER_BYTES: usize = 25;
+/// four for the entries per table, eight for the device offset and two
+/// for the mode selectors.
+const HEADER_BYTES: usize = 26;
 
 /// Sector size every VMDK offset and length is counted in.
 const SECTOR: u64 = 512;
@@ -93,6 +93,9 @@ fuzz_target!(|data: &[u8]| {
     let raw_gtes = u32::from_le_bytes(data[12..16].try_into().unwrap());
     let raw_offset = u64::from_le_bytes(data[16..24].try_into().unwrap());
     let selector = data[24];
+    // A second byte, because every bit of the first is taken; bit 0 picks
+    // exact or one byte short for the scratch.
+    let scratch_selector = data[25];
 
     // Four grain draws. Three of them are grains the planner accepts,
     // because a target that spent most of its iterations on
@@ -112,9 +115,11 @@ fuzz_target!(|data: &[u8]| {
         1 => 128u32 << (raw_gtes % 4),
         _ => raw_gtes,
     };
-    // A whole-sector offset, a deliberately unaligned one, and zero:
-    // the first is what a sound output extent table hands over, the
-    // second is the refusal, and the third is the first extent.
+    // Zero, which is the first extent; a whole-sector offset, which is
+    // what a sound output extent table hands over; a deliberately
+    // unaligned one, which is the refusal; and one within a few
+    // sectors of u64::MAX, aligned one time in 512, which is the only
+    // way the planner's Overflow refusals are reached.
     let device_offset = match (selector >> 4) & 3 {
         0 => 0,
         1 => (raw_offset % (1 << 40)) / SECTOR * SECTOR,
@@ -179,10 +184,10 @@ fuzz_target!(|data: &[u8]| {
     let required = SECTOR
         .checked_mul(1 + 2 * directory_sectors)
         .and_then(|bytes| usize::try_from(bytes).ok());
-    // Exact, generous and one byte short, so that the length check is
-    // reached from both sides; and the fixed small slice for the
+    // Exact and one byte short, so that the length check is reached
+    // from both sides; and the fixed small slice for the
     // unbounded mode, which must not allocate from a drawn figure.
-    let scratch_len = match (bounded, required, (selector >> 6) & 1) {
+    let scratch_len = match (bounded, required, scratch_selector & 1) {
         (false, _, _) => SMALL_SCRATCH,
         (true, Some(need), _) if need > MAX_SCRATCH => SMALL_SCRATCH,
         (true, Some(need), 0) => need,
@@ -273,7 +278,6 @@ fn refusal(
     }
     None
 }
-
 
 /// Everything the plan has to say about an extent it accepted.
 fn check_plan(

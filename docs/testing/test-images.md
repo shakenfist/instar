@@ -190,15 +190,10 @@ grepping them — the one invocation it must not count is
 consuming anything — and it asks three things: a consumer has the label
 unless it runs on `claude-code`, a labelled job consumes and carries
 `debian-13` and `TESTDATA_REQUIRE_CACHE`, and no `claude-code` job asks for
-the disk. It reads every file in `.github/workflows`, so a workflow added
+the disk. It reads every `.yml` and `.yaml` file in `.github/workflows`, so a workflow added
 later is covered without being named, and it exits 2 rather than 0 if it
 finds no consumer or no labelled job at all, because every rule it applies
 is vacuous over a tree where the script or the label has been renamed.
-
-Before it existed the correspondence was maintained by hand: a new consumer
-that forgot the label paid for a 7.46 GiB clone it did not need, a labelled
-non-consumer held a scarce disk-bearing runner, and neither showed up as
-anything but a slow job.
 
 The ninth testdata consumer, `test-and-fix` in `test-drift-fix.yml`, carries
 neither, deliberately and permanently. It runs on `[self-hosted, claude-code]`

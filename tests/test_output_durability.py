@@ -237,8 +237,8 @@ class TestCreateFlushesStructuredOutput(_FlushCounting):
                 'create', '-f', 'raw', Path(td) / 'made.raw', str(SOURCE_BYTES))
         self.assertEqual(
             count, 1,
-            'create -f raw issued %d flushes, where docs/quirks/output.md '
-            'records exactly one' % count)
+            f'create -f raw issued {count} flushes, where docs/quirks/output.md '
+            'records exactly one')
 
 
 class TestAFailedFlushIsReported(StraceInjectionMixin, InstarTestBase):

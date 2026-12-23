@@ -83,6 +83,10 @@ def job_labels(job):
     asked = job.get('runs-on', [])
     if isinstance(asked, str):
         return [asked]
+    if isinstance(asked, dict):
+        asked = asked.get('labels', [])
+        if isinstance(asked, str):
+            return [asked]
     return [str(label) for label in asked]
 
 
@@ -160,7 +164,7 @@ def main(argv):
     if argv:
         paths = [Path(name) for name in argv]
     else:
-        paths = sorted(DEFAULT_WORKFLOW_DIR.glob('*.yml'))
+        paths = sorted([*DEFAULT_WORKFLOW_DIR.glob('*.yml'), *DEFAULT_WORKFLOW_DIR.glob('*.yaml')])
     if not paths:
         print('check-runner-labels: no workflow files to check',
               file=sys.stderr)

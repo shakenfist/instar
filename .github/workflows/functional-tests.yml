@@ -294,7 +294,7 @@ jobs:
       # runner label" in docs/testing.md.
       - name: Check the testdata runner labels
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: python3 tools/ci/check-runner-labels.py
+        run: python3 -I tools/ci/check-runner-labels.py
 
       # A guard rather than a test: nothing in the pull-request gate runs
       # a guest, so a vCPU created without a guest CPUID would reach the

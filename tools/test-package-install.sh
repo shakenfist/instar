@@ -117,6 +117,11 @@ if ! echo "$EXPECTED_FILES" | grep -qx '/usr/bin/instar [0-7]*'; then
     exit 1
 fi
 
+if ! echo "$EXPECTED_FILES" | grep -qx '/usr/lib/instar/instar-fetch [0-7]*'; then
+    echo "Error: $MANIFEST does not install /usr/lib/instar/instar-fetch for $PKG_FILE" >&2
+    exit 1
+fi
+
 # Every operation binary must be one of them. A .bin that reached
 # src/operations/ and not the manifest would otherwise be reported as a
 # missing file after a long install, or -- if it is missing from only
