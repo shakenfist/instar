@@ -119,7 +119,7 @@ guards. See the VHD and VHDX notes in
 [chain-config.md](../chain-config.md#format-specific-notes) for the
 composing path being guarded.
 
-There are **285 cases**, in twenty-five groups. The prose below
+There are **287 cases**, in twenty-six groups. The prose below
 describes each group, with sub-totals nested inside the larger ones; this
 table is the flat version, so the sum can be checked in one pass. The
 headline, `EXPECTED_CASES` and the case count the script itself reports
@@ -141,6 +141,7 @@ total, so it is the figure to re-derive if two numbers disagree.
 | subcluster | 3 |
 | data device | 12 |
 | descriptor attachment | 7 |
+| host-side open discipline | 2 |
 | split descriptor | 7 |
 | split flat create | 5 |
 | data-file entry | 8 |
@@ -155,7 +156,7 @@ total, so it is the figure to re-derive if two numbers disagree.
 | split convert | 14 |
 | split measure | 6 |
 | split check | 25 |
-| **total** | **285** |
+| **total** | **287** |
 
 Forty-seven cover the writer. Twenty-four mutate a library crate
 (`create`, `vhd`, `vhdx`) and are caught by a Rust unit or round-trip
@@ -467,6 +468,18 @@ descriptor declares, so a FIFO, a block device or a character device
 among the extents would contribute its whole span as zero padding and
 the read would succeed -- a wrong answer reported as a success, where
 qemu-img cannot get the node's length and errors out.
+
+Then **2 host-side open discipline cases**, on the two places outside
+chain attachment where the host opens a path an image chose. The first
+restores the open-by-name of the backing file `commit` probes for
+writability, which with no `-b` is the overlay's own recorded reference:
+the probe then answers for whatever a symlink planted since the
+allowlist walk points at, and the commit writes somewhere else. The
+second drops the read side of the `data_file` classification, which is
+what keeps a FIFO named as an external data file from reaching the
+blocking open the argument gate exists to close; the key is refused by
+every parser today, so the case guards the classification rather than a
+live path.
 
 Then **7 split-descriptor cases**, on the emitter that writes a
 `twoGbMaxExtentSparse` or `twoGbMaxExtentFlat` descriptor. The

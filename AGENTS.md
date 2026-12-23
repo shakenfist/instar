@@ -22,8 +22,9 @@ the path before it, because two resolutions of one name are two files if
 anything replaced it in between. And a path read out of an image rather
 than typed by the operator is opened with
 `openat2(RESOLVE_NO_SYMLINKS)`, so that what the backing-path allowlist
-walk proved still holds at the open; `BackingStore::open_proved` is that
-open, and `PathOrigin` is which paths it is for. See
+walk proved still holds at the open; `PathOrigin` is which paths that is
+for, and `backing`'s `open_input`, `open_writable` and
+`BackingStore::open_proved` are the opens that honour it. See
 [docs/security.md](docs/security.md#what-a-path-may-name).
 
 ## Where the documentation lives

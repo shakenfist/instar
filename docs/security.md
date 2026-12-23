@@ -255,6 +255,14 @@ holding the image the operator pointed at, which in the "inspect an image
 someone sent me" case is a directory that whoever sent it may be able to
 write.
 
+The rule covers the chain's attachments, a VMDK descriptor read while the
+chain is discovered, the sparse extent headers a descriptor names, and the
+writability probe `commit` makes on a backing file it read out of the
+overlay rather than from `-b`. The
+rule's exception is the operator's own argument, which is opened as typed so
+that a symlinked image path keeps working. A kernel or sandbox policy that
+provides no `openat2` fails the open with an error saying so.
+
 ### Concurrent writers
 
 The sandbox protects the host from an image's contents. It does not

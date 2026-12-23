@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=285
+EXPECTED_CASES=287
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -1953,10 +1953,7 @@ CHAIN_LIB='src/vmm/src/chain.rs'
 BACKING_LIB='src/vmm/src/backing.rs'
 
 rust_case 'vmm-extent-header-read-opens-anything' "${CHAIN_LIB}" \
-    '    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
+    '    let mut file = crate::backing::open_input(path, PathOrigin::Walked)
         .map_err(|e| format!("could not be opened: {e}"))?;
     if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
         return Err("is not a regular file".to_string());
@@ -1976,6 +1973,25 @@ rust_case 'vmm-concatenated-member-length-not-required' "${BACKING_LIB}" \
     '            let metadata = file.metadata()?; // MUTATED
             if false {' \
     instar 'test_concatenated_refuses_a_character_device_member'
+
+# `commit` probes its backing file for writability, and with no `-b` that
+# path is the overlay's own recorded reference. Restoring the open by name
+# puts back the window where the probe answers for a symlink's target and
+# the commit writes something else.
+rust_case 'vmm-commit-write-probe-follows-a-symlink' "${BACKING_LIB}" \
+    '        PathOrigin::Walked => {
+            openat2_no_symlinks(path, libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOCTTY)
+        }' \
+    '        PathOrigin::Walked => OpenOptions::new().read(true).write(true).open(path), // MUTATED' \
+    instar 'a_walked_write_target_is_opened_without_following_a_symlink'
+
+# An external data file holds the image's content, so the subcommands that
+# read an image read it. Dropping the read side of that classification is
+# what would let a FIFO named as one reach the blocking open again.
+rust_case 'vmm-data-file-read-side-ungated' 'src/vmm/src/fetch/scope.rs' \
+    '            Self::Refuse(Refusal::DataFile { op }) if op != "create" => Some(op),' \
+    '            Self::Refuse(Refusal::DataFile { op }) if false => Some(op), // MUTATED' \
+    instar 'a_data_file_is_gated_in_the_direction_the_subcommand_opens_it'
 
 # --- qcow2 data-file entries qemu refuses (#803) ----------------------
 #

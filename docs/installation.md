@@ -4,7 +4,9 @@ Pre-built x86_64 Linux artifacts are published on every release at
 [GitHub Releases](https://github.com/shakenfist/instar/releases). Pick
 the format that matches your distro.
 
-The published packages require **glibc 2.31 or newer**. The release
+The published packages require **glibc 2.31 or newer** and **Linux 5.6 or
+newer**: opening a path named by an image uses `openat2`, with no fallback.
+A container seccomp profile that blocks `openat2` has the same effect. The release
 binary is built on Debian 11 (bullseye), so a single artifact runs
 across Debian 11+, Ubuntu 22.04 LTS and 24.04 LTS, Fedora, and
 Rocky/RHEL 9 and 10. (glibc is forward-compatible: a binary runs on

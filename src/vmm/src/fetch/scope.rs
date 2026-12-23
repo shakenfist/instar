@@ -174,10 +174,16 @@ impl Verdict {
             Self::Refuse(Refusal::InPlace { op }) => Some(op),
             Self::Refuse(Refusal::Repair) => Some("check"),
             Self::Refuse(Refusal::Backing { op, .. }) => Some(op),
+            // An external data file holds the image's own content, so a
+            // subcommand that reads the image reads it too; `create` is the
+            // one that writes it instead, and a write to a FIFO fails by
+            // itself. Every parser rejects the key today, so settling the
+            // direction here is what stops an implementation of it reaching
+            // the blocking open this gate exists to close.
+            Self::Refuse(Refusal::DataFile { op }) if op != "create" => Some(op),
+            Self::Refuse(Refusal::DataFile { .. }) => None,
             Self::Refuse(Refusal::SecondImage { op, .. }) => Some(op),
-            Self::Refuse(Refusal::Creates { .. })
-            | Self::Refuse(Refusal::Output { .. })
-            | Self::Refuse(Refusal::DataFile { .. }) => None,
+            Self::Refuse(Refusal::Creates { .. }) | Self::Refuse(Refusal::Output { .. }) => None,
         }
     }
 }
@@ -487,11 +493,10 @@ pub fn check_input_file_type(command: &Commands) -> Result<(), String> {
         let Ok(metadata) = std::fs::metadata(std::path::Path::new(arg.as_ref())) else {
             continue;
         };
-        if let Some(kind) = crate::backing::unreadable_file_type(&metadata) {
+        if let Some((kind, clause)) = crate::backing::unreadable_file_type(&metadata) {
             return Err(format!(
                 "{op}: instar cannot read '{}', because it is {kind}: it holds no image, and \
-                 opening one for reading waits for a writer with no timeout, so the command \
-                 would hang rather than fail; pass a regular file or a device node",
+                 {clause}; pass a regular file or a device node",
                 crate::escape::terminal_safe_path(std::path::Path::new(arg.as_ref()))
             ));
         }
@@ -768,6 +773,35 @@ mod tests {
     }
 
     #[test]
+    fn a_data_file_is_gated_in_the_direction_the_subcommand_opens_it() {
+        // `data_file` is classified before it is implemented, so the file
+        // type gate has to cover it in the direction an implementation would
+        // open it: `amend` and `measure` read the image's content out of it,
+        // `create` writes the content into it. A write to a FIFO returns and
+        // fails on its own, which is why only the reading direction is here.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = tmp.path().join("data.raw");
+        mkfifo(&fifo);
+        let as_option = format!("data_file={}", fifo.to_str().unwrap());
+
+        for op in ["amend", "measure"] {
+            let argv: Vec<String> = ["instar", op, "-o", &as_option, "i.qcow2"]
+                .iter()
+                .map(|token| token.to_string())
+                .collect();
+            let sentence = check_input_file_type(&command(&argv))
+                .expect_err(&format!("{op} accepted a FIFO as its data file"));
+            assert!(sentence.contains("a named pipe"), "{sentence}");
+        }
+
+        let argv: Vec<String> = ["instar", "create", "-o", &as_option, "i.qcow2", "1G"]
+            .iter()
+            .map(|token| token.to_string())
+            .collect();
+        assert!(check_input_file_type(&command(&argv)).is_ok());
+    }
+
+    #[test]
     fn a_socket_is_refused_as_itself() {
         // A socket reaches the same blocking open as a FIFO and is named
         // separately, because "a named pipe" shown for a socket sends the
@@ -779,6 +813,11 @@ mod tests {
         let argv = argv(&["instar", "info", "IMAGE"], socket.to_str().unwrap());
         let sentence = check_input_file_type(&command(&argv)).expect_err("a socket is refused");
         assert!(sentence.contains("a socket"), "{sentence}");
+        assert!(
+            sentence.contains("cannot be opened for reading at all"),
+            "{sentence}"
+        );
+        assert!(!sentence.contains("waits for a writer"), "{sentence}");
     }
 
     #[test]

@@ -164,30 +164,69 @@ impl FinalisedExtents {
     }
 }
 
-/// A file type that holds no image and whose read-only open waits for a
-/// peer rather than returning.
+/// A file type that holds no image, with the noun naming it and the clause
+/// saying what opening it for reading does.
 ///
 /// A device node is not one: instar reads block and character devices, which
-/// is why [`input_length`] exists. A FIFO and a socket have no bytes until
-/// something else provides them, and `O_NONBLOCK` turns the wait into a
-/// store whose every read answers zeros -- a wrong answer reported as a
-/// success, which is worse than the wait.
+/// is why [`input_length`] exists. A FIFO has no bytes until a writer provides
+/// them, so its read-only open waits with no timeout, and `O_NONBLOCK` turns
+/// that wait into a store whose every read answers zeros -- a wrong answer
+/// reported as a success, which is worse than the wait. A socket cannot be
+/// opened at all (`ENXIO`), so it never waits; the clause differs for that
+/// reason.
 ///
 /// One predicate for the two places a path arrives from: `fetch::scope`
 /// asks it of an argument before anything is opened, and
 /// [`open_proved_file`] asks it of a reference read out of an image, where
 /// no argument gate can see it. The refusals differ because what the user
 /// can do about them differs; what counts as unreadable does not.
-pub fn unreadable_file_type(metadata: &std::fs::Metadata) -> Option<&'static str> {
+pub fn unreadable_file_type(metadata: &std::fs::Metadata) -> Option<(&'static str, &'static str)> {
     use std::os::unix::fs::FileTypeExt;
 
     let kind = metadata.file_type();
     if kind.is_fifo() {
-        Some("a named pipe")
+        Some((
+            "a named pipe",
+            "opening one for reading waits for a writer with no timeout, so the command would \
+             hang rather than fail",
+        ))
     } else if kind.is_socket() {
-        Some("a socket")
+        Some(("a socket", "it cannot be opened for reading at all"))
     } else {
         None
+    }
+}
+
+/// Where a path handed to the host came from, which decides how it may be
+/// opened.
+///
+/// A path the operator typed is theirs to spell as they like, symlinks
+/// included: `instar info /var/images/latest.qcow2` must keep working when
+/// `latest.qcow2` is a link. A path read out of an image is not, and
+/// `chain::validate_backing_path` has already proved it symlink-free and
+/// inside the allowlist -- so the open that follows must find the file that
+/// proof was about, which means refusing to follow a symlink that was not
+/// there when the walk looked (issue #660).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathOrigin {
+    /// An argument, as typed.
+    Argument,
+    /// Read out of an image and resolved by the allowlist walk.
+    Walked,
+}
+
+/// Open an input the host is about to read, without waiting for a writer.
+///
+/// An argument opens as typed; a walked path is opened by
+/// [`open_without_following`]. Both are `O_NONBLOCK | O_NOCTTY`, and the file
+/// type is the caller's to test through the descriptor returned.
+pub(crate) fn open_input(path: &Path, origin: PathOrigin) -> io::Result<File> {
+    match origin {
+        PathOrigin::Walked => open_without_following(path),
+        PathOrigin::Argument => OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path),
     }
 }
 
@@ -208,10 +247,12 @@ pub fn unreadable_file_type(metadata: &std::fs::Metadata) -> Option<&'static str
 /// *real* directory is not refused and does not need to be -- the path is
 /// still the path the allowlist admitted.
 ///
-/// `O_NONBLOCK` is set for the reason the extent reads set it: the path is
-/// image-derived, and a FIFO would otherwise wait here for a writer with no
-/// timeout. What is behind the path is then tested through the descriptor
-/// just opened, never through a third resolution of the name.
+/// `O_NONBLOCK` is set because the path is image-derived, and a FIFO would
+/// otherwise wait here for a writer with no timeout. `O_NOCTTY` stops a
+/// terminal device named by an image becoming the controlling terminal of a
+/// session leader, as `fetch/spawn.rs` records. What is behind the path is
+/// then tested through the descriptor just opened, never through a third
+/// resolution of the name.
 ///
 /// A kernel without `openat2` (Linux 5.6) fails the open rather than
 /// falling back: the fallback is the unproved open this exists to replace.
@@ -222,6 +263,37 @@ pub fn unreadable_file_type(metadata: &std::fs::Metadata) -> Option<&'static str
 /// to a VMDK extent, which has a span to account for and so cannot be a
 /// device node either.
 fn open_without_following(path: &Path) -> io::Result<File> {
+    openat2_no_symlinks(
+        path,
+        libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY,
+    )
+}
+
+/// Open a path the host is about to write, the way [`open_input`] opens one
+/// it is about to read: an argument as typed, a walked path proved.
+///
+/// `commit` probes its backing file for writability before the sandbox
+/// writes to it, and that path is the overlay's recorded reference whenever
+/// `-b` is absent. Probing it by name would report the writability of
+/// whatever a symlink planted since the walk points at, which is not the
+/// file the commit then writes. `O_NONBLOCK` is left out because a
+/// read-write open of a FIFO returns without it, which is the whole reason
+/// `fetch::scope` gates only the reading direction.
+pub(crate) fn open_writable(path: &Path, origin: PathOrigin) -> io::Result<File> {
+    match origin {
+        PathOrigin::Walked => {
+            openat2_no_symlinks(path, libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOCTTY)
+        }
+        PathOrigin::Argument => OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(path),
+    }
+}
+
+/// `openat2` with `RESOLVE_NO_SYMLINKS` and the given flags.
+fn openat2_no_symlinks(path: &Path, flags: libc::c_int) -> io::Result<File> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::io::FromRawFd;
@@ -232,7 +304,7 @@ fn open_without_following(path: &Path) -> io::Result<File> {
     // passed below, so it is zeroed and then filled: a field this build does
     // not know about has to be zero, which is what the ABI asks of it.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK) as u64;
+    how.flags = flags as u64;
     how.resolve = libc::RESOLVE_NO_SYMLINKS;
     // SAFETY: `as_c` is a NUL-terminated path that outlives the call, `how`
     // is a fully initialised `open_how` whose size is passed as the kernel
@@ -248,7 +320,19 @@ fn open_without_following(path: &Path) -> io::Result<File> {
         )
     };
     if fd < 0 {
-        return Err(io::Error::last_os_error());
+        let err = io::Error::last_os_error();
+        return Err(match err.raw_os_error() {
+            Some(libc::ENOSYS) | Some(libc::EPERM) => io::Error::new(
+                err.kind(),
+                format!(
+                    "'{}' could not be opened: {err}. The kernel or sandbox policy does not \
+                     provide openat2 (Linux 5.6), which instar requires to open a path named \
+                     by an image without following a symlink",
+                    crate::escape::terminal_safe_path(path)
+                ),
+            ),
+            _ => err,
+        });
     }
     Ok(unsafe { File::from_raw_fd(fd as std::os::unix::io::RawFd) })
 }
@@ -259,12 +343,12 @@ fn open_without_following(path: &Path) -> io::Result<File> {
 /// examined is the file read.
 fn open_proved_file(path: &Path) -> io::Result<File> {
     let file = open_without_following(path)?;
-    if let Some(kind) = unreadable_file_type(&file.metadata()?) {
+    if let Some((kind, _)) = unreadable_file_type(&file.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
                 "'{}' is {kind}, which holds no image to read",
-                path.display()
+                crate::escape::terminal_safe_path(path)
             ),
         ));
     }
@@ -465,16 +549,10 @@ impl BackingStore {
         let mut members = Vec::with_capacity(extents.len());
         let mut start = 0u64;
         for (path, declared_len) in extents {
-            // The members are the extent files a VMDK descriptor named,
-            // and the allowlist says where such a path may point, not
-            // what kind of file it may point at. Opening a FIFO blocks
-            // until a writer appears, with no timeout, so the operation
-            // would hang rather than fail; `O_NONBLOCK` returns
-            // instead. On a regular file the flag does nothing. The open
-            // also refuses to follow a symlink in any component, because
-            // these paths were proved symlink-free by a walk that ran
-            // before it and a second resolution of a name is not bound by
-            // what the first one found.
+            // The members are image-named paths, so the open is
+            // `open_without_following`, whose doc comment gives its
+            // flags' reasons. The allowlist says where an extent may
+            // point, not what it may be, hence the type test below.
             let file = open_without_following(path)?;
             // Only a regular file has a length. `metadata().len()` is 0
             // for a FIFO, a block device and a character device, so a
@@ -492,7 +570,7 @@ impl BackingStore {
                     format!(
                         "extent '{}' is not a regular file, so the span \
                          it contributes cannot be established",
-                        path.display()
+                        crate::escape::terminal_safe_path(path)
                     ),
                 ));
             }
@@ -1508,6 +1586,23 @@ mod tests {
                 through_a_link.display()
             );
         }
+    }
+
+    #[test]
+    fn a_walked_write_target_is_opened_without_following_a_symlink() {
+        // `commit` probes its backing file for writability, and with no `-b`
+        // that path is the overlay's recorded reference. The probe has to
+        // answer for the file the commit then writes, so the walked form
+        // refuses a link where the operator's own `-b` still follows one.
+        let (_tmp, dir) = physical_tempdir();
+        let image = dir.join("base.qcow2");
+        std::fs::write(&image, vec![0u8; 512]).unwrap();
+        let linked = dir.join("link.qcow2");
+        std::os::unix::fs::symlink(&image, &linked).unwrap();
+
+        assert!(open_writable(&image, PathOrigin::Walked).is_ok());
+        assert!(open_writable(&linked, PathOrigin::Walked).is_err());
+        assert!(open_writable(&linked, PathOrigin::Argument).is_ok());
     }
 
     #[test]

@@ -21,6 +21,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::backing::PathOrigin;
 use crate::config::{get_backing_allowlist, get_max_chain_depth, SecurityConfig};
 use crate::escape::terminal_safe;
 use shared::format_detection::VMDK_DESCRIPTOR_MAGIC;
@@ -1326,12 +1327,8 @@ pub struct SparseExtentHeader {
 /// `resolve_vmdk_flat_descriptor` state the same reasoning.
 fn read_sparse_extent_header(path: &Path) -> Result<SparseExtentHeader, String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
 
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
+    let mut file = crate::backing::open_input(path, PathOrigin::Walked)
         .map_err(|e| format!("could not be opened: {e}"))?;
     if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
         return Err("is not a regular file".to_string());
@@ -1410,31 +1407,35 @@ pub fn resolve_vmdk_flat_descriptor(
     descriptor_path: &Path,
     security_config: &SecurityConfig,
 ) -> Result<ResolvedVmdkDescriptor, ChainError> {
+    resolve_vmdk_flat_descriptor_from(descriptor_path, security_config, PathOrigin::Argument)
+}
+
+/// [`resolve_vmdk_flat_descriptor`] for a descriptor path of the given origin.
+pub fn resolve_vmdk_flat_descriptor_from(
+    descriptor_path: &Path,
+    security_config: &SecurityConfig,
+    origin: PathOrigin,
+) -> Result<ResolvedVmdkDescriptor, ChainError> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
 
     // Opened before it is judged, so a failure to open is reported as
     // itself: an absent descriptor, or a directory that denies
-    // traversal, must not come back as the wrong fault. `O_NONBLOCK` is
-    // what makes opening first safe, because read-only it returns on a
-    // FIFO or a device instead of waiting for a writer.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(descriptor_path)?;
+    // traversal, must not come back as the wrong fault. The open is
+    // `backing::open_input`, which returns rather than waiting on a
+    // FIFO and, for a path an image named rather than one the operator
+    // typed, refuses to follow a symlink; its doc comment carries both
+    // reasons.
+    let file = crate::backing::open_input(descriptor_path, origin)?;
     // An `fstat` of the descriptor just opened, not a `stat` of the
     // path, so the file examined is the file read; `backing.rs` states
-    // the same reasoning for the extent opens. `read_sparse_extent_header`
-    // forty lines up still stats the path and carries that window
-    // (issue #1174).
+    // the same reasoning for the extent opens.
     //
     // What this refuses on the paths callers take is a device node: a
     // descriptor's text on a block or character device is read by
     // qemu-img and refused here. It is not what saves the host from a
-    // FIFO, despite reading like it -- every caller arrives through
-    // `peek_is_vmdk_descriptor`, and the input is opened twice before
-    // that, none of the three with `O_NONBLOCK`, so a FIFO has already
-    // blocked in `open` with no timeout (issue #1173).
+    // FIFO: an argument that names one is refused before any open by
+    // `fetch::scope::check_input_file_type` (issue #1173), and a path an
+    // image named arrives here under `O_NONBLOCK`.
     if !file.metadata()?.is_file() {
         return Err(ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' is not a regular file",
@@ -1606,21 +1607,20 @@ pub fn resolve_vmdk_flat_descriptor(
 /// decide anything. `read_sparse_extent_header` states the same
 /// reasoning for a path a descriptor named.
 ///
-/// A file that is not a regular file is not a descriptor. That is the
-/// answer the unguarded read already gave -- a device node's first 64
-/// bytes are not `# Disk DescriptorFile` -- so detection is unchanged
-/// for every path that reached an answer, and what changes is only
-/// that a path which reached none now does. It also stops the peek
-/// consuming the first 64 bytes of a character device that is a pipe,
-/// such as `/dev/stdin`, on the way to the same `false`.
+/// A file that is not a regular file is not a descriptor, deliberately: a
+/// descriptor on a device node would resolve its relative extent references
+/// against `/dev`. The peek also stops consuming the first 64 bytes of a
+/// character device that is a pipe, such as `/dev/stdin`.
 pub fn peek_is_vmdk_descriptor(path: &Path) -> std::io::Result<bool> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
+    peek_is_vmdk_descriptor_from(path, PathOrigin::Argument)
+}
 
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
+/// [`peek_is_vmdk_descriptor`] for a path of the given origin: a walked
+/// path is opened without following a symlink.
+pub fn peek_is_vmdk_descriptor_from(path: &Path, origin: PathOrigin) -> std::io::Result<bool> {
+    use std::io::Read;
+
+    let mut file = crate::backing::open_input(path, origin)?;
     if !file.metadata()?.is_file() {
         return Ok(false);
     }

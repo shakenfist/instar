@@ -59,12 +59,12 @@ use kvm_ioctls::{Kvm, VcpuExit, VcpuFd};
 use log::{debug, info, warn};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
-use backing::BackingStore;
+use backing::{BackingStore, PathOrigin};
 use chain::{
     check_chain_depth, check_circular_reference, is_windows_reference, peek_is_qcow2_v3,
-    peek_is_vmdk_descriptor, reference_spells_path, resolve_vmdk_flat_descriptor,
-    validate_backing_path, validate_backing_write_target, BackingChain, ChainError, ChainImage,
-    ExternalDataFile, ImageFormat, InfoOperationResult,
+    peek_is_vmdk_descriptor, peek_is_vmdk_descriptor_from, reference_spells_path,
+    resolve_vmdk_flat_descriptor_from, validate_backing_path, validate_backing_write_target,
+    BackingChain, ChainError, ChainImage, ExternalDataFile, ImageFormat, InfoOperationResult,
 };
 use escape::{json_escape, terminal_safe, terminal_safe_path};
 use info_error::{ClassifyInfoFailure, InfoOperationError};
@@ -5172,8 +5172,8 @@ fn discover_backing_chain(
         // allowlist, and construct the chain entry directly.
         // If the descriptor has a parentFileNameHint, continue
         // chain discovery with the parent.
-        if peek_is_vmdk_descriptor(&current).unwrap_or(false) {
-            let resolved = resolve_vmdk_flat_descriptor(&current, security_config)?;
+        if peek_is_vmdk_descriptor_from(&current, origin).unwrap_or(false) {
+            let resolved = resolve_vmdk_flat_descriptor_from(&current, security_config, origin)?;
             debug!(
                 "VMDK descriptor resolved: {} -> {} extent(s) ({} bytes virtual)",
                 terminal_safe_path(&current),
@@ -5181,7 +5181,10 @@ fn discover_backing_chain(
                 resolved.virtual_size
             );
 
-            let descriptor_file_size = std::fs::metadata(&current).map(|m| m.len()).unwrap_or(0);
+            let descriptor_file_size = backing::open_input(&current, origin)
+                .and_then(|f| f.metadata())
+                .map(|m| m.len())
+                .unwrap_or(0);
 
             chain.push(ChainImage {
                 path: current.clone(),
@@ -5910,24 +5913,6 @@ fn descriptor_device_capacity(extents: &[DescriptorExtent]) -> u64 {
     extents
         .last()
         .map_or(0, |last| last.device_offset + last.device_len)
-}
-
-/// Where a path handed to the host came from, which decides how it may be
-/// opened.
-///
-/// A path the operator typed is theirs to spell as they like, symlinks
-/// included: `instar info /var/images/latest.qcow2` must keep working when
-/// `latest.qcow2` is a link. A path read out of an image is not, and
-/// `chain::validate_backing_path` has already proved it symlink-free and
-/// inside the allowlist -- so the open that follows must find the file that
-/// proof was about, which means refusing to follow a symlink that was not
-/// there when the walk looked (issue #660).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathOrigin {
-    /// An argument, as typed.
-    Argument,
-    /// Read out of an image and resolved by the allowlist walk.
-    Walked,
 }
 
 /// The origin of the path of the chain image at `position`.
@@ -13687,8 +13672,9 @@ fn probe_commit_target(
     path: &Path,
     forced_format: Option<&str>,
     label: &str,
+    origin: PathOrigin,
 ) -> Result<ProbedCommitTarget, Box<dyn std::error::Error>> {
-    let info = execute_info_operation(path, 65536, false, PathOrigin::Argument)
+    let info = execute_info_operation(path, 65536, false, origin)
         .map_err(|e| -> Box<dyn std::error::Error> { format!("commit: {label}: {e}").into() })?;
 
     // Honour an explicit format override. Refuse anything other
@@ -13739,7 +13725,12 @@ fn run_commit(args: CommitArgs, verbose: bool) -> Result<(), Box<dyn std::error:
         return Err(format!("commit: overlay '{}' does not exist", args.filename).into());
     }
 
-    let overlay_probe = probe_commit_target(overlay_path, args.format.as_deref(), "overlay")?;
+    let overlay_probe = probe_commit_target(
+        overlay_path,
+        args.format.as_deref(),
+        "overlay",
+        PathOrigin::Argument,
+    )?;
 
     // The backing allowlist is operator configuration, loaded the same
     // way every other chain operation loads it.
@@ -13777,7 +13768,12 @@ fn run_commit(args: CommitArgs, verbose: bool) -> Result<(), Box<dyn std::error:
         }
     });
 
-    let resolved_backing_path = match (&explicit_base, recorded_backing) {
+    // The origin travels with the path, assigned where the path is
+    // made: `-b` is the operator's own spelling, and anything else is
+    // the overlay's recorded reference as the allowlist walk resolved
+    // it. Both opens below read it instead of deciding it again, so
+    // there is no second derivation of the same fact to drift.
+    let (resolved_backing_path, backing_origin) = match (&explicit_base, recorded_backing) {
         (Some(supplied), _) => {
             if !supplied.exists() {
                 return Err(format!(
@@ -13786,19 +13782,23 @@ fn run_commit(args: CommitArgs, verbose: bool) -> Result<(), Box<dyn std::error:
                 )
                 .into());
             }
-            supplied.clone()
+            (supplied.clone(), PathOrigin::Argument)
         }
-        (None, Some(raw)) => validate_backing_write_target(overlay_path, raw, &security_config)
-            .map_err(|e| -> Box<dyn std::error::Error> {
-                let hint = match &e {
-                    ChainError::BackingFileNotAllowed { .. }
-                    | ChainError::BackingFileNotFound(_) => {
-                        "; pass -b BASE to name the file to commit into"
-                    }
-                    _ => "",
-                };
-                format!("commit: cannot use the overlay's backing file '{raw}': {e}{hint}").into()
-            })?,
+        (None, Some(raw)) => {
+            let walked = validate_backing_write_target(overlay_path, raw, &security_config)
+                .map_err(|e| -> Box<dyn std::error::Error> {
+                    let hint = match &e {
+                        ChainError::BackingFileNotAllowed { .. }
+                        | ChainError::BackingFileNotFound(_) => {
+                            "; pass -b BASE to name the file to commit into"
+                        }
+                        _ => "",
+                    };
+                    format!("commit: cannot use the overlay's backing file '{raw}': {e}{hint}")
+                        .into()
+                })?;
+            (walked, PathOrigin::Walked)
+        }
         (None, None) => {
             return Err("commit: overlay has no recorded backing file; \
                         pass -b BASE to name one"
@@ -13809,20 +13809,16 @@ fn run_commit(args: CommitArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // Backing-writability pre-check. We need O_RDWR for the
     // commit's data and metadata writes; surface a clearer
     // message than KVM-side EACCES.
-    if std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&resolved_backing_path)
-        .is_err()
-    {
+    if backing::open_writable(&resolved_backing_path, backing_origin).is_err() {
         return Err(format!(
             "commit: backing file '{}' is not writable",
-            resolved_backing_path.display()
+            terminal_safe_path(&resolved_backing_path)
         )
         .into());
     }
 
-    let backing_probe = probe_commit_target(&resolved_backing_path, None, "backing")?;
+    let backing_probe =
+        probe_commit_target(&resolved_backing_path, None, "backing", backing_origin)?;
 
     // Cross-format refusal. v1 commits must be qcow2 → qcow2
     // or vmdk → vmdk. Cross-format commits need planner
