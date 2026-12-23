@@ -60,22 +60,30 @@ REQUIRE_CACHE = 'TESTDATA_REQUIRE_CACHE'
 REQUIRE_CACHE_VALUE = '1'
 
 #: What consuming the testdata disk looks like in a step's `run:`. The
-#: path is matched whole, which is what keeps `test-prepare-testdata.sh`
-#: -- the guard's own test, run by a job that consumes nothing -- from
-#: counting as an invocation.
+#: pattern is deliberately unanchored, because real invocations are prefixed
+#: with `${GITHUB_WORKSPACE}/instar/`. What keeps `tools/ci/test-prepare-
+#: testdata.sh` -- the guard's own test, run by a job that consumes nothing
+#: -- from matching is the `tools/ci/` directory immediately before the
+#: filename. The invocation must be textually in the step's own `run:`: a
+#: wrapper script or composite action must keep the path in the step or be
+#: added here.
 CONSUMER = re.compile(r'tools/ci/prepare-testdata\.sh')
 
 
+TRAILING_COMMENT = re.compile(r'(^|\s)#.*$')
+
+
 def strip_comments(script):
-    """A `run:` block with its comment lines removed.
+    """A `run:` block with its comments removed.
 
     A step that cites the script's path in a shell comment -- to say
     that an earlier step ran it, or why this one does not -- consumes
     nothing. Counted, it would demand the label for a job that needs no
-    disk, which fails a build for a comment.
+    disk, which fails a build for a comment. A `#` that starts a word
+    begins a comment; quoting is not parsed, so a quoted ` #` is also cut.
     """
-    return '\n'.join(line for line in script.splitlines()
-                     if not line.lstrip().startswith('#'))
+    return '\n'.join(TRAILING_COMMENT.sub('', line)
+                     for line in script.splitlines())
 
 
 def job_labels(job):
@@ -102,11 +110,11 @@ def consuming_steps(job):
     return found
 
 
-def requires_cache(job, steps):
-    """Whether the job, or every step that consumes, demands the disk."""
-    job_env = job.get('env') or {}
-    if str(job_env.get(REQUIRE_CACHE, '')) == REQUIRE_CACHE_VALUE:
-        return True
+def requires_cache(job, steps, workflow_env=None):
+    """Whether the workflow, the job, or every consuming step demands the disk."""
+    for env in (workflow_env, job.get('env')):
+        if str((env or {}).get(REQUIRE_CACHE, '')) == REQUIRE_CACHE_VALUE:
+            return True
     return all(str((step.get('env') or {}).get(REQUIRE_CACHE, ''))
                == REQUIRE_CACHE_VALUE for _, step in steps)
 
@@ -145,7 +153,7 @@ def check_workflow(path):
                 problems.append(
                     '%s: consumes testdata without the %s label; the disk is '
                     'only built for that distro' % (where, DISTRO_LABEL))
-            if not requires_cache(job, steps):
+            if not requires_cache(job, steps, document.get('env')):
                 problems.append(
                     "%s: consumes testdata without %s: '%s', so a runner "
                     'without the disk clones instead of failing'
@@ -164,7 +172,8 @@ def main(argv):
     if argv:
         paths = [Path(name) for name in argv]
     else:
-        paths = sorted([*DEFAULT_WORKFLOW_DIR.glob('*.yml'), *DEFAULT_WORKFLOW_DIR.glob('*.yaml')])
+        paths = sorted(path for pattern in ('*.yml', '*.yaml')
+                       for path in DEFAULT_WORKFLOW_DIR.glob(pattern))
     if not paths:
         print('check-runner-labels: no workflow files to check',
               file=sys.stderr)

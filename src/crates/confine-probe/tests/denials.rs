@@ -389,7 +389,8 @@ fn exempt_from_process_limit() -> io::Result<Option<String>> {
 /// kernel enforces it at fork and not at exec, so it is set here the way the
 /// privileged side sets it rather than by the confined process itself. The
 /// control is the same helper spawned without it, which forks a child and
-/// leaves it, without complaint (see `fork()` in `main.rs` for why it is not reaped).
+/// leaves it, without complaint (see `fork()` in `main.rs` for why it is
+/// not reaped).
 ///
 /// The kernel skips this limit for a process that is root or holds
 /// CAP_SYS_RESOURCE or CAP_SYS_ADMIN, so the layer holds only for an

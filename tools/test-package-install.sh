@@ -105,7 +105,7 @@ case "$PKG_FILE" in
     *.rpm)
         # { source = "target/release/<name>", dest = "/<dir>/<name>", mode = "0<mode>" }
         EXPECTED_FILES=$(sed -n '/^\[package.metadata.generate-rpm\]/,/^\[/p' "$MANIFEST" \
-            | sed -nE 's#^ *\{ *source = "target/release/[^"]+", *dest = "(/usr/bin/[^"/]+|/usr/lib/instar/[^"/]+)", *mode = "0?([0-7]+)" *\},?$#\1 \2#p')
+            | sed -nE 's#^ *\{ *source = "target/release/[^"]+", *dest = "(/usr/bin/[^"/]+|/usr/lib/instar/[^"/]+)", *mode = "0*([0-7][0-7][0-7])" *\},?$#\1 \2#p')
         ;;
 esac
 if [ -z "$EXPECTED_FILES" ]; then

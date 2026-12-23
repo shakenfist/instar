@@ -32,10 +32,11 @@ REPO_ROOT = HERE.parent.parent
 CONSUMER_RUN = '"${GITHUB_WORKSPACE}/tools/ci/prepare-testdata.sh"'
 
 
-def job(name, labels, run=CONSUMER_RUN, step_env=None, job_env=None):
+def job(name, labels, run=CONSUMER_RUN, step_env=None, job_env=None,
+        runs_on=None):
     """One job's YAML: its labels, and one step running `run`."""
     lines = ['  %s:' % name,
-             '    runs-on: [%s]' % ', '.join(labels)]
+             '    runs-on: %s' % (runs_on or '[%s]' % ', '.join(labels))]
     if job_env:
         lines.append('    env:')
         lines.extend("      %s: '%s'" % pair for pair in job_env.items())
@@ -48,9 +49,13 @@ def job(name, labels, run=CONSUMER_RUN, step_env=None, job_env=None):
     return lines
 
 
-def workflow(*jobs):
-    """A workflow file holding `jobs`."""
-    lines = ['name: Fixture', 'on: [pull_request]', 'jobs:']
+def workflow(*jobs, env=None):
+    """A workflow file holding `jobs`, with top-level `env` if given."""
+    lines = ['name: Fixture', 'on: [pull_request]']
+    if env:
+        lines.append('env:')
+        lines.extend("  %s: '%s'" % pair for pair in env.items())
+    lines.append('jobs:')
     for one in jobs:
         lines.extend(one)
     return '\n'.join(lines) + '\n'
@@ -140,6 +145,33 @@ class CheckRunnerLabels(unittest.TestCase):
                 run='|\n          # tools/ci/prepare-testdata.sh ran in an\n'
                     '          # earlier job\n          echo nothing'),
             self.good('other')))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_trailing_comment_is_not_a_consumer(self):
+        done = self.run_check(workflow(
+            job('talker', ('self-hosted', 'debian-13', 'xl'),
+                run='|\n          make integration  # tools/ci/prepare-testdata.sh'),
+            self.good('other')))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_requirement_may_be_set_on_the_workflow(self):
+        done = self.run_check(workflow(
+            job('integration', ('self-hosted', 'debian-13', 'xl', 'instar')),
+            env={'TESTDATA_REQUIRE_CACHE': '1'}))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_runs_on_as_a_string_is_read(self):
+        done = self.run_check(workflow(
+            job('integration', (), runs_on='instar',
+                step_env={'TESTDATA_REQUIRE_CACHE': '1'}),
+            self.good('other')))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('without the debian-13 label', done.stderr)
+
+    def test_runs_on_as_a_labels_mapping_is_read(self):
+        done = self.run_check(workflow(
+            job('integration', (), runs_on='{labels: [self-hosted, debian-13, instar]}',
+                step_env={'TESTDATA_REQUIRE_CACHE': '1'})))
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_testing_the_consumer_script_is_not_consuming(self):

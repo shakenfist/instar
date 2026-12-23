@@ -292,7 +292,10 @@ fn execve() -> Attempt {
 fn ptrace() -> Attempt {
     // SAFETY: a peek at pid 0, which is no process, so the kernel resolves no
     // target and reads and writes nothing of this process's. ptrace is
-    // variadic and takes its arguments by value.
+    // variadic and takes its arguments by value. errno is cleared first
+    // because a peeked word of -1 is a legitimate read, and only errno
+    // separates it from a refusal.
+    unsafe { *libc::__errno_location() = 0 };
     let peeked = unsafe {
         libc::ptrace(
             libc::PTRACE_PEEKDATA,
@@ -301,7 +304,7 @@ fn ptrace() -> Attempt {
             std::ptr::null_mut::<libc::c_void>(),
         )
     };
-    if peeked < 0 {
+    if peeked == -1 && errno() != 0 {
         return Attempt::Refused(errno());
     }
     Attempt::Allowed(format!("word {peeked}"))
