@@ -2039,6 +2039,15 @@ rust_case 'vmm-chain-top-origin-derived-from-position' "${CHAIN_LIB}" \
         }' \
     instar 'open_chain_devices_rw_refuses_a_walked_image_in_a_writable_slot'
 
+# A descriptor's own allocation is measured from the descriptor the
+# resolution read. Zeroing it is what a failed re-open of the name reported
+# before the figure came back with the extents: an allocation of zero, which
+# is a readable empty descriptor and not a failure.
+rust_case 'vmm-descriptor-length-not-measured' "${CHAIN_LIB}" \
+    '    let descriptor_size = descriptor_metadata.len();' \
+    '    let descriptor_size = 0; // MUTATED' \
+    instar 'chain::tests::a_resolution_reports_the_length_of_the_descriptor_it_read'
+
 # A walked top is handed to chain discovery already physical, so
 # canonicalising it is the second, symlink-following resolution of the name
 # the walk proved -- and `commit` is the caller that reaches it that way.
@@ -2066,15 +2075,6 @@ rust_case 'vmm-argument-input-type-trusted-from-the-gate' "${BACKING_LIB}" \
     '            open_image_file(path, PathOrigin::Argument)?' \
     '            File::open(path)? // MUTATED' \
     instar 'backing::tests::an_argument_naming_a_fifo_is_refused_through_its_own_descriptor'
-
-# A descriptor's own allocation is measured from the descriptor the
-# resolution read. Zeroing it is what a failed re-open of the name reported
-# before the figure came back with the extents: an allocation of zero, which
-# is a readable empty descriptor and not a failure.
-rust_case 'vmm-descriptor-length-not-measured' "${CHAIN_LIB}" \
-    '    let descriptor_size = descriptor_metadata.len();' \
-    '    let descriptor_size = 0; // MUTATED' \
-    instar 'chain::tests::a_resolution_reports_the_length_of_the_descriptor_it_read'
 
 # --- qcow2 data-file entries qemu refuses (#803) ----------------------
 #

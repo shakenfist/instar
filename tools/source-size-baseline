@@ -41,7 +41,7 @@
 3780 src/vmm/src/chain.rs
 1523 src/vmm/src/fetch/connect.rs
 1630 src/vmm/src/fetch/scope.rs
-32488 src/vmm/src/main.rs
+32492 src/vmm/src/main.rs
 1919 src/vmm/src/vmdk_create.rs
 1601 tests/base.py
 1520 tests/test_adversarial.py

@@ -325,9 +325,9 @@ impl OpenDirection {
 ///
 /// The three errnos whose answer needs more than the kernel's sentence are
 /// named here, path included: the caller that reports one is several frames
-/// above the name it was about. Every other errno is returned as it came, so
-/// that `raw_os_error` still reaches a caller with its own reading of one --
-/// `open_image_file` recognises `ENXIO` that way.
+/// above the name it was about; those three carry no `raw_os_error`. Every
+/// other errno is returned as it came, so a caller with its own reading of
+/// one gets it -- `open_image_file` recognises `ENXIO` that way.
 fn openat2_no_symlinks(
     path: &Path,
     flags: libc::c_int,
@@ -396,7 +396,7 @@ fn openat2_no_symlinks(
 /// Asking the same question of the descriptor closes that window for an
 /// argument exactly as it does for a walked path, so neither origin has a
 /// read of an image that is only type-tested by a path.
-fn open_image_file(path: &Path, origin: PathOrigin) -> io::Result<File> {
+pub(crate) fn open_image_file(path: &Path, origin: PathOrigin) -> io::Result<File> {
     // A socket cannot be opened at all, so it never reaches the type test
     // below. `ENXIO` is the open's answer for that and also for a device node
     // with no device behind it, so the message does not claim which.

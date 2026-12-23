@@ -6326,8 +6326,8 @@ fn open_chain_devices(
 ///
 /// A writable slot is opened by name, so it may only be one the operator
 /// typed: slot 0, the top image. A walked image or an external data file
-/// is image-derived and would need [`backing::open_writable`]; a debug
-/// build asserts that no `rw_slots` entry asks for either.
+/// is image-derived and would need [`backing::open_writable`]; a `rw_slots`
+/// entry asking for either is an error in every build.
 #[allow(clippy::too_many_arguments)]
 fn open_chain_devices_rw(
     chain: &BackingChain,
@@ -13501,7 +13501,7 @@ fn probe_rebase_target(
     forced_format: Option<&str>,
 ) -> Result<ProbedRebaseTarget, Box<dyn std::error::Error>> {
     use std::io::Read;
-    let mut file = std::fs::OpenOptions::new().read(true).open(path)?;
+    let mut file = backing::open_image_file(Path::new(path), PathOrigin::Argument)?;
     let current_file_size = file.metadata()?.len();
 
     let mut buf = vec![0u8; 4096];
@@ -14302,7 +14302,7 @@ fn probe_resize_target(
     forced_format: Option<&str>,
 ) -> Result<ProbedResizeTarget, Box<dyn std::error::Error>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::OpenOptions::new().read(true).open(path)?;
+    let mut file = backing::open_image_file(Path::new(path), PathOrigin::Argument)?;
     let current_file_size = file.metadata()?.len();
 
     // Read the first 4 KiB; covers every format's sector-0
@@ -15700,7 +15700,7 @@ fn probe_amend_target(
     forced_format: Option<&str>,
 ) -> Result<ProbedAmendTarget, Box<dyn std::error::Error>> {
     use std::io::Read;
-    let mut file = std::fs::OpenOptions::new().read(true).open(path)?;
+    let mut file = backing::open_image_file(Path::new(path), PathOrigin::Argument)?;
 
     // Read the first 4 KiB; covers the qcow2 sector-0 header.
     let mut buf = vec![0u8; 4096];
@@ -15772,7 +15772,7 @@ struct ProbedBitmapTarget {
 /// absent — keeping the host/guest cross-check in agreement.
 fn probe_bitmap_target(path: &str) -> Result<ProbedBitmapTarget, Box<dyn std::error::Error>> {
     use std::io::Read;
-    let mut file = std::fs::OpenOptions::new().read(true).open(path)?;
+    let mut file = backing::open_image_file(Path::new(path), PathOrigin::Argument)?;
 
     // First read enough for the sector-0 header so we can learn the
     // cluster size, then read the full first cluster so the header
@@ -32486,3 +32486,7 @@ mod clap_count_indices_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "in_place_probe_tests.rs"]
+mod in_place_probe_open_tests;

@@ -504,7 +504,7 @@ read that field before the case was written, because `info --chain`
 re-measures a descriptor where it prints it and the guest's own device table
 is the only other reader.
 
-The last three are the group's second round. The seventh canonicalises a
+The last three concern the open of a walked or argument path. The seventh canonicalises a
 walked top again inside chain discovery, which is the second,
 symlink-following resolution of the name the allowlist walk already proved
 and handed over physical; `commit` with no `-b` is the caller that arrives
