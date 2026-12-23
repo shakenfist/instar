@@ -168,6 +168,13 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   clears the previous run's, because that workflow's runner keeps its
   workspace between jobs and the upload is unconditional. It runs on a
   change to `test-drift-fix.yml` or to the check.
+- `container-limits`, which runs
+  `tools/ci/check-container-limits.sh`: `make test-rust` and
+  `make test-rust-one` must still render `--memory`, an equal
+  `--memory-swap` and `--pids-limit` onto their `docker run`, because a
+  container without them has no cgroup limit for the kernel to enforce
+  and a runaway test takes the host instead. It runs on a change to the
+  `Makefile` or to the check.
 - `source-size-ratchet`, which fails when a source file over 1,500
   lines has grown past its entry in `tools/source-size-baseline`, or
   has crossed 1,500 without one, or a comment block over fifteen lines

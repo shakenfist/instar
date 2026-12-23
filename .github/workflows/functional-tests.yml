@@ -740,6 +740,13 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-artifact-cleanup.py
 
+      # Runs make, not docker: no image is built and no container
+      # starts. A test container with no --memory took the host down
+      # once already, and the cap is one variable an edit can drop.
+      - name: Check the Rust test containers are capped
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/check-container-limits.sh
+
   build-and-test:
     needs: check_paths
     if: needs.check_paths.outputs.code_changed != 'false'
