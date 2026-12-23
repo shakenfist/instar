@@ -1527,7 +1527,7 @@ jobs:
           fi
 
           # Verify backing file is reported (format: "path (format) -> backing")
-          if echo "$OUTPUT" | grep -q " -> "; then
+          if grep -q " -> " <<< "$OUTPUT"; then
             echo "PASS: backing-file field present"
           else
             echo "FAIL: backing-file field missing"
@@ -1563,7 +1563,7 @@ jobs:
           fi
 
           # Verify format changes are reported (qcow2 -> qcow2 -> vmdk)
-          if echo "$OUTPUT" | grep -q "(vmdk)"; then
+          if grep -q "(vmdk)" <<< "$OUTPUT"; then
             echo "PASS: VMDK base format detected in mixed chain"
           else
             echo "FAIL: VMDK base format not detected"

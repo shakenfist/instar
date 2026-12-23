@@ -597,8 +597,13 @@ jobs:
         run: |
           cd "${GITHUB_WORKSPACE}/instar"
 
-          # Rebuild if code changed (test-container depends on instar target)
-          if git diff --cached --name-only | grep -q "\.rs$"; then
+          # Rebuild if code changed (test-container depends on instar target).
+          # The list is captured rather than piped so that a failing git
+          # still stops the step: under pipefail a `grep -q` that matches
+          # early can leave the pipeline's status to a SIGPIPE'd git
+          # instead (SC2337).
+          STAGED="$(git diff --cached --name-only)"
+          if grep -q "\.rs$" <<< "${STAGED}"; then
             echo "Rust code changed, rebuilding..."
             make instar
           fi

@@ -73,6 +73,16 @@ amended in review. The lint covers the `run:` block itself, not shell
 nested in a quoted `bash -c "..."` argument, which no tool in this
 repository reads.
 
+A third property is not asserted, and cannot be: which rules exist at
+all depends on the shellcheck that happens to be installed. Debian
+packages 0.10, which this page recommends; 0.12 added SC2337, and under
+it three `run:` blocks that had always passed started reporting. So a
+machine with an older shellcheck does not see every finding, and the
+workflows are kept clean under both rather than under whichever one the
+author has. When a newer shellcheck reports a block, fix the block: an
+`.github/actionlint.yaml` entry would hide it from the machines that do
+have the rule as well.
+
 So: install shellcheck (`apt-get install shellcheck` on Debian) before
 editing a workflow, or the lint on your edit is the one that passes
 whatever you write. `tools/ci/test-check-workflow-shell.sh`, in
