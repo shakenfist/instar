@@ -6,8 +6,8 @@
 #
 # Sourced, not run. The caller sets `REPO_ROOT` first.
 #
-# This is shared by tools/mutate-differencing.sh and
-# tools/mutate/output-integrity.sh rather than written in each. A
+# This is shared by every harness under tools/mutate/ and by
+# tools/mutate-differencing.sh rather than written in each. A
 # mutation harness deliberately corrupts tracked source files, so the
 # bookkeeping that puts them back is the part that must not be
 # reinvented per harness: the second harness keyed its copies by

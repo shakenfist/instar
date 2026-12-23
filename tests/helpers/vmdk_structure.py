@@ -131,8 +131,10 @@ FLAG_NAMES = (
 
 # The most a standalone descriptor file may be, matching what qemu will
 # read of one. Anything larger is some other file -- a FLAT extent, say --
-# and not a descriptor.
-MAX_DESCRIPTOR_BYTES = (1 << 20) - 1
+# and not a descriptor. Named for qemu because it is qemu's: instar's own
+# host-side bound is MAX_DESCRIPTOR_BYTES in src/vmm/src/chain.rs, and is
+# 16 times smaller.
+QEMU_MAX_DESCRIPTOR_BYTES = (1 << 20) - 1
 
 # `RW 4194304 SPARSE "image-s001.vmdk"`, or a FLAT line with its start
 # offset in sectors after the filename. A ZERO extent carries no filename.
@@ -365,21 +367,21 @@ def read_descriptor(path) -> Tuple[str, bool]:
             size = header.descriptor_size_sectors * SECTOR_SIZE
             if size == 0:
                 raise VmdkParseError(f'{path}: the sparse header reserves no descriptor')
-            if size > MAX_DESCRIPTOR_BYTES:
+            if size > QEMU_MAX_DESCRIPTOR_BYTES:
                 # The sector count comes from the file's own header, so a
                 # corrupt or crafted one otherwise reads the whole image
                 # into memory and decodes it. qemu reads no more of a
                 # descriptor than this wherever it finds one.
                 raise VmdkParseError(
                     f'{path}: the sparse header reserves {size} bytes for its descriptor, past the '
-                    f'{MAX_DESCRIPTOR_BYTES}-byte maximum')
+                    f'{QEMU_MAX_DESCRIPTOR_BYTES}-byte maximum')
             return _decode(reader.read(offset, size, 'embedded descriptor'), str(path)), True
         if head == VMDK3_MAGIC:
             raise VmdkParseError(f'{path}: a VMDK3 ({VMDK3_MAGIC.decode()}) image is not read structurally')
-        if reader.length > MAX_DESCRIPTOR_BYTES:
+        if reader.length > QEMU_MAX_DESCRIPTOR_BYTES:
             raise VmdkParseError(
                 f'{path}: {reader.length} bytes with no {VMDK4_MAGIC!r} magic is larger than the '
-                f'{MAX_DESCRIPTOR_BYTES}-byte maximum for a descriptor file')
+                f'{QEMU_MAX_DESCRIPTOR_BYTES}-byte maximum for a descriptor file')
         text = _decode(reader.read(0, reader.length, 'descriptor'), str(path))
     if not _descriptor_field(text, 'createType'):
         raise VmdkParseError(f'{path}: no {VMDK4_MAGIC!r} magic and no createType line, so not a VMDK')

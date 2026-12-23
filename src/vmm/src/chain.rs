@@ -411,6 +411,13 @@ pub enum ChainError {
     /// An unstructured image's length has no 512-byte-rounded value,
     /// which is the virtual size it would be given.
     UnroundableLength { image: PathBuf, length: u64 },
+    /// A VMDK descriptor is longer than [`MAX_DESCRIPTOR_BYTES`], so
+    /// the host cannot read all of it. Reading the prefix and carrying
+    /// on would accept the image and describe a smaller disk than it
+    /// is: an extent line past the cut is simply not seen, and
+    /// `convert` then writes a short output and exits 0 (issue #1158).
+    /// Carries the descriptor and the limit it exceeded.
+    DescriptorTooLong { image: PathBuf, limit: usize },
     /// I/O error
     IoError(std::io::Error),
 }
@@ -466,6 +473,17 @@ impl std::fmt::Display for ChainError {
                     "{}: {}",
                     crate::escape::terminal_safe_path(image),
                     crate::sector_rounding::unroundable("file length", *length, 512)
+                )
+            }
+            ChainError::DescriptorTooLong { image, limit } => {
+                write!(
+                    f,
+                    "VMDK descriptor '{}' is longer than {} bytes, which is \
+                     all instar reads of one; an extent line past that \
+                     point would not be seen, so the image is refused \
+                     rather than read as a smaller disk than it is",
+                    crate::escape::terminal_safe_path(image),
+                    limit
                 )
             }
             ChainError::WindowsReference { image, reference } => {
@@ -1139,11 +1157,16 @@ fn validate_reference(
     )
 }
 
-/// Maximum bytes of descriptor text the VMM will read from disk
-/// when resolving a VMDK monolithicFlat descriptor. qemu-img emits
-/// descriptors well under 4 KB; capping small keeps the host-side
-/// parse cheap and bounds the memory taken by an untrusted file.
-pub const MAX_DESCRIPTOR_BYTES: usize = 8192;
+/// Maximum bytes of descriptor text the VMM will read when resolving a
+/// VMDK descriptor, of any subformat. A longer descriptor is refused,
+/// not truncated, because a prefix read would describe a smaller disk
+/// than qemu reads. Large enough that the 64-extent bound bites first:
+/// a split descriptor whose 64 extent names are single filenames at
+/// `NAME_MAX` runs to about 20 KB, though names carrying directory
+/// components can reach the cap. qemu's own bound is 1 MiB - 1, which
+/// the test helper carries as `QEMU_MAX_DESCRIPTOR_BYTES`
+/// (tests/helpers/vmdk_structure.py).
+pub const MAX_DESCRIPTOR_BYTES: usize = 65536;
 
 /// How an extent file holds the span its descriptor line declares for
 /// it.
@@ -1385,14 +1408,53 @@ pub fn resolve_vmdk_flat_descriptor(
     security_config: &SecurityConfig,
 ) -> Result<ResolvedVmdkDescriptor, ChainError> {
     use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
 
-    let mut file = std::fs::File::open(descriptor_path)?;
-    let mut buf = [0u8; MAX_DESCRIPTOR_BYTES];
-    let n = file.read(&mut buf)?;
-    let text = core::str::from_utf8(&buf[..n]).map_err(|e| {
+    // Opened before it is judged, so a failure to open is reported as
+    // itself: an absent descriptor, or a directory that denies
+    // traversal, must not come back as the wrong fault. `O_NONBLOCK` is
+    // what makes opening first safe, because read-only it returns on a
+    // FIFO or a device instead of waiting for a writer.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(descriptor_path)?;
+    // An `fstat` of the descriptor just opened, not a `stat` of the
+    // path, so the file examined is the file read; `backing.rs` states
+    // the same reasoning for the extent opens. `read_sparse_extent_header`
+    // forty lines up still stats the path and carries that window
+    // (issue #1174).
+    //
+    // What this refuses on the paths callers take is a device node: a
+    // descriptor's text on a block or character device is read by
+    // qemu-img and refused here. It is not what saves the host from a
+    // FIFO, despite reading like it -- every caller arrives through
+    // `peek_is_vmdk_descriptor`, and the input is opened twice before
+    // that, none of the three with `O_NONBLOCK`, so a FIFO has already
+    // blocked in `open` with no timeout (issue #1173).
+    if !file.metadata()?.is_file() {
+        return Err(ChainError::PathResolutionError(format!(
+            "VMDK descriptor '{}' is not a regular file",
+            crate::escape::terminal_safe_path(descriptor_path)
+        )));
+    }
+    // One byte over the cap is read: a descriptor exactly on the limit is
+    // accepted and the first byte past it proves the file is too long.
+    // The read runs to EOF so a short read cannot lose a trailing extent
+    // line or pass for the end of the file (issue #1158).
+    let mut buf = Vec::new();
+    file.take(MAX_DESCRIPTOR_BYTES as u64 + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_DESCRIPTOR_BYTES {
+        return Err(ChainError::DescriptorTooLong {
+            image: descriptor_path.to_path_buf(),
+            limit: MAX_DESCRIPTOR_BYTES,
+        });
+    }
+    let text = core::str::from_utf8(&buf).map_err(|e| {
         ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' is not valid UTF-8: {}",
-            descriptor_path.display(),
+            crate::escape::terminal_safe_path(descriptor_path),
             e
         ))
     })?;
@@ -1420,13 +1482,13 @@ pub fn resolve_vmdk_flat_descriptor(
             return ChainError::PathResolutionError(format!(
                 "VMDK descriptor '{}' declares more than the {} extents \
                  a descriptor may have",
-                descriptor_path.display(),
+                crate::escape::terminal_safe_path(descriptor_path),
                 vmdk::MAX_EXTENTS
             ));
         }
         ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' has malformed extent lines: {:?}",
-            descriptor_path.display(),
+            crate::escape::terminal_safe_path(descriptor_path),
             e
         ))
     })?;
@@ -1449,7 +1511,7 @@ pub fn resolve_vmdk_flat_descriptor(
                 return Err(ChainError::PathResolutionError(format!(
                     "VMDK descriptor '{}' extent {} has kind {:?}; \
                      only FLAT and SPARSE extents are supported",
-                    descriptor_path.display(),
+                    crate::escape::terminal_safe_path(descriptor_path),
                     i,
                     extent.kind
                 )));
@@ -1461,7 +1523,7 @@ pub fn resolve_vmdk_flat_descriptor(
                 "VMDK descriptor '{}' extent {} has non-zero \
                  offset ({} sectors); only offset-0 extents \
                  are supported",
-                descriptor_path.display(),
+                crate::escape::terminal_safe_path(descriptor_path),
                 i,
                 extent.offset_sectors
             )));
@@ -1470,7 +1532,7 @@ pub fn resolve_vmdk_flat_descriptor(
         if extent.filename.is_empty() {
             return Err(ChainError::PathResolutionError(format!(
                 "VMDK descriptor '{}' extent {} has no filename",
-                descriptor_path.display(),
+                crate::escape::terminal_safe_path(descriptor_path),
                 i,
             )));
         }
@@ -1487,7 +1549,7 @@ pub fn resolve_vmdk_flat_descriptor(
         let extent_size = extent.size_sectors.checked_mul(512).ok_or_else(|| {
             ChainError::PathResolutionError(format!(
                 "VMDK descriptor '{}' extent {} size overflows u64",
-                descriptor_path.display(),
+                crate::escape::terminal_safe_path(descriptor_path),
                 i,
             ))
         })?;
@@ -1504,7 +1566,7 @@ pub fn resolve_vmdk_flat_descriptor(
             .ok_or_else(|| {
                 ChainError::PathResolutionError(format!(
                     "VMDK descriptor '{}' total virtual size overflows u64",
-                    descriptor_path.display()
+                    crate::escape::terminal_safe_path(descriptor_path)
                 ))
             })?;
 
@@ -1628,6 +1690,19 @@ mod tests {
             message.contains("only supported on the top image of a chain"),
             "{message}"
         );
+        assert!(!message.contains('\x1b'), "{message:?}");
+    }
+
+    #[test]
+    fn descriptor_too_long_message_names_the_bound_and_escapes_the_path() {
+        let err = ChainError::DescriptorTooLong {
+            image: PathBuf::from("/images/d\x1b[2J.vmdk"),
+            limit: MAX_DESCRIPTOR_BYTES,
+        };
+        let message = err.to_string();
+        let bound = MAX_DESCRIPTOR_BYTES.to_string();
+        assert!(message.contains(&bound), "{message}");
+        assert!(message.contains("/images/d"), "{message}");
         assert!(!message.contains('\x1b'), "{message:?}");
     }
 
@@ -3138,6 +3213,194 @@ mod tests {
             }
             _ => panic!("expected PathResolutionError, got {err:?}"),
         }
+    }
+
+    /// A valid one-extent descriptor padded to exactly `len` bytes with
+    /// a comment line, followed by `tail` sitting beyond that length.
+    ///
+    /// The padding is what puts `tail` out of reach of a reader that
+    /// stops at a fixed cap, which is the shape these tests are about.
+    fn descriptor_padded_to(extent: &str, len: usize, tail: &str) -> String {
+        let head = format!(
+            "# Disk DescriptorFile\n\
+             version=1\n\
+             CID=1\n\
+             parentCID=ffffffff\n\
+             createType=\"twoGbMaxExtentFlat\"\n\
+             RW 1024 FLAT \"{extent}\" 0\n"
+        );
+        // The filler line is "#", the padding, and its newline.
+        let filler = len
+            .checked_sub(head.len() + 2)
+            .expect("the requested length holds the descriptor itself");
+        format!("{head}#{}\n{tail}", "p".repeat(filler))
+    }
+
+    #[test]
+    fn resolve_descriptor_keeps_an_extent_past_the_old_8k_cap() {
+        // Fixed sizes, not MAX_DESCRIPTOR_BYTES: lowering the cap back
+        // to 8192 must fail here (issue #1158's reproducer shape). The
+        // constant is asserted at the end rather than here, so that a
+        // mutant lowering it has to get past the resolution below to be
+        // killed: asserted first, the case proves the value is pinned
+        // and never that a 16 KiB descriptor still resolves.
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let text = descriptor_padded_to(
+            "foo-f001.vmdk",
+            16 * 1024,
+            "RW 1024 FLAT \"foo-f002.vmdk\" 0\n",
+        );
+        assert!(text.find("foo-f002").unwrap() > 8192);
+        std::fs::write(&desc, &text).unwrap();
+        for name in ["foo-f001.vmdk", "foo-f002.vmdk"] {
+            std::fs::write(tmp.path().join(name), vec![0u8; 512]).unwrap();
+        }
+
+        let resolved = resolve_vmdk_flat_descriptor(&desc, &default_security_config())
+            .expect("a 16 KiB descriptor is within the cap");
+        assert_eq!(resolved.extents.len(), 2);
+        assert_eq!(
+            MAX_DESCRIPTOR_BYTES, 65536,
+            "docs and tests quote this value"
+        );
+    }
+
+    #[test]
+    fn resolve_descriptor_accepts_one_exactly_at_the_cap() {
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let flat = tmp.path().join("foo-f001.vmdk");
+        let text = descriptor_padded_to("foo-f001.vmdk", MAX_DESCRIPTOR_BYTES, "");
+        assert_eq!(
+            text.len(),
+            MAX_DESCRIPTOR_BYTES,
+            "the fixture sits on the cap"
+        );
+        std::fs::write(&desc, &text).unwrap();
+        std::fs::write(&flat, vec![0u8; 512]).unwrap();
+
+        let resolved = resolve_vmdk_flat_descriptor(&desc, &default_security_config())
+            .expect("a descriptor on the cap is readable whole, so it is accepted");
+        assert_eq!(resolved.extents.len(), 1);
+    }
+
+    #[test]
+    fn resolve_descriptor_refuses_a_fifo_without_blocking() {
+        use std::ffi::CString;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let tmp = TempDir::new().unwrap();
+        let fifo = tmp.path().join("foo.vmdk");
+        let as_c = CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a call with a NUL-terminated path and a mode, whose
+        // only effect is to create the node; the return value is checked.
+        let made = unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+
+        // The message, not just the refusal: a FIFO with no writer reads
+        // as an empty file, and an empty descriptor declares no extents,
+        // so it is refused whether or not the check that names the real
+        // fault is there.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                resolve_vmdk_flat_descriptor(&fifo, &default_security_config())
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+            );
+        });
+        match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(answer) => {
+                let message = answer.expect_err("a FIFO descriptor is refused");
+                assert!(
+                    message.contains("is not a regular file"),
+                    "the refusal names the fault: {message}"
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("reading a FIFO descriptor blocked")
+            }
+            Err(other) => panic!("{other}"),
+        }
+    }
+
+    /// The refusal the regular-file check actually serves, which the
+    /// FIFO case above cannot show: a descriptor's text on a device
+    /// node, read by qemu-img and refused here. `/dev/null` is a
+    /// character device every host has and no test needs root to name.
+    #[test]
+    fn resolve_descriptor_refuses_a_device_node() {
+        let err = resolve_vmdk_flat_descriptor(
+            std::path::Path::new("/dev/null"),
+            &default_security_config(),
+        )
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("is not a regular file"), "{message}");
+        assert!(message.contains("/dev/null"), "{message}");
+    }
+
+    /// Every refusal in the resolver names the descriptor, and the path
+    /// it names can come from a `parentFileNameHint` inside an
+    /// untrusted image, so none of them may put a control character on
+    /// the terminal raw. The regular-file refusal above has its own
+    /// assertion; this covers the rest of them through the decode,
+    /// which is the first refusal reached that is about the bytes
+    /// rather than the file.
+    #[test]
+    fn resolve_descriptor_escapes_the_path_in_a_refusal_about_the_bytes() {
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("d\x1b[2J.vmdk");
+        std::fs::write(&desc, [0xff, 0xfe, 0xfd]).unwrap();
+
+        let err = resolve_vmdk_flat_descriptor(&desc, &default_security_config()).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("is not valid UTF-8"), "{message}");
+        assert!(!message.contains('\x1b'), "{message:?}");
+    }
+
+    #[test]
+    fn resolve_descriptor_refuses_one_a_byte_past_the_cap() {
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let flat = tmp.path().join("foo-f001.vmdk");
+        let text = descriptor_padded_to("foo-f001.vmdk", MAX_DESCRIPTOR_BYTES, "x");
+        assert_eq!(text.len(), MAX_DESCRIPTOR_BYTES + 1);
+        std::fs::write(&desc, &text).unwrap();
+        std::fs::write(&flat, vec![0u8; 512]).unwrap();
+
+        let err = resolve_vmdk_flat_descriptor(&desc, &default_security_config()).unwrap_err();
+        match err {
+            ChainError::DescriptorTooLong { limit, .. } => {
+                assert_eq!(limit, MAX_DESCRIPTOR_BYTES, "the error carries its bound");
+            }
+            other => panic!("expected DescriptorTooLong, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_descriptor_refuses_rather_than_dropping_an_extent_past_the_cap() {
+        // Issue #1158: a one-extent success here is the bug back.
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let text = descriptor_padded_to(
+            "foo-f001.vmdk",
+            MAX_DESCRIPTOR_BYTES,
+            "RW 1024 FLAT \"foo-f002.vmdk\" 0\n",
+        );
+        std::fs::write(&desc, &text).unwrap();
+        for name in ["foo-f001.vmdk", "foo-f002.vmdk"] {
+            std::fs::write(tmp.path().join(name), vec![0u8; 512]).unwrap();
+        }
+
+        let err = resolve_vmdk_flat_descriptor(&desc, &default_security_config())
+            .expect_err("an extent line past the cap must refuse, not vanish");
+        assert!(
+            matches!(err, ChainError::DescriptorTooLong { .. }),
+            "expected DescriptorTooLong, got {err:?}"
+        );
     }
 
     #[test]

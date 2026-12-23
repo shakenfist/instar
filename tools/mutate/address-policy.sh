@@ -22,10 +22,10 @@
 # `git checkout`, which would discard uncommitted work in the same
 # directory. Where those copies live and how one an interrupted run left
 # behind is found again are tools/mutate/backups.sh's, shared with the
-# other two harnesses. Each test runs under `timeout`, and a timeout
+# other harnesses. Each test runs under `timeout`, and a timeout
 # counts as the mutant being killed.
 #
-# Unlike the other two harnesses, no case here needs the `instar` binary
+# Unlike the harnesses that rebuild `instar`, no case here needs its binary
 # or the integration suite: every guard is reachable from a Rust unit
 # test, so a case is a crate rebuild and one test module rather than a
 # full `make instar` and a Python suite.

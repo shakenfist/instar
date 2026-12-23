@@ -19278,13 +19278,19 @@ fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {
         | ChainError::SchemeReference { .. }
         | ChainError::BackingDataFileUnsupported { .. }
         | ChainError::DifferencingParentFormat { .. } => ProbeVerdict::BackingWillNotOpen,
-        // `ExtentFileNotFound` is a VMDK's own data, not a backing file.
+        // `ExtentFileNotFound` is a VMDK's own data, not a backing file,
+        // and `DescriptorTooLong` is its own descriptor: refusing here
+        // would report either as a backing chain that will not open,
+        // which names the wrong fault. Discovery raises the length
+        // refusal again on the path that reads the image, and that one
+        // says what it is.
         // `UnroundableLength` is a length within 511 bytes of
         // `u64::MAX`, which no file on disk has: the guest refuses the
         // same value for the top image, and a backing file cannot reach
         // it.
         ChainError::InfoOperationFailed(_)
         | ChainError::ExtentFileNotFound(_)
+        | ChainError::DescriptorTooLong { .. }
         | ChainError::PathResolutionError(_)
         | ChainError::UnsupportedInputFormat(_)
         | ChainError::UnroundableLength { .. }

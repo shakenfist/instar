@@ -3812,8 +3812,10 @@ rust_case 'check-split-short-file-not-named' "${CHAIN_LIB}" \
 # fails in the read, which is a refusal for the wrong reason, and a FIFO
 # or device would be opened at all.
 rust_case 'check-split-regular-file-unchecked' "${CHAIN_LIB}" \
-    '        .map(|m| m.is_file())' \
-    '        .map(|_| true) // MUTATED' \
+    '    if !std::fs::metadata(path)
+        .map(|m| m.is_file())' \
+    '    if !std::fs::metadata(path)
+        .map(|_| true) // MUTATED' \
     instar "${SPLIT_CHECK_NOT_ONE}"
 
 # The truncation refusal removed outright.

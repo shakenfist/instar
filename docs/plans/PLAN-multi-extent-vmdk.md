@@ -1,6 +1,6 @@
 # Multi-extent VMDK output: twoGbMaxExtentSparse and twoGbMaxExtentFlat
 
-## Status: In progress
+## Status: Complete
 
 ## Prompt
 
@@ -742,7 +742,7 @@ this table whether it is merged.
 | 15. Integration tests | [PLAN-multi-extent-vmdk-phase-15-integration.md](PLAN-multi-extent-vmdk-phase-15-integration.md) | Complete | d4dab571 |
 | 16. Fuzzing | [PLAN-multi-extent-vmdk-phase-16-fuzz.md](PLAN-multi-extent-vmdk-phase-16-fuzz.md) | Complete | 81f2c81f |
 | 17. Documentation | [PLAN-multi-extent-vmdk-phase-17-docs.md](PLAN-multi-extent-vmdk-phase-17-docs.md) | Complete | 428af293 |
-| 18. Push audit | [PLAN-multi-extent-vmdk-phase-18-push-audit.md](PLAN-multi-extent-vmdk-phase-18-push-audit.md) | Complete | |
+| 18. Push audit | [PLAN-multi-extent-vmdk-phase-18-push-audit.md](PLAN-multi-extent-vmdk-phase-18-push-audit.md) | Complete | a38501e7 |
 
 ### Phase intents
 
