@@ -58,11 +58,11 @@ set -euo pipefail
 # table of prefixes. Neither has an input space a longer run explores
 # further.
 #
-# fuzz_vmdk_extents and fuzz_vmdk_split_plan are fast as well, and
-# neither opens an image: one parses descriptor text against a grammar
-# of three access tokens, five extent kinds and a quoted name, and the
-# other builds a descriptor from a bounded virtual size and reads it
-# back. Both run entirely in memory with no I/O layer under them.
+# The three fast vmdk targets open no image and run in memory alone:
+# fuzz_vmdk_extents parses descriptor text against a grammar of three
+# access tokens, five extent kinds and a quoted name, split_plan emits
+# a descriptor from a bounded virtual size and reads it back, and
+# sparse_extent stages one extent's metadata into a mebibyte of scratch.
 FAST_TIER=(
   fuzz_dd_window
   fuzz_chs_rounded_size
@@ -70,6 +70,7 @@ FAST_TIER=(
   fuzz_create_emitters
   fuzz_vmdk_extents
   fuzz_vmdk_split_plan
+  fuzz_vmdk_sparse_extent
   fuzz_vhdx_fixed_bat
   fuzz_vhd_parent
   fuzz_vhdx_parent
