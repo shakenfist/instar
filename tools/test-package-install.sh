@@ -99,12 +99,14 @@ MANIFEST="$REPO_ROOT/src/vmm/Cargo.toml"
 case "$PKG_FILE" in
     *.deb)
         # ["target/release/<name>", "<dir>/", "<mode>"]
-        EXPECTED_FILES=$(sed -n '/^\[package.metadata.deb\]/,/^\[/p' "$MANIFEST" \
+        SECTION=$(sed -n '/^\[package.metadata.deb\]/,/^\[/p' "$MANIFEST")
+        EXPECTED_FILES=$(echo "$SECTION" \
             | sed -nE 's#^ *\["target/release/([^"]+)", *"(usr/bin|usr/lib/instar)/", *"([0-7]+)"\],?$#/\2/\1 \3#p')
         ;;
     *.rpm)
         # { source = "target/release/<name>", dest = "/<dir>/<name>", mode = "0<mode>" }
-        EXPECTED_FILES=$(sed -n '/^\[package.metadata.generate-rpm\]/,/^\[/p' "$MANIFEST" \
+        SECTION=$(sed -n '/^\[package.metadata.generate-rpm\]/,/^\[/p' "$MANIFEST")
+        EXPECTED_FILES=$(echo "$SECTION" \
             | sed -nE 's#^ *\{ *source = "target/release/[^"]+", *dest = "(/usr/bin/[^"/]+|/usr/lib/instar/[^"/]+)", *mode = "0*([0-7][0-7][0-7])" *\},?$#\1 \2#p')
         ;;
     *)
@@ -112,6 +114,16 @@ case "$PKG_FILE" in
         exit 1
         ;;
 esac
+# An asset spelled in a form the parser above does not match (a renaming
+# dest, a four-digit mode) would otherwise drop out of the roster
+# unchecked, so every line naming an installed path must have parsed.
+ASSET_LINES=$(echo "$SECTION" | grep -cE 'usr/(bin|lib/instar)' || true)
+PARSED_LINES=$(echo "$EXPECTED_FILES" | grep -c . || true)
+if [ "$ASSET_LINES" != "$PARSED_LINES" ]; then
+    echo "Error: $MANIFEST names $ASSET_LINES installed path(s) for $PKG_FILE but only $PARSED_LINES parsed; candidates:" >&2
+    echo "$SECTION" | grep -E 'usr/(bin|lib/instar)' >&2
+    exit 1
+fi
 if [ -z "$EXPECTED_FILES" ]; then
     echo "Error: no /usr/bin or /usr/lib/instar assets for $PKG_FILE in $MANIFEST" >&2
     exit 1

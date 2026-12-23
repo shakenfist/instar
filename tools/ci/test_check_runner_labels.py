@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Unit tests for the testdata runner-label check.
 
 Runs with plain `python3 -m unittest`; needs PyYAML, which the check
@@ -19,6 +18,7 @@ which would otherwise report a clean pass over a tree it understood
 nothing about.
 """
 
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -61,6 +61,7 @@ def workflow(*jobs, env=None):
     return '\n'.join(lines) + '\n'
 
 
+@unittest.skipUnless(importlib.util.find_spec('yaml'), 'needs PyYAML')
 class CheckRunnerLabels(unittest.TestCase):
     def run_check(self, text):
         """Run the check over a workflow holding `text`."""
@@ -218,6 +219,21 @@ class CheckRunnerLabels(unittest.TestCase):
             self.assertEqual(done.returncode, 2, text)
             self.assertIn('not a workflow this check can read', done.stderr)
             self.assertNotIn('Traceback', done.stderr)
+
+    def test_a_runs_on_expression_is_unreadable_not_a_label(self):
+        done = self.run_check(workflow(
+            job('matrixed', ('"${{ matrix.runner }}"',),
+                step_env={'TESTDATA_REQUIRE_CACHE': '1'}),
+            self.good('other')))
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn('runs-on expression', done.stderr)
+
+    def test_a_vacuous_tree_still_prints_the_problems_found(self):
+        done = self.run_check(workflow(
+            job('idle', ('self-hosted', 'debian-13', 'xl', 'instar'),
+                run='echo nothing to do')))
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertIn('runs no prepare-testdata.sh', done.stderr)
 
     def test_the_tree_it_ships_with_agrees(self):
         done = subprocess.run([sys.executable, str(CHECK)],

@@ -22,6 +22,10 @@ script, what environment those steps carry -- and because the one
 invocation it must not count is `test-prepare-testdata.sh`, a step that
 tests the consumer script without consuming anything.
 
+It is a CI step and deliberately has no pre-commit hook: PyYAML cannot
+be assumed on a developer machine, and a hook that fails for a missing
+module teaches people to skip hooks.
+
 Usage: tools/ci/check-runner-labels.py [WORKFLOW ...]
 Defaults to every file in .github/workflows, so a workflow added later
 is covered without being named here. Exits 0 with a one-line summary,
@@ -106,6 +110,15 @@ def job_labels(job):
     return [str(label) for label in asked]
 
 
+def reject_expressions(path, name, labels):
+    """Refuse a `runs-on` this check would read as literal label text."""
+    for label in labels:
+        if '${{' in label:
+            raise UnreadableWorkflow(
+                path, 'job %s has a runs-on expression (%s), whose labels '
+                'are not known until the workflow runs' % (name, label))
+
+
 def consuming_steps(job):
     """The steps of one job whose `run:` invokes the consumer script."""
     found = []
@@ -141,9 +154,10 @@ def check_workflow(path):
     try:
         document = yaml.safe_load(path.read_text()) or {}
         jobs = document.get('jobs') or {}
-        jobs.items()
     except (yaml.YAMLError, AttributeError) as e:
         raise UnreadableWorkflow(path, e)
+    if not isinstance(jobs, dict):
+        raise UnreadableWorkflow(path, 'jobs: is not a mapping of job names')
     problems = []
     consumers = 0
     labelled = 0
@@ -152,6 +166,7 @@ def check_workflow(path):
             continue
         where = '%s:%s' % (path.name, name)
         labels = job_labels(job)
+        reject_expressions(path, name, labels)
         steps = consuming_steps(job)
         consumes = bool(steps)
         consumers += consumes
@@ -221,6 +236,8 @@ def main(argv):
     # disk, is a tree this check cannot say anything about: every rule
     # above is vacuous and the run reports a clean pass.
     if not consumers or not labelled:
+        for problem in problems:
+            print(problem, file=sys.stderr)
         print('check-runner-labels: found %d testdata consumer(s) and %d job(s) '
               'carrying the %s label across %d workflow(s); with none of either '
               'there is nothing to check, so this is a renamed script, a '
