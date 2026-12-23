@@ -5150,9 +5150,22 @@ fn discover_backing_chain(
 ) -> Result<BackingChain, ChainError> {
     let mut chain = BackingChain::new(top_origin);
     let mut seen_paths: Vec<std::path::PathBuf> = Vec::new();
-    let mut current = top_image
-        .canonicalize()
-        .map_err(|e| ChainError::PathResolutionError(format!("{}: {}", top_image.display(), e)))?;
+    // An argument is canonicalised because the operator spells it as they
+    // like and the walk joins relative references onto the directory it
+    // resolves to. A walked top is not: the allowlist walk already returned
+    // a physical, symlink-free absolute path, so canonicalising it again can
+    // only change the answer when a component was replaced by a symlink
+    // since the walk proved it -- the second, symlink-following resolution
+    // the origin discipline exists to remove (issue #660). `commit` with no
+    // `-b` reaches here with a walked top, and the entry pushed below is
+    // what `open_chain_devices` attaches, so following a planted link here
+    // would attach a file the backing allowlist never admitted.
+    let mut current = match top_origin {
+        PathOrigin::Walked => top_image.to_path_buf(),
+        PathOrigin::Argument => top_image.canonicalize().map_err(|e| {
+            ChainError::PathResolutionError(format!("{}: {}", top_image.display(), e))
+        })?,
+    };
     // Set when the hop that produced `current` left a differencing VHD
     // or VHDX, to that child's own format and path. The VHD and VHDX
     // specifications require a differencing child's parent to be the
@@ -5178,14 +5191,24 @@ fn discover_backing_chain(
 
         seen_paths.push(current.clone());
 
-        // VMDK flat descriptor short-circuit: a descriptor is pure
-        // ASCII text (no binary magic) so the guest info operation
-        // has no meaningful parse path for it. Detect it on the
-        // host, resolve the flat extent file(s) against the backing
-        // allowlist, and construct the chain entry directly.
-        // If the descriptor has a parentFileNameHint, continue
-        // chain discovery with the parent.
-        if peek_is_vmdk_descriptor_from(&current, origin).unwrap_or(false) {
+        // VMDK flat descriptor short-circuit: a descriptor is pure ASCII
+        // text with no binary magic, so the guest info operation has no
+        // parse path for it. The host detects it, resolves the flat extent
+        // files against the backing allowlist and builds the chain entry
+        // directly; a parentFileNameHint continues the walk.
+        //
+        // `Ok(false)` has to mean "not a descriptor", never "could not be
+        // looked at", so a walked path reports its failure rather than
+        // flattening it: this peek is the first `openat2` of such a path,
+        // and a kernel without the call, a seccomp policy blocking it and
+        // a symlink planted since the walk all answer here. An argument
+        // keeps the flattening, because the same open is made again below.
+        let is_descriptor = match peek_is_vmdk_descriptor_from(&current, origin) {
+            Ok(answer) => answer,
+            Err(_) if origin == PathOrigin::Argument => false,
+            Err(e) => return Err(ChainError::IoError(e)),
+        };
+        if is_descriptor {
             let resolved = resolve_vmdk_flat_descriptor_from(&current, security_config, origin)?;
             debug!(
                 "VMDK descriptor resolved: {} -> {} extent(s) ({} bytes virtual)",
@@ -8924,6 +8947,55 @@ mod chain_config_writer_tests {
             )
             .expect("read-only is fine"),
             1
+        );
+    }
+
+    #[test]
+    fn a_walked_top_is_not_resolved_again_by_chain_discovery() {
+        // `commit` with no `-b` hands chain discovery the path
+        // `validate_backing_write_target` proved, so the walk's finding is
+        // all that stands behind the entry this pushes and the device
+        // `open_chain_devices` then attaches. Canonicalising it here would
+        // be the second, symlink-following resolution of the proved name,
+        // and would attach whatever a component replaced between the two
+        // (issue #660). A symlink at the proved path is therefore refused
+        // rather than followed -- and refused by this function, not by the
+        // guest probe several steps later, because the peek is the first
+        // open of the path and `Ok(false)` from it has to mean "not a
+        // descriptor" and not "could not be looked at".
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let real = dir.join("base.qcow2");
+        std::fs::write(&real, vec![0u8; 512]).unwrap();
+        let planted = dir.join("proved.qcow2");
+        std::os::unix::fs::symlink(&real, &planted).unwrap();
+
+        let err = discover_backing_chain(
+            &planted,
+            PathOrigin::Walked,
+            512,
+            &config::SecurityConfig::default(),
+            ChainUse::ComposeTopOnly,
+            DifferencingComposition::Unsupported,
+        )
+        .expect_err("a symlink at a proved path is not followed");
+        assert!(
+            matches!(err, ChainError::IoError(_)),
+            "the peek reports its own open failure rather than the guest \
+             probe reporting it later: {err}"
+        );
+        let text = err.to_string();
+        assert!(text.contains("symbolic link"), "{text}");
+        assert!(
+            text.contains(&planted.display().to_string()),
+            "names the path it refused: {text}"
+        );
+
+        // The same file named as an argument still opens through the link,
+        // so the refusal is the origin and not the symlink.
+        assert!(
+            peek_is_vmdk_descriptor_from(&planted, PathOrigin::Argument).is_ok(),
+            "an operator-typed path is opened as spelled"
         );
     }
 
@@ -26777,12 +26849,17 @@ fn run_create_nonraw(args: &CreateArgs, verbose: bool) -> Result<(), Box<dyn std
         };
 
         // Single metadata() call serves both the is_file check (when
-        // -u is absent) and the backing-size capture. Previously two
-        // separate stats; deduped per PR #298 review item #4. Note
-        // that this still has a small TOCTOU window vs the subsequent
-        // BackingStore::open — eliminating that would require a
-        // BackingStore::is_regular_file() helper that fstats the
-        // opened fd. Tracked as shakenfist/instar#660.
+        // -u is absent) and the backing-size capture.
+        //
+        // The reference is operator-typed, so it is opened as spelled and
+        // the window between this stat and `BackingStore::open` stays:
+        // whoever can write the path the operator named chooses whether
+        // the file opened is the file checked. That open does test its own
+        // descriptor for a type that holds no image, so a swap for a FIFO
+        // or a socket is refused there; what it cannot tell apart is one
+        // regular file from another. Issue #660's other variant -- a path
+        // read out of an image, where the walk's proof is what the open
+        // must keep -- is closed by `PathOrigin`.
         let backing_md_opt = std::fs::metadata(&resolved).ok();
         if !args.backing_unsafe {
             let md = backing_md_opt.as_ref().ok_or_else(|| {
@@ -28014,12 +28091,13 @@ fn validate_vhdx_fixed_create_args(args: &CreateArgs) -> Result<(), Box<dyn std:
 /// chain attaches (#1030, #1045). An in-place operation's writable target
 /// keeps the stat; see `BackingStore::open`.
 ///
-/// The measurement is of the path, like the stat it replaces, so it
-/// carries the same window as every other pre-open stat of an input. The
-/// store opened afterwards measures its own descriptor by the same rule,
-/// which is what bounds the bytes the guest can read.
+/// The open is `backing::open_input`'s rather than a plain `File::open`, so
+/// a file swapped for a FIFO between the argument gate's stat and this call
+/// returns from the open instead of waiting for a writer (#1173). Nothing is
+/// read through the descriptor -- only its length is asked for -- so
+/// `O_NONBLOCK` is left set rather than cleared.
 fn input_byte_length(path: &Path) -> std::io::Result<u64> {
-    backing::input_length(&std::fs::File::open(path)?)
+    backing::input_length(&backing::open_input(path, PathOrigin::Argument)?)
 }
 
 /// Refuse a backing reference, given as an argument, that is written in

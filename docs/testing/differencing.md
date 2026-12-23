@@ -119,7 +119,7 @@ guards. See the VHD and VHDX notes in
 [chain-config.md](../chain-config.md#format-specific-notes) for the
 composing path being guarded.
 
-There are **291 cases**, in twenty-six groups. The prose below
+There are **294 cases**, in twenty-six groups. The prose below
 describes each group, with sub-totals nested inside the larger ones; this
 table is the flat version, so the sum can be checked in one pass. The
 headline, `EXPECTED_CASES` and the case count the script itself reports
@@ -141,7 +141,7 @@ total, so it is the figure to re-derive if two numbers disagree.
 | subcluster | 3 |
 | data device | 12 |
 | descriptor attachment | 7 |
-| host-side open discipline | 6 |
+| host-side open discipline | 9 |
 | split descriptor | 7 |
 | split flat create | 5 |
 | data-file entry | 8 |
@@ -156,7 +156,7 @@ total, so it is the figure to re-derive if two numbers disagree.
 | split convert | 14 |
 | split measure | 6 |
 | split check | 25 |
-| **total** | **291** |
+| **total** | **294** |
 
 Forty-seven cover the writer. Twenty-four mutate a library crate
 (`create`, `vhd`, `vhdx`) and are caught by a Rust unit or round-trip
@@ -469,7 +469,7 @@ among the extents would contribute its whole span as zero padding and
 the read would succeed -- a wrong answer reported as a success, where
 qemu-img cannot get the node's length and errors out.
 
-Then **6 host-side open discipline cases**, on the places where the
+Then **9 host-side open discipline cases**, on the places where the
 host opens a path an image chose, and on the gate that stands in front of
 the ones it did not. The first restores the open-by-name of
 the backing file `commit` probes for writability, which with no `-b` is
@@ -503,6 +503,26 @@ itself, which is what a re-open of the name reported when it failed; nothing
 read that field before the case was written, because `info --chain`
 re-measures a descriptor where it prints it and the guest's own device table
 is the only other reader.
+
+The last three are the group's second round. The seventh canonicalises a
+walked top again inside chain discovery, which is the second,
+symlink-following resolution of the name the allowlist walk already proved
+and handed over physical; `commit` with no `-b` is the caller that arrives
+that way, so a symlink planted at the proved backing path between the walk
+and the discovery was followed and the file behind it attached for reading.
+The eighth flattens the descriptor peek's open failure back to "not a
+descriptor" for a walked path as well as an argument, which hides a kernel
+without `openat2`, a seccomp policy that blocks it, and that same planted
+symlink -- the caller then reads the path as an ordinary image and detects
+its format from bytes nothing managed to read. Both are caught by the same
+test, which separates them by the error it demands: the seventh reaches the
+guest probe at all, and the eighth reaches it with the peek's answer
+already thrown away. The ninth opens an argument's input by name again
+instead of through the shared image opener, so the file type is taken from
+the argument gate's earlier `stat` rather than from the descriptor; a
+regular file swapped for a FIFO in between then reaches a blocking open
+with the gate's protection already spent, and the test's timeout is again
+the assertion.
 
 Then **7 split-descriptor cases**, on the emitter that writes a
 `twoGbMaxExtentSparse` or `twoGbMaxExtentFlat` descriptor. The

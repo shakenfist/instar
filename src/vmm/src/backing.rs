@@ -177,9 +177,10 @@ impl FinalisedExtents {
 ///
 /// One predicate for the two places a path arrives from: `fetch::scope`
 /// asks it of an argument before anything is opened, and
-/// [`open_proved_file`] asks it of a reference read out of an image, where
-/// no argument gate can see it. The refusals differ because what the user
-/// can do about them differs; what counts as unreadable does not.
+/// [`open_image_file`] asks it of the descriptor an image read opens, for a
+/// reference no argument gate can see and for an argument the gate's stat is
+/// now stale about. The refusals differ because what the user can do about
+/// them differs; what counts as unreadable does not.
 pub fn unreadable_file_type(metadata: &std::fs::Metadata) -> Option<(&'static str, &'static str)> {
     use std::os::unix::fs::FileTypeExt;
 
@@ -258,7 +259,7 @@ pub(crate) fn open_input(path: &Path, origin: PathOrigin) -> io::Result<File> {
 /// falling back: the fallback is the unproved open this exists to replace.
 ///
 /// The file type is the caller's to test, through the descriptor returned
-/// and never through the path again. [`open_proved_file`] applies the rule
+/// and never through the path again. [`open_image_file`] applies the rule
 /// for a whole image; `open_concatenated` applies a stricter one of its own
 /// to a VMDK extent, which has a span to account for and so cannot be a
 /// device node either.
@@ -266,6 +267,7 @@ fn open_without_following(path: &Path) -> io::Result<File> {
     openat2_no_symlinks(
         path,
         libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY,
+        OpenDirection::Read,
     )
 }
 
@@ -280,9 +282,11 @@ fn open_without_following(path: &Path) -> io::Result<File> {
 /// `fetch::scope` gates only the reading direction.
 pub(crate) fn open_writable(path: &Path, origin: PathOrigin) -> io::Result<File> {
     match origin {
-        PathOrigin::Walked => {
-            openat2_no_symlinks(path, libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOCTTY)
-        }
+        PathOrigin::Walked => openat2_no_symlinks(
+            path,
+            libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOCTTY,
+            OpenDirection::Write,
+        ),
         PathOrigin::Argument => OpenOptions::new()
             .read(true)
             .write(true)
@@ -291,8 +295,44 @@ pub(crate) fn open_writable(path: &Path, origin: PathOrigin) -> io::Result<File>
     }
 }
 
+/// Which direction an `openat2` was made in, which decides what an `EPERM`
+/// from it can mean.
+///
+/// Only a read-write open can be refused for an immutable or append-only
+/// file, so naming that cause on a read-only open offers the operator a
+/// reason that is impossible for the open they made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenDirection {
+    Read,
+    Write,
+}
+
+impl OpenDirection {
+    /// What an `EPERM` from an open in this direction can mean.
+    fn eperm_causes(self) -> &'static str {
+        match self {
+            OpenDirection::Read => "A seccomp policy that blocks openat2 reports this",
+            OpenDirection::Write => {
+                "A read-write open of an immutable or append-only file reports this, and so \
+                 does a seccomp policy that blocks openat2; which of the two it is, is not \
+                 knowable from here"
+            }
+        }
+    }
+}
+
 /// `openat2` with `RESOLVE_NO_SYMLINKS` and the given flags.
-fn openat2_no_symlinks(path: &Path, flags: libc::c_int) -> io::Result<File> {
+///
+/// The three errnos whose answer needs more than the kernel's sentence are
+/// named here, path included: the caller that reports one is several frames
+/// above the name it was about. Every other errno is returned as it came, so
+/// that `raw_os_error` still reaches a caller with its own reading of one --
+/// `open_image_file` recognises `ENXIO` that way.
+fn openat2_no_symlinks(
+    path: &Path,
+    flags: libc::c_int,
+    direction: OpenDirection,
+) -> io::Result<File> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::io::FromRawFd;
@@ -320,40 +360,47 @@ fn openat2_no_symlinks(path: &Path, flags: libc::c_int) -> io::Result<File> {
     };
     if fd < 0 {
         let err = io::Error::last_os_error();
-        return Err(match err.raw_os_error() {
-            Some(libc::ENOSYS) => io::Error::new(
-                err.kind(),
-                format!(
-                    "'{}' could not be opened: {err}. The kernel does not provide openat2 \
-                     (Linux 5.6), which instar requires to open a path named by an image \
-                     without following a symlink",
-                    crate::escape::terminal_safe_path(path)
-                ),
+        let cause = match err.raw_os_error() {
+            Some(libc::ENOSYS) => {
+                "The kernel does not provide openat2 (Linux 5.6), which instar requires to \
+                 open a path named by an image without following a symlink"
+            }
+            Some(libc::EPERM) => direction.eperm_causes(),
+            Some(libc::ELOOP) => {
+                "A component of it is a symbolic link, which the allowlist walk proved it \
+                 was not; following it would read a file the walk never admitted"
+            }
+            _ => return Err(err),
+        };
+        return Err(io::Error::new(
+            err.kind(),
+            format!(
+                "'{}' could not be opened: {err}. {cause}",
+                crate::escape::terminal_safe_path(path)
             ),
-            Some(libc::EPERM) => io::Error::new(
-                err.kind(),
-                format!(
-                    "'{}' could not be opened: {err}. A read-write open of an immutable or \
-                     append-only file reports this, and so does a seccomp policy that blocks \
-                     openat2; which of the two it is, is not knowable from here",
-                    crate::escape::terminal_safe_path(path)
-                ),
-            ),
-            _ => err,
-        });
+        ));
     }
     Ok(unsafe { File::from_raw_fd(fd as std::os::unix::io::RawFd) })
 }
 
-/// Open a proved path and refuse what holds no image.
+/// Open an image file for reading and refuse what holds no image.
 ///
 /// The type test is an `fstat` of the descriptor just opened, so the file
 /// examined is the file read.
-fn open_proved_file(path: &Path) -> io::Result<File> {
+///
+/// One function for both origins. `fetch::scope`'s argument gate asks
+/// [`unreadable_file_type`] of an argument's path before anything is opened,
+/// which is where the operator gets a sentence naming the subcommand; a file
+/// swapped for a FIFO between that stat and this open would otherwise reach
+/// a blocking `File::open` with the gate's protection already spent (#1173).
+/// Asking the same question of the descriptor closes that window for an
+/// argument exactly as it does for a walked path, so neither origin has a
+/// read of an image that is only type-tested by a path.
+fn open_image_file(path: &Path, origin: PathOrigin) -> io::Result<File> {
     // A socket cannot be opened at all, so it never reaches the type test
     // below. `ENXIO` is the open's answer for that and also for a device node
     // with no device behind it, so the message does not claim which.
-    let file = open_without_following(path).map_err(|e| {
+    let file = open_input(path, origin).map_err(|e| {
         if e.raw_os_error() == Some(libc::ENXIO) {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -477,7 +524,11 @@ impl BackingStore {
         sparse: bool,
     ) -> io::Result<Self> {
         let file = if read_only {
-            File::open(path)?
+            // An argument, so the path opens as the operator spelled it --
+            // symlinks included -- but the type behind it is still tested
+            // through this descriptor rather than trusted from the argument
+            // gate's earlier stat.
+            open_image_file(path, PathOrigin::Argument)?
         } else {
             // Not `O_TRUNC`: the file is emptied only once the lock
             // says it is not in use, because truncating an image
@@ -534,7 +585,7 @@ impl BackingStore {
     /// Returns the store and its length, because every caller needs both
     /// and neither may come from a separate look at the path.
     pub fn open_proved(path: &Path) -> io::Result<(Self, u64)> {
-        let file = open_proved_file(path)?;
+        let file = open_image_file(path, PathOrigin::Walked)?;
         let length = input_length(&file)?;
         Ok((
             Self {
@@ -1585,18 +1636,40 @@ mod tests {
     // would come to skip silently.
     use crate::fetch::test_support::{pattern, spawn_test_fetcher, write_fixture};
 
-    /// A directory whose own path holds no symlink, so that a test of
-    /// `RESOLVE_NO_SYMLINKS` is a test of what it put there and not of
-    /// whatever the system's temporary directory happens to be.
-    fn physical_tempdir() -> (tempfile::TempDir, PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
-        let physical = tmp.path().canonicalize().unwrap();
-        (tmp, physical)
+    /// A temporary directory whose own path holds no symlink.
+    ///
+    /// Every read-side open in this module now goes through
+    /// `openat2(RESOLVE_NO_SYMLINKS)`, which refuses a symlink in any
+    /// component -- including the components of `TMPDIR`. A host that
+    /// reaches its temporary directory through a link would fail these
+    /// tests with a refusal about the system's layout rather than about
+    /// what the test put there, so there is one way to get a directory
+    /// here and it is this one.
+    struct PhysicalTempDir {
+        /// Held so the directory outlives the test; read through `path`.
+        _tmp: tempfile::TempDir,
+        physical: PathBuf,
+    }
+
+    impl PhysicalTempDir {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let physical = tmp.path().canonicalize().unwrap();
+            Self {
+                _tmp: tmp,
+                physical,
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.physical
+        }
     }
 
     #[test]
     fn a_proved_path_opens_and_is_measured_from_its_own_descriptor() {
-        let (_tmp, dir) = physical_tempdir();
+        let tmp = PhysicalTempDir::new();
+        let dir = tmp.path();
         let image = dir.join("backing.qcow2");
         std::fs::write(&image, vec![7u8; 8192]).unwrap();
 
@@ -1612,7 +1685,8 @@ mod tests {
         // was not what the walk proved, whether it is the last component or
         // a directory on the way to it. Both are refused, which is the whole
         // of the TOCTOU this open closes.
-        let (_tmp, dir) = physical_tempdir();
+        let tmp = PhysicalTempDir::new();
+        let dir = tmp.path();
         let real_dir = dir.join("images");
         std::fs::create_dir(&real_dir).unwrap();
         let image = real_dir.join("backing.qcow2");
@@ -1639,7 +1713,8 @@ mod tests {
         // that path is the overlay's recorded reference. The probe has to
         // answer for the file the commit then writes, so the walked form
         // refuses a link where the operator's own `-b` still follows one.
-        let (_tmp, dir) = physical_tempdir();
+        let tmp = PhysicalTempDir::new();
+        let dir = tmp.path();
         let image = dir.join("base.qcow2");
         std::fs::write(&image, vec![0u8; 512]).unwrap();
         let linked = dir.join("link.qcow2");
@@ -1657,7 +1732,8 @@ mod tests {
         // test is what stops the FIFO being served as a zero-length image.
         // The timeout is here because the failure this pins is a wait, so a
         // direct assertion would hang the run instead of failing it.
-        let (_tmp, dir) = physical_tempdir();
+        let tmp = PhysicalTempDir::new();
+        let dir = tmp.path();
         let fifo = dir.join("backing.qcow2");
         let as_c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
@@ -1671,6 +1747,47 @@ mod tests {
             .expect("the open returns without a writer")
             .expect_err("a FIFO holds no image");
         assert!(error.to_string().contains("a named pipe"), "{error}");
+    }
+
+    #[test]
+    fn an_argument_naming_a_fifo_is_refused_through_its_own_descriptor() {
+        // `fetch::scope`'s gate refuses a FIFO argument by a `stat` before
+        // anything opens, which is where the operator gets a sentence naming
+        // the subcommand. It cannot speak for the file as it is at the open:
+        // a regular file swapped for a FIFO in between reached a blocking
+        // `File::open` with the gate's protection already spent, which is
+        // #1173 arriving by the back door. The descriptor answers for
+        // itself. The timeout is the assertion, as above.
+        let tmp = PhysicalTempDir::new();
+        let fifo = tmp.path().join("input.qcow2");
+        let as_c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
+
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(BackingStore::open(&fifo, true, None, false).map(|_| ()));
+        });
+        let error = answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the open returns without a writer")
+            .expect_err("a FIFO holds no image");
+        assert!(error.to_string().contains("a named pipe"), "{error}");
+    }
+
+    #[test]
+    fn an_argument_is_still_opened_through_a_symlink() {
+        // The type test above is the only thing the argument side gained.
+        // Which file the path names is still the operator's to spell, links
+        // included, which is the whole distinction `PathOrigin` draws.
+        let tmp = PhysicalTempDir::new();
+        let image = tmp.path().join("base.qcow2");
+        std::fs::write(&image, vec![3u8; 2048]).unwrap();
+        let linked = tmp.path().join("link.qcow2");
+        std::os::unix::fs::symlink(&image, &linked).unwrap();
+
+        let store = BackingStore::open(&linked, true, None, false)
+            .expect("an argument opens through a symlink");
+        assert_eq!(store.capacity, 2048);
     }
 
     #[test]
@@ -1703,7 +1820,8 @@ mod tests {
         // than the type test: `ENXIO` comes back before there is a
         // descriptor to fstat. Without the remap the operator reads "no such
         // device or address" about a file that is plainly there.
-        let (_tmp, dir) = physical_tempdir();
+        let tmp = PhysicalTempDir::new();
+        let dir = tmp.path();
         let socket = dir.join("backing.qcow2");
         let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("the socket binds");
 
@@ -1719,7 +1837,7 @@ mod tests {
 
     #[test]
     fn a_spooled_store_refuses_writes_rather_than_appending() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let spool = crate::fetch::SpoolFile::create(dir.path()).unwrap();
         let mut store = BackingStore::open_spooled(spool, 0);
         let err = store
@@ -1853,7 +1971,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_read_straddles_boundary() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = extent_file(dir.path(), "first", 0xAA, 4096);
         let second = extent_file(dir.path(), "second", 0xBB, 4096);
 
@@ -1871,7 +1989,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_read_entirely_past_end() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = extent_file(dir.path(), "first", 0xAA, 2048);
         let second = extent_file(dir.path(), "second", 0xBB, 2048);
 
@@ -1891,7 +2009,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_read_boundary_aligned() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = extent_file(dir.path(), "first", 0xAA, 512);
         let second = extent_file(dir.path(), "second", 0xBB, 512);
         let third = extent_file(dir.path(), "third", 0xCC, 512);
@@ -1918,7 +2036,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_second_file_shorter_than_declared() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = extent_file(dir.path(), "first", 0xAA, 1024);
         // The file holds 256 bytes but declares 1024, as a sparse VMDK
         // extent's file does against the span its descriptor claims.
@@ -1938,7 +2056,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_short_extent_pads_rather_than_bleeding() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         // The first file is short against its declared span, so the bytes
         // between its end and the boundary are its own and must read as
         // zeros. Reading on into the second file would hand back the next
@@ -1981,7 +2099,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let fifo = dir.path().join("first");
         let as_c = CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: a NUL-terminated path and a mode; its only effect is to
@@ -2037,7 +2155,7 @@ mod tests {
         if !dev_null.exists() {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let second = extent_file(dir.path(), "second", 0xBB, 1024);
 
         let err = expect_refusal(
@@ -2057,7 +2175,7 @@ mod tests {
         // files: a sparse VMDK extent's file is shorter than the span
         // its descriptor declares, and those bytes must still read as
         // zeros rather than as the next extent's header.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = extent_file(dir.path(), "first", 0xAA, 512);
         let second = extent_file(dir.path(), "second", 0xBB, 1024);
 
@@ -2073,7 +2191,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_refuses_writable() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let only = extent_file(dir.path(), "only", 0xAA, 512);
 
         let err = expect_refusal(
@@ -2089,7 +2207,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_write_rejected() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = extent_file(dir.path(), "first", 0xAA, 512);
         let second = extent_file(dir.path(), "second", 0xBB, 512);
 
@@ -2132,7 +2250,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_write_pre_extends_every_member() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (store, paths) = rw_three_members(dir.path());
 
         assert_eq!(store.size(), 1536);
@@ -2156,7 +2274,7 @@ mod tests {
     /// ending in whatever the run was extended with.
     #[test]
     fn test_concatenated_write_marks_each_member_separately() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, _paths) = rw_three_members(dir.path());
 
         assert_eq!(vec![0, 0, 0], store.extent_high_water_marks().unwrap());
@@ -2188,7 +2306,7 @@ mod tests {
     /// an empty list it would read as "nothing was written".
     #[test]
     fn test_single_file_store_has_no_extent_marks() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let path = dir.path().join("one.raw");
         std::fs::write(&path, [0u8; 512]).unwrap();
         let store = BackingStore::open(&path, false, None, false).expect("one file opens");
@@ -2209,7 +2327,7 @@ mod tests {
     fn test_concatenated_rw_member_mode_matches_the_descriptor() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (_store, paths) = rw_three_members(dir.path());
 
         let descriptor = dir.path().join("image.vmdk");
@@ -2248,7 +2366,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let fifo = dir.path().join("first");
         let as_c = CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: a NUL-terminated path and a mode; its only effect is
@@ -2307,7 +2425,7 @@ mod tests {
     /// reason for the ordering.
     #[test]
     fn test_concatenated_rw_shortens_a_longer_member() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let path = dir.path().join("was-longer");
         std::fs::write(&path, [0xABu8; 4096]).unwrap();
 
@@ -2333,7 +2451,7 @@ mod tests {
     /// the lock is there to prevent, done by the command that refuses.
     #[test]
     fn test_concatenated_rw_refused_on_a_later_member_empties_nothing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = dir.path().join("first");
         let second = dir.path().join("second");
         std::fs::write(&first, [0xABu8; 512]).unwrap();
@@ -2370,7 +2488,7 @@ mod tests {
     /// nothing could ever address, and one that is not whole sectors.
     #[test]
     fn test_concatenated_rw_refuses_a_run_no_extent_table_could_describe() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = dir.path().join("first");
         let second = dir.path().join("second");
 
@@ -2405,7 +2523,7 @@ mod tests {
     /// extents one of whose writes failed.
     #[test]
     fn test_concatenated_overflowing_write_marks_the_store_failed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, _paths) = rw_three_members(dir.path());
 
         let err = store.write_at(u64::MAX - 1, &[0x01u8; 8]).unwrap_err();
@@ -2435,7 +2553,7 @@ mod tests {
     /// store refuses to write across.
     #[test]
     fn test_concatenated_rw_boundaries_match_the_published_table() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         // A last span that is not a whole device sector, so its run is
         // rounded up and a store opened from the spans rather than the
         // runs would put the boundary in the wrong place.
@@ -2528,7 +2646,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_rw_rejects_more_extents_than_the_table_holds() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let too_many: Vec<(PathBuf, u64)> = (0..shared::MAX_OUTPUT_EXTENTS + 1)
             .map(|i| (dir.path().join(format!("extent{i}")), 512))
             .collect();
@@ -2559,7 +2677,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_rw_records_each_member_before_opening_it() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = dir.path().join("first");
         let second = dir.path().join("second");
         std::fs::write(&second, b"already here").unwrap();
@@ -2580,7 +2698,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_rw_failure_part_way_leaves_a_record_of_what_it_made() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = dir.path().join("first");
         let unopenable = dir.path().join("no-such-directory").join("second");
         let mut created = CreatedOutputFiles::default();
@@ -2607,7 +2725,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_write_lands_in_one_member_only() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         store.write_at(16, &[0xA1u8; 8]).unwrap();
@@ -2634,7 +2752,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_write_on_either_side_of_a_boundary() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         // The last byte of a member and the first byte of the next are
@@ -2658,7 +2776,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_write_straddling_a_boundary_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         // Fill the two members the straddling write would touch, so that
@@ -2693,7 +2811,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_write_past_the_end_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         let err = store.write_at(1536, &[0x11u8; 4]).unwrap_err();
@@ -2716,7 +2834,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_write_of_nothing_is_accepted() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         store.write_at(0, &[]).unwrap();
@@ -2735,7 +2853,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_write_reads_back_through_read_at() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, _paths) = rw_three_members(dir.path());
 
         // A byte that is a function of its offset and never zero, so a
@@ -2766,7 +2884,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_finish_extents_syncs_every_member() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         store.write_at(0, &[0xC1u8; 512]).unwrap();
@@ -2795,7 +2913,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_finish_extents_trims_to_the_true_lengths() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         // Fill every member, so a trim is a loss of bytes that were
@@ -2829,7 +2947,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_finish_extents_refuses_a_length_past_the_run() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         let err = store
@@ -2854,7 +2972,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_finish_extents_refuses_the_wrong_number_of_lengths() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, _paths) = rw_three_members(dir.path());
 
         let err = store.finish_extents(&[None, None]).unwrap_err();
@@ -2868,7 +2986,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_finish_extents_refuses_after_a_failed_write() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         store.write_at(0, &[0xE1u8; 512]).unwrap();
@@ -2896,7 +3014,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_write_after_finish_extents_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (mut store, paths) = rw_three_members(dir.path());
 
         let finalised = store
@@ -2928,7 +3046,7 @@ mod tests {
 
     #[test]
     fn test_finish_extents_refuses_a_store_with_no_extents() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
 
         // A read-only concatenation has nothing to finalise, and keeps
         // the message its refused writes carry.
@@ -2951,7 +3069,7 @@ mod tests {
 
     #[test]
     fn test_concatenated_rw_cleanup_keeps_a_member_it_found() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let first = dir.path().join("first");
         let second = dir.path().join("second");
         std::fs::write(&second, b"bytes this run did not write").unwrap();
@@ -2987,7 +3105,7 @@ mod tests {
     ///
     /// The directory is returned because dropping it removes the fixture
     /// from under both stores.
-    fn remote_and_local(dir: &tempfile::TempDir) -> (PathBuf, BackingStore, BackingStore) {
+    fn remote_and_local(dir: &PhysicalTempDir) -> (PathBuf, BackingStore, BackingStore) {
         let path = dir.path().join("image.raw");
         write_fixture(&path, REMOTE_FIXTURE_LEN);
         let remote = BackingStore::open_remote(spawn_test_fetcher(&path));
@@ -2997,7 +3115,7 @@ mod tests {
 
     #[test]
     fn test_remote_agrees_with_a_local_store_at_every_offset() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (_path, mut remote, mut local) = remote_and_local(&dir);
 
         // Inside the file, on and off a sector boundary; a read larger than
@@ -3038,7 +3156,7 @@ mod tests {
         // same way, so the zero-filling itself is asserted separately: a
         // guest reading the last sector of a source that is not a sector
         // multiple is reading past the end of it legally.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (_path, mut remote, _local) = remote_and_local(&dir);
 
         let mut buf = [0xFFu8; 16];
@@ -3055,7 +3173,7 @@ mod tests {
 
     #[test]
     fn test_remote_size_is_the_advertised_capacity() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (path, remote, _local) = remote_and_local(&dir);
 
         assert_eq!(
@@ -3068,7 +3186,7 @@ mod tests {
 
     #[test]
     fn test_remote_write_rejected() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (_path, mut remote, _local) = remote_and_local(&dir);
 
         let err = remote.write_at(0, &[1, 2, 3, 4]).unwrap_err();
@@ -3081,7 +3199,7 @@ mod tests {
 
     #[test]
     fn test_remote_sync_agrees_with_a_local_store() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = PhysicalTempDir::new();
         let (_path, remote, local) = remote_and_local(&dir);
 
         // The guest's FLUSH has no read-only guard on its way here, so a

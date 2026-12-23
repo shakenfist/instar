@@ -1648,8 +1648,9 @@ pub fn resolve_vmdk_flat_descriptor_from(
 /// A file that is not a regular file is not a descriptor, deliberately: a
 /// descriptor on a device node would resolve its relative extent references
 /// against `/dev`. The same guard keeps the peek from consuming the first 64
-/// bytes of whatever `/dev/stdin` names -- a terminal when stdin is one, the
-/// pipe of `cat image.vmdk | instar info /dev/stdin` when it is not.
+/// bytes of a terminal named as `/dev/stdin`. Where that spelling names a
+/// pipe instead, `fetch::scope`'s argument gate refuses the command before
+/// the peek is reached, because its `stat` follows the link to the pipe.
 pub fn peek_is_vmdk_descriptor(path: &Path) -> std::io::Result<bool> {
     peek_is_vmdk_descriptor_from(path, PathOrigin::Argument)
 }

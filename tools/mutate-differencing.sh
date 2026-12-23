@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=291
+EXPECTED_CASES=294
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -1979,9 +1979,11 @@ rust_case 'vmm-concatenated-member-length-not-required' "${BACKING_LIB}" \
 # puts back the window where the probe answers for a symlink's target and
 # the commit writes something else.
 rust_case 'vmm-commit-write-probe-follows-a-symlink' "${BACKING_LIB}" \
-    '        PathOrigin::Walked => {
-            openat2_no_symlinks(path, libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOCTTY)
-        }' \
+    '        PathOrigin::Walked => openat2_no_symlinks(
+            path,
+            libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOCTTY,
+            OpenDirection::Write,
+        ),' \
     '        PathOrigin::Walked => OpenOptions::new().read(true).write(true).open(path), // MUTATED' \
     instar 'a_walked_write_target_is_opened_without_following_a_symlink'
 
@@ -2036,6 +2038,34 @@ rust_case 'vmm-chain-top-origin-derived-from-position' "${CHAIN_LIB}" \
             PathOrigin::Walked
         }' \
     instar 'open_chain_devices_rw_refuses_a_walked_image_in_a_writable_slot'
+
+# A walked top is handed to chain discovery already physical, so
+# canonicalising it is the second, symlink-following resolution of the name
+# the walk proved -- and `commit` is the caller that reaches it that way.
+rust_case 'vmm-walked-top-canonicalised-again' "${VMM_MAIN_LIB}" \
+    '    let mut current = match top_origin {
+        PathOrigin::Walked => top_image.to_path_buf(),' \
+    '    let mut current = match top_origin {
+        PathOrigin::Walked => top_image.canonicalize().map_err(|e| {
+            ChainError::PathResolutionError(format!("{}: {}", top_image.display(), e))
+        })?, // MUTATED' \
+    instar 'a_walked_top_is_not_resolved_again_by_chain_discovery'
+
+# The descriptor peek is the first open of a walked path, so flattening its
+# failure to "not a descriptor" hides a kernel without openat2, a seccomp
+# policy that blocks it, and a symlink planted since the walk.
+rust_case 'vmm-walked-peek-failure-flattened' "${VMM_MAIN_LIB}" \
+    '            Err(_) if origin == PathOrigin::Argument => false,' \
+    '            Err(_) => false, // MUTATED' \
+    instar 'a_walked_top_is_not_resolved_again_by_chain_discovery'
+
+# An argument reaches its open through a stat the gate took earlier, so the
+# descriptor is what answers for the file type. Opening by name again is the
+# blocking open #1173 is about, arriving after the gate rather than before.
+rust_case 'vmm-argument-input-type-trusted-from-the-gate' "${BACKING_LIB}" \
+    '            open_image_file(path, PathOrigin::Argument)?' \
+    '            File::open(path)? // MUTATED' \
+    instar 'backing::tests::an_argument_naming_a_fifo_is_refused_through_its_own_descriptor'
 
 # A descriptor's own allocation is measured from the descriptor the
 # resolution read. Zeroing it is what a failed re-open of the name reported

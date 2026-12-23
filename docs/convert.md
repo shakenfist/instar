@@ -593,10 +593,10 @@ index where an extent is at fault:
   one whose text sits on a device is not read as one: it falls
   through to ordinary format detection and is refused there, where
   qemu-img reads the device. Only a regular file has the length
-  the bound above is measured against. This does not rescue a FIFO
-  named as the input: the input is opened twice before a
-  descriptor is looked for, so a FIFO blocks in `open` with no
-  timeout (#1173).
+  the bound above is measured against. A FIFO named as the input is
+  a separate answer: it is refused before any open, by the argument
+  gate described in
+  [docs/security.md](security.md#what-a-path-may-name) (#1173).
 
 The other two are caught in the guest as the extent's own header
 is read, so the operation fails rather than printing a message

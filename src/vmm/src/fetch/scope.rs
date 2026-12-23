@@ -211,10 +211,11 @@ fn refuse(arg: &str, refusal: Refusal) -> Classified<'_> {
 /// literals, so a key added there has to appear here or say why it is not a
 /// path.
 ///
-/// `data_file` and `data_file_raw` are on every parser's reject list today,
-/// so neither reaches an open. They are classified anyway: the gate exists
-/// to be exhaustive before a key is implemented, not after.
-const PATH_SHAPED_OPTION_KEYS: &[&str] = &["backing_file", "data_file", "data_file_raw"];
+/// `data_file` is on every parser's reject list today, so it reaches no
+/// open. It is classified anyway: the gate exists to be exhaustive before a
+/// key is implemented, not after. `data_file_raw` is not here because it
+/// names no file -- see `NOT_IMAGE_PATHS`.
+const PATH_SHAPED_OPTION_KEYS: &[&str] = &["backing_file", "data_file"];
 
 /// Every path-shaped `-o` value one subcommand was given, classified.
 ///
@@ -617,18 +618,30 @@ mod tests {
     /// Path-shaped keys that name something that is not an image the gates
     /// classify, with the reason each is exempt from both of them.
     ///
-    /// Both are credential paths rather than images: they name a file
-    /// holding a passphrase, and `verdicts` excludes them by name in its own
-    /// documentation. For [`check_url_scope`] the reason is that instar
-    /// reads such a file and never serves it over a fetcher. For
-    /// [`check_input_file_type`] the reason is different, because these are
-    /// host-read paths and `--luks-passphrase-file <fifo>` does wait for a
-    /// writer: a passphrase piped in rather than left on disk is a
-    /// deliberate way to pass a secret, so the wait is the operator asking
-    /// for it on a flag they typed, not a hang on a file an image named.
-    /// They are clap flags rather than `-o` keys, so no verdict speaks for
-    /// them either way.
-    const NOT_IMAGE_PATHS: &[&str] = &["luks_passphrase_file", "qcow2_password_file"];
+    /// `luks_passphrase_file` and `qcow2_password_file` are credential paths
+    /// rather than images: they name a file holding a passphrase, and
+    /// `verdicts` excludes them by name in its own documentation. For
+    /// [`check_url_scope`] the reason is that instar reads such a file and
+    /// never serves it over a fetcher. For [`check_input_file_type`] the
+    /// reason is different, because these are host-read paths and
+    /// `--luks-passphrase-file <fifo>` does wait for a writer: a passphrase
+    /// piped in rather than left on disk is a deliberate way to pass a
+    /// secret, so the wait is the operator asking for it on a flag they
+    /// typed, not a hang on a file an image named. They are clap flags
+    /// rather than `-o` keys, so no verdict speaks for them either way.
+    ///
+    /// `data_file_raw` is exempt from both for a third reason: in qcow2's
+    /// option schema it is an on/off toggle saying whether the external data
+    /// file holds the raw image, not the name of one. Classifying it as a
+    /// path would stat `data_file_raw=on` as the relative path `on` and
+    /// refuse `data_file_raw=https://...` with a sentence about putting an
+    /// image's external data file at a URL, which is the wrong answer for a
+    /// boolean. The file itself arrives as `data_file`, which is classified.
+    const NOT_IMAGE_PATHS: &[&str] = &[
+        "luks_passphrase_file",
+        "qcow2_password_file",
+        "data_file_raw",
+    ];
 
     #[test]
     fn every_path_shaped_key_is_classified() {
@@ -701,7 +714,7 @@ mod tests {
                     "instar",
                     "measure",
                     "-o",
-                    "data_file_raw=https://host/d.raw",
+                    "data_file=https://host/d.raw",
                     "i.qcow2",
                 ],
                 "measure",
@@ -750,6 +763,29 @@ mod tests {
     fn mkfifo(path: &std::path::Path) {
         let as_c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
+    }
+
+    /// A FIFO that unlinks itself, for the one test that cannot put its node
+    /// in a `TempDir`.
+    ///
+    /// Removing it on the success path alone is not enough: a node left in
+    /// the source tree by a panicking run makes every later run's `mkfifo`
+    /// fail with `EEXIST`, so one failure poisons the suite until somebody
+    /// deletes the file by hand.
+    struct FifoInCwd(std::path::PathBuf);
+
+    impl FifoInCwd {
+        fn new(name: &str) -> Self {
+            let path = std::path::PathBuf::from(name);
+            mkfifo(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for FifoInCwd {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 
     /// Argvs in [`EVERY_ARGUMENT`] whose every `IMAGE` is a file instar
@@ -845,8 +881,7 @@ mod tests {
         // output image's directory, so a FIFO of that name in the cwd is not
         // the file it will open.
         let name = format!("scope-test-relative-backing-{}.qcow2", std::process::id());
-        let fifo = std::path::PathBuf::from(&name);
-        mkfifo(&fifo);
+        let _fifo = FifoInCwd::new(&name);
         let tmp = tempfile::TempDir::new().unwrap();
         let out = tmp.path().join("out.qcow2");
         let argv: Vec<String> = ["instar", "create", "-b", &name, out.to_str().unwrap(), "1G"]
@@ -854,7 +889,6 @@ mod tests {
             .map(|token| token.to_string())
             .collect();
         let verdict = check_input_file_type(&command(&argv));
-        std::fs::remove_file(&fifo).unwrap();
         assert!(verdict.is_ok(), "{verdict:?}");
     }
 
