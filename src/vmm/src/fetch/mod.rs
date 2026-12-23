@@ -98,7 +98,7 @@ pub use input::{
 
 // Which argument of which operation may name a URL. Consulted once, before
 // a subcommand runs, rather than by each operation for itself.
-pub use scope::check_url_scope;
+pub use scope::{check_input_file_type, check_url_scope};
 
 // `--spool`, which every subcommand that may be given a URL flattens into
 // its own arguments, and the copy it writes, which the backing store over

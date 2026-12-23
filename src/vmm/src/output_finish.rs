@@ -420,12 +420,14 @@ pub(crate) fn check_structured_no_create_target(
     if !path.is_file() {
         return Ok(());
     }
-    let probed = crate::execute_info_operation(path, PROBE_SECTOR_SIZE, false).map_err(|e| {
-        format!(
-            "convert: reading the --no-create target {}: {e}",
-            terminal_safe(output)
-        )
-    })?;
+    let probed =
+        crate::execute_info_operation(path, PROBE_SECTOR_SIZE, false, crate::PathOrigin::Argument)
+            .map_err(|e| {
+                format!(
+                    "convert: reading the --no-create target {}: {e}",
+                    terminal_safe(output)
+                )
+            })?;
     match structured_no_create_refusal(
         output,
         target_format,

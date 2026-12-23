@@ -16,6 +16,21 @@ files, and the header fields the in-place operations (resize, rebase,
 amend, bitmap) probe before launch; ARCHITECTURE.md lists them. A new
 host-side read of image bytes belongs in that list.
 
+Two rules bind every host-side open of an image path. The file type a
+decision rests on is read from the descriptor just opened, never from a
+`stat` of the path before it, because two resolutions of one name are two
+files if anything replaced it in between; a path `stat` is allowed only
+as a pre-open refusal that gives the operator a better sentence, and
+`fetch::scope`'s argument gate is the one that does so. And a path read
+out of an image rather than typed by the operator is opened with
+`openat2(RESOLVE_NO_SYMLINKS)`, so that what the backing-path allowlist
+walk proved still holds at the open; `PathOrigin` is which paths that is
+for, and `backing`'s `open_input`, `open_writable` and
+`BackingStore::open_proved` are the opens that honour it. A function that
+walks or opens such a path takes the origin as a parameter rather than
+deriving it from where it sits, so a new call site has to say which it
+is. See [docs/security.md](docs/security.md#what-a-path-may-name).
+
 ## Where the documentation lives
 
 | Question | Document |

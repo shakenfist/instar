@@ -21,6 +21,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::backing::PathOrigin;
 use crate::config::{get_backing_allowlist, get_max_chain_depth, SecurityConfig};
 use crate::escape::terminal_safe;
 use shared::format_detection::VMDK_DESCRIPTOR_MAGIC;
@@ -282,12 +283,44 @@ impl ChainImage {
 pub struct BackingChain {
     /// Images in the chain, from top (index 0) to base (last index)
     pub images: Vec<ChainImage>,
+    /// Where the path of `images[0]` came from. Every later entry was read
+    /// out of the entry above it, so only the top can be either.
+    ///
+    /// Carried rather than inferred from the position, because a chain is
+    /// also built by stripping the top off another one: `rebase` and
+    /// `commit` each attach a parents-only sub-chain, whose first entry is a
+    /// reference the allowlist walk resolved and must therefore be opened
+    /// without following a symlink. Reading `Argument` off index 0 opened
+    /// that entry by name, which is the second unproved resolution issue
+    /// #660 is about.
+    top_origin: PathOrigin,
 }
 
 impl BackingChain {
-    /// Create a new empty backing chain
-    pub fn new() -> Self {
-        Self { images: Vec::new() }
+    /// Create a new empty backing chain whose top image came from
+    /// `top_origin`.
+    ///
+    /// The origin is a parameter because no property of an empty chain can
+    /// tell the caller's intent, and because the caller is the only thing
+    /// that knows: it either named the top itself or sliced it off a walk.
+    pub fn new(top_origin: PathOrigin) -> Self {
+        Self {
+            images: Vec::new(),
+            top_origin,
+        }
+    }
+
+    /// Where the path of the image at `position` came from.
+    ///
+    /// `images` is ordered top to base, so every entry past the first is a
+    /// reference read out of the one above it and resolved by the allowlist
+    /// walk, whatever the chain's own top was.
+    pub fn origin_of(&self, position: usize) -> PathOrigin {
+        if position == 0 {
+            self.top_origin
+        } else {
+            PathOrigin::Walked
+        }
     }
 
     /// Get the number of images in the chain
@@ -338,12 +371,6 @@ impl BackingChain {
     /// Get all images as a slice
     pub fn images(&self) -> &[ChainImage] {
         &self.images
-    }
-}
-
-impl Default for BackingChain {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -1243,6 +1270,15 @@ pub struct ResolvedVmdkDescriptor {
     /// Parent filename hint from descriptor, if present.
     /// Analogous to QCOW2 backing-filename.
     pub parent_hint: Option<String>,
+    /// The descriptor file's own length in bytes, which `info` reports as
+    /// the image's allocation.
+    ///
+    /// Measured here, from the `fstat` of the descriptor this resolution
+    /// read, rather than by the caller from a fresh open of the name: the
+    /// figure then describes the descriptor whose extents are below it, and
+    /// the resolution the caller would have done cannot fail into a zero
+    /// that reads as an empty file.
+    pub descriptor_size: u64,
 }
 
 impl ResolvedVmdkDescriptor {
@@ -1310,37 +1346,36 @@ pub struct SparseExtentHeader {
 /// declares a zero grain size. qemu-img refuses an image whose sparse
 /// extent is any of those at open time.
 ///
-/// Only a regular file is opened. The path is one the descriptor named,
+/// Only a regular file is read. The path is one the descriptor named,
 /// and the allowlist constrains where it may point but not what it may
 /// point at: a FIFO beside the image would block the host inside
 /// `open` until something wrote to it, with no timeout, hanging a
 /// command as ordinary as `instar info` on an image someone uploaded.
-/// `O_NONBLOCK` closes the window between the check and the open, where
-/// the regular file could be replaced by a FIFO; on a regular file it
-/// does nothing.
+/// `O_NONBLOCK` is what makes opening safe, because read-only it
+/// returns on a FIFO or a device instead of waiting for a writer; on a
+/// regular file it does nothing.
+///
+/// The file type is an `fstat` of the descriptor just opened rather
+/// than a `stat` of the path, so the file examined is the file read:
+/// two resolutions of one path are two different files if anything
+/// replaced it in between. `BackingStore::open_concatenated` and
+/// `resolve_vmdk_flat_descriptor` state the same reasoning.
 fn read_sparse_extent_header(path: &Path) -> Result<SparseExtentHeader, String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
 
-    if !std::fs::metadata(path)
-        .map(|m| m.is_file())
-        .unwrap_or(false)
-    {
+    let mut file = crate::backing::open_input(path, PathOrigin::Walked)
+        .map_err(|e| format!("could not be opened: {e}"))?;
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
         return Err("is not a regular file".to_string());
     }
     let mut header = [0u8; vmdk::HEADER_FULL_SIZE];
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                "is too short to hold a VMDK sparse extent header".to_string()
-            } else {
-                format!("header could not be read: {e}")
-            }
-        })?;
+    file.read_exact(&mut header).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            "is too short to hold a VMDK sparse extent header".to_string()
+        } else {
+            format!("header could not be read: {e}")
+        }
+    })?;
     let magic = u32::from_le_bytes(
         header[vmdk::MAGIC_OFFSET..vmdk::MAGIC_OFFSET + 4]
             .try_into()
@@ -1407,37 +1442,43 @@ pub fn resolve_vmdk_flat_descriptor(
     descriptor_path: &Path,
     security_config: &SecurityConfig,
 ) -> Result<ResolvedVmdkDescriptor, ChainError> {
+    resolve_vmdk_flat_descriptor_from(descriptor_path, security_config, PathOrigin::Argument)
+}
+
+/// [`resolve_vmdk_flat_descriptor`] for a descriptor path of the given origin.
+pub fn resolve_vmdk_flat_descriptor_from(
+    descriptor_path: &Path,
+    security_config: &SecurityConfig,
+    origin: PathOrigin,
+) -> Result<ResolvedVmdkDescriptor, ChainError> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
 
     // Opened before it is judged, so a failure to open is reported as
     // itself: an absent descriptor, or a directory that denies
-    // traversal, must not come back as the wrong fault. `O_NONBLOCK` is
-    // what makes opening first safe, because read-only it returns on a
-    // FIFO or a device instead of waiting for a writer.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(descriptor_path)?;
+    // traversal, must not come back as the wrong fault. The open is
+    // `backing::open_input`, which returns rather than waiting on a
+    // FIFO and, for a path an image named rather than one the operator
+    // typed, refuses to follow a symlink; its doc comment carries both
+    // reasons.
+    let file = crate::backing::open_input(descriptor_path, origin)?;
     // An `fstat` of the descriptor just opened, not a `stat` of the
     // path, so the file examined is the file read; `backing.rs` states
-    // the same reasoning for the extent opens. `read_sparse_extent_header`
-    // forty lines up still stats the path and carries that window
-    // (issue #1174).
+    // the same reasoning for the extent opens.
     //
     // What this refuses on the paths callers take is a device node: a
     // descriptor's text on a block or character device is read by
     // qemu-img and refused here. It is not what saves the host from a
-    // FIFO, despite reading like it -- every caller arrives through
-    // `peek_is_vmdk_descriptor`, and the input is opened twice before
-    // that, none of the three with `O_NONBLOCK`, so a FIFO has already
-    // blocked in `open` with no timeout (issue #1173).
-    if !file.metadata()?.is_file() {
+    // FIFO: an argument that names one is refused before any open by
+    // `fetch::scope::check_input_file_type` (issue #1173), and a path an
+    // image named arrives here under `O_NONBLOCK`.
+    let descriptor_metadata = file.metadata()?;
+    if !descriptor_metadata.is_file() {
         return Err(ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' is not a regular file",
             crate::escape::terminal_safe_path(descriptor_path)
         )));
     }
+    let descriptor_size = descriptor_metadata.len();
     // One byte over the cap is read: a descriptor exactly on the limit is
     // accepted and the first byte past it proves the file is too long.
     // The read runs to EOF so a short read cannot lose a trailing extent
@@ -1589,6 +1630,7 @@ pub fn resolve_vmdk_flat_descriptor(
         extents: resolved_extents,
         virtual_size,
         parent_hint,
+        descriptor_size,
     })
 }
 
@@ -1596,10 +1638,32 @@ pub fn resolve_vmdk_flat_descriptor(
 /// descriptor prefix. Returns Ok(false) on short files or files the
 /// VMM can't open; callers should treat that as "not a descriptor"
 /// and proceed to existing format detection.
+///
+/// This is the first opener of a path the operator named, so the open
+/// carries `O_NONBLOCK`: without it a FIFO waits here for a writer
+/// that never comes, with no timeout, and nothing downstream gets to
+/// decide anything. `read_sparse_extent_header` states the same
+/// reasoning for a path a descriptor named.
+///
+/// A file that is not a regular file is not a descriptor, deliberately: a
+/// descriptor on a device node would resolve its relative extent references
+/// against `/dev`. The same guard keeps the peek from consuming the first 64
+/// bytes of a terminal named as `/dev/stdin`. Where that spelling names a
+/// pipe instead, `fetch::scope`'s argument gate refuses the command before
+/// the peek is reached, because its `stat` follows the link to the pipe.
 pub fn peek_is_vmdk_descriptor(path: &Path) -> std::io::Result<bool> {
+    peek_is_vmdk_descriptor_from(path, PathOrigin::Argument)
+}
+
+/// [`peek_is_vmdk_descriptor`] for a path of the given origin: a walked
+/// path is opened without following a symlink.
+pub fn peek_is_vmdk_descriptor_from(path: &Path, origin: PathOrigin) -> std::io::Result<bool> {
     use std::io::Read;
 
-    let mut file = std::fs::File::open(path)?;
+    let mut file = crate::backing::open_input(path, origin)?;
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
     let mut buf = [0u8; 64];
     let n = file.read(&mut buf)?;
     Ok(n >= VMDK_DESCRIPTOR_MAGIC.len()
@@ -1802,7 +1866,7 @@ mod tests {
 
     #[test]
     fn test_backing_chain_operations() {
-        let mut chain = BackingChain::new();
+        let mut chain = BackingChain::new(PathOrigin::Argument);
         assert!(chain.is_empty());
         assert_eq!(chain.len(), 0);
 
@@ -2614,6 +2678,39 @@ mod tests {
         assert!(!peek_is_vmdk_descriptor(&raw).unwrap());
     }
 
+    #[test]
+    fn peek_is_vmdk_descriptor_answers_a_fifo_without_a_writer() {
+        // The peek is the first opener of the path, so a FIFO reaches
+        // it before anything has decided what the input is. The call
+        // runs on its own thread behind a timeout because the failure
+        // being pinned is a wait with no timeout of its own: asserted
+        // directly, a blocking open would hang the test run rather
+        // than fail it.
+        let tmp = TempDir::new().unwrap();
+        let fifo = tmp.path().join("foo.vmdk");
+        let as_c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
+
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(peek_is_vmdk_descriptor(&fifo));
+        });
+        assert!(!answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the open returns without a writer")
+            .expect("a FIFO is answered, not refused"));
+    }
+
+    #[test]
+    fn peek_is_vmdk_descriptor_rejects_a_directory() {
+        // A directory opens for reading and then fails in the read,
+        // so the unguarded form reached the same `false` through an
+        // error every caller flattens with `unwrap_or(false)`. The
+        // file-type test answers instead of erroring.
+        let tmp = TempDir::new().unwrap();
+        assert!(!peek_is_vmdk_descriptor(tmp.path()).unwrap());
+    }
+
     /// Build the first 8 bytes of a qcow2 header (magic + u32 BE version).
     fn qcow2_magic_bytes(version: u32) -> [u8; 8] {
         let mut buf = [0u8; 8];
@@ -2802,6 +2899,34 @@ mod tests {
         header[vmdk::GRAIN_SIZE_OFFSET..vmdk::GRAIN_SIZE_OFFSET + 8]
             .copy_from_slice(&grain_size_sectors.to_le_bytes());
         std::fs::write(path, header).unwrap();
+    }
+
+    #[test]
+    fn a_resolution_reports_the_length_of_the_descriptor_it_read() {
+        // The figure goes into the chain config as the descriptor device's
+        // allocation. It is taken from the `fstat` of the descriptor this
+        // resolution opened, so that it describes the file whose extents are
+        // below it; the caller used to re-open the name for it and flatten a
+        // failure to zero, which reads as an empty descriptor and is
+        // indistinguishable from one.
+        let tmp = TempDir::new().unwrap();
+        let descriptor = tmp.path().join("flat.vmdk");
+        let extent = tmp.path().join("flat-flat.vmdk");
+        let text = "# Disk DescriptorFile\n\
+                    version=1\n\
+                    CID=1\n\
+                    createType=\"monolithicFlat\"\n\
+                    RW 2048 FLAT \"flat-flat.vmdk\" 0\n";
+        std::fs::write(&descriptor, text).unwrap();
+        std::fs::write(&extent, vec![0u8; 2048 * 512]).unwrap();
+
+        let resolved =
+            resolve_vmdk_flat_descriptor(&descriptor, &default_security_config()).unwrap();
+        assert_eq!(resolved.descriptor_size, text.len() as u64);
+        assert_ne!(
+            resolved.descriptor_size, 0,
+            "a zero allocation is what a failed re-open used to report"
+        );
     }
 
     /// Resolve a two-extent descriptor whose lines declare `kinds`,
@@ -3042,6 +3167,17 @@ mod tests {
             .unwrap_err()
             .contains("not a regular file"));
         assert!(read_sparse_extent_header(&tmp.path().join("gone.vmdk")).is_err());
+    }
+
+    #[test]
+    fn an_absent_extent_is_reported_by_the_open_that_failed() {
+        // The file type is read from the descriptor, so a path that
+        // cannot be opened at all never reaches that test: it is reported
+        // as the open that failed, not as "not a regular file".
+        let tmp = TempDir::new().unwrap();
+        let reason = read_sparse_extent_header(&tmp.path().join("gone.vmdk")).unwrap_err();
+        assert!(reason.contains("could not be opened"), "{reason}");
+        assert!(!reason.contains("not a regular file"), "{reason}");
     }
 
     #[test]

@@ -69,7 +69,12 @@ use crate::{parse_dd_operands, Commands};
 enum Verdict {
     /// Reads them and never writes them, so a URL names something a fetcher
     /// can serve.
-    Accept,
+    ///
+    /// The subcommand is carried because an accepted argument still has a
+    /// refusal of its own to speak: [`check_input_file_type`] names the
+    /// operation that cannot read the file, and an accepted argument is
+    /// exactly one instar reads.
+    Accept { op: &'static str },
     /// Refuses a URL, for a reason that will not change.
     Refuse(Refusal),
 }
@@ -102,6 +107,9 @@ enum Refusal {
     Repair,
     /// A second image, read beside the one the operation modifies in place.
     SecondImage { op: &'static str, arg: &'static str },
+    /// The argument names an image's external data file, which holds the
+    /// image's own content and is written where the image is.
+    DataFile { op: &'static str },
 }
 
 impl Refusal {
@@ -136,6 +144,46 @@ impl Refusal {
                  place and no argument of an in-place modification may name a URL; pass a local \
                  path"
             ),
+            Self::DataFile { op } => format!(
+                "{op}: instar cannot put an image's external data file at a URL, because the \
+                 data file holds the image's own content and instar writes only to a local \
+                 file; pass a local path"
+            ),
+        }
+    }
+}
+
+impl Verdict {
+    /// The subcommand that reads the bytes behind this argument, or `None`
+    /// if it only writes them.
+    ///
+    /// The distinction exists because the two directions fail differently on
+    /// the same file. Opening a FIFO read-only waits for a writer with no
+    /// timeout, so a read of one hangs; opening one read-write returns at
+    /// once, so a write to one fails at the first `ftruncate` or sector
+    /// write and leaves the node alone, which `tests/test_create.py` pins
+    /// for three formats. Only the reading direction needs refusing here.
+    ///
+    /// Every in-place modification reads its target before it writes it --
+    /// that is what the host-side probes in `main.rs` do -- so it reads, and
+    /// so does a repair and the second image beside one. A backing reference
+    /// is read even where it is later written to, as `commit --base` is.
+    fn reads(&self) -> Option<&'static str> {
+        match *self {
+            Self::Accept { op } => Some(op),
+            Self::Refuse(Refusal::InPlace { op }) => Some(op),
+            Self::Refuse(Refusal::Repair) => Some("check"),
+            Self::Refuse(Refusal::Backing { op, .. }) => Some(op),
+            // An external data file holds the image's own content, so a
+            // subcommand that reads the image reads it too; `create` is the
+            // one that writes it instead, and a write to a FIFO fails by
+            // itself. Every parser rejects the key today, so settling the
+            // direction here is what stops an implementation of it reaching
+            // the blocking open this gate exists to close.
+            Self::Refuse(Refusal::DataFile { op }) if op != "create" => Some(op),
+            Self::Refuse(Refusal::DataFile { .. }) => None,
+            Self::Refuse(Refusal::SecondImage { op, .. }) => Some(op),
+            Self::Refuse(Refusal::Creates { .. }) | Self::Refuse(Refusal::Output { .. }) => None,
         }
     }
 }
@@ -144,13 +192,55 @@ impl Refusal {
 type Classified<'a> = (Cow<'a, str>, Verdict);
 
 /// An argument whose bytes the operation only reads.
-fn accept(arg: &str) -> Classified<'_> {
-    (Cow::Borrowed(arg), Verdict::Accept)
+fn accept<'a>(op: &'static str, arg: &'a str) -> Classified<'a> {
+    (Cow::Borrowed(arg), Verdict::Accept { op })
 }
 
 /// An argument that may not name a URL, with the refusal if it does.
 fn refuse(arg: &str, refusal: Refusal) -> Classified<'_> {
     (Cow::Borrowed(arg), Verdict::Refuse(refusal))
+}
+
+/// Every `-o KEY=VALUE` key whose value is a path.
+///
+/// One list for the whole tool, because a key is path-shaped whatever
+/// subcommand it is given to, and because the gate's design claim -- that a
+/// new input path cannot slip past unclassified -- held only for subcommands
+/// and not for these keys (issue #1167). `every_path_shaped_key_is_classified`
+/// is what keeps the list honest: it reads the option parsers' own key
+/// literals, so a key added there has to appear here or say why it is not a
+/// path.
+///
+/// `data_file` is on every parser's reject list today, so it reaches no
+/// open. It is classified anyway: the gate exists to be exhaustive before a
+/// key is implemented, not after. `data_file_raw` is not here because it
+/// names no file -- see `NOT_IMAGE_PATHS`.
+const PATH_SHAPED_OPTION_KEYS: &[&str] = &["backing_file", "data_file"];
+
+/// Every path-shaped `-o` value one subcommand was given, classified.
+///
+/// The values are merged over the command line's own flags after it has
+/// parsed -- `-o backing_file=` over `--backing` -- so the reference an
+/// operation ends up using is not known to the gate unless it reads the
+/// option list too.
+fn option_arguments<'a>(op: &'static str, options: &'a [String]) -> Vec<Classified<'a>> {
+    let mut classified = Vec::new();
+    for key in PATH_SHAPED_OPTION_KEYS {
+        for value in option_values(options, key) {
+            classified.push(refuse(
+                value,
+                if *key == "backing_file" {
+                    Refusal::Backing {
+                        op,
+                        arg: "a backing reference",
+                    }
+                } else {
+                    Refusal::DataFile { op }
+                },
+            ));
+        }
+    }
+    classified
 }
 
 /// Every value given for `key` in a list of `-o KEY=VALUE,...` options.
@@ -180,9 +270,9 @@ fn option_values<'a>(options: &'a [String], key: &'a str) -> impl Iterator<Item 
 /// while every other subcommand's are borrowed.
 fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
     match command {
-        Commands::Info(args) => vec![accept(&args.input)],
+        Commands::Info(args) => vec![accept("info", &args.input)],
         Commands::Copy(args) => vec![
-            accept(&args.input),
+            accept("copy", &args.input),
             refuse(
                 &args.output,
                 Refusal::Output {
@@ -194,13 +284,16 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
         // A repair writes to the image it checked, so the same argument is
         // read-only or not depending on one flag.
         Commands::Check(args) => vec![if args.repair.is_none() {
-            accept(&args.input)
+            accept("check", &args.input)
         } else {
             refuse(&args.input, Refusal::Repair)
         }],
-        Commands::Compare(args) => vec![accept(&args.image1), accept(&args.image2)],
+        Commands::Compare(args) => vec![
+            accept("compare", &args.image1),
+            accept("compare", &args.image2),
+        ],
         Commands::Convert(args) => vec![
-            accept(&args.input),
+            accept("convert", &args.input),
             refuse(
                 &args.output,
                 Refusal::Output {
@@ -219,7 +312,7 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
             args.output_format.clone(),
         ) {
             Ok(parsed) => vec![
-                (Cow::Owned(parsed.input), Verdict::Accept),
+                (Cow::Owned(parsed.input), Verdict::Accept { op: "dd" }),
                 (
                     Cow::Owned(parsed.output),
                     Verdict::Refuse(Refusal::Output {
@@ -230,11 +323,16 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
             ],
             Err(_) => Vec::new(),
         },
-        // `--size` measures a size with no image at all.
-        Commands::Measure(args) => match args.input.as_deref() {
-            Some(input) => vec![accept(input)],
-            None => Vec::new(),
-        },
+        // `--size` measures a size with no image at all, and takes `-o` to
+        // describe the layout it is measuring for either way.
+        Commands::Measure(args) => {
+            let mut classified = match args.input.as_deref() {
+                Some(input) => vec![accept("measure", input)],
+                None => Vec::new(),
+            };
+            classified.extend(option_arguments("measure", &args.option));
+            classified
+        }
         Commands::Create(args) => {
             let mut classified = vec![refuse(&args.filename, Refusal::Creates { op: "create" })];
             if let Some(backing) = args.backing.as_deref() {
@@ -246,18 +344,7 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
                     },
                 ));
             }
-            // `-o backing_file=` is merged over `--backing` after the command
-            // line has parsed, so the reference `create` ends up using is not
-            // known to the gate unless it reads the option list too.
-            for backing in option_values(&args.option, "backing_file") {
-                classified.push(refuse(
-                    backing,
-                    Refusal::Backing {
-                        op: "create",
-                        arg: "a backing reference",
-                    },
-                ));
-            }
+            classified.extend(option_arguments("create", &args.option));
             classified
         }
         Commands::Resize(args) => vec![refuse(&args.filename, Refusal::InPlace { op: "resize" })],
@@ -286,7 +373,11 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
             }
             classified
         }
-        Commands::Amend(args) => vec![refuse(&args.filename, Refusal::InPlace { op: "amend" })],
+        Commands::Amend(args) => {
+            let mut classified = vec![refuse(&args.filename, Refusal::InPlace { op: "amend" })];
+            classified.extend(option_arguments("amend", &args.option));
+            classified
+        }
         Commands::Bitmap(args) => {
             // `--merge` takes bitmap names in the same image, not paths;
             // `--source-file` is the one second image `bitmap` names.
@@ -314,16 +405,16 @@ fn verdicts(command: &Commands) -> Vec<Classified<'_>> {
                 if args.write {
                     refuse(f, Refusal::InPlace { op: "bench" })
                 } else {
-                    accept(f)
+                    accept("bench", f)
                 }
             })
             .collect(),
-        Commands::Map(args) => vec![accept(&args.input)],
+        Commands::Map(args) => vec![accept("map", &args.input)],
         Commands::Snapshot(args) => {
             let lists_only =
                 args.list && args.apply.is_none() && args.create.is_none() && args.delete.is_none();
             vec![if lists_only {
-                accept(&args.filename)
+                accept("snapshot", &args.filename)
             } else {
                 refuse(&args.filename, Refusal::InPlace { op: "snapshot" })
             }]
@@ -366,6 +457,78 @@ pub fn check_url_scope(command: &Commands) -> Result<(), String> {
             if names_a_url(&arg) {
                 return Err(refusal.sentence());
             }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an argument this subcommand reads that names a file type it cannot
+/// read.
+///
+/// Consulted beside [`check_url_scope`], for the same reason and in the same
+/// place: before anything is opened. A FIFO given to any command that sizes
+/// its input used to block the host inside `open`, with no output and no
+/// timeout, before one line of format code ran (#1173) -- and that open is
+/// reached three times over for a local path, through `input_byte_length`,
+/// `BackingStore::open` and `peek_is_vmdk_descriptor`, with the in-place
+/// probes in `main.rs` a fourth, so a guard at any one of them moves the
+/// hang rather than closing it. The gate is the one place where every
+/// subcommand's own arguments are already enumerated, so it is the one place
+/// the question can be asked once.
+///
+/// `O_NONBLOCK` is not an alternative here, only a complement: it makes the
+/// open return, and a FIFO with no writer then measures as a zero-length
+/// image, which is a wrong answer reported as a success. The guards inside
+/// the chain code use it because a path an *image* named cannot reach this
+/// gate; the type refusal is what an argument gets.
+///
+/// A relative backing reference is stat'ed where the operation will open it:
+/// joined onto the directory of the image the command creates or modifies,
+/// which is how `create`, `rebase` and `commit` each resolve one. Skipping it
+/// instead left `rebase -b base.qcow2 overlay.qcow2` hanging on a FIFO beside
+/// the overlay -- the #1173 failure this gate exists to close -- because only
+/// `create` refuses a non-regular file on its own.
+///
+/// A path that cannot be stat'ed is left alone. A missing input is the
+/// operation's own error to report, and saying so here would make the gate
+/// speak for every absent file in the tool.
+pub fn check_input_file_type(command: &Commands) -> Result<(), String> {
+    let classified = verdicts(command);
+    // The image a relative backing reference is relative to. Every
+    // subcommand that takes such a reference names exactly one image it
+    // creates or modifies, and resolves the reference against that image's
+    // directory; `measure -o backing_file=` is the one classified reference
+    // with no such image, and every parser rejects that key.
+    let anchor = classified.iter().find_map(|(arg, verdict)| match verdict {
+        Verdict::Refuse(Refusal::Creates { .. }) | Verdict::Refuse(Refusal::InPlace { .. }) => {
+            Some(std::path::PathBuf::from(arg.as_ref()))
+        }
+        _ => None,
+    });
+    for (arg, verdict) in &classified {
+        let Some(op) = verdict.reads() else { continue };
+        if names_a_url(arg) {
+            continue;
+        }
+        let mut path = std::path::PathBuf::from(arg.as_ref());
+        if matches!(verdict, Verdict::Refuse(Refusal::Backing { .. })) && !path.is_absolute() {
+            // `Path::parent` of a bare filename is the empty path, which
+            // joins to the reference itself and so stats it in the cwd --
+            // the same file the operation's own `unwrap_or(".")` reaches.
+            let Some(dir) = anchor.as_deref().and_then(std::path::Path::parent) else {
+                continue;
+            };
+            path = dir.join(&path);
+        }
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if let Some((kind, clause)) = crate::backing::unreadable_file_type(&metadata) {
+            return Err(format!(
+                "{op}: instar cannot read '{}', because it is {kind}: it holds no image, and \
+                 {clause}; pass a regular file or a device node",
+                crate::escape::terminal_safe_path(&path)
+            ));
         }
     }
     Ok(())
@@ -451,6 +614,353 @@ mod tests {
         &["instar", "snapshot", "--delete", "snap", "IMAGE"],
         &["instar", "config"],
     ];
+
+    /// Path-shaped keys that name something that is not an image the gates
+    /// classify, with the reason each is exempt from both of them.
+    ///
+    /// `luks_passphrase_file` and `qcow2_password_file` are credential paths
+    /// rather than images: they name a file holding a passphrase, and
+    /// `verdicts` excludes them by name in its own documentation. For
+    /// [`check_url_scope`] the reason is that instar reads such a file and
+    /// never serves it over a fetcher. For [`check_input_file_type`] the
+    /// reason is different, because these are host-read paths and
+    /// `--luks-passphrase-file <fifo>` does wait for a writer: a passphrase
+    /// piped in rather than left on disk is a deliberate way to pass a
+    /// secret, so the wait is the operator asking for it on a flag they
+    /// typed, not a hang on a file an image named. They are clap flags
+    /// rather than `-o` keys, so no verdict speaks for them either way.
+    ///
+    /// `data_file_raw` is exempt from both for a third reason: in qcow2's
+    /// option schema it is an on/off toggle saying whether the external data
+    /// file holds the raw image, not the name of one. Classifying it as a
+    /// path would stat `data_file_raw=on` as the relative path `on` and
+    /// refuse `data_file_raw=https://...` with a sentence about putting an
+    /// image's external data file at a URL, which is the wrong answer for a
+    /// boolean. The file itself arrives as `data_file`, which is classified.
+    const NOT_IMAGE_PATHS: &[&str] = &[
+        "luks_passphrase_file",
+        "qcow2_password_file",
+        "data_file_raw",
+    ];
+
+    #[test]
+    fn every_path_shaped_key_is_classified() {
+        // A new input path must not slip past unclassified. `verdicts` is an
+        // exhaustive match, but `-o` keys are string literals in parsers the
+        // compiler cannot check (issue #1167), so they are read back out of
+        // the source: a key must be classified here or named as not a path.
+        //
+        // Each candidate is found by its ending and read backwards to its
+        // opening quote; pairing quotes from the top is only as correct as
+        // its phase, and one escaped quote reads everything wrong while
+        // passing. The known keys are asserted below for the same reason.
+        //
+        // Scanned is every string literal in main.rs, not the `-o` keys:
+        // nothing tells a parser's key from a clap `conflicts_with_all` name,
+        // which is why `luks_passphrase_file` turns up, and reading too much
+        // is the safe direction. `_path` and `_dir` match nothing today, and
+        // are scanned so a first key named that way arrives classified.
+        let source = include_str!("../main.rs");
+        let mut keys = Vec::new();
+        for suffix in ["_file\"", "_file_raw\"", "_path\"", "_dir\""] {
+            for (at, _) in source.match_indices(suffix) {
+                let close = at + suffix.len() - 1;
+                let open = source[..close]
+                    .rfind(|c: char| !(c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit()))
+                    .map_or(0, |i| i + 1);
+                if open > 0 && source.as_bytes()[open - 1] == b'"' {
+                    keys.push(&source[open..close]);
+                }
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+
+        for known in PATH_SHAPED_OPTION_KEYS {
+            assert!(
+                keys.contains(known),
+                "the scan found no {known:?} in main.rs, so it is not reading literals"
+            );
+        }
+
+        let unclassified: Vec<&&str> = keys
+            .iter()
+            .filter(|key| !PATH_SHAPED_OPTION_KEYS.contains(key) && !NOT_IMAGE_PATHS.contains(key))
+            .collect();
+        assert!(
+            unclassified.is_empty(),
+            "path-shaped option keys the scope gate does not classify: {unclassified:?}"
+        );
+    }
+
+    #[test]
+    fn a_data_file_url_is_refused_for_every_subcommand_that_takes_one() {
+        // `create -o data_file=<URL>` met no verdict at all before: the gate
+        // read one key out of the option list and this was not it.
+        for (argv, op) in [
+            (
+                vec![
+                    "instar",
+                    "create",
+                    "-o",
+                    "data_file=https://host/d.raw",
+                    "i.qcow2",
+                    "1G",
+                ],
+                "create",
+            ),
+            (
+                vec![
+                    "instar",
+                    "measure",
+                    "-o",
+                    "data_file=https://host/d.raw",
+                    "i.qcow2",
+                ],
+                "measure",
+            ),
+            (
+                vec![
+                    "instar",
+                    "amend",
+                    "-o",
+                    "data_file=https://host/d.raw",
+                    "i.qcow2",
+                ],
+                "amend",
+            ),
+        ] {
+            let argv: Vec<String> = argv.into_iter().map(String::from).collect();
+            let sentence = check_url_scope(&command(&argv))
+                .expect_err(&format!("{op} accepted a URL as its data file"));
+            assert!(sentence.starts_with(&format!("{op}: ")), "{sentence}");
+            assert!(sentence.contains("external data file"), "{sentence}");
+            assert!(sentence.ends_with("pass a local path"), "{sentence}");
+        }
+    }
+
+    #[test]
+    fn an_option_backing_file_url_is_still_refused_as_a_backing_reference() {
+        // The key that was already classified keeps its own sentence: a
+        // backing reference is refused because it stays local, not because
+        // instar would have to write it.
+        let argv: Vec<String> = [
+            "instar",
+            "create",
+            "-o",
+            "backing_file=https://host/b.qcow2",
+            "i.qcow2",
+            "1G",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let sentence = check_url_scope(&command(&argv)).expect_err("a backing URL is refused");
+        assert!(sentence.contains("as a backing reference"), "{sentence}");
+    }
+
+    /// Make a FIFO at `path`, the file type the gate exists to refuse.
+    fn mkfifo(path: &std::path::Path) {
+        let as_c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
+    }
+
+    /// A FIFO that unlinks itself, for the one test that cannot put its node
+    /// in a `TempDir`.
+    ///
+    /// Removing it on the success path alone is not enough: a node left in
+    /// the source tree by a panicking run makes every later run's `mkfifo`
+    /// fail with `EEXIST`, so one failure poisons the suite until somebody
+    /// deletes the file by hand.
+    struct FifoInCwd(std::path::PathBuf);
+
+    impl FifoInCwd {
+        fn new(name: &str) -> Self {
+            let path = std::path::PathBuf::from(name);
+            mkfifo(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for FifoInCwd {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// Argvs in [`EVERY_ARGUMENT`] whose every `IMAGE` is a file instar
+    /// writes rather than reads, so a FIFO there is not this gate's business.
+    ///
+    /// `create` writes the image it names and `measure --size` and `config`
+    /// name no image at all. Everything else in the inventory reads at least
+    /// one of its arguments, which is why the test asserts against this list
+    /// rather than a list of what must be refused: a subcommand added to the
+    /// inventory has to refuse a FIFO unless somebody says here why it does
+    /// not.
+    const WRITES_EVERY_ARGUMENT: &[&[&str]] = &[
+        &["instar", "measure", "--size", "1G"],
+        &["instar", "create", "IMAGE", "1G"],
+        &["instar", "config"],
+    ];
+
+    #[test]
+    fn every_subcommand_that_reads_an_argument_refuses_a_fifo() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = tmp.path().join("image.vmdk");
+        mkfifo(&fifo);
+        let fifo = fifo.to_str().unwrap();
+
+        for template in EVERY_ARGUMENT {
+            let command = command(&argv(template, fifo));
+            let verdict = check_input_file_type(&command);
+            if WRITES_EVERY_ARGUMENT.contains(template) {
+                assert!(
+                    verdict.is_ok(),
+                    "{template:?} refused a FIFO it only writes"
+                );
+            } else {
+                let sentence = verdict.expect_err(&format!("{template:?} accepted a FIFO"));
+                assert!(sentence.contains("a named pipe"), "{sentence}");
+                assert!(
+                    sentence.contains("would hang rather than fail"),
+                    "{sentence}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_regular_file_and_a_device_node_pass_the_file_type_gate() {
+        // The gate refuses two file types and must leave every other one
+        // alone. A character device is the one that would break a documented
+        // use if it were caught by a blanket regular-file test: instar reads
+        // device nodes, and `input_byte_length` exists because a device
+        // carries no length in its stat.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let image = tmp.path().join("image.qcow2");
+        std::fs::write(&image, b"not really an image").unwrap();
+
+        for path in [image.to_str().unwrap(), "/dev/null"] {
+            let argv = argv(&["instar", "info", "IMAGE"], path);
+            assert!(check_input_file_type(&command(&argv)).is_ok(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_data_file_is_gated_in_the_direction_the_subcommand_opens_it() {
+        // `data_file` is classified before it is implemented, so the file
+        // type gate has to cover it in the direction an implementation would
+        // open it: `amend` and `measure` read the image's content out of it,
+        // `create` writes the content into it. A write to a FIFO returns and
+        // fails on its own, which is why only the reading direction is here.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fifo = tmp.path().join("data.raw");
+        mkfifo(&fifo);
+        let as_option = format!("data_file={}", fifo.to_str().unwrap());
+
+        for op in ["amend", "measure"] {
+            let argv: Vec<String> = ["instar", op, "-o", &as_option, "i.qcow2"]
+                .iter()
+                .map(|token| token.to_string())
+                .collect();
+            let sentence = check_input_file_type(&command(&argv))
+                .expect_err(&format!("{op} accepted a FIFO as its data file"));
+            assert!(sentence.contains("a named pipe"), "{sentence}");
+        }
+
+        let argv: Vec<String> = ["instar", "create", "-o", &as_option, "i.qcow2", "1G"]
+            .iter()
+            .map(|token| token.to_string())
+            .collect();
+        assert!(check_input_file_type(&command(&argv)).is_ok());
+    }
+
+    #[test]
+    fn a_relative_backing_reference_is_not_stat_ed_against_the_cwd() {
+        // The operation resolves a relative backing reference against the
+        // output image's directory, so a FIFO of that name in the cwd is not
+        // the file it will open.
+        let name = format!("scope-test-relative-backing-{}.qcow2", std::process::id());
+        let _fifo = FifoInCwd::new(&name);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let out = tmp.path().join("out.qcow2");
+        let argv: Vec<String> = ["instar", "create", "-b", &name, out.to_str().unwrap(), "1G"]
+            .iter()
+            .map(|token| token.to_string())
+            .collect();
+        let verdict = check_input_file_type(&command(&argv));
+        assert!(verdict.is_ok(), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_relative_backing_reference_is_judged_beside_the_image() {
+        // `rebase -b base.qcow2 overlay.qcow2` opens `base.qcow2` beside the
+        // overlay, and a FIFO there hung the host with no output: the gate
+        // used to skip every relative reference, so only `create`, which
+        // refuses a non-regular file itself, was covered. Each subcommand is
+        // asserted rather than one standing for the others, because the
+        // directory the reference is joined onto is read out of a different
+        // argument for each of them.
+        for op in ["rebase", "commit", "create"] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let image = tmp.path().join("overlay.qcow2");
+            mkfifo(&tmp.path().join("base.qcow2"));
+            let mut argv = vec![
+                "instar".to_string(),
+                op.to_string(),
+                "-b".to_string(),
+                "base.qcow2".to_string(),
+                image.to_str().unwrap().to_string(),
+            ];
+            if op == "create" {
+                argv.push("1G".to_string());
+            }
+            let sentence = check_input_file_type(&command(&argv))
+                .expect_err(&format!("{op} accepted a FIFO as its backing"));
+            assert!(sentence.contains("a named pipe"), "{op}: {sentence}");
+        }
+    }
+
+    #[test]
+    fn a_socket_is_refused_as_itself() {
+        // A socket reaches the same blocking open as a FIFO and is named
+        // separately, because "a named pipe" shown for a socket sends the
+        // reader looking at the wrong thing.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("image.qcow2");
+        let _bound = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+
+        let argv = argv(&["instar", "info", "IMAGE"], socket.to_str().unwrap());
+        let sentence = check_input_file_type(&command(&argv)).expect_err("a socket is refused");
+        assert!(sentence.contains("a socket"), "{sentence}");
+        assert!(
+            sentence.contains("cannot be opened for reading at all"),
+            "{sentence}"
+        );
+        assert!(!sentence.contains("waits for a writer"), "{sentence}");
+    }
+
+    #[test]
+    fn an_absent_input_is_left_to_the_operation() {
+        // The gate stats and says nothing about a path it cannot stat. A
+        // refusal here would speak for every missing file in the tool, and
+        // the operations already report their own.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let argv = argv(
+            &["instar", "info", "IMAGE"],
+            tmp.path().join("gone.qcow2").to_str().unwrap(),
+        );
+        assert!(check_input_file_type(&command(&argv)).is_ok());
+    }
+
+    #[test]
+    fn a_url_is_left_to_the_url_gate() {
+        // A URL names no local path, and `https://host/image.qcow2` read as
+        // one is the relative path `https:/host/image.qcow2`, which this
+        // gate must not stat and must not refuse on behalf of the other.
+        let argv = argv(&["instar", "info", "IMAGE"], "https://host/image.qcow2");
+        assert!(check_input_file_type(&command(&argv)).is_ok());
+    }
 
     /// The subcommand's name, as its `Debug` form opens.
     fn subcommand_name(command: &Commands) -> String {
@@ -562,7 +1072,7 @@ mod tests {
             let command = command(&argv(template, "image.qcow2"));
             let accepts = verdicts(&command)
                 .iter()
-                .any(|(_, verdict)| *verdict == Verdict::Accept);
+                .any(|(_, verdict)| matches!(verdict, Verdict::Accept { .. }));
             *reads_a_url
                 .entry(subcommand_name(&command))
                 .or_insert(false) |= accepts;
@@ -714,7 +1224,7 @@ mod tests {
             let parsed = command(&argv(template, "unused"));
             let actual: Vec<(String, bool)> = verdicts(&parsed)
                 .into_iter()
-                .map(|(arg, verdict)| (arg.into_owned(), verdict == Verdict::Accept))
+                .map(|(arg, verdict)| (arg.into_owned(), matches!(verdict, Verdict::Accept { .. })))
                 .collect();
             let expected: Vec<(String, bool)> = expected
                 .iter()

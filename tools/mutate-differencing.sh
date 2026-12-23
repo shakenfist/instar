@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=285
+EXPECTED_CASES=294
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -1953,26 +1953,17 @@ CHAIN_LIB='src/vmm/src/chain.rs'
 BACKING_LIB='src/vmm/src/backing.rs'
 
 rust_case 'vmm-extent-header-read-opens-anything' "${CHAIN_LIB}" \
-    '    if !std::fs::metadata(path)
-        .map(|m| m.is_file())
-        .unwrap_or(false)
-    {
+    '    let mut file = crate::backing::open_input(path, PathOrigin::Walked)
+        .map_err(|e| format!("could not be opened: {e}"))?;
+    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
         return Err("is not a regular file".to_string());
-    }
-    let mut header = [0u8; vmdk::HEADER_FULL_SIZE];
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)' \
-    '    let mut header = [0u8; vmdk::HEADER_FULL_SIZE]; // MUTATED
-    std::fs::File::open(path)' \
+    }' \
+    '    let mut file = std::fs::File::open(path) // MUTATED
+        .map_err(|e| format!("could not be opened: {e}"))?;' \
     instar 'chain::tests::a_fifo_extent_reports_no_cluster_size_without_blocking'
 
 rust_case 'vmm-concatenated-member-opens-anything' "${BACKING_LIB}" \
-    '            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(path)?;' \
+    '            let file = open_without_following(path)?;' \
     '            let file = File::open(path)?; // MUTATED' \
     instar 'test_concatenated_fifo_member_does_not_block'
 
@@ -1982,6 +1973,108 @@ rust_case 'vmm-concatenated-member-length-not-required' "${BACKING_LIB}" \
     '            let metadata = file.metadata()?; // MUTATED
             if false {' \
     instar 'test_concatenated_refuses_a_character_device_member'
+
+# `commit` probes its backing file for writability, and with no `-b` that
+# path is the overlay's own recorded reference. Restoring the open by name
+# puts back the window where the probe answers for a symlink's target and
+# the commit writes something else.
+rust_case 'vmm-commit-write-probe-follows-a-symlink' "${BACKING_LIB}" \
+    '        PathOrigin::Walked => openat2_no_symlinks(
+            path,
+            libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOCTTY,
+            OpenDirection::Write,
+        ),' \
+    '        PathOrigin::Walked => OpenOptions::new().read(true).write(true).open(path), // MUTATED' \
+    instar 'a_walked_write_target_is_opened_without_following_a_symlink'
+
+# An external data file holds the image's content, so the subcommands that
+# read an image read it. Dropping the read side of that classification is
+# what would let a FIFO named as one reach the blocking open again.
+rust_case 'vmm-data-file-read-side-ungated' 'src/vmm/src/fetch/scope.rs' \
+    '            Self::Refuse(Refusal::DataFile { op }) if op != "create" => Some(op),' \
+    '            Self::Refuse(Refusal::DataFile { op }) if false => Some(op), // MUTATED' \
+    instar 'a_data_file_is_gated_in_the_direction_the_subcommand_opens_it'
+
+# The walk tags each hop it takes `Walked`, which is what sends the probe
+# of that image through the proved open rather than through a second open
+# of the name. Tagging the hop `Argument` instead is the state before the
+# chain carried an origin at all: the probe opens the reference blocking,
+# and a FIFO named as a backing file waits there for a writer. The test
+# below has a timeout, so the hang is what fails it.
+integration_case 'vmm-chain-hop-origin-not-carried' "${VMM_MAIN_LIB}" \
+    '                        current = backing_resolved;
+                        origin = PathOrigin::Walked;' \
+    '                        current = backing_resolved;
+                        origin = PathOrigin::Argument; // MUTATED' \
+    'test_input_gate.TestWalkedReferenceType.test_fifo_backing_reference_is_refused_from_the_descriptor'
+
+# The gate stats a relative backing reference where the operation will
+# open it, beside the image. Skipping it instead is the state in which
+# `rebase -b base.qcow2 overlay.qcow2` passed the gate and then blocked on
+# a FIFO of that name beside the overlay, with no output: the #1173 hang
+# reached through the one argument shape the gate did not resolve.
+rust_case 'vmm-relative-backing-reference-ungated' 'src/vmm/src/fetch/scope.rs' \
+    '            let Some(dir) = anchor.as_deref().and_then(std::path::Path::parent) else {
+                continue;
+            };
+            path = dir.join(&path);' \
+    '            continue; // MUTATED' \
+    instar 'fetch::scope::tests::a_relative_backing_reference_is_judged_beside_the_image'
+
+# A chain says where its own top came from. Deriving it from the position
+# instead calls index 0 an argument in every chain -- including the
+# parents-only sub-chain `rebase` attaches, whose every entry is a
+# reference an image named. That is the inference `AGENTS.md` forbids, and
+# it opens a walked path by name.
+rust_case 'vmm-chain-top-origin-derived-from-position' "${CHAIN_LIB}" \
+    '        if position == 0 {
+            self.top_origin
+        } else {
+            PathOrigin::Walked
+        }' \
+    '        if position == 0 {
+            PathOrigin::Argument // MUTATED
+        } else {
+            PathOrigin::Walked
+        }' \
+    instar 'open_chain_devices_rw_refuses_a_walked_image_in_a_writable_slot'
+
+# A descriptor's own allocation is measured from the descriptor the
+# resolution read. Zeroing it is what a failed re-open of the name reported
+# before the figure came back with the extents: an allocation of zero, which
+# is a readable empty descriptor and not a failure.
+rust_case 'vmm-descriptor-length-not-measured' "${CHAIN_LIB}" \
+    '    let descriptor_size = descriptor_metadata.len();' \
+    '    let descriptor_size = 0; // MUTATED' \
+    instar 'chain::tests::a_resolution_reports_the_length_of_the_descriptor_it_read'
+
+# A walked top is handed to chain discovery already physical, so
+# canonicalising it is the second, symlink-following resolution of the name
+# the walk proved -- and `commit` is the caller that reaches it that way.
+rust_case 'vmm-walked-top-canonicalised-again' "${VMM_MAIN_LIB}" \
+    '    let mut current = match top_origin {
+        PathOrigin::Walked => top_image.to_path_buf(),' \
+    '    let mut current = match top_origin {
+        PathOrigin::Walked => top_image.canonicalize().map_err(|e| {
+            ChainError::PathResolutionError(format!("{}: {}", top_image.display(), e))
+        })?, // MUTATED' \
+    instar 'a_walked_top_is_not_resolved_again_by_chain_discovery'
+
+# The descriptor peek is the first open of a walked path, so flattening its
+# failure to "not a descriptor" hides a kernel without openat2, a seccomp
+# policy that blocks it, and a symlink planted since the walk.
+rust_case 'vmm-walked-peek-failure-flattened' "${VMM_MAIN_LIB}" \
+    '            Err(_) if origin == PathOrigin::Argument => false,' \
+    '            Err(_) => false, // MUTATED' \
+    instar 'a_walked_top_is_not_resolved_again_by_chain_discovery'
+
+# An argument reaches its open through a stat the gate took earlier, so the
+# descriptor is what answers for the file type. Opening by name again is the
+# blocking open #1173 is about, arriving after the gate rather than before.
+rust_case 'vmm-argument-input-type-trusted-from-the-gate' "${BACKING_LIB}" \
+    '            open_image_file(path, PathOrigin::Argument)?' \
+    '            File::open(path)? // MUTATED' \
+    instar 'backing::tests::an_argument_naming_a_fifo_is_refused_through_its_own_descriptor'
 
 # --- qcow2 data-file entries qemu refuses (#803) ----------------------
 #
@@ -2301,6 +2394,7 @@ REBASE_TWO_CHAINS="${REBASE_COMPOSES}.test_rebase_onto_a_new_backing_keeps_the_t
 integration_case 'bench-host-capability-reverted-to-unsupported' "${VMM_MAIN}" \
     '            let chain = discover_backing_chain(
                 path,
+                PathOrigin::Argument,
                 sector_size,
                 &security_config,
                 ChainUse::Compose,
@@ -2308,6 +2402,7 @@ integration_case 'bench-host-capability-reverted-to-unsupported' "${VMM_MAIN}" \
             )' \
     '            let chain = discover_backing_chain(
                 path,
+                PathOrigin::Argument,
                 sector_size,
                 &security_config,
                 ChainUse::Compose,
@@ -2404,6 +2499,7 @@ COMMIT_ANCESTOR_ABSENT="${COMMIT_ANCESTOR}.test_commit_succeeds_when_the_differe
 integration_case 'commit-host-capability-reverted-to-supported' "${VMM_MAIN}" \
     '    let backing_chain_full = discover_backing_chain(
         &resolved_backing_path,
+        backing_origin,
         sector_size,
         &security_config,
         ChainUse::ComposeTopOnly,
@@ -2411,6 +2507,7 @@ integration_case 'commit-host-capability-reverted-to-supported' "${VMM_MAIN}" \
     )' \
     '    let backing_chain_full = discover_backing_chain(
         &resolved_backing_path,
+        backing_origin,
         sector_size,
         &security_config,
         ChainUse::ComposeTopOnly,
@@ -3797,25 +3894,23 @@ rust_case 'check-split-magic-unchecked' "${CHAIN_LIB}" \
 # returns the bytes there are and leaves the rest of the header zero, so
 # a short file would be judged by what the zeros decode to.
 rust_case 'check-split-header-read-not-exact' "${CHAIN_LIB}" \
-    '        .and_then(|mut file| file.read_exact(&mut header))' \
-    '        .and_then(|mut file| file.read(&mut header).map(|_| ())) // MUTATED' \
+    '    file.read_exact(&mut header).map_err(|e| {' \
+    '    file.read(&mut header).map(|_| ()).map_err(|e| { // MUTATED' \
     instar "${SPLIT_CHECK_NOT_ONE}"
 
 # A short file is named as one rather than reported as an unreadable
 # header, which sends the reader looking for an I/O error.
 rust_case 'check-split-short-file-not-named' "${CHAIN_LIB}" \
-    '            if e.kind() == std::io::ErrorKind::UnexpectedEof {' \
-    '            if false && e.kind() == std::io::ErrorKind::UnexpectedEof { // MUTATED' \
+    '        if e.kind() == std::io::ErrorKind::UnexpectedEof {' \
+    '        if false && e.kind() == std::io::ErrorKind::UnexpectedEof { // MUTATED' \
     instar "${SPLIT_CHECK_NOT_ONE}"
 
-# Only a regular file is opened. A directory opens for reading and then
+# Only a regular file is read. A directory opens for reading and then
 # fails in the read, which is a refusal for the wrong reason, and a FIFO
-# or device would be opened at all.
+# or device would be read at all.
 rust_case 'check-split-regular-file-unchecked' "${CHAIN_LIB}" \
-    '    if !std::fs::metadata(path)
-        .map(|m| m.is_file())' \
-    '    if !std::fs::metadata(path)
-        .map(|_| true) // MUTATED' \
+    '    if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {' \
+    '    if !file.metadata().map(|_| true).unwrap_or(false) { // MUTATED' \
     instar "${SPLIT_CHECK_NOT_ONE}"
 
 # The truncation refusal removed outright.
