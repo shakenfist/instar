@@ -288,6 +288,75 @@ fn the_syscall_layer_kills_a_call_on_neither_of_its_lists() -> io::Result<()> {
     Ok(())
 }
 
+/// The calls whose admission would matter most are on neither list either,
+/// and the layer kills the process for every one of them.
+///
+/// `getpid` above establishes that a call off both lists is fatal, and it is
+/// deliberately dull. These are the opposite: making a process, becoming
+/// another program, reading another process's memory, sending a signal, and
+/// sending on a socket by a route neither policy carries. A margin widened
+/// to admit any of them is the mistake with consequences, so each is sampled
+/// rather than inferred from `getpid`.
+///
+/// The control proves the call reached the kernel, which is all it can prove
+/// and all that is needed: three of the five are given arguments the kernel
+/// refuses, because an `execve` that succeeded would replace the process that
+/// has to report, and a `ptrace` or `sendmsg` that succeeded would need a
+/// victim or a socket to succeed against. An errno from the kernel and a
+/// completed call are both evidence that nothing filtered the call; a process
+/// killed before it attempted anything is not, which is why
+/// `EXIT_POLICY_FAILED` is not accepted here.
+#[test]
+fn the_syscall_layer_kills_the_calls_that_would_matter_most() -> io::Result<()> {
+    for call in ["fork", "execve", "ptrace", "kill", "sendmsg"] {
+        for backend in ["file", "remote"] {
+            let control = probe(NONE, backend, &[call], false)?;
+            assert!(
+                matches!(control.status.code(), Some(EXIT_ALLOWED | EXIT_REFUSED)),
+                "the control for the {SECCOMP} layer did not get {call} as far as the kernel \
+                 with no layer applied on the {backend} backend, so a death under the layer \
+                 would not be the layer's doing: {}",
+                control.account()
+            );
+            assert!(
+                control.stdout.starts_with(&format!("allowed {call}"))
+                    || control.stdout.starts_with(&format!("refused {call}")),
+                "the control did not report the call it made: {}",
+                control.account()
+            );
+
+            if !kernel_can_kill_on_a_violation() {
+                assert!(
+                    std::env::var_os(REQUIRE_SECCOMP).is_none(),
+                    "{REQUIRE_SECCOMP} is set and this kernel cannot kill a process for \
+                     breaking a syscall policy, so the {SECCOMP} layer cannot be exercised \
+                     here at all"
+                );
+                // Not a skip, for the reason the filesystem test gives.
+                let refused = probe(SECCOMP, backend, &[call], false)?;
+                assert_eq!(
+                    refused.status.code(),
+                    Some(EXIT_POLICY_FAILED),
+                    "this kernel cannot kill on a violation, so a process asked for the \
+                     {SECCOMP} layer has to fail before it attempts {call}: {}",
+                    refused.account()
+                );
+                continue;
+            }
+
+            let killed = probe(SECCOMP, backend, &[call], false)?;
+            assert_eq!(
+                killed.status.signal(),
+                Some(libc::SIGSYS),
+                "the {SECCOMP} layer for the {backend} backend did not kill the process for \
+                 {call}, which is on neither its measured list nor its margin: {}",
+                killed.account()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Why the kernel would not enforce `RLIMIT_NPROC` against this process, if it
 /// would not.
 fn exempt_from_process_limit() -> io::Result<Option<String>> {

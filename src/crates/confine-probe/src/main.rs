@@ -75,6 +75,28 @@ enum Operation {
     /// set, before the `exec`, so a run that is to be refused here is spawned
     /// with it; this binary only tries the call.
     Fork,
+    /// Replace this process with another program.
+    ///
+    /// The path named cannot exist, so an unconfined run is refused by the
+    /// kernel with an errno instead of becoming another program: a successful
+    /// `execve` would leave nothing behind to report what it had done, and
+    /// the question here is which mechanism answers the call, not whether
+    /// some program could be found.
+    Execve,
+    /// Read another process's memory. Pid 0 is no process, so an unconfined
+    /// run is refused with `ESRCH` without touching anything; `PTRACE_ATTACH`
+    /// on a real pid would succeed for a privileged harness and stop its
+    /// victim.
+    Ptrace,
+    /// Send a signal. Signal 0 to this process's own group delivers nothing
+    /// and only asks whether it could be delivered, so an unconfined run
+    /// completes and changes nothing.
+    Kill,
+    /// Send a message on a socket. The descriptor is closed, so an unconfined
+    /// run is refused with `EBADF`: the call reaches the kernel, which is
+    /// what the control has to establish, and no socket has to be built to
+    /// get there.
+    Sendmsg,
 }
 
 fn main() -> ExitCode {
@@ -86,7 +108,7 @@ fn main() -> ExitCode {
             eprintln!("confine-probe: {message}");
             eprintln!(
                 "usage: confine-probe {CONFINE_FLAG}<layers> <file|remote> <openat PATH|getpid|\
-                 fork>"
+                 fork|execve|ptrace|kill|sendmsg>"
             );
             return ExitCode::from(EXIT_USAGE);
         }
@@ -146,6 +168,10 @@ fn read_command_line(arguments: &[&str]) -> Result<(Confinement, Operation), Str
         }
         ["getpid"] => Operation::Getpid,
         ["fork"] => Operation::Fork,
+        ["execve"] => Operation::Execve,
+        ["ptrace"] => Operation::Ptrace,
+        ["kill"] => Operation::Kill,
+        ["sendmsg"] => Operation::Sendmsg,
         other => return Err(format!("{other:?} is not one operation this binary knows")),
     };
     Ok((asked, operation))
@@ -157,6 +183,10 @@ fn name(operation: &Operation) -> &'static str {
         Operation::Openat(_) => "openat",
         Operation::Getpid => "getpid",
         Operation::Fork => "fork",
+        Operation::Execve => "execve",
+        Operation::Ptrace => "ptrace",
+        Operation::Kill => "kill",
+        Operation::Sendmsg => "sendmsg",
     }
 }
 
@@ -166,6 +196,10 @@ fn attempt(operation: &Operation) -> Attempt {
         Operation::Openat(path) => openat(path),
         Operation::Getpid => getpid(),
         Operation::Fork => fork(),
+        Operation::Execve => execve(),
+        Operation::Ptrace => ptrace(),
+        Operation::Kill => kill(),
+        Operation::Sendmsg => sendmsg(),
     }
 }
 
@@ -199,14 +233,31 @@ fn getpid() -> Attempt {
     Attempt::Allowed(format!("pid {pid}"))
 }
 
-/// Try to make a second process, and reap it if the kernel allows one.
+/// Try to make a second process.
+///
+/// Through the `clone` syscall rather than through `fork(3)`, so that the
+/// attempt is one call and the outcome can be attributed to it. glibc's
+/// `fork` blocks signals around the clone and neither file-source list
+/// carries `rt_sigprocmask`, so a process confined and then asked to fork
+/// through the wrapper dies before it reaches the call under test -- which
+/// reads exactly like a layer that refuses process creation, whether or not
+/// it does. `SIGCHLD` and no stack is what `fork` asks the kernel for.
 fn fork() -> Attempt {
-    // SAFETY: fork(2) touches nothing of this process's state. This process
-    // is single-threaded and the child below reaches only `_exit`, so it
-    // allocates nothing, takes no lock, runs no destructor and never returns
-    // into this function. Anything buffered for stdout is dropped with it
-    // rather than written twice.
-    let child = unsafe { libc::fork() };
+    // SAFETY: a clone that copies the address space rather than sharing it,
+    // so this is fork's own bargain: the child below reaches only `_exit`,
+    // allocating nothing, taking no lock, running no destructor and never
+    // returning into this function, and anything buffered for stdout is
+    // dropped with it rather than written twice.
+    let child = unsafe {
+        libc::syscall(
+            libc::SYS_clone,
+            libc::SIGCHLD as libc::c_ulong,
+            std::ptr::null_mut::<libc::c_void>(),
+            std::ptr::null_mut::<libc::c_void>(),
+            std::ptr::null_mut::<libc::c_void>(),
+            0_usize,
+        )
+    };
     if child == 0 {
         // SAFETY: the child, as described above.
         unsafe { libc::_exit(0) };
@@ -214,11 +265,72 @@ fn fork() -> Attempt {
     if child < 0 {
         return Attempt::Refused(errno());
     }
-    // SAFETY: waitpid writes the one int its second argument points at, a
-    // local that outlives the call, and reaps the child forked just above.
-    let mut status = 0;
-    unsafe { libc::waitpid(child, std::ptr::addr_of_mut!(status), 0) };
+    // The child is not reaped here, for the same reason the call is made
+    // raw: `wait4` is on neither list either, so a process that waited would
+    // die on the wait whether or not the clone was permitted. The child
+    // reaches only `_exit`, and this process is about to exit itself, so the
+    // zombie it leaves lasts for the writing of one line.
     Attempt::Allowed(format!("child {child}"))
+}
+
+/// Try to become another program.
+fn execve() -> Attempt {
+    // A path no filesystem can hold, for the reason the variant gives.
+    let program = c"/nonexistent/confine-probe-has-no-such-program";
+    let argv = [program.as_ptr(), std::ptr::null()];
+    let envp = [std::ptr::null()];
+    // SAFETY: execve reads the nul-terminated path and the two
+    // null-terminated pointer arrays it is given, all of which outlive the
+    // call, and writes nothing. It cannot return successfully here, so
+    // nothing after it depends on whether this process is still itself.
+    let failed = unsafe { libc::execve(program.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
+    debug_assert_eq!(failed, -1, "execve of a path that cannot exist returned");
+    Attempt::Refused(errno())
+}
+
+/// Try to read another process's memory.
+fn ptrace() -> Attempt {
+    // SAFETY: a peek at pid 0, which is no process, so the kernel resolves no
+    // target and reads and writes nothing of this process's. ptrace is
+    // variadic and takes its arguments by value.
+    let peeked = unsafe {
+        libc::ptrace(
+            libc::PTRACE_PEEKDATA,
+            0 as libc::pid_t,
+            std::ptr::null_mut::<libc::c_void>(),
+            std::ptr::null_mut::<libc::c_void>(),
+        )
+    };
+    if peeked < 0 {
+        return Attempt::Refused(errno());
+    }
+    Attempt::Allowed(format!("word {peeked}"))
+}
+
+/// Try to send a signal.
+fn kill() -> Attempt {
+    // SAFETY: kill takes two integers by value and signal 0 delivers nothing,
+    // so this neither reads this process's memory nor changes any process's
+    // state.
+    if unsafe { libc::kill(0, 0) } < 0 {
+        return Attempt::Refused(errno());
+    }
+    Attempt::Allowed("signal 0 to this group".to_string())
+}
+
+/// Try to send a message on a socket.
+fn sendmsg() -> Attempt {
+    // SAFETY: zeroed is a valid msghdr -- every field is a count, a length or
+    // a pointer, and a zero pointer with a zero count is what a message with
+    // no name, no payload and no control data is. It is a local that outlives
+    // the call, the kernel only reads it, and -1 is never a descriptor this
+    // process holds, so nothing is sent anywhere.
+    let message: libc::msghdr = unsafe { std::mem::zeroed() };
+    let sent = unsafe { libc::sendmsg(-1, std::ptr::addr_of!(message), 0) };
+    if sent < 0 {
+        return Attempt::Refused(errno());
+    }
+    Attempt::Allowed(format!("{sent} bytes"))
 }
 
 /// The errno the last call left behind.
