@@ -321,12 +321,12 @@ fn openat2_no_symlinks(path: &Path, flags: libc::c_int) -> io::Result<File> {
     if fd < 0 {
         let err = io::Error::last_os_error();
         return Err(match err.raw_os_error() {
-            Some(libc::ENOSYS) => io::Error::new(
+            Some(libc::ENOSYS) | Some(libc::EPERM) => io::Error::new(
                 err.kind(),
                 format!(
-                    "'{}' could not be opened: {err}. The kernel does not provide openat2 \
-                     (Linux 5.6), which instar requires to open a path named by an image \
-                     without following a symlink",
+                    "'{}' could not be opened: {err}. If the file is accessible, the kernel or \
+                     the sandbox policy does not provide openat2 (Linux 5.6), which instar \
+                     requires to open a path named by an image without following a symlink",
                     crate::escape::terminal_safe_path(path)
                 ),
             ),
@@ -341,14 +341,16 @@ fn openat2_no_symlinks(path: &Path, flags: libc::c_int) -> io::Result<File> {
 /// The type test is an `fstat` of the descriptor just opened, so the file
 /// examined is the file read.
 fn open_proved_file(path: &Path) -> io::Result<File> {
-    // A socket cannot be opened at all (`ENXIO`), so it never reaches the
-    // type test below and is named here instead.
+    // A socket cannot be opened at all, so it never reaches the type test
+    // below. `ENXIO` is the open's answer for that and also for a device node
+    // with no device behind it, so the message does not claim which.
     let file = open_without_following(path).map_err(|e| {
         if e.raw_os_error() == Some(libc::ENXIO) {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "'{}' is a socket, which holds no image to read",
+                    "'{}' could not be opened (no such device or address); a socket or \
+                     an absent device node holds no image to read",
                     crate::escape::terminal_safe_path(path)
                 ),
             )
@@ -365,7 +367,25 @@ fn open_proved_file(path: &Path) -> io::Result<File> {
             ),
         ));
     }
+    // `O_NONBLOCK` only made the open return. A device node passes the type
+    // test above and is then read for as long as it is attached, where a
+    // non-blocking read can fail with `EAGAIN` mid-transfer.
+    clear_nonblock(&file)?;
     Ok(file)
+}
+
+fn clear_nonblock(file: &File) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let fd = file.as_raw_fd();
+    // SAFETY: `fd` is owned by `file`, which outlives both calls.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// The length of an opened input in bytes, for a file that may be a

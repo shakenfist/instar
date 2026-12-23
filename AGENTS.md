@@ -24,8 +24,10 @@ than typed by the operator is opened with
 `openat2(RESOLVE_NO_SYMLINKS)`, so that what the backing-path allowlist
 walk proved still holds at the open; `PathOrigin` is which paths that is
 for, and `backing`'s `open_input`, `open_writable` and
-`BackingStore::open_proved` are the opens that honour it. See
-[docs/security.md](docs/security.md#what-a-path-may-name).
+`BackingStore::open_proved` are the opens that honour it. A function that
+walks or opens such a path takes the origin as a parameter rather than
+deriving it from where it sits, so a new call site has to say which it
+is. See [docs/security.md](docs/security.md#what-a-path-may-name).
 
 ## Where the documentation lives
 

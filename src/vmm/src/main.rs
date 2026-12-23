@@ -5142,6 +5142,7 @@ fn classify_parent_walk(
 /// A BackingChain containing all images from top to base, or an error.
 fn discover_backing_chain(
     top_image: &Path,
+    top_origin: PathOrigin,
     sector_size: u32,
     security_config: &config::SecurityConfig,
     chain_use: ChainUse,
@@ -5166,7 +5167,7 @@ fn discover_backing_chain(
     // this, rather than it being derived from how far the walk has got,
     // because the walk has three ways to take a hop and a count would have
     // to agree with all of them.
-    let mut origin = PathOrigin::Argument;
+    let mut origin = top_origin;
 
     loop {
         // Check for circular references
@@ -6398,14 +6399,11 @@ fn open_chain_devices_rw(
         for data_file in image.data_devices() {
             let is_rw = rw_slots.contains(&slot_in_chain);
             let (data_backing, data_size) = if is_rw {
-                debug_assert!(
-                    false,
-                    "an external data file is image-derived, never writable"
-                );
-                (
-                    BackingStore::open_rw_existing(&data_file.path, None)?,
-                    std::fs::metadata(&data_file.path)?.len(),
+                return Err(format!(
+                    "an external data file ('{}') is named by an image and cannot be opened read-write",
+                    terminal_safe_path(&data_file.path)
                 )
+                .into());
             } else {
                 BackingStore::open_proved(&data_file.path)?
             };
@@ -11008,6 +11006,7 @@ fn resolve_image_input(
             let security_config = config::load_config().config.security;
             let chain = discover_backing_chain(
                 path,
+                PathOrigin::Argument,
                 sector_size,
                 &security_config,
                 ChainUse::Compose,
@@ -13500,6 +13499,7 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     } else {
         discover_backing_chain(
             overlay_path,
+            PathOrigin::Argument,
             sector_size,
             &security_config,
             ChainUse::Compose,
@@ -13527,6 +13527,7 @@ fn run_rebase(args: RebaseArgs, verbose: bool) -> Result<(), Box<dyn std::error:
         Some(
             discover_backing_chain(
                 p,
+                PathOrigin::Argument,
                 sector_size,
                 &security_config,
                 ChainUse::Compose,
@@ -13836,13 +13837,13 @@ fn run_commit(args: CommitArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // Backing-writability pre-check. We need O_RDWR for the
     // commit's data and metadata writes; surface a clearer
     // message than KVM-side EACCES.
-    let Ok(backing_rw_file) = backing::open_writable(&resolved_backing_path, backing_origin) else {
-        return Err(format!(
-            "commit: backing file '{}' is not writable",
-            terminal_safe_path(&resolved_backing_path)
-        )
-        .into());
-    };
+    let backing_rw_file =
+        backing::open_writable(&resolved_backing_path, backing_origin).map_err(|e| {
+            format!(
+                "commit: backing file '{}' could not be opened for writing: {e}",
+                terminal_safe_path(&resolved_backing_path)
+            )
+        })?;
 
     let backing_probe =
         probe_commit_target(&resolved_backing_path, None, "backing", backing_origin)?;
@@ -13951,6 +13952,7 @@ fn run_commit(args: CommitArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // these slots.
     let backing_chain_full = discover_backing_chain(
         &resolved_backing_path,
+        backing_origin,
         sector_size,
         &security_config,
         ChainUse::ComposeTopOnly,
@@ -17607,6 +17609,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
         // cannot.
         match discover_backing_chain(
             input_path,
+            PathOrigin::Argument,
             args.sector_size,
             &security_config,
             ChainUse::Report,
@@ -18861,6 +18864,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
             // it is never going to validate.
             match discover_backing_chain(
                 input_path,
+                PathOrigin::Argument,
                 args.sector_size,
                 &security_config,
                 ChainUse::Compose,
@@ -19495,6 +19499,7 @@ fn confirm_backing_opens(path: &Path, sector_size: u32) -> Result<(), Box<dyn st
     let security_config = config::load_config().config.security;
     match discover_backing_chain(
         path,
+        PathOrigin::Argument,
         sector_size,
         &security_config,
         ChainUse::ComposeTopOnly,

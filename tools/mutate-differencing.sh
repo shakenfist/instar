@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=287
+EXPECTED_CASES=288
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -1993,6 +1993,19 @@ rust_case 'vmm-data-file-read-side-ungated' 'src/vmm/src/fetch/scope.rs' \
     '            Self::Refuse(Refusal::DataFile { op }) if false => Some(op), // MUTATED' \
     instar 'a_data_file_is_gated_in_the_direction_the_subcommand_opens_it'
 
+# The walk tags each hop it takes `Walked`, which is what sends the probe
+# of that image through the proved open rather than through a second open
+# of the name. Tagging the hop `Argument` instead is the state before the
+# chain carried an origin at all: the probe opens the reference blocking,
+# and a FIFO named as a backing file waits there for a writer. The test
+# below has a timeout, so the hang is what fails it.
+integration_case 'vmm-chain-hop-origin-not-carried' "${VMM_MAIN_LIB}" \
+    '                        current = backing_resolved;
+                        origin = PathOrigin::Walked;' \
+    '                        current = backing_resolved;
+                        origin = PathOrigin::Argument; // MUTATED' \
+    'test_input_gate.TestWalkedReferenceType.test_fifo_backing_reference_is_refused_from_the_descriptor'
+
 # --- qcow2 data-file entries qemu refuses (#803) ----------------------
 #
 # qemu's read path applies two rules to an image with an external data
@@ -2311,6 +2324,7 @@ REBASE_TWO_CHAINS="${REBASE_COMPOSES}.test_rebase_onto_a_new_backing_keeps_the_t
 integration_case 'bench-host-capability-reverted-to-unsupported' "${VMM_MAIN}" \
     '            let chain = discover_backing_chain(
                 path,
+                PathOrigin::Argument,
                 sector_size,
                 &security_config,
                 ChainUse::Compose,
@@ -2318,6 +2332,7 @@ integration_case 'bench-host-capability-reverted-to-unsupported' "${VMM_MAIN}" \
             )' \
     '            let chain = discover_backing_chain(
                 path,
+                PathOrigin::Argument,
                 sector_size,
                 &security_config,
                 ChainUse::Compose,
@@ -2414,6 +2429,7 @@ COMMIT_ANCESTOR_ABSENT="${COMMIT_ANCESTOR}.test_commit_succeeds_when_the_differe
 integration_case 'commit-host-capability-reverted-to-supported' "${VMM_MAIN}" \
     '    let backing_chain_full = discover_backing_chain(
         &resolved_backing_path,
+        backing_origin,
         sector_size,
         &security_config,
         ChainUse::ComposeTopOnly,
@@ -2421,6 +2437,7 @@ integration_case 'commit-host-capability-reverted-to-supported' "${VMM_MAIN}" \
     )' \
     '    let backing_chain_full = discover_backing_chain(
         &resolved_backing_path,
+        backing_origin,
         sector_size,
         &security_config,
         ChainUse::ComposeTopOnly,

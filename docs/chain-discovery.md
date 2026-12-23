@@ -154,9 +154,20 @@ A reference is checked in this order:
    directory is not refused, and does not need to be: the path is still
    one the allowlist admits. The length instar gives the guest comes from
    that descriptor rather than from a third look at the path. A reference
-   naming a FIFO or a socket is refused here by name, since neither holds
-   an image (a FIFO is not waited on: the open does not block, and a
-   socket cannot be opened at all); see [Security](security.md#what-a-path-may-name).
+   naming a FIFO or a socket is refused as what it is, from the
+   descriptor the open returned, since neither holds an image (a FIFO is
+   not waited on: the open does not block, and a socket cannot be opened
+   at all); see [Security](security.md#what-a-path-may-name).
+
+Which of those two opens a path gets is carried rather than inferred.
+`discover_backing_chain` is told the origin of the image it was handed --
+an argument for every caller but `commit`, which hands it a backing
+reference it has already resolved -- and sets it to walked at each hop it
+takes. A hop left tagged as an argument opens the reference by name and
+blocking, which is how a FIFO named as a backing file waited for a writer
+that never came; `tools/mutate-differencing.sh` restores exactly that in
+`vmm-chain-hop-origin-not-carried`, and the test it names fails by
+timing out.
 
 ### Configuration
 
