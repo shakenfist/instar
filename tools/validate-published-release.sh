@@ -76,11 +76,27 @@ echo "--- Downloading and installing the package ---"
 if [ "$PKG_TYPE" = "deb" ]; then
     ASSET="instar_${REL_VERSION}-1_amd64.deb"
     curl -fsSL -o "$ASSET" "${BASE_URL}/${ASSET}"
-    sudo apt-get update -qq
+    # Through the apt wrapper, on the same terms as the dnf wrapper in
+    # the rpm branch below and for the same reason: a Debian or Ubuntu
+    # mirror caught part way through publishing would otherwise read as
+    # a broken release artifact, which is the one thing this script is
+    # meant to be able to tell you. The clone test, and why it is a
+    # string comparison rather than a file test, is explained there.
+    APT_WRAPPER="${REPO_ROOT}/tools/ci/apt-get.sh"
+    if [ "${SCRIPT_DIR}" = "${REPO_ROOT}/tools" ] && [ -f "$APT_WRAPPER" ]; then
+        apt_get() { APT_GET='sudo apt-get' bash "$APT_WRAPPER" "$@"; }
+    else
+        echo "note: $0 is not a clone's own copy with $APT_WRAPPER" \
+            "beside it, so calling apt-get directly." >&2
+        echo "      A mirror mid-push will fail the install below;" \
+            "rerun before blaming the artifact." >&2
+        apt_get() { sudo apt-get "$@"; }  # direct apt-get: no wrapper beside a lone copy
+    fi
+    apt_get update -qq
     # qemu-utils provides qemu-img for the fixture; instar has no build
     # dependency on it.
-    sudo apt-get install -y -q qemu-utils
-    sudo apt-get install -y -q "./${ASSET}"
+    apt_get install -y -q qemu-utils
+    apt_get install -y -q "./${ASSET}"
 else
     ASSET="instar-${REL_VERSION}-1.x86_64.rpm"
     curl -fsSL -o "$ASSET" "${BASE_URL}/${ASSET}"

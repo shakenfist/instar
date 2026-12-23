@@ -112,7 +112,7 @@ if ! command -v shellcheck >/dev/null 2>&1; then
     printf 'actionlint hands every workflow run: block to shellcheck and\n' >&2
     printf 'reports nothing at all when it cannot find it, so without one\n' >&2
     printf 'the actionlint hook passes whatever the workflows contain.\n' >&2
-    printf 'Install it (Debian: apt-get install shellcheck) and re-run.\n' >&2
+    printf 'Install it (Debian: apt-get install shellcheck) and re-run.\n' >&2  # direct apt-get: advice printed for a human, not a call
     exit 1
 fi
 

@@ -344,10 +344,12 @@ any command that failed on a held lock, inside one five-minute deadline
 genuinely wedged apt still fails the step. `tools/ci/test-apt-get.sh`
 checks the retry logic against a fake `apt-get`.
 
-`apt-get` run inside a fresh container needs none of this, since nothing
-else in the container is running apt, and calls it directly.
+`apt-get` run inside a fresh container needs none of *this*: nothing
+else in the container is running apt, so no lock is contended. It needs
+the other half of the same wrapper, because the mirrors it resolves
+against are the same mirrors -- see the next section.
 
-### Distro mirrors and dnf
+### Distro mirrors, apt and dnf
 
 The container legs have the mirror-image problem, and it is not about
 locks. Installing a package resolves its dependencies against the
@@ -407,6 +409,31 @@ the wrapper's stdout captures dnf's diagnostics with it -- group an
 a redirection on a list binds to its last command alone. And where a
 fallback arm exists at all, give it a short `DNF_RETRY_TIMEOUT` so that
 the waiting is paid once per install rather than once per arm.
+
+apt fails the same way and for the same reason -- a mirror part way
+through publishing answers `Hash Sum mismatch` while its indices
+disagree with what `InRelease` signs, or 404s a payload that index still
+names -- so `tools/ci/apt-get.sh` retries those wordings too, on the
+same five-minute deadline it uses for locks. #943 gave the rpm arms of
+the container legs their wrapper and left the deb arms beside them
+calling `apt-get` directly, which is the gap #955 recorded and this
+closes: the deb arms of `tools/test-package-functional.sh`,
+`tools/test-package-install.sh` and `tools/probe-qemu-versions.sh`, and
+the deb branch of `tools/validate-published-release.sh`, all go through
+the wrapper now. `tools/ci/test-apt-get.sh` fails on any `apt-get` in
+`tools/` or the workflows that does not, unless its line ends in
+`# direct apt-get: <reason>`, exactly as `tools/ci/test-dnf.sh` does for
+dnf.
+
+What the wrapper does between attempts depends on the subcommand, which
+is why it has to come first. An `update` is retried as it stands, with
+the partial downloads discarded so a half-fetched index cannot be
+reused; anything else is retried after an `update`, because a payload
+the mirror has rotated away stays missing for as long as the local
+index names it. That recovery update is best-effort: a retry against a
+stale index is no worse than no retry at all. Inside a container, set
+`APT_GET=apt-get` -- the wrapper defaults to `sudo apt-get`, and no
+distro image carries sudo.
 
 It has four callers:
 

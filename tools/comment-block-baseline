@@ -87,7 +87,7 @@
 43 27 tools/audit/wave1.sh
 37 21 tools/audit/wave2-mechanical.sh
 20 20 tools/check-no-capability-claims.py
-30 30 tools/ci/apt-get.sh
+44 44 tools/ci/apt-get.sh
 46 46 tools/ci/bump-rust-nightly.sh
 92 47 tools/ci/check-devcontainer-pins.sh
 40 40 tools/ci/check-doc-phrases.sh
