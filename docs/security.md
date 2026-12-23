@@ -242,6 +242,14 @@ output is not refused here, because a read-write open of one returns rather
 than waiting: `create -f raw` on a FIFO fails at its `ftruncate` and leaves
 the node alone, which is behaviour the tests pin.
 
+A relative `-b` is tested where the operation will open it. `create`,
+`rebase` and `commit` each join one onto the directory of the image they
+work on, as `qemu-img` does, so the gate joins it the same way rather than
+stat'ing the cwd -- a file of that name in the cwd is not the file that will
+be opened, and the file beside the image is. Skipping the reference instead
+left `instar rebase -b base.qcow2 overlay.qcow2` hanging on a FIFO beside
+the overlay.
+
 **A path read out of an image is opened as the walk proved it.** The
 allowlist walk establishes that every component of a backing path is
 symlink-free and inside the allowlist, and returns the physical path it

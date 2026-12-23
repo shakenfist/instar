@@ -44,7 +44,9 @@ sudo apt install "./instar_${VERSION}-1_amd64.deb"
 ```
 
 RPM and tarball artifacts are also published; you need Linux 5.6 or newer with KVM
-access (`/dev/kvm`) and glibc 2.31 or newer. See
+access (`/dev/kvm`) and glibc 2.31 or newer. The kernel is the binding one of the
+two, so Ubuntu 20.04 LTS, whose glibc is 2.31 but whose stock kernel is 5.4, is
+not supported. See
 [docs/installation.md](https://github.com/shakenfist/instar/blob/develop/docs/installation.md)
 for all package formats, system requirements, and building from source.
 

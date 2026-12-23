@@ -321,12 +321,21 @@ fn openat2_no_symlinks(path: &Path, flags: libc::c_int) -> io::Result<File> {
     if fd < 0 {
         let err = io::Error::last_os_error();
         return Err(match err.raw_os_error() {
-            Some(libc::ENOSYS) | Some(libc::EPERM) => io::Error::new(
+            Some(libc::ENOSYS) => io::Error::new(
                 err.kind(),
                 format!(
-                    "'{}' could not be opened: {err}. If the file is accessible, the kernel or \
-                     the sandbox policy does not provide openat2 (Linux 5.6), which instar \
-                     requires to open a path named by an image without following a symlink",
+                    "'{}' could not be opened: {err}. The kernel does not provide openat2 \
+                     (Linux 5.6), which instar requires to open a path named by an image \
+                     without following a symlink",
+                    crate::escape::terminal_safe_path(path)
+                ),
+            ),
+            Some(libc::EPERM) => io::Error::new(
+                err.kind(),
+                format!(
+                    "'{}' could not be opened: {err}. A read-write open of an immutable or \
+                     append-only file reports this, and so does a seccomp policy that blocks \
+                     openat2; which of the two it is, is not knowable from here",
                     crate::escape::terminal_safe_path(path)
                 ),
             ),
@@ -1662,6 +1671,50 @@ mod tests {
             .expect("the open returns without a writer")
             .expect_err("a FIFO holds no image");
         assert!(error.to_string().contains("a named pipe"), "{error}");
+    }
+
+    #[test]
+    fn a_proved_device_node_is_measured_by_seeking_and_left_blocking() {
+        // A device node is the one supported input whose length is not in
+        // its stat, so it is the case `input_length`'s seek and
+        // `clear_nonblock` both exist for: the open sets `O_NONBLOCK` so
+        // that a FIFO cannot wait, and a device read with it still set can
+        // fail `EAGAIN` part way through a transfer. `/dev/zero` is a
+        // character device of length zero by either measure, so the
+        // assertion that carries the weight is the flag.
+        let (store, _length) =
+            BackingStore::open_proved(Path::new("/dev/zero")).expect("a device node opens");
+        let Storage::Single(file) = &store.storage else {
+            panic!("a device node opens as a single file");
+        };
+        use std::os::unix::io::AsRawFd;
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0, "F_GETFL failed");
+        assert_eq!(
+            flags & libc::O_NONBLOCK,
+            0,
+            "a device node was left non-blocking, so a read of it can fail EAGAIN"
+        );
+    }
+
+    #[test]
+    fn a_proved_path_naming_a_socket_is_refused_by_name() {
+        // A socket is the one unreadable type that fails in the open rather
+        // than the type test: `ENXIO` comes back before there is a
+        // descriptor to fstat. Without the remap the operator reads "no such
+        // device or address" about a file that is plainly there.
+        let (_tmp, dir) = physical_tempdir();
+        let socket = dir.join("backing.qcow2");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("the socket binds");
+
+        let error = BackingStore::open_proved(&socket)
+            .map(|_| ())
+            .expect_err("a socket holds no image");
+        let sentence = error.to_string();
+        assert!(
+            sentence.contains("no such device or address") && sentence.contains("socket"),
+            "the refusal must name the cause and the file type: {sentence}"
+        );
     }
 
     #[test]

@@ -652,7 +652,7 @@ self_test() {
 # phase's definition of done asks the two to stay in step, which until
 # now was a promise kept by hand. Asserting it makes the drift a
 # failure instead of a documentation bug nobody reads.
-EXPECTED_CASES=288
+EXPECTED_CASES=291
 
 check_case_count() {
     # Only meaningful for a whole run; a selection is expected to be short.
@@ -2005,6 +2005,46 @@ integration_case 'vmm-chain-hop-origin-not-carried' "${VMM_MAIN_LIB}" \
     '                        current = backing_resolved;
                         origin = PathOrigin::Argument; // MUTATED' \
     'test_input_gate.TestWalkedReferenceType.test_fifo_backing_reference_is_refused_from_the_descriptor'
+
+# The gate stats a relative backing reference where the operation will
+# open it, beside the image. Skipping it instead is the state in which
+# `rebase -b base.qcow2 overlay.qcow2` passed the gate and then blocked on
+# a FIFO of that name beside the overlay, with no output: the #1173 hang
+# reached through the one argument shape the gate did not resolve.
+rust_case 'vmm-relative-backing-reference-ungated' 'src/vmm/src/fetch/scope.rs' \
+    '            let Some(dir) = anchor.as_deref().and_then(std::path::Path::parent) else {
+                continue;
+            };
+            path = dir.join(&path);' \
+    '            continue; // MUTATED' \
+    instar 'fetch::scope::tests::a_relative_backing_reference_is_judged_beside_the_image'
+
+# A chain says where its own top came from. Deriving it from the position
+# instead calls index 0 an argument in every chain -- including the
+# parents-only sub-chain `rebase` attaches, whose every entry is a
+# reference an image named. That is the inference `AGENTS.md` forbids, and
+# it opens a walked path by name.
+rust_case 'vmm-chain-top-origin-derived-from-position' "${CHAIN_LIB}" \
+    '        if position == 0 {
+            self.top_origin
+        } else {
+            PathOrigin::Walked
+        }' \
+    '        if position == 0 {
+            PathOrigin::Argument // MUTATED
+        } else {
+            PathOrigin::Walked
+        }' \
+    instar 'open_chain_devices_rw_refuses_a_walked_image_in_a_writable_slot'
+
+# A descriptor's own allocation is measured from the descriptor the
+# resolution read. Zeroing it is what a failed re-open of the name reported
+# before the figure came back with the extents: an allocation of zero, which
+# is a readable empty descriptor and not a failure.
+rust_case 'vmm-descriptor-length-not-measured' "${CHAIN_LIB}" \
+    '    let descriptor_size = descriptor_metadata.len();' \
+    '    let descriptor_size = 0; // MUTATED' \
+    instar 'chain::tests::a_resolution_reports_the_length_of_the_descriptor_it_read'
 
 # --- qcow2 data-file entries qemu refuses (#803) ----------------------
 #

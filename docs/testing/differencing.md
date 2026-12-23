@@ -119,7 +119,7 @@ guards. See the VHD and VHDX notes in
 [chain-config.md](../chain-config.md#format-specific-notes) for the
 composing path being guarded.
 
-There are **288 cases**, in twenty-six groups. The prose below
+There are **291 cases**, in twenty-six groups. The prose below
 describes each group, with sub-totals nested inside the larger ones; this
 table is the flat version, so the sum can be checked in one pass. The
 headline, `EXPECTED_CASES` and the case count the script itself reports
@@ -141,7 +141,7 @@ total, so it is the figure to re-derive if two numbers disagree.
 | subcluster | 3 |
 | data device | 12 |
 | descriptor attachment | 7 |
-| host-side open discipline | 3 |
+| host-side open discipline | 6 |
 | split descriptor | 7 |
 | split flat create | 5 |
 | data-file entry | 8 |
@@ -156,7 +156,7 @@ total, so it is the figure to re-derive if two numbers disagree.
 | split convert | 14 |
 | split measure | 6 |
 | split check | 25 |
-| **total** | **288** |
+| **total** | **291** |
 
 Forty-seven cover the writer. Twenty-four mutate a library crate
 (`create`, `vhd`, `vhdx`) and are caught by a Rust unit or round-trip
@@ -469,8 +469,9 @@ among the extents would contribute its whole span as zero padding and
 the read would succeed -- a wrong answer reported as a success, where
 qemu-img cannot get the node's length and errors out.
 
-Then **3 host-side open discipline cases**, on the places where the
-host opens a path an image chose. The first restores the open-by-name of
+Then **6 host-side open discipline cases**, on the places where the
+host opens a path an image chose, and on the gate that stands in front of
+the ones it did not. The first restores the open-by-name of
 the backing file `commit` probes for writability, which with no `-b` is
 the overlay's own recorded reference: the probe then answers for
 whatever a symlink planted since the allowlist walk points at, and the
@@ -485,6 +486,23 @@ image opens the reference by name and blocking, so a FIFO named as a
 backing file waits there for a writer. It is the only case in the group
 caught by a hang rather than by a verdict -- the test's timeout is the
 assertion, which is also why it is the group's slowest.
+
+The fourth makes the argument gate skip a relative backing reference
+instead of stat'ing it beside the image the operation will resolve it
+against. That is the state in which `rebase -b base.qcow2 overlay.qcow2`
+reached the chain probe with a FIFO of that name beside the overlay and
+blocked there: the same hang as the third case, through the one argument
+shape the gate did not resolve. The fifth derives a chain image's origin
+from its position rather than reading it off the chain, which calls index
+0 an argument in every chain -- including the parents-only sub-chain
+`rebase` attaches, whose first entry is a reference an image named. Both
+are caught by a verdict, because the path a writable slot is refused on is
+where the position rule and the carried one disagree observably. The sixth
+zeroes the length a VMDK descriptor resolution reports for the descriptor
+itself, which is what a re-open of the name reported when it failed; nothing
+read that field before the case was written, because `info --chain`
+re-measures a descriptor where it prints it and the guest's own device table
+is the only other reader.
 
 Then **7 split-descriptor cases**, on the emitter that writes a
 `twoGbMaxExtentSparse` or `twoGbMaxExtentFlat` descriptor. The

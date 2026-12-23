@@ -283,12 +283,44 @@ impl ChainImage {
 pub struct BackingChain {
     /// Images in the chain, from top (index 0) to base (last index)
     pub images: Vec<ChainImage>,
+    /// Where the path of `images[0]` came from. Every later entry was read
+    /// out of the entry above it, so only the top can be either.
+    ///
+    /// Carried rather than inferred from the position, because a chain is
+    /// also built by stripping the top off another one: `rebase` and
+    /// `commit` each attach a parents-only sub-chain, whose first entry is a
+    /// reference the allowlist walk resolved and must therefore be opened
+    /// without following a symlink. Reading `Argument` off index 0 opened
+    /// that entry by name, which is the second unproved resolution issue
+    /// #660 is about.
+    top_origin: PathOrigin,
 }
 
 impl BackingChain {
-    /// Create a new empty backing chain
-    pub fn new() -> Self {
-        Self { images: Vec::new() }
+    /// Create a new empty backing chain whose top image came from
+    /// `top_origin`.
+    ///
+    /// The origin is a parameter because no property of an empty chain can
+    /// tell the caller's intent, and because the caller is the only thing
+    /// that knows: it either named the top itself or sliced it off a walk.
+    pub fn new(top_origin: PathOrigin) -> Self {
+        Self {
+            images: Vec::new(),
+            top_origin,
+        }
+    }
+
+    /// Where the path of the image at `position` came from.
+    ///
+    /// `images` is ordered top to base, so every entry past the first is a
+    /// reference read out of the one above it and resolved by the allowlist
+    /// walk, whatever the chain's own top was.
+    pub fn origin_of(&self, position: usize) -> PathOrigin {
+        if position == 0 {
+            self.top_origin
+        } else {
+            PathOrigin::Walked
+        }
     }
 
     /// Get the number of images in the chain
@@ -339,12 +371,6 @@ impl BackingChain {
     /// Get all images as a slice
     pub fn images(&self) -> &[ChainImage] {
         &self.images
-    }
-}
-
-impl Default for BackingChain {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -1244,6 +1270,15 @@ pub struct ResolvedVmdkDescriptor {
     /// Parent filename hint from descriptor, if present.
     /// Analogous to QCOW2 backing-filename.
     pub parent_hint: Option<String>,
+    /// The descriptor file's own length in bytes, which `info` reports as
+    /// the image's allocation.
+    ///
+    /// Measured here, from the `fstat` of the descriptor this resolution
+    /// read, rather than by the caller from a fresh open of the name: the
+    /// figure then describes the descriptor whose extents are below it, and
+    /// the resolution the caller would have done cannot fail into a zero
+    /// that reads as an empty file.
+    pub descriptor_size: u64,
 }
 
 impl ResolvedVmdkDescriptor {
@@ -1436,12 +1471,14 @@ pub fn resolve_vmdk_flat_descriptor_from(
     // FIFO: an argument that names one is refused before any open by
     // `fetch::scope::check_input_file_type` (issue #1173), and a path an
     // image named arrives here under `O_NONBLOCK`.
-    if !file.metadata()?.is_file() {
+    let descriptor_metadata = file.metadata()?;
+    if !descriptor_metadata.is_file() {
         return Err(ChainError::PathResolutionError(format!(
             "VMDK descriptor '{}' is not a regular file",
             crate::escape::terminal_safe_path(descriptor_path)
         )));
     }
+    let descriptor_size = descriptor_metadata.len();
     // One byte over the cap is read: a descriptor exactly on the limit is
     // accepted and the first byte past it proves the file is too long.
     // The read runs to EOF so a short read cannot lose a trailing extent
@@ -1593,6 +1630,7 @@ pub fn resolve_vmdk_flat_descriptor_from(
         extents: resolved_extents,
         virtual_size,
         parent_hint,
+        descriptor_size,
     })
 }
 
@@ -1609,8 +1647,9 @@ pub fn resolve_vmdk_flat_descriptor_from(
 ///
 /// A file that is not a regular file is not a descriptor, deliberately: a
 /// descriptor on a device node would resolve its relative extent references
-/// against `/dev`. The peek also stops consuming the first 64 bytes of a
-/// character device that is a pipe, such as `/dev/stdin`.
+/// against `/dev`. The same guard keeps the peek from consuming the first 64
+/// bytes of whatever `/dev/stdin` names -- a terminal when stdin is one, the
+/// pipe of `cat image.vmdk | instar info /dev/stdin` when it is not.
 pub fn peek_is_vmdk_descriptor(path: &Path) -> std::io::Result<bool> {
     peek_is_vmdk_descriptor_from(path, PathOrigin::Argument)
 }
@@ -1826,7 +1865,7 @@ mod tests {
 
     #[test]
     fn test_backing_chain_operations() {
-        let mut chain = BackingChain::new();
+        let mut chain = BackingChain::new(PathOrigin::Argument);
         assert!(chain.is_empty());
         assert_eq!(chain.len(), 0);
 
@@ -2859,6 +2898,34 @@ mod tests {
         header[vmdk::GRAIN_SIZE_OFFSET..vmdk::GRAIN_SIZE_OFFSET + 8]
             .copy_from_slice(&grain_size_sectors.to_le_bytes());
         std::fs::write(path, header).unwrap();
+    }
+
+    #[test]
+    fn a_resolution_reports_the_length_of_the_descriptor_it_read() {
+        // The figure goes into the chain config as the descriptor device's
+        // allocation. It is taken from the `fstat` of the descriptor this
+        // resolution opened, so that it describes the file whose extents are
+        // below it; the caller used to re-open the name for it and flatten a
+        // failure to zero, which reads as an empty descriptor and is
+        // indistinguishable from one.
+        let tmp = TempDir::new().unwrap();
+        let descriptor = tmp.path().join("flat.vmdk");
+        let extent = tmp.path().join("flat-flat.vmdk");
+        let text = "# Disk DescriptorFile\n\
+                    version=1\n\
+                    CID=1\n\
+                    createType=\"monolithicFlat\"\n\
+                    RW 2048 FLAT \"flat-flat.vmdk\" 0\n";
+        std::fs::write(&descriptor, text).unwrap();
+        std::fs::write(&extent, vec![0u8; 2048 * 512]).unwrap();
+
+        let resolved =
+            resolve_vmdk_flat_descriptor(&descriptor, &default_security_config()).unwrap();
+        assert_eq!(resolved.descriptor_size, text.len() as u64);
+        assert_ne!(
+            resolved.descriptor_size, 0,
+            "a zero allocation is what a failed re-open used to report"
+        );
     }
 
     /// Resolve a two-extent descriptor whose lines declare `kinds`,

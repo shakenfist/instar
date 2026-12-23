@@ -169,6 +169,15 @@ that never came; `tools/mutate-differencing.sh` restores exactly that in
 `vmm-chain-hop-origin-not-carried`, and the test it names fails by
 timing out.
 
+A chain carries the origin of its own top image for the same reason, rather
+than letting a reader take index 0 for an argument. `rebase` and `commit`
+each attach a parents-only sub-chain, built by stripping the top off a
+discovered chain: every entry of one, the first included, is a reference an
+image named. A writable slot is the place where the two rules disagree
+visibly, because such a slot is opened by name and so may only ever hold a
+path the operator typed; `vmm-chain-top-origin-derived-from-position`
+restores the positional rule and that refusal is what catches it.
+
 ### Configuration
 
 The allowlist can be configured via the config file:

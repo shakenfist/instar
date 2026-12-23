@@ -481,34 +481,52 @@ pub fn check_url_scope(command: &Commands) -> Result<(), String> {
 /// the chain code use it because a path an *image* named cannot reach this
 /// gate; the type refusal is what an argument gets.
 ///
-/// The gate speaks for an argument spelled the way the operation will open it: an input path, or an
-/// absolute backing reference. A relative backing reference is left to the operation, which resolves
-/// it against the output image and (for `create`) already refuses a non-regular file.
+/// A relative backing reference is stat'ed where the operation will open it:
+/// joined onto the directory of the image the command creates or modifies,
+/// which is how `create`, `rebase` and `commit` each resolve one. Skipping it
+/// instead left `rebase -b base.qcow2 overlay.qcow2` hanging on a FIFO beside
+/// the overlay -- the #1173 failure this gate exists to close -- because only
+/// `create` refuses a non-regular file on its own.
 ///
 /// A path that cannot be stat'ed is left alone. A missing input is the
 /// operation's own error to report, and saying so here would make the gate
 /// speak for every absent file in the tool.
 pub fn check_input_file_type(command: &Commands) -> Result<(), String> {
-    for (arg, verdict) in verdicts(command) {
+    let classified = verdicts(command);
+    // The image a relative backing reference is relative to. Every
+    // subcommand that takes such a reference names exactly one image it
+    // creates or modifies, and resolves the reference against that image's
+    // directory; `measure -o backing_file=` is the one classified reference
+    // with no such image, and every parser rejects that key.
+    let anchor = classified.iter().find_map(|(arg, verdict)| match verdict {
+        Verdict::Refuse(Refusal::Creates { .. }) | Verdict::Refuse(Refusal::InPlace { .. }) => {
+            Some(std::path::PathBuf::from(arg.as_ref()))
+        }
+        _ => None,
+    });
+    for (arg, verdict) in &classified {
         let Some(op) = verdict.reads() else { continue };
-        if names_a_url(&arg) {
+        if names_a_url(arg) {
             continue;
         }
-        // A relative backing reference is resolved against the output image's directory by the
-        // operation, not against the cwd, so a stat here would name a different file.
-        if matches!(verdict, Verdict::Refuse(Refusal::Backing { .. }))
-            && !std::path::Path::new(arg.as_ref()).is_absolute()
-        {
-            continue;
+        let mut path = std::path::PathBuf::from(arg.as_ref());
+        if matches!(verdict, Verdict::Refuse(Refusal::Backing { .. })) && !path.is_absolute() {
+            // `Path::parent` of a bare filename is the empty path, which
+            // joins to the reference itself and so stats it in the cwd --
+            // the same file the operation's own `unwrap_or(".")` reaches.
+            let Some(dir) = anchor.as_deref().and_then(std::path::Path::parent) else {
+                continue;
+            };
+            path = dir.join(&path);
         }
-        let Ok(metadata) = std::fs::metadata(std::path::Path::new(arg.as_ref())) else {
+        let Ok(metadata) = std::fs::metadata(&path) else {
             continue;
         };
         if let Some((kind, clause)) = crate::backing::unreadable_file_type(&metadata) {
             return Err(format!(
                 "{op}: instar cannot read '{}', because it is {kind}: it holds no image, and \
                  {clause}; pass a regular file or a device node",
-                crate::escape::terminal_safe_path(std::path::Path::new(arg.as_ref()))
+                crate::escape::terminal_safe_path(&path)
             ));
         }
     }
@@ -596,12 +614,20 @@ mod tests {
         &["instar", "config"],
     ];
 
-    /// Keys that end in `_file` and name something that is not an image
-    /// path the gate classifies, with the reason each is exempt.
+    /// Path-shaped keys that name something that is not an image the gates
+    /// classify, with the reason each is exempt from both of them.
     ///
-    /// Both are credential paths rather than images: they name a file holding
-    /// a passphrase, which instar reads and never serves over a fetcher, and
-    /// `verdicts` excludes them by name in its own documentation.
+    /// Both are credential paths rather than images: they name a file
+    /// holding a passphrase, and `verdicts` excludes them by name in its own
+    /// documentation. For [`check_url_scope`] the reason is that instar
+    /// reads such a file and never serves it over a fetcher. For
+    /// [`check_input_file_type`] the reason is different, because these are
+    /// host-read paths and `--luks-passphrase-file <fifo>` does wait for a
+    /// writer: a passphrase piped in rather than left on disk is a
+    /// deliberate way to pass a secret, so the wait is the operator asking
+    /// for it on a flag they typed, not a hang on a file an image named.
+    /// They are clap flags rather than `-o` keys, so no verdict speaks for
+    /// them either way.
     const NOT_IMAGE_PATHS: &[&str] = &["luks_passphrase_file", "qcow2_password_file"];
 
     #[test]
@@ -616,10 +642,14 @@ mod tests {
         // its phase, and one escaped quote reads everything wrong while
         // passing. The known keys are asserted below for the same reason.
         //
-        // Limits: only main.rs, and only keys ending `_file` or `_file_raw`.
+        // Scanned is every string literal in main.rs, not the `-o` keys:
+        // nothing tells a parser's key from a clap `conflicts_with_all` name,
+        // which is why `luks_passphrase_file` turns up, and reading too much
+        // is the safe direction. `_path` and `_dir` match nothing today, and
+        // are scanned so a first key named that way arrives classified.
         let source = include_str!("../main.rs");
         let mut keys = Vec::new();
-        for suffix in ["_file\"", "_file_raw\""] {
+        for suffix in ["_file\"", "_file_raw\"", "_path\"", "_dir\""] {
             for (at, _) in source.match_indices(suffix) {
                 let close = at + suffix.len() - 1;
                 let open = source[..close]
@@ -817,13 +847,44 @@ mod tests {
         let name = format!("scope-test-relative-backing-{}.qcow2", std::process::id());
         let fifo = std::path::PathBuf::from(&name);
         mkfifo(&fifo);
-        let argv: Vec<String> = ["instar", "create", "-b", &name, "out.qcow2", "1G"]
+        let tmp = tempfile::TempDir::new().unwrap();
+        let out = tmp.path().join("out.qcow2");
+        let argv: Vec<String> = ["instar", "create", "-b", &name, out.to_str().unwrap(), "1G"]
             .iter()
             .map(|token| token.to_string())
             .collect();
         let verdict = check_input_file_type(&command(&argv));
         std::fs::remove_file(&fifo).unwrap();
         assert!(verdict.is_ok(), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_relative_backing_reference_is_judged_beside_the_image() {
+        // `rebase -b base.qcow2 overlay.qcow2` opens `base.qcow2` beside the
+        // overlay, and a FIFO there hung the host with no output: the gate
+        // used to skip every relative reference, so only `create`, which
+        // refuses a non-regular file itself, was covered. Each subcommand is
+        // asserted rather than one standing for the others, because the
+        // directory the reference is joined onto is read out of a different
+        // argument for each of them.
+        for op in ["rebase", "commit", "create"] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let image = tmp.path().join("overlay.qcow2");
+            mkfifo(&tmp.path().join("base.qcow2"));
+            let mut argv = vec![
+                "instar".to_string(),
+                op.to_string(),
+                "-b".to_string(),
+                "base.qcow2".to_string(),
+                image.to_str().unwrap().to_string(),
+            ];
+            if op == "create" {
+                argv.push("1G".to_string());
+            }
+            let sentence = check_input_file_type(&command(&argv))
+                .expect_err(&format!("{op} accepted a FIFO as its backing"));
+            assert!(sentence.contains("a named pipe"), "{op}: {sentence}");
+        }
     }
 
     #[test]

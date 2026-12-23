@@ -46,6 +46,63 @@ class TestInputGate(InstarTestBase):
         self.assertNotEqual(rc, 0, stderr)
         self.assertIn('socket', stderr)
 
+    def test_a_symlinked_argument_still_opens(self):
+        """The gate refuses a file type, never a spelling.
+
+        An argument is the operator's to spell as they like, symlinks
+        included, and only a path read out of an image is opened with
+        `RESOLVE_NO_SYMLINKS`. Nothing else asserts that exception, so
+        tightening the argument opens would pass every other test here.
+        """
+        if shutil.which('qemu-img') is None:
+            self.skipTest('qemu-img not available')
+        with tempfile.TemporaryDirectory() as td:
+            real = Path(td) / 'real.qcow2'
+            r = subprocess.run(
+                ['qemu-img', 'create', '-q', '-f', 'qcow2', str(real), '4M'],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, r.returncode, r.stderr)
+            link = Path(td) / 'link.qcow2'
+            link.symlink_to(real)
+            stderr, rc = self.run_info(link)
+        self.assertEqual(rc, 0, stderr)
+
+
+class TestRelativeBackingReferenceType(InstarTestBase):
+    """A relative `-b` naming a FIFO is refused, not waited on.
+
+    `rebase` and `commit` join a relative reference onto the directory of
+    the image they work on, so the gate has to stat it there: judged
+    against the cwd instead, a FIFO beside the overlay passed the gate and
+    the chain probe then blocked on it with no output, which is the #1173
+    failure in a second guise. Only `create` refused such a file on its
+    own. The timeout is the assertion, as in `TestWalkedReferenceType`.
+    """
+
+    def setUp(self):
+        super().setUp()
+        if shutil.which('qemu-img') is None:
+            self.skipTest('qemu-img not available')
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.dir = Path(td.name)
+        self.overlay = self.dir / 'overlay.qcow2'
+        r = subprocess.run(
+            ['qemu-img', 'create', '-q', '-f', 'qcow2', str(self.overlay), '4M'],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, r.returncode, r.stderr)
+        os.mkfifo(self.dir / 'base.qcow2')
+
+    def test_rebase_refuses_a_relative_fifo_base(self):
+        # Run from somewhere else, so a gate that stat'ed the cwd would
+        # find nothing and let the reference through.
+        cmd = [str(self.get_instar_binary()), 'rebase',
+               '-b', 'base.qcow2', str(self.overlay)]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                           cwd=tempfile.gettempdir())
+        self.assertNotEqual(0, r.returncode, r.stdout)
+        self.assertIn('named pipe', r.stderr)
+
 
 class TestWalkedReferenceType(InstarTestBase):
     """A backing reference naming a FIFO is refused, not waited on.

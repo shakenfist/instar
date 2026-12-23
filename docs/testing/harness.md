@@ -810,7 +810,12 @@ new module is added here in the same change.
   process holds an OFD lock on (`Failed to get "write" lock`) and leave its
   bytes alone; the locks are taken by the test process, not by a VM
 - `tests/test_input_gate.py` - `info` refuses a FIFO or socket named as its
-  input instead of waiting on it (#1173)
+  input instead of waiting on it (#1173), while a symlinked argument still
+  opens; `TestWalkedReferenceType` pins a backing reference naming a FIFO
+  being refused from the opened descriptor rather than waited on, and
+  `TestRelativeBackingReferenceType` pins the same for a relative `rebase -b`,
+  which the gate resolves beside the image. Each hang is asserted by the
+  subprocess timeout
 - `tests/test_info_chain_sizes.py` - `info --chain` reports a VMDK
   descriptor's allocation as the whole image's, as qemu-img does
 - `tests/test_info_http.py` - `info` over `http://` and `https://`, with the
