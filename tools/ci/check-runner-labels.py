@@ -82,19 +82,28 @@ def strip_comments(script):
     that an earlier step ran it, or why this one does not -- consumes
     nothing. Counted, it would demand the label for a job that needs no
     disk, which fails a build for a comment. Each line is tokenised as
-    shell, so a `#` inside quotes is text and not a comment. A line the
+    shell, so a `#` inside quotes or a word is text and not a comment. A line the
     tokeniser cannot read (a quote left open for a later line) is kept
     whole: counting a comment as an invocation is the failure that shows.
     """
     kept = []
     for line in script.splitlines():
-        lexer = shlex.shlex(line, posix=True)
+        # Non-POSIX mode keeps quotes on a token, so a quoted `#` never
+        # starts one; a `#` inside a word (`${x#prefix}`) is not a comment
+        # either, only a token that begins with it is.
+        lexer = shlex.shlex(line, posix=False)
         lexer.whitespace_split = True
-        lexer.commenters = '#'
+        lexer.commenters = ''
         try:
-            kept.append(' '.join(lexer))
+            tokens = list(lexer)
         except ValueError:
             kept.append(line)
+            continue
+        for index, token in enumerate(tokens):
+            if token.startswith('#'):
+                tokens = tokens[:index]
+                break
+        kept.append(' '.join(tokens))
     return '\n'.join(kept)
 
 
@@ -116,7 +125,8 @@ def reject_expressions(path, name, labels):
         if '${{' in label:
             raise UnreadableWorkflow(
                 path, 'job %s has a runs-on expression (%s), whose labels '
-                'are not known until the workflow runs' % (name, label))
+                'are not known until the workflow runs; write the labels literally '
+                '(one job per matrix leg) or extend this check' % (name, label))
 
 
 def consuming_steps(job):
@@ -132,12 +142,17 @@ def consuming_steps(job):
 
 
 def requires_cache(job, steps, workflow_env=None):
-    """Whether the workflow, the job, or every consuming step demands the disk."""
-    for env in (workflow_env, job.get('env')):
-        if str((env or {}).get(REQUIRE_CACHE, '')) == REQUIRE_CACHE_VALUE:
-            return True
-    return all(str((step.get('env') or {}).get(REQUIRE_CACHE, ''))
-               == REQUIRE_CACHE_VALUE for _, step in steps)
+    """Whether every consuming step resolves the requirement to the demanded value.
+
+    GitHub's precedence applies: a step's own value overrides the job's,
+    which overrides the workflow's.
+    """
+    def resolved(step):
+        for env in (step.get('env'), job.get('env'), workflow_env):
+            if REQUIRE_CACHE in (env or {}):
+                return str(env[REQUIRE_CACHE]) == REQUIRE_CACHE_VALUE
+        return False
+    return all(resolved(step) for _, step in steps)
 
 
 class UnreadableWorkflow(Exception):

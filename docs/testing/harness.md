@@ -81,10 +81,11 @@ Every call `confine-probe` attempts is one syscall. The `execve`, `ptrace`,
 `kill` and `sendmsg` wrappers are one call each and are used as they are;
 `fork` is the exception, made as a raw `clone` through `libc::syscall`. A
 wrapper that answers from a cache makes the filter look as though it allowed
-a call nobody made, and one that makes a second call first -- as glibc's
-`fork` does, blocking signals around the clone with `rt_sigprocmask` -- gets
-the process killed for that call instead, which reads exactly like the denial
-being tested. Three of the calls are also given arguments the kernel refuses, so
+a call nobody made, and one that makes a second call first gets the
+process killed for that call instead, which reads exactly like the denial
+being tested. glibc's `fork` blocks signals around the clone with
+`rt_sigprocmask`: the file-source policy carries no such call and the remote
+one does, so the probe uses the raw clone to let one binary answer for both. Three of the calls are also given arguments the kernel refuses, so
 that an unconfined control can show the call reaching the kernel without
 replacing the process, needing a victim, or needing a socket.
 

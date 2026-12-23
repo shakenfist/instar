@@ -136,6 +136,8 @@ fuzz_target!(|data: &[u8]| {
             raw_capacity % (CAPACITY_ENVELOPE + 1)
         } else {
             let grains = raw_capacity % 64;
+            // The grain is not validated until after the capacity is drawn; the
+            // clamp keeps a zero or sub-sector draw from degenerating this arm.
             let grain_sectors = u64::from(grain_size.max(SECTOR as u32)) / SECTOR;
             let delta = (raw_capacity >> 8) % 3;
             (grains * grain_sectors + delta).min(CAPACITY_ENVELOPE)

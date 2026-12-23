@@ -163,6 +163,28 @@ class CheckRunnerLabels(unittest.TestCase):
             self.good('other')))
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_a_hash_inside_a_word_does_not_hide_a_consumer(self):
+        done = self.run_check(workflow(
+            job('integration', ('self-hosted', 'debian-13', 'xl', 'instar'),
+                run='|\n          x=${GITHUB_WORKSPACE#*/}; tools/ci/prepare-testdata.sh',
+                step_env={'TESTDATA_REQUIRE_CACHE': '1'}),
+            self.good('other')))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_step_value_overrides_the_workflow_value(self):
+        done = self.run_check(workflow(
+            job('integration', ('self-hosted', 'debian-13', 'xl', 'instar'),
+                step_env={'TESTDATA_REQUIRE_CACHE': '0'}),
+            env={'TESTDATA_REQUIRE_CACHE': '1'}))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('TESTDATA_REQUIRE_CACHE', done.stderr)
+
+    def test_a_value_other_than_one_does_not_demand_the_cache(self):
+        done = self.run_check(workflow(
+            job('integration', ('self-hosted', 'debian-13', 'xl', 'instar'),
+                step_env={'TESTDATA_REQUIRE_CACHE': 'true'})))
+        self.assertEqual(done.returncode, 1, done.stdout)
+
     def test_the_requirement_may_be_set_on_the_workflow(self):
         done = self.run_check(workflow(
             job('integration', ('self-hosted', 'debian-13', 'xl', 'instar')),

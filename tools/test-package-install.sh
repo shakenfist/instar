@@ -99,13 +99,15 @@ MANIFEST="$REPO_ROOT/src/vmm/Cargo.toml"
 case "$PKG_FILE" in
     *.deb)
         # ["target/release/<name>", "<dir>/", "<mode>"]
-        SECTION=$(sed -n '/^\[package.metadata.deb\]/,/^\[/p' "$MANIFEST")
+        SECTION=$(sed -n '/^\[package.metadata.deb\]/,/^\[/p' "$MANIFEST" \
+            | sed -n '/^assets = \[/,/^\]/p')
         EXPECTED_FILES=$(echo "$SECTION" \
-            | sed -nE 's#^ *\["target/release/([^"]+)", *"(usr/bin|usr/lib/instar)/", *"([0-7]+)"\],?$#/\2/\1 \3#p')
+            | sed -nE 's#^ *\["target/release/([^"]+)", *"(usr/bin|usr/lib/instar)/", *"0*([0-7][0-7][0-7])"\],?$#/\2/\1 \3#p')
         ;;
     *.rpm)
         # { source = "target/release/<name>", dest = "/<dir>/<name>", mode = "0<mode>" }
-        SECTION=$(sed -n '/^\[package.metadata.generate-rpm\]/,/^\[/p' "$MANIFEST")
+        SECTION=$(sed -n '/^\[package.metadata.generate-rpm\]/,/^\[/p' "$MANIFEST" \
+            | sed -n '/^assets = \[/,/^\]/p')
         EXPECTED_FILES=$(echo "$SECTION" \
             | sed -nE 's#^ *\{ *source = "target/release/[^"]+", *dest = "(/usr/bin/[^"/]+|/usr/lib/instar/[^"/]+)", *mode = "0*([0-7][0-7][0-7])" *\},?$#\1 \2#p')
         ;;

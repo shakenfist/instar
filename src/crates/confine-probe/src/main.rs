@@ -243,7 +243,8 @@ fn getpid() -> Attempt {
 /// reads exactly like a layer that refuses process creation, whether or not
 /// it does. `SIGCHLD` and no stack is what `fork` asks the kernel for.
 fn fork() -> Attempt {
-    // SAFETY: a clone that copies the address space rather than sharing it,
+    // SAFETY: the argument order (flags, stack, parent_tid, child_tid, tls) is
+    // x86_64's and aarch64's; s390x swaps the first two. A clone that copies the address space rather than sharing it,
     // so this is fork's own bargain: the child below reaches only `_exit`,
     // allocating nothing, taking no lock, running no destructor and never
     // returning into this function, and anything buffered for stdout is
