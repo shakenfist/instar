@@ -138,6 +138,35 @@ INSTAR_DEV_IMAGE := instar-build
 # be passed through the container's environment.
 STESTR_CONCURRENCY ?= 4
 
+# Resource caps for the containerised Rust test runs. On 2026-12-06 a
+# unit test in the `instar` crate ran away to 25.9 GB of anonymous
+# memory and took the whole host with it. It was already containerised:
+# the kill was `constraint=CONSTRAINT_NONE` against a docker cgroup,
+# which is the signature of a container with no `--memory`. With no
+# cgroup limit to hit, the kernel goes looking for memory across the
+# whole machine and picks its own victim.
+#
+# `--memory-swap` must equal `--memory` or the container swaps instead
+# of being killed, which turns a fast failure into an unusable machine.
+#
+# The default is three quarters of the machine's RAM rather than a
+# fixed figure: it has to bound a runaway without being lower than what
+# a legitimate `cargo test --release --workspace` already needs on this
+# host, and that build happens inside the same container. Three
+# quarters would have killed the runaway above while leaving the kernel
+# a quarter of the machine to keep everything else alive. Override for
+# a tighter bound: `make test-rust CONTAINER_MEMORY=8g`. If
+# /proc/meminfo cannot be read the cap falls back to 8g rather than to
+# no cap at all.
+#
+# Only the two Rust test targets carry these. The containerised Python
+# suites run qemu-img and instar over multi-GB images, where what is
+# legitimate has not been measured, and a cap below that would fail a
+# run that should pass.
+CONTAINER_MEMORY ?= $(or $(shell awk '/^MemTotal:/ { printf "%dm", int($$2 * 3 / 4 / 1024) }' /proc/meminfo 2>/dev/null),8g)
+CONTAINER_PIDS ?= 4096
+CONTAINER_LIMITS := --memory=$(CONTAINER_MEMORY) --memory-swap=$(CONTAINER_MEMORY) --pids-limit=$(CONTAINER_PIDS)
+
 # Paths
 SRC_DIR := src
 PROTO_DIR := prototypes
@@ -580,6 +609,7 @@ test: test-rust test-integration
 test-rust: instar-devcontainer
 	@echo "Running Rust unit tests..."
 	docker run --rm \
+		$(CONTAINER_LIMITS) \
 		-u "$(shell id -u):$(shell id -g)" \
 		-e HOME=/build \
 		-e CARGO_HOME=/build/.cargo \
@@ -639,6 +669,7 @@ test-rust-one: instar-devcontainer
 	@echo "Running $(RUST_TEST_CRATE) unit tests $(if $(RUST_TEST_FILTER),matching '$(RUST_TEST_FILTER)',)..."
 	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
 	docker run --rm --init \
+		$(CONTAINER_LIMITS) \
 		-u "$(shell id -u):$(shell id -g)" \
 		-e HOME=/build \
 		-e CARGO_HOME=/build/.cargo \

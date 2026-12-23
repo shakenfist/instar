@@ -230,14 +230,20 @@ set -euo pipefail
 echo "--- Installing package and test prerequisites ---"
 if [ "$PKG_KIND" = deb ]; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -q "/pkg/$PKG_FILE"
+    # Through the apt wrapper from the mounted repository, for the
+    # reason the dnf branch below gives: a mirror part way through
+    # publishing fails this leg late in a merge-queue run, and nothing
+    # here is wrong when it does. APT_GET drops the wrappers default
+    # sudo, which no distro image carries.
+    export APT_GET=apt-get
+    /workspace/tools/ci/apt-get.sh update -qq
+    /workspace/tools/ci/apt-get.sh install -y -q "/pkg/$PKG_FILE"
     # Every .deb matrix distro ships python3 >= 3.10 by default.
     # qemu-storage-daemon is the oracle for the bitmap differential
     # tests; Debian 12 (bookworm) ships it in qemu-system-common, while
     # Debian 13 (trixie) moved it into qemu-utils. Installing both covers
     # every .deb distro (the extra package is harmless where redundant).
-    apt-get install -y -q python3 python3-venv python3-pip \
+    /workspace/tools/ci/apt-get.sh install -y -q python3 python3-venv python3-pip \
         qemu-utils qemu-system-common
 else
     # Through the dnf wrapper from the mounted repository, because
@@ -254,7 +260,7 @@ else
     # qemu-storage-daemon skips the bitmap oracle tests without a word.
     # Where an install has a fallback arm, the arm gets a short deadline
     # of its own, so that a mirror that stays broken costs one wait per
-    # install rather than one per arm. See "Distro mirrors and dnf" in
+    # install rather than one per arm. See "Distro mirrors, apt and dnf" in
     # docs/development/ci.md.
     /workspace/tools/ci/dnf.sh install -y --setopt=install_weak_deps=False "/pkg/$PKG_FILE"
     # The test deps (testtools >= 2.9.1) require Python >= 3.10, but some

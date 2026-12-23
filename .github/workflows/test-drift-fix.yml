@@ -92,29 +92,38 @@ jobs:
       PR_REF: ${{ inputs.ref }}
 
     steps:
-      - name: Clear stale Claude stream files
+      - name: Clear stale artifacts from an earlier run
         if: always()
         run: |
           # actions/checkout below uses `path: instar`, so it cleans
-          # only the checkout -- claude-stream.jsonl and
-          # claude-stderr.txt, written at the workspace root by `Run
-          # Claude Code to fix issues`, survive into the next run on
-          # this self-hosted runner.
-          #
-          # Extract commit summary, Verify fixes, and Commit changes
-          # all gate on steps.claude_fix.outputs.claude_available,
-          # which is only set when the Claude step actually ran, so a
-          # stale file is never read as this run's output. What IS
-          # reachable is `Upload artifacts` below, which runs
-          # unconditionally (`if: always()`): a run whose Claude step
-          # is skipped (initial tests passed and no prior CI failures)
-          # would otherwise upload the *previous* run's
-          # claude-stream.jsonl and claude-stderr.txt under this run's
-          # artifact name, misleading anyone who opens it. Placed as
-          # the first step, ahead of the Claude step's own `if:` gate,
-          # so the cleanup happens whether or not that step runs.
-          rm -f "${{ github.workspace }}/claude-stream.jsonl" \
-                "${{ github.workspace }}/claude-stderr.txt"
+          # only the checkout, and a self-hosted runner keeps the rest
+          # of its workspace between jobs. `Upload artifacts` runs with
+          # `if: always()`, so any of these that a run does not write is
+          # uploaded as that run's; claude-logs/ is copied into rather
+          # than written over, so it contaminates even a run that does
+          # write it. The list is the artifact's own path list, which
+          # tools/ci/check-artifact-cleanup.py enforces, plus
+          # claude-stream.jsonl, the gzip step's input. First step,
+          # ahead of the Claude step's own `if:` gate, so the cleanup
+          # happens whether or not that step runs. See "An artifact from
+          # a workspace that outlives the job" in
+          # docs/development/ci.md.
+          rm -rf "${{ github.workspace }}/build-log.txt" \
+                 "${{ github.workspace }}/test-output.txt" \
+                 "${{ github.workspace }}/verify-output.txt" \
+                 "${{ github.workspace }}/claude-output.txt" \
+                 "${{ github.workspace }}/claude-stream.jsonl" \
+                 "${{ github.workspace }}/claude-stream.jsonl.gz" \
+                 "${{ github.workspace }}/claude-stderr.txt" \
+                 "${{ github.workspace }}/claude-prompt.txt" \
+                 "${{ github.workspace }}/claude-changes.txt" \
+                 "${{ github.workspace }}/commit-summary.txt" \
+                 "${{ github.workspace }}/commit-message.txt" \
+                 "${{ github.workspace }}/new-images.txt" \
+                 "${{ github.workspace }}/claude-logs" \
+                 "${{ github.workspace }}/fs-info.txt" \
+                 "${{ github.workspace }}/prior-ci-failures.txt" \
+                 "${{ github.workspace }}/unknown-prior-state.md"
 
       - name: Set environment variables
         run: |
@@ -597,8 +606,13 @@ jobs:
         run: |
           cd "${GITHUB_WORKSPACE}/instar"
 
-          # Rebuild if code changed (test-container depends on instar target)
-          if git diff --cached --name-only | grep -q "\.rs$"; then
+          # Rebuild if code changed (test-container depends on instar target).
+          # The list is captured rather than piped so that a failing git
+          # still stops the step: under pipefail a `grep -q` that matches
+          # early can leave the pipeline's status to a SIGPIPE'd git
+          # instead (SC2337).
+          STAGED="$(git diff --cached --name-only)"
+          if grep -q "\.rs$" <<< "${STAGED}"; then
             echo "Rust code changed, rebuilding..."
             make instar
           fi

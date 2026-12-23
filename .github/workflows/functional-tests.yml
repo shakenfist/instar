@@ -730,6 +730,27 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-ci-guard-steps.py
 
+      # test-drift-fix.yml runs on a self-hosted runner that keeps its
+      # workspace between jobs, and uploads its logs with `if:
+      # always()`, so a path it collects but this run did not write is
+      # the previous run's. Its first step removes each of them; this
+      # asserts that list is still the artifact's own. Its unit tests
+      # are discovered by "Test the tools/ci Python helpers" above.
+      - name: Check the drift-fix artifact cleanup is complete
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/check-artifact-cleanup.py
+
+      # Runs make, not docker: no image is built and no container
+      # starts. A test container with no --memory took the host down
+      # once already, and the cap is one variable an edit can drop.
+      - name: Check the Rust test containers are capped
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/check-container-limits.sh
+
+      - name: Test the container-limits guard
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/test-check-container-limits.sh
+
   build-and-test:
     needs: check_paths
     if: needs.check_paths.outputs.code_changed != 'false'
@@ -1527,7 +1548,7 @@ jobs:
           fi
 
           # Verify backing file is reported (format: "path (format) -> backing")
-          if echo "$OUTPUT" | grep -q " -> "; then
+          if grep -q " -> " <<< "$OUTPUT"; then
             echo "PASS: backing-file field present"
           else
             echo "FAIL: backing-file field missing"
@@ -1563,7 +1584,7 @@ jobs:
           fi
 
           # Verify format changes are reported (qcow2 -> qcow2 -> vmdk)
-          if echo "$OUTPUT" | grep -q "(vmdk)"; then
+          if grep -q "(vmdk)" <<< "$OUTPUT"; then
             echo "PASS: VMDK base format detected in mixed chain"
           else
             echo "FAIL: VMDK base format not detected"

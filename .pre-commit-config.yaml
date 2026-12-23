@@ -246,6 +246,32 @@ repos:
         pass_filenames: false
         files: ^(\.github/workflows/functional-tests\.yml|tools/ci/check-ci-guard-steps\.py)$
 
+      # test-drift-fix.yml's outputs sit at the workspace root, outside
+      # the checkout actions/checkout cleans, on a runner that keeps its
+      # workspace between jobs. The artifact is uploaded with `if:
+      # always()`, so any path the cleanup step misses is uploaded as
+      # this run's when the run did not write it. Two lists that must
+      # agree is a rule nothing enforces: the cleanup already missed
+      # claude-stream.jsonl.gz when the gzip step added it.
+      - id: artifact-cleanup
+        name: The drift-fix cleanup covers every uploaded path
+        entry: ./tools/ci/check-artifact-cleanup.py
+        language: script
+        pass_filenames: false
+        files: ^(\.github/workflows/test-drift-fix\.yml|tools/ci/check-artifact-cleanup\.py)$
+
+      # A containerised test with no --memory has no cgroup limit for
+      # the kernel to enforce, so a runaway takes the host rather than
+      # the container. The cap is one variable in two recipes, which an
+      # edit can drop with no symptom until the next runaway, so what
+      # make renders is asserted rather than what the Makefile says.
+      - id: container-limits
+        name: The containerised Rust test runs are capped
+        entry: ./tools/ci/check-container-limits.sh
+        language: script
+        pass_filenames: false
+        files: ^(Makefile|tools/ci/check-container-limits\.sh)$
+
       # The fuzz target registration guard, which also checks the target
       # count three docs pages state (#937). CI runs it in check_paths,
       # for docs-only pull requests too; this is the local fast path.
