@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""The `instar` runner label and the testdata consumers are the same set.
+
+Eight jobs ask the fleet for the runner that carries the 7.46 GiB
+testdata dependencies disk by adding `instar` to `runs-on`, and set
+`TESTDATA_REQUIRE_CACHE` so that a runner without the disk fails the
+job instead of cloning. That correspondence was checked in both
+directions when the label was introduced and maintained by hand since,
+so both directions of drift are silent: a new consumer without the
+label clones the lot, and a labelled job that consumes nothing holds a
+scarce disk-bearing runner for the length of its run. Neither fails a
+build. They surface as a job that merely looks slow, which is the
+failure mode the whole arrangement exists to remove.
+
+Worse than either: `instar` on a job that runs on the static
+`claude-code` fleet, which never carries the disk. That job waits 24
+hours for a runner that cannot exist and is then cancelled by GitHub.
+
+This is a YAML parse rather than a text scan because what it asks is
+structural -- which labels a job requests, which of its steps run a
+script, what environment those steps carry -- and because the one
+invocation it must not count is `test-prepare-testdata.sh`, a step that
+tests the consumer script without consuming anything.
+
+Usage: tools/ci/check-runner-labels.py [WORKFLOW ...]
+Defaults to every file in .github/workflows, so a workflow added later
+is covered without being named here. Exits 0 with a one-line summary,
+1 naming every job that breaks a rule, and 2 when the shape it scans
+for is not there at all -- no consumer, or no labelled job -- each of
+which would otherwise read as "no offending jobs".
+"""
+
+import re
+import sys
+from pathlib import Path
+
+try:
+    import yaml
+except ModuleNotFoundError:  # pragma: no cover - environment, not logic
+    print('check-runner-labels: PyYAML is required (apt: python3-yaml)',
+          file=sys.stderr)
+    sys.exit(2)
+
+#: Where the workflows live when none is named.
+DEFAULT_WORKFLOW_DIR = Path('.github/workflows')
+
+#: The label that asks the fleet for a runner carrying the testdata disk.
+TESTDATA_LABEL = 'instar'
+
+#: The label every testdata consumer also carries: the disk is only built
+#: for that distro, so a consumer asking for another would queue forever.
+DISTRO_LABEL = 'debian-13'
+
+#: The static fleet that never carries the disk, whatever else is asked.
+STATIC_LABEL = 'claude-code'
+
+#: The variable that turns a runner without the disk into a failed job
+#: rather than a 7.46 GiB clone, and the value that does it.
+REQUIRE_CACHE = 'TESTDATA_REQUIRE_CACHE'
+REQUIRE_CACHE_VALUE = '1'
+
+#: What consuming the testdata disk looks like in a step's `run:`. The
+#: path is matched whole, which is what keeps `test-prepare-testdata.sh`
+#: -- the guard's own test, run by a job that consumes nothing -- from
+#: counting as an invocation.
+CONSUMER = re.compile(r'tools/ci/prepare-testdata\.sh')
+
+
+def strip_comments(script):
+    """A `run:` block with its comment lines removed.
+
+    A step that cites the script's path in a shell comment -- to say
+    that an earlier step ran it, or why this one does not -- consumes
+    nothing. Counted, it would demand the label for a job that needs no
+    disk, which fails a build for a comment.
+    """
+    return '\n'.join(line for line in script.splitlines()
+                     if not line.lstrip().startswith('#'))
+
+
+def job_labels(job):
+    """The `runs-on` labels of one job, as a list."""
+    asked = job.get('runs-on', [])
+    if isinstance(asked, str):
+        return [asked]
+    return [str(label) for label in asked]
+
+
+def consuming_steps(job):
+    """The steps of one job whose `run:` invokes the consumer script."""
+    found = []
+    for index, step in enumerate(job.get('steps') or []):
+        if not isinstance(step, dict):
+            continue
+        script = step.get('run')
+        if isinstance(script, str) and CONSUMER.search(strip_comments(script)):
+            found.append((step.get('name') or 'step %d' % (index + 1), step))
+    return found
+
+
+def requires_cache(job, steps):
+    """Whether the job, or every step that consumes, demands the disk."""
+    job_env = job.get('env') or {}
+    if str(job_env.get(REQUIRE_CACHE, '')) == REQUIRE_CACHE_VALUE:
+        return True
+    return all(str((step.get('env') or {}).get(REQUIRE_CACHE, ''))
+               == REQUIRE_CACHE_VALUE for _, step in steps)
+
+
+def check_workflow(path):
+    """Return (problems, consumer_jobs, labelled_jobs) for one workflow."""
+    document = yaml.safe_load(path.read_text()) or {}
+    jobs = document.get('jobs') or {}
+    problems = []
+    consumers = 0
+    labelled = 0
+    for name, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        where = '%s:%s' % (path.name, name)
+        labels = job_labels(job)
+        steps = consuming_steps(job)
+        consumes = bool(steps)
+        consumers += consumes
+        labelled += TESTDATA_LABEL in labels
+
+        if STATIC_LABEL in labels and TESTDATA_LABEL in labels:
+            problems.append(
+                '%s: runs on the %s fleet and asks for %s, which that fleet '
+                'never carries, so it would queue for 24 hours and be '
+                'cancelled' % (where, STATIC_LABEL, TESTDATA_LABEL))
+            continue
+
+        if consumes and STATIC_LABEL not in labels:
+            if TESTDATA_LABEL not in labels:
+                problems.append(
+                    '%s: runs prepare-testdata.sh without the %s label, so it '
+                    'clones the testdata it could have been given'
+                    % (where, TESTDATA_LABEL))
+            if DISTRO_LABEL not in labels:
+                problems.append(
+                    '%s: consumes testdata without the %s label; the disk is '
+                    'only built for that distro' % (where, DISTRO_LABEL))
+            if not requires_cache(job, steps):
+                problems.append(
+                    "%s: consumes testdata without %s: '%s', so a runner "
+                    'without the disk clones instead of failing'
+                    % (where, REQUIRE_CACHE, REQUIRE_CACHE_VALUE))
+
+        if TESTDATA_LABEL in labels and not consumes:
+            problems.append(
+                '%s: asks for the %s label and runs no prepare-testdata.sh, '
+                'so it holds a disk-bearing runner for nothing'
+                % (where, TESTDATA_LABEL))
+
+    return problems, consumers, labelled
+
+
+def main(argv):
+    if argv:
+        paths = [Path(name) for name in argv]
+    else:
+        paths = sorted(DEFAULT_WORKFLOW_DIR.glob('*.yml'))
+    if not paths:
+        print('check-runner-labels: no workflow files to check',
+              file=sys.stderr)
+        return 2
+
+    problems = []
+    consumers = 0
+    labelled = 0
+    for path in paths:
+        if not path.is_file():
+            print('check-runner-labels: no such workflow: %s' % path,
+                  file=sys.stderr)
+            return 2
+        found, consuming, asking = check_workflow(path)
+        problems.extend(found)
+        consumers += consuming
+        labelled += asking
+
+    # A tree where nothing consumes testdata, or nothing asks for the
+    # disk, is a tree this check cannot say anything about: every rule
+    # above is vacuous and the run reports a clean pass.
+    if not consumers or not labelled:
+        print('check-runner-labels: found %d testdata consumer(s) and %d job(s) '
+              'carrying the %s label across %d workflow(s); with none of either '
+              'there is nothing to check, so this is a renamed script, a '
+              'renamed label or a restructured workflow rather than a pass'
+              % (consumers, labelled, TESTDATA_LABEL, len(paths)),
+              file=sys.stderr)
+        return 2
+
+    if problems:
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        return 1
+
+    print('check-runner-labels: %d testdata consumer(s) and %d %s-labelled '
+          'job(s) agree across %d workflow(s)'
+          % (consumers, labelled, TESTDATA_LABEL, len(paths)))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
