@@ -70,6 +70,12 @@ doc = false
 test = false
 
 [[bin]]
+name = "fuzz_vmdk_sparse_extent"
+path = "fuzz_targets/fuzz_vmdk_sparse_extent.rs"
+doc = false
+test = false
+
+[[bin]]
 name = "fuzz_vhd_footer"
 path = "fuzz_targets/fuzz_vhd_footer.rs"
 doc = false

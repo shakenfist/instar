@@ -15,11 +15,9 @@
 #
 # What this verifies:
 #   - The package installs cleanly with the distro's native installer.
-#   - The expected file layout lands on disk: /usr/bin/instar plus
-#     core.bin and one .bin per src/operations/ entry under
-#     /usr/lib/instar/. The roster is derived from src/operations/ so
-#     a newly added operation whose binary is missing from the
-#     packaging manifests fails this test automatically.
+#   - Every /usr/bin and /usr/lib/instar asset of this package type's
+#     manifest lands on disk at the mode the manifest gives it, and
+#     src/operations/ names nothing the manifest omits.
 #   - instar starts up and responds to --help.
 #   - instar can perform an info operation against KVM, which exercises
 #     the guest binary resolver finding files at /usr/lib/instar/.
@@ -97,6 +95,75 @@ for op in "$REPO_ROOT"/src/operations/*/; do
     EXPECTED_BINS="$EXPECTED_BINS $(basename "$op").bin"
 done
 
+# The libdir holds one file that loop cannot see: instar-fetch, a host
+# executable the VMM spawns rather than a guest payload, so 755 where
+# the .bin files are 644. Rather than name it here -- a second list to
+# forget the next time a non-operation binary ships -- read the roster
+# and its modes out of the manifest that ships the package under test.
+# Each half then catches what the other cannot: the loop above catches
+# an operation missing from the manifest, and the manifest catches a
+# file the loop could never have enumerated.
+MANIFEST="$REPO_ROOT/src/vmm/Cargo.toml"
+case "$PKG_FILE" in
+    *.deb)
+        # ["target/release/<name>", "<dir>/", "<mode>"]
+        SECTION=$(sed -n '/^\[package.metadata.deb\]/,/^\[/p' "$MANIFEST" \
+            | sed -n '/^assets = \[/,/^\]/p')
+        EXPECTED_FILES=$(echo "$SECTION" \
+            | sed -nE 's#^ *\["target/release/([^"]+)", *"(usr/bin|usr/lib/instar)/", *"0*([0-7][0-7][0-7])"\],?$#/\2/\1 \3#p')
+        ;;
+    *.rpm)
+        # { source = "target/release/<name>", dest = "/<dir>/<name>", mode = "0<mode>" }
+        SECTION=$(sed -n '/^\[package.metadata.generate-rpm\]/,/^\[/p' "$MANIFEST" \
+            | sed -n '/^assets = \[/,/^\]/p')
+        EXPECTED_FILES=$(echo "$SECTION" \
+            | sed -nE 's#^ *\{ *source = "target/release/[^"]+", *dest = "(/usr/bin/[^"/]+|/usr/lib/instar/[^"/]+)", *mode = "0*([0-7][0-7][0-7])" *\},?$#\1 \2#p')
+        ;;
+    *)
+        echo "Error: no manifest parser for $PKG_FILE" >&2
+        exit 1
+        ;;
+esac
+# An asset spelled in a form the parser above does not match (a renaming
+# dest, a four-digit mode) would otherwise drop out of the roster
+# unchecked, so every line naming an installed path must have parsed.
+ASSET_LINES=$(echo "$SECTION" | grep -vE '^[[:space:]]*#' | grep -cE 'usr/(bin|lib/instar)' || true)
+PARSED_LINES=$(echo "$EXPECTED_FILES" | grep -c . || true)
+if [ "$ASSET_LINES" != "$PARSED_LINES" ]; then
+    echo "Error: $MANIFEST names $ASSET_LINES installed path(s) for $PKG_FILE but only $PARSED_LINES parsed; candidates:" >&2
+    echo "$SECTION" | grep -vE '^[[:space:]]*#' | grep -E 'usr/(bin|lib/instar)' >&2
+    exit 1
+fi
+if [ -z "$EXPECTED_FILES" ]; then
+    echo "Error: no /usr/bin or /usr/lib/instar assets for $PKG_FILE in $MANIFEST" >&2
+    exit 1
+fi
+if ! echo "$EXPECTED_FILES" | grep -qxE '/usr/bin/instar [0-7]{3}'; then
+    echo "Error: $MANIFEST does not install /usr/bin/instar for $PKG_FILE" >&2
+    exit 1
+fi
+
+if ! echo "$EXPECTED_FILES" | grep -qxE '/usr/lib/instar/instar-fetch [0-7]{3}'; then
+    echo "Error: $MANIFEST does not install /usr/lib/instar/instar-fetch for $PKG_FILE" >&2
+    exit 1
+fi
+
+# Every operation binary must be one of them. A .bin that reached
+# src/operations/ and not the manifest would otherwise be reported as a
+# missing file after a long install, or -- if it is missing from only
+# one of the two manifests -- pass on whichever package still ships it.
+MISSING_FROM_MANIFEST=""
+for b in $EXPECTED_BINS; do
+    if ! echo "$EXPECTED_FILES" | cut -d' ' -f1 | grep -Fxq "/usr/lib/instar/$b"; then
+        MISSING_FROM_MANIFEST="$MISSING_FROM_MANIFEST $b"
+    fi
+done
+if [ -n "$MISSING_FROM_MANIFEST" ]; then
+    echo "Error: not in the packaging manifest for $PKG_FILE:$MISSING_FROM_MANIFEST" >&2
+    echo "       add them to src/vmm/Cargo.toml and rebuild the package" >&2
+    exit 1
+fi
+
 # Generate a tiny qcow2 fixture on the host. 1 MiB is the smallest
 # qemu-img will produce; instar info parses the header and reports
 # the format, so this is sufficient for a smoke test.
@@ -122,24 +189,29 @@ docker run --rm \
 
         echo ''
         echo '--- Verifying file layout ---'
+        # Mode as well as presence: the fetcher is installed 755 and the
+        # guest payloads 644, and a file installed with the other one is
+        # a packaging regression this test exists to catch.
         MISSING=0
-        for b in $EXPECTED_BINS; do
-            f=\"/usr/lib/instar/\$b\"
+        while read -r f mode; do
+            [ -n \"\$f\" ] || continue
             if [ ! -e \"\$f\" ]; then
                 echo \"FAIL: missing \$f\"
                 MISSING=1
-            else
-                echo \"OK: \$f\"
+                continue
             fi
-        done
-        if [ ! -e /usr/bin/instar ]; then
-            echo 'FAIL: missing /usr/bin/instar'
-            MISSING=1
-        else
-            echo 'OK: /usr/bin/instar'
-        fi
+            installed=\$(stat -c '%a' \"\$f\")
+            if [ \"\$installed\" != \"\$mode\" ]; then
+                echo \"FAIL: \$f installed \$installed, packaged \$mode\"
+                MISSING=1
+            else
+                echo \"OK: \$f \$installed\"
+            fi
+        done <<'ROSTER'
+$EXPECTED_FILES
+ROSTER
         if [ \"\$MISSING\" -ne 0 ]; then
-            echo 'FAIL: packaged file layout is incomplete'
+            echo 'FAIL: packaged file layout does not match the manifest'
             exit 1
         fi
         test -x /usr/bin/instar

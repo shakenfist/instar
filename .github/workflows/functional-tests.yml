@@ -262,6 +262,9 @@ jobs:
         run: |
           tools/ci/apt-get.sh update
           tools/ci/apt-get.sh install -y python3 python3-venv python3-pip
+          # python3-yaml for the runner-label guard, which reads the
+          # workflows' job structure rather than grepping their text.
+          tools/ci/apt-get.sh install -y python3-yaml
 
       # Identifies the setup steps as a group for the guard steps below:
       # the two before it are what this one depends on, so if either fails
@@ -281,6 +284,17 @@ jobs:
       - name: Check CI test partition
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-test-partition.sh
+
+      # The other hand-maintained correspondence in these files: the
+      # jobs that consume the testdata dependencies disk and the jobs
+      # that ask the fleet for a runner carrying it. Drift either way
+      # costs a 7.46 GiB clone or a scarce runner held for nothing,
+      # and on the static fleet it costs a 24-hour queue and a
+      # cancellation. None of them fails a build. See "The `instar`
+      # runner label" in docs/testing/test-images.md.
+      - name: Check the testdata runner labels
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: python3 -I tools/ci/check-runner-labels.py
 
       # A guard rather than a test: nothing in the pull-request gate runs
       # a guest, so a vCPU created without a guest CPUID would reach the

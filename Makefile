@@ -665,6 +665,10 @@ test-rust: instar-devcontainer
 # quickly, not for standing in for `test-rust`.
 RUST_TEST_CRATE ?= instar
 RUST_TEST_FILTER ?=
+# The three INSTAR_REQUIRE_* variables are passed through for the reason
+# test-rust passes them: without them a confinement test on a kernel that
+# cannot enforce the mechanism asserts the weaker substitute and passes,
+# and a targeted run is exactly where somebody checks one of those tests.
 test-rust-one: instar-devcontainer
 	@echo "Running $(RUST_TEST_CRATE) unit tests $(if $(RUST_TEST_FILTER),matching '$(RUST_TEST_FILTER)',)..."
 	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
@@ -673,6 +677,9 @@ test-rust-one: instar-devcontainer
 		-u "$(shell id -u):$(shell id -g)" \
 		-e HOME=/build \
 		-e CARGO_HOME=/build/.cargo \
+		-e INSTAR_REQUIRE_LANDLOCK \
+		-e INSTAR_REQUIRE_SECCOMP \
+		-e INSTAR_REQUIRE_UNPRIVILEGED \
 		-v "$(CURDIR):/workspace" \
 		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/registry:/build/.cargo/registry" \
 		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/git:/build/.cargo/git" \

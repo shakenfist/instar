@@ -215,6 +215,31 @@ class TestCreateFlushesStructuredOutput(_FlushCounting):
                 count, 1,
                 f'create -f {fmt} exited 0 with its output unflushed: {flushes}')
 
+    def test_a_raw_create_flushes_exactly_once(self):
+        """`create -f raw` issues one flush where qemu-img issues none.
+
+        The twin of `test_a_raw_target_is_not_flushed`, and the
+        divergence this module's own table records in its raw row:
+        instar is the stricter of the two tools here, it predates #946
+        and it is left alone deliberately.
+
+        Exactly one, so that both directions are pinned. Dropping to
+        zero would align instar with qemu-img, which is a decision
+        nobody has made and which this suite would otherwise welcome
+        silently -- the structured assertions are all `>= 1`, so a raw
+        create is the one output whose flush could vanish without any
+        of them noticing. Rising above one would be a new divergence in
+        the other direction, where the documented posture is a single
+        `fsync` per output file after the last write.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            count = self.count_flushes(
+                'create', '-f', 'raw', Path(td) / 'made.raw', str(SOURCE_BYTES))
+        self.assertEqual(
+            count, 1,
+            f'create -f raw issued {count} flushes, where docs/quirks/output.md '
+            'records exactly one')
+
 
 class TestAFailedFlushIsReported(StraceInjectionMixin, InstarTestBase):
     """A flush that fails is reported, and each subcommand's rule decides the file.
