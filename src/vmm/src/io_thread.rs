@@ -28,9 +28,11 @@
 //! - Future operations may use multiple input devices (e.g., for backing files)
 
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use log::warn;
 use vm_memory::GuestMemoryMmap;
@@ -45,6 +47,12 @@ use crate::virtio::VirtioBlockDevice;
 /// handler does nothing: interrupting the ioctl is the whole point, and
 /// `KVM_RUN` returning `EINTR` is what the run loop needs to see.
 const KICK_SIGNAL: libc::c_int = libc::SIGUSR1;
+
+/// How long one `epoll_wait` waits before the I/O loop looks around:
+/// at the `running` flag, and at whether a recorded failure still needs
+/// kicking. Also the cadence [`kick_until_seen`] uses, so an exit from
+/// outside the loop repeats its kick at the same rate the loop would.
+const POLL_TIMEOUT_MS: libc::c_int = 100;
 
 static KICK_HANDLER: Once = Once::new();
 
@@ -117,6 +125,12 @@ fn arm_kick_signal() -> bool {
 /// can ask for -- the guest builds its own descriptor chains, and their
 /// addresses come from its own fixed DMA pool -- so this is about
 /// failing honestly rather than about defence.
+///
+/// Every way the thread can stop serving a queue is carried the same
+/// way, because the guest's wait is unbounded: anything that ends the
+/// polling without ending the run is a hang. Each of the loop's exits
+/// records here, and [`IoThread::new`] backs them with a catch for a
+/// panic that unwinds past all of them.
 pub struct FatalIoError {
     /// The first failure recorded. Later ones are dropped: the first is
     /// the one that explains the run, and the queue may well fail again
@@ -208,6 +222,55 @@ impl FatalIoError {
     }
 }
 
+/// Record that the I/O thread stopped when the run still needed it.
+///
+/// `panicked` says whether [`IoThread::io_loop`] unwound rather than
+/// returning. A panic is recorded whatever `running` says, because it
+/// is a bug either way; a clean return is recorded only while the run
+/// is still going, since that is what [`IoThread::stop`] asks for.
+///
+/// Nothing here can displace a failure the loop recorded itself, which
+/// is what names what actually went wrong: `record` keeps the first
+/// message and drops every later one. So there is no `is_set` guard --
+/// one was written and mutation testing showed it changed nothing,
+/// because the rule it was enforcing is `record`'s own.
+fn record_lost_io_thread(running: &AtomicBool, fatal: &FatalIoError, panicked: bool) {
+    if panicked {
+        // The panic hook has already printed the payload and its
+        // location to stderr; this is what fails the run.
+        fatal.record(
+            "the host's I/O thread panicked while serving the guest's requests".to_string(),
+        );
+    } else if running.load(Ordering::Acquire) {
+        fatal.record("the host's I/O thread stopped before the run ended".to_string());
+    }
+}
+
+/// Keep kicking a recorded failure until the run loop has read it.
+///
+/// The I/O loop sends the repeat kick itself, once per `epoll_wait`
+/// timeout, because a signal that lands in the moment before the vCPU
+/// enters `KVM_RUN` is lost. An exit from *outside* that loop -- a
+/// failure setting it up, a panic, or the loop breaking -- has no such
+/// timeout left to hang the repeat on, so one kick would be all the
+/// failure ever got and a guest already waiting on a request would wait
+/// for ever.
+///
+/// Bounded by `running`, which [`IoThread::stop`] clears before it
+/// joins, so the join waits at most one cadence.
+///
+/// For the setup-time exits (no devices, epoll setup) the kick can arrive
+/// before the vCPU has first entered `KVM_RUN`, or while it is still
+/// being configured. That is harmless: `SA_RESTART` is installed and the
+/// setup ioctls are not interrupted by it, and the repeat covers a kick
+/// that lands before the vCPU is in `KVM_RUN`.
+fn kick_until_seen(running: &AtomicBool, fatal: &FatalIoError) {
+    while running.load(Ordering::Acquire) && fatal.needs_kick() {
+        thread::sleep(Duration::from_millis(POLL_TIMEOUT_MS as u64));
+        fatal.kick();
+    }
+}
+
 /// Role of a virtio-block device in an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceRole {
@@ -276,7 +339,25 @@ impl IoThread {
         let fatal_clone = Arc::clone(&fatal);
 
         let handle = thread::spawn(move || {
-            Self::io_loop(running_clone, devices, guest_mem, stats, fatal_clone);
+            // The loop's own exits each record what went wrong. This is
+            // the backstop for the two that cannot: a panic inside
+            // `process_queue`, which unwinds past every one of them, and
+            // any future exit added without a `record`. Both leave a
+            // guest waiting on a request nothing will ever complete, and
+            // the host build is not `panic=abort`, so without this the
+            // thread is simply gone and `run_guest` never learns why
+            // (issue #1163).
+            let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                Self::io_loop(
+                    Arc::clone(&running_clone),
+                    devices,
+                    guest_mem,
+                    stats,
+                    Arc::clone(&fatal_clone),
+                );
+            }));
+            record_lost_io_thread(&running_clone, &fatal_clone, outcome.is_err());
+            kick_until_seen(&running_clone, &fatal_clone);
         });
 
         Self {
@@ -304,8 +385,11 @@ impl IoThread {
         stats: SharedStats,
         fatal: Arc<FatalIoError>,
     ) {
+        // Recorded, never printed: a message on stderr does not fail the
+        // run, and a guest whose virtqueue nothing is polling waits for
+        // ever.
         if devices.is_empty() {
-            eprintln!("IoThread: no devices configured");
+            fatal.record("the host's I/O thread was started with no devices".to_string());
             return;
         }
 
@@ -319,7 +403,9 @@ impl IoThread {
         let epoll_fd = match Self::setup_epoll(&devices) {
             Ok(fd) => fd,
             Err(e) => {
-                eprintln!("Failed to set up epoll: {e:?}");
+                fatal.record(format!(
+                    "the host could not watch the guest's virtqueues for notifications: {e}"
+                ));
                 return;
             }
         };
@@ -343,15 +429,23 @@ impl IoThread {
             // Wait for events with a timeout (so we can check `running`)
             // SAFETY: epoll_fd is a valid epoll FD from epoll_create1().
             // events has capacity for max_events epoll_event structs.
-            let nfds =
-                unsafe { libc::epoll_wait(epoll_fd, events.as_mut_ptr(), max_events as i32, 100) };
+            let nfds = unsafe {
+                libc::epoll_wait(
+                    epoll_fd,
+                    events.as_mut_ptr(),
+                    max_events as i32,
+                    POLL_TIMEOUT_MS,
+                )
+            };
 
             if nfds < 0 {
                 let err = std::io::Error::last_os_error();
                 if err.kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
-                eprintln!("epoll_wait error: {err:?}");
+                fatal.record(format!(
+                    "the host's wait for a virtqueue notification failed: {err}"
+                ));
                 break;
             }
 
@@ -365,40 +459,48 @@ impl IoThread {
                     // Consume the eventfd
                     let _ = io_device.ioevent.poll();
 
-                    // Process the queue
-                    if let Ok(mut device) = io_device.device.lock() {
-                        device.set_queue_notify();
-                        match device.process_queue(&guest_mem) {
-                            Ok(io_stats) => {
-                                if let Ok(mut s) = stats.lock() {
-                                    // Record stats based on device role
-                                    if io_device.role.is_read_device() {
-                                        s.record_read(io_stats.bytes_read, io_stats.sectors_read);
-                                    }
-                                    if io_device.role.is_write_device() {
-                                        s.record_write(
-                                            io_stats.bytes_written,
-                                            io_stats.sectors_written,
-                                        );
-                                    }
+                    // Process the queue. A poisoned lock means another
+                    // thread panicked holding this device, and the
+                    // request in the queue is one the guest is waiting
+                    // on, so it fails the run (issue #1163).
+                    let Ok(mut device) = io_device.device.lock() else {
+                        fatal.record(format!(
+                            "the host could not reach device {dev_idx}: its lock was \
+                             poisoned by an earlier panic"
+                        ));
+                        continue;
+                    };
+                    device.set_queue_notify();
+                    match device.process_queue(&guest_mem) {
+                        Ok(io_stats) => {
+                            if let Ok(mut s) = stats.lock() {
+                                // Record stats based on device role
+                                if io_device.role.is_read_device() {
+                                    s.record_read(io_stats.bytes_read, io_stats.sectors_read);
+                                }
+                                if io_device.role.is_write_device() {
+                                    s.record_write(
+                                        io_stats.bytes_written,
+                                        io_stats.sectors_written,
+                                    );
                                 }
                             }
-                            // A request this device could not service is
-                            // completed with an error status and never
-                            // reaches here, so what does is a virtqueue
-                            // the device could not read: a malformed
-                            // descriptor chain or an unmapped guest
-                            // address. Nothing was written to the used
-                            // ring, so the guest's wait for this request
-                            // will not end on its own. Hand the failure
-                            // to the run loop, which is the only place
-                            // that can fail the run, and take the vCPU
-                            // out of `KVM_RUN` so it gets there.
-                            Err(e) => {
-                                fatal.record(format!(
-                                    "the host could not read device {dev_idx}'s virtqueue: {e}"
-                                ));
-                            }
+                        }
+                        // A request this device could not service is
+                        // completed with an error status and never
+                        // reaches here, so what does is a virtqueue
+                        // the device could not read: a malformed
+                        // descriptor chain or an unmapped guest
+                        // address. Nothing was written to the used
+                        // ring, so the guest's wait for this request
+                        // will not end on its own. Hand the failure
+                        // to the run loop, which is the only place
+                        // that can fail the run, and take the vCPU
+                        // out of `KVM_RUN` so it gets there.
+                        Err(e) => {
+                            fatal.record(format!(
+                                "the host could not read device {dev_idx}'s virtqueue: {e}"
+                            ));
                         }
                     }
                 }
@@ -464,7 +566,7 @@ impl Drop for IoThread {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use vm_memory::GuestAddress;
 
     /// The first failure is the one that explains the run. The queue may
     /// fail again in the same way before the vCPU is out of `KVM_RUN`,
@@ -597,6 +699,190 @@ mod tests {
         assert_eq!(
             observed.as_deref(),
             Some("the host could not read the virtqueue")
+        );
+    }
+
+    /// An I/O thread that stops while the run still needs it fails the
+    /// run, rather than leaving the guest waiting on a request nothing
+    /// will complete (issue #1163).
+    #[test]
+    fn a_thread_lost_while_the_run_needs_it_is_recorded() {
+        let running = AtomicBool::new(true);
+        let fatal = FatalIoError::for_this_thread();
+
+        record_lost_io_thread(&running, &fatal, false);
+
+        assert_eq!(
+            fatal.message().as_deref(),
+            Some("the host's I/O thread stopped before the run ended"),
+            "a thread that returned while the run was still going recorded nothing, \
+             so run_guest never learns why the guest is waiting"
+        );
+    }
+
+    /// A panic unwinds past every exit the loop records at, so the
+    /// backstop has to report it whatever the running flag says: by the
+    /// time it is read the run may already be tearing down.
+    #[test]
+    fn a_panicking_thread_is_recorded_whether_or_not_the_run_is_over() {
+        for running_flag in [true, false] {
+            let running = AtomicBool::new(running_flag);
+            let fatal = FatalIoError::for_this_thread();
+
+            record_lost_io_thread(&running, &fatal, true);
+
+            assert_eq!(
+                fatal.message().as_deref(),
+                Some("the host's I/O thread panicked while serving the guest's requests"),
+                "a panicking I/O thread recorded nothing with running={running_flag}"
+            );
+        }
+    }
+
+    /// The ordinary end of a run: `stop` clears the flag and then joins,
+    /// so a thread returning after that has done exactly what was asked
+    /// and must not fail the run.
+    #[test]
+    fn a_thread_that_stopped_on_request_is_not_a_failure() {
+        let running = AtomicBool::new(false);
+        let fatal = FatalIoError::for_this_thread();
+
+        record_lost_io_thread(&running, &fatal, false);
+
+        assert!(
+            !fatal.is_set(),
+            "stopping the I/O thread at the end of a run failed the run: {:?}",
+            fatal.message()
+        );
+    }
+
+    /// The loop's own exits name what went wrong, and the backstop must
+    /// not paper over one with its generic sentence. Composed of two
+    /// rules rather than guarded here: `record` keeps the first message
+    /// (`only_the_first_failure_is_kept`), and this asserts that the
+    /// composition holds, so a change to either is caught.
+    #[test]
+    fn the_backstop_does_not_overwrite_the_loops_own_failure() {
+        let running = AtomicBool::new(true);
+        let fatal = FatalIoError::for_this_thread();
+        fatal.record("the host could not read device 0's virtqueue: bad descriptor".to_string());
+
+        record_lost_io_thread(&running, &fatal, true);
+
+        assert_eq!(
+            fatal.message().as_deref(),
+            Some("the host could not read device 0's virtqueue: bad descriptor"),
+            "the backstop replaced the specific reason with its own"
+        );
+    }
+
+    /// Wait for the I/O thread to report, bounded so a regression fails
+    /// here instead of hanging the suite. The two threads are not
+    /// ordered by anything but this.
+    fn wait_for_failure(thread: &IoThread) -> Option<String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(failure) = thread.fatal_error() {
+                return Some(failure);
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn test_guest_memory() -> Arc<GuestMemoryMmap> {
+        Arc::new(
+            GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)])
+                .expect("guest memory for the test"),
+        )
+    }
+
+    /// A device whose lock a panic has poisoned, over a real file.
+    ///
+    /// The I/O loop reached this through `if let Ok(..)`, so the request
+    /// the guest is waiting on was dropped and nothing said so.
+    #[test]
+    fn a_poisoned_device_lock_fails_the_run() {
+        let file = tempfile::NamedTempFile::new().expect("a backing file for the test");
+        let backing = crate::backing::BackingStore::open(file.path(), true, None, false)
+            .expect("the backing store opens");
+        let mmio = 0xd000_0000;
+        let device = Arc::new(Mutex::new(VirtioBlockDevice::new(
+            backing,
+            0,
+            512,
+            true,
+            mmio,
+            mmio + 0x100,
+        )));
+
+        // The only way to poison a Mutex is to panic holding it. The
+        // panic hook prints as it unwinds; that output is this test
+        // arranging its fixture, not a failure.
+        let poisoner = Arc::clone(&device);
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(move || {
+            let _held = poisoner.lock().expect("the lock is not poisoned yet");
+            panic!("poisoning the device lock on purpose");
+        }));
+        assert!(
+            device.lock().is_err(),
+            "the fixture did not poison the lock, so this proves nothing"
+        );
+
+        let ioevent = IoEvent::new(mmio).expect("an eventfd for the test");
+        let fd = ioevent.as_raw_fd();
+        let mut thread = IoThread::new(
+            vec![IoDevice {
+                role: DeviceRole::Input,
+                device,
+                ioevent,
+            }],
+            test_guest_memory(),
+            Arc::new(Mutex::new(VmmStats::new())),
+        );
+
+        // Signal the eventfd by hand: registering it needs a VM, and
+        // what is under test is the loop's reaction to a notification,
+        // not how the notification arrived.
+        let one: u64 = 1;
+        // SAFETY: `fd` is the eventfd's own descriptor, open for as long
+        // as the thread holds the `IoDevice`, and the buffer is the
+        // eight bytes an eventfd write takes.
+        let written = unsafe { libc::write(fd, std::ptr::addr_of!(one).cast(), 8) };
+        assert_eq!(written, 8, "could not signal the eventfd");
+
+        let failure = wait_for_failure(&thread);
+        thread.stop();
+
+        let failure = failure.unwrap_or_else(|| {
+            panic!("a device whose lock was poisoned dropped the guest's request in silence")
+        });
+        assert!(
+            failure.contains("poisoned"),
+            "the recorded failure does not name the poisoned lock: {failure}"
+        );
+    }
+
+    /// End to end over the real thread: the no-device exit used to print
+    /// to stderr and return, which fails nothing. `fatal_error` is what
+    /// `run_guest` reads after every vCPU exit.
+    #[test]
+    fn an_io_thread_with_no_devices_fails_the_run() {
+        let mut thread = IoThread::new(
+            Vec::new(),
+            test_guest_memory(),
+            Arc::new(Mutex::new(VmmStats::new())),
+        );
+
+        let failure = wait_for_failure(&thread);
+        thread.stop();
+
+        assert_eq!(
+            failure.as_deref(),
+            Some("the host's I/O thread was started with no devices"),
+            "an I/O thread with nothing to poll did not fail the run"
         );
     }
 }

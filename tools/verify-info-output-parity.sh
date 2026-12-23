@@ -15,14 +15,14 @@
 # still holds as-is: it is relative, so a change that alters which images
 # report a backing file shows up as a stdout difference.
 #
-# Base commit selection: this script never hardcodes a base SHA. It computes
-# `git merge-base origin/develop HEAD` in the current worktree, i.e. the
-# commit where the current branch diverged from develop. develop moves out
-# from under long-lived branches, so the merge-base is the only stable
-# definition of "before this branch's changes". Run `git fetch origin` before
-# this script if origin/develop might be stale locally — the script does
-# not fetch on your behalf, so a stale remote-tracking ref silently picks
-# the wrong base.
+# Usage: tools/verify-info-output-parity.sh [--range REV..REV | --commits-file PATH]
+# Base commit selection: this script never hardcodes a base SHA. With no
+# options it computes `git merge-base origin/develop HEAD`, and it does not
+# fetch for you, so a stale `origin/develop` picks the wrong base -- on a
+# push-audit branch it is develop itself, and the gate compared develop with
+# develop. PUSH-AUDIT.md's entry for this script and issue #1159 say what
+# the options are for, and why a base whose diff to HEAD misses
+# BUILD_INPUTS is now refused rather than passed.
 #
 # What it does:
 #   1. Builds the current tree's instar (`make instar`).
@@ -44,9 +44,9 @@
 #      reported as an error rather than a pass: a gate that compared no
 #      image that could have changed proves nothing.
 #
-# Exit status: 0 if every compared image matched; non-zero otherwise, so
-# this can be used as a CI/review gate. A build failure in either tree, and a run that compared
-# nothing, both exit 2 rather than falling through to a pass.
+# Exit status: 0 if every image matched; 1 on a difference; 2 on a build
+# failure or a run that compared nothing; 9 on a bad invocation (--range
+# with --commits-file, an unparseable range) from the shared scope library.
 #
 # Requires: docker (for `make instar`), git, jq, diff. Does not require
 # sudo — /dev/kvm must be group-readable/writable by the invoking user (the
@@ -57,6 +57,128 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT" || exit 2
 
+# shellcheck source=tools/audit/audit-scope.sh
+source "$REPO_ROOT/tools/audit/audit-scope.sh"
+# audit_scope_init exits 9 on a bad invocation, with its own message.
+# wave1.sh cannot reach that: it hands on argv it has already parsed with
+# the same library. A direct caller sees the library's message and the 9.
+audit_scope_init "$@"
+
+# The paths `make instar` reads. A scope naming none of them cannot change
+# the binary, so comparing two builds of it proves nothing either way.
+# `src` is the whole of it bar the recipe: the workspace, the guest
+# operations, `src/build.sh` which runs inside the release image, and
+# `src/.devcontainer/build` which is that image. Deliberately coarse --
+# a path here that turns out not to matter costs a build, while one
+# missing from it brings back the false PASS.
+BUILD_INPUTS=(src Makefile)
+
+echo "=== Determining base commit ==="
+HEAD_SHA="$(git rev-parse HEAD)"
+BASE=""
+BASE_FROM=""
+case "$AUDIT_SCOPE_MODE" in
+    commits)
+        # The audited commits are listed oldest first, as they are for
+        # the audit waves, so the tree before the work is the first
+        # one's first parent. The order is checked below: a file from
+        # `git log --format=%H` is newest first, and would put the base
+        # at the last merge alone. `^1` and not `^`: a merge commit's first
+        # parent is the branch it landed on, which is the "before" this
+        # comparison wants, and a single-parent commit answers the same
+        # either way.
+        first="${AUDIT_SCOPE_COMMITS[0]}"
+        if ! BASE="$(git rev-parse --verify --quiet "${first}^1")"; then
+            echo "error: the first audited commit ($first) has no first parent to" >&2
+            echo "       compare against" >&2
+            exit 2
+        fi
+        BASE_FROM="first parent of $first"
+        last="${AUDIT_SCOPE_COMMITS[-1]}"
+        if ! git merge-base --is-ancestor "$first" "$last"; then
+            echo "error: the first audited commit ($first) is not an ancestor of the" >&2
+            echo "       last ($last). The file must list commits oldest first," >&2
+            echo "       and 'git log --format=%H' emits them newest first (add --reverse)" >&2
+            exit 2
+        fi
+        for commit in "${AUDIT_SCOPE_COMMITS[@]}"; do
+            if ! git merge-base --is-ancestor "$commit" HEAD; then
+                echo "error: audited commit $commit is not an ancestor of HEAD, so this" >&2
+                echo "       worktree does not contain the work it names and building it" >&2
+                echo "       would compare something else" >&2
+                exit 2
+            fi
+        done
+        ;;
+    range)
+        if [ "$AUDIT_SCOPE_EXPLICIT" -eq 1 ]; then
+            left="${AUDIT_SCOPE_RANGE%%..*}"
+            right="${AUDIT_SCOPE_RANGE##*..}"
+            if [ -z "$left" ] || [ -z "$right" ]; then
+                echo "error: --range $AUDIT_SCOPE_RANGE has an empty side; pass REV..REV" >&2
+                exit 2
+            fi
+            if [ "$AUDIT_SCOPE_RANGE" != "${AUDIT_SCOPE_RANGE/.../}" ]; then
+                BASE="$(git merge-base "$left" "$right")"
+                BASE_FROM="git merge-base $left $right"
+            else
+                BASE="$(git rev-parse --verify --quiet "$left")"
+                BASE_FROM="left side of $AUDIT_SCOPE_RANGE"
+            fi
+            if ! git merge-base --is-ancestor "$right" HEAD; then
+                echo "error: $right is not an ancestor of HEAD, so this worktree is not" >&2
+                echo "       the head side of $AUDIT_SCOPE_RANGE" >&2
+                exit 2
+            fi
+        else
+            BASE="$(git merge-base origin/develop HEAD)"
+            BASE_FROM="git merge-base origin/develop HEAD"
+        fi
+        ;;
+    *)
+        echo "error: unknown audit scope mode: $AUDIT_SCOPE_MODE" >&2
+        exit 2
+        ;;
+esac
+if [ -z "$BASE" ]; then
+    echo "error: could not resolve a base commit ($BASE_FROM)" >&2
+    exit 2
+fi
+# On develop the merge-base IS HEAD, so without this the script builds
+# the same tree twice, finds it byte-identical, and prints PASS having
+# compared nothing -- a green result that proves the opposite of what it
+# claims. Comparing a commit with itself is a broken invocation, not a
+# pass.
+if [ "$BASE" = "$HEAD_SHA" ]; then
+    echo "error: the base resolved to HEAD itself ($BASE_FROM), so there" >&2
+    echo "       is nothing to compare. Run this from a branch that has" >&2
+    echo "       commits origin/develop does not, or name the work with" >&2
+    echo "       --range / --commits-file." >&2
+    exit 2
+fi
+# The base can differ from HEAD and still reach nothing the build reads,
+# which is what a push-audit branch produces: its own commits are plan
+# and record files, so the two trees build the same binary and every
+# image compares equal. That is the same false PASS as above arriving by
+# a different route, so it is the same refusal.
+BUILD_SCOPE="$(git diff --name-only "$BASE" HEAD -- "${BUILD_INPUTS[@]}")"
+if [ -z "$BUILD_SCOPE" ]; then
+    echo "error: nothing between the base ($BASE_FROM) and HEAD touches" >&2
+    echo "       ${BUILD_INPUTS[*]}, so both trees build the same binary and" >&2
+    echo "       every image would compare equal having proved nothing." >&2
+    echo "       On a push-audit branch name the audited merges with" >&2
+    echo "       --commits-file, which is what the audit waves do. Only" >&2
+    echo "       committed changes count: commit work in progress first." >&2
+    exit 2
+fi
+echo "Base commit ($BASE_FROM): $BASE"
+echo "  $(git log -1 --format='%h %s' "$BASE")"
+echo "Build inputs changed since the base: $(printf '%s\n' "$BUILD_SCOPE" | grep -c .)"
+
+# Only asked once the base is settled. A wrong invocation is then
+# refused on any machine, rather than on a machine that happens to have
+# a testdata sibling -- and the tests in tools/audit/test-audit-scope.sh
+# can reach the refusals above without one.
 TESTDATA_ROOT="${INSTAR_TESTDATA_PATH:-$REPO_ROOT/../instar-testdata}"
 MANIFEST="$REPO_ROOT/tests/manifest.json"
 
@@ -69,26 +191,6 @@ if [ ! -d "$TESTDATA_ROOT" ]; then
     echo "error: testdata root not found at $TESTDATA_ROOT (set INSTAR_TESTDATA_PATH)" >&2
     exit 2
 fi
-
-echo "=== Determining base commit ==="
-BASE="$(git merge-base origin/develop HEAD)"
-if [ -z "$BASE" ]; then
-    echo "error: could not compute merge-base with origin/develop" >&2
-    exit 2
-fi
-# On develop the merge-base IS HEAD, so without this the script builds
-# the same tree twice, finds it byte-identical, and prints PASS having
-# compared nothing -- a green result that proves the opposite of what it
-# claims. Comparing a commit with itself is a broken invocation, not a
-# pass.
-if [ "$BASE" = "$(git rev-parse HEAD)" ]; then
-    echo "error: merge-base with origin/develop is HEAD itself, so there" >&2
-    echo "       is nothing to compare. Run this from a branch that has" >&2
-    echo "       commits origin/develop does not." >&2
-    exit 2
-fi
-echo "Base commit (git merge-base origin/develop HEAD): $BASE"
-echo "  $(git log -1 --format='%h %s' "$BASE")"
 
 echo ""
 echo "=== Building current tree's instar ==="

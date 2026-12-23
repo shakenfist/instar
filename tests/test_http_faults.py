@@ -174,6 +174,48 @@ class TestRemoteFailuresPartwayThrough(InstarTestBase):
         self.assertIn('check: reading the input image', stderr)
         self.assertNotIn(SECRET, stderr)
 
+    def _raw_longer_than_the_metadata_cut(self):
+        """A raw image whose last sector starts past `METADATA_BYTES`.
+
+        `BEHAVIOUR_SHORT_BODY_PAST_METADATA` truncates exactly the ranges
+        that start at or past that cut, so this fixture makes the front of
+        the file -- sector zero, and the ISO magic at 32769 -- answer
+        honestly while the read of the final sector fails. A sequence
+        would do it too, but only by counting requests, and the count
+        moves whenever prefetch or chunking changes.
+
+        Zero-filled and sparse: header detection falls through to raw,
+        which is what reaches the VHD footer probe. The partition-table
+        rule names the file `unknown` only afterwards, once the probe has
+        already read the final sector.
+        """
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        path = directory / 'zeros.raw'
+        with open(path, 'wb') as handle:
+            handle.truncate(2 * range_server.METADATA_BYTES)
+        return path
+
+    def test_an_info_whose_footer_probe_fails_prints_no_result(self):
+        """A failed read anywhere in the parse fails the command.
+
+        The guest carries on past a failed read of anything but sector
+        zero: the VHD footer probe and the DMG trailer probe are both
+        conditional, so the parse finishes and a result is sent. `info`
+        used to print it and exit 0, against `docs/info.md` and
+        `docs/remote-input.md`, which both say the command fails (issue
+        #1164).
+        """
+        path = self._raw_longer_than_the_metadata_cut()
+        server = range_server.RangeServer(
+            path, behaviour=range_server.BEHAVIOUR_SHORT_BODY_PAST_METADATA)
+        self.addCleanup(server.close)
+        stdout, stderr, rc, _ = self._run(['info', f'{server.url}?{SIGNED_QUERY}'])
+        self._assert_failed_read(stdout, stderr, rc, 'a failed footer probe')
+        self.assertIn(
+            'the image was not described', stderr,
+            f'the message does not say what did not happen: {stderr!r}')
+
     def test_a_stall_partway_through_a_body_ends_inside_the_deadline(self):
         """Half a body and then silence is bounded by the request's deadline.
 
