@@ -40,7 +40,7 @@
 3143 src/vmm/src/backing.rs
 3715 src/vmm/src/chain.rs
 1523 src/vmm/src/fetch/connect.rs
-1510 src/vmm/src/fetch/scope.rs
+1535 src/vmm/src/fetch/scope.rs
 32341 src/vmm/src/main.rs
 1919 src/vmm/src/vmdk_create.rs
 1601 tests/base.py

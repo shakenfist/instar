@@ -481,6 +481,10 @@ pub fn check_url_scope(command: &Commands) -> Result<(), String> {
 /// the chain code use it because a path an *image* named cannot reach this
 /// gate; the type refusal is what an argument gets.
 ///
+/// The gate speaks for an argument spelled the way the operation will open it: an input path, or an
+/// absolute backing reference. A relative backing reference is left to the operation, which resolves
+/// it against the output image and (for `create`) already refuses a non-regular file.
+///
 /// A path that cannot be stat'ed is left alone. A missing input is the
 /// operation's own error to report, and saying so here would make the gate
 /// speak for every absent file in the tool.
@@ -488,6 +492,13 @@ pub fn check_input_file_type(command: &Commands) -> Result<(), String> {
     for (arg, verdict) in verdicts(command) {
         let Some(op) = verdict.reads() else { continue };
         if names_a_url(&arg) {
+            continue;
+        }
+        // A relative backing reference is resolved against the output image's directory by the
+        // operation, not against the cwd, so a stat here would name a different file.
+        if matches!(verdict, Verdict::Refuse(Refusal::Backing { .. }))
+            && !std::path::Path::new(arg.as_ref()).is_absolute()
+        {
             continue;
         }
         let Ok(metadata) = std::fs::metadata(std::path::Path::new(arg.as_ref())) else {
@@ -796,6 +807,23 @@ mod tests {
             .map(|token| token.to_string())
             .collect();
         assert!(check_input_file_type(&command(&argv)).is_ok());
+    }
+
+    #[test]
+    fn a_relative_backing_reference_is_not_stat_ed_against_the_cwd() {
+        // The operation resolves a relative backing reference against the
+        // output image's directory, so a FIFO of that name in the cwd is not
+        // the file it will open.
+        let name = format!("scope-test-relative-backing-{}.qcow2", std::process::id());
+        let fifo = std::path::PathBuf::from(&name);
+        mkfifo(&fifo);
+        let argv: Vec<String> = ["instar", "create", "-b", &name, "out.qcow2", "1G"]
+            .iter()
+            .map(|token| token.to_string())
+            .collect();
+        let verdict = check_input_file_type(&command(&argv));
+        std::fs::remove_file(&fifo).unwrap();
+        assert!(verdict.is_ok(), "{verdict:?}");
     }
 
     #[test]
