@@ -139,6 +139,45 @@ human-authored commits are unaffected. A run whose stream cannot be
 parsed falls back to an unqualified
 `Co-Authored-By: Claude <noreply@anthropic.com>` rather than guessing.
 
+### An artifact from a workspace that outlives the job
+
+A self-hosted runner keeps its workspace between jobs. `test-drift-fix.yml`
+checks out with `path: instar` and writes its outputs beside that
+checkout, at the workspace root, so actions/checkout's own clean does
+not reach them: every file the run's `Upload artifacts` step collects
+is still there when the next job starts on that runner.
+
+That upload runs with `if: always()`, and most of the steps that write
+those files do not -- they gate on
+`steps.claude_fix.outputs.claude_available`, which is set only when the
+Claude step actually ran. A run that found nothing to fix therefore
+uploads the *previous* run's logs under its own artifact name. Nothing
+reads them as this run's output, so the only reader misled is a person
+opening the artifact, which is the worst kind of wrong log: a real one,
+of a different run.
+
+`claude-logs/` is worse again. The transcripts are copied *into* it,
+not written over it, so a run on a runner that has done this before
+uploads its predecessors' transcripts beside its own whether or not its
+own Claude step ran.
+
+The workflow's first step removes each path the artifact collects, and
+`tools/ci/check-artifact-cleanup.py` asserts that the two lists still
+agree, in pre-commit and in the `ci-tooling` job. Two lists that have
+to match is a rule nothing enforces on its own: the cleanup originally
+covered `claude-stream.jsonl` and `claude-stderr.txt`, and when the
+gzip step arrived the artifact began naming `claude-stream.jsonl.gz`,
+which the cleanup did not remove. So the contaminated path returned
+through a change that looked purely additive, which is what the guard
+is there to catch.
+
+Two runners carry the `claude-code` label, and each is its own VM with
+its own workspace. A runner also takes one job at a time. So two of
+these workflows cannot share a workspace concurrently, and a shared
+concurrency group would not help: the contamination arrives in
+sequence, from the last job this runner ran, not from a sibling
+running beside it.
+
 ### Self-hosted runners and Docker
 
 Almost every job in this repository runs on the self-hosted runner pool

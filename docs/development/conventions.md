@@ -162,6 +162,12 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   failing guard cannot report the other forty as skipped. It runs on a
   change to `functional-tests.yml` or to the check; see "CI tooling
   guards" below.
+- `artifact-cleanup`, which runs
+  `tools/ci/check-artifact-cleanup.py`: every path
+  `test-drift-fix.yml` uploads must also be removed by the step that
+  clears the previous run's, because that workflow's runner keeps its
+  workspace between jobs and the upload is unconditional. It runs on a
+  change to `test-drift-fix.yml` or to the check.
 - `source-size-ratchet`, which fails when a source file over 1,500
   lines has grown past its entry in `tools/source-size-baseline`, or
   has crossed 1,500 without one, or a comment block over fifteen lines

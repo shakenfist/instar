@@ -246,6 +246,20 @@ repos:
         pass_filenames: false
         files: ^(\.github/workflows/functional-tests\.yml|tools/ci/check-ci-guard-steps\.py)$
 
+      # test-drift-fix.yml's outputs sit at the workspace root, outside
+      # the checkout actions/checkout cleans, on a runner that keeps its
+      # workspace between jobs. The artifact is uploaded with `if:
+      # always()`, so any path the cleanup step misses is uploaded as
+      # this run's when the run did not write it. Two lists that must
+      # agree is a rule nothing enforces: the cleanup already missed
+      # claude-stream.jsonl.gz when the gzip step added it.
+      - id: artifact-cleanup
+        name: The drift-fix cleanup covers every uploaded path
+        entry: ./tools/ci/check-artifact-cleanup.py
+        language: script
+        pass_filenames: false
+        files: ^(\.github/workflows/test-drift-fix\.yml|tools/ci/check-artifact-cleanup\.py)$
+
       # The fuzz target registration guard, which also checks the target
       # count three docs pages state (#937). CI runs it in check_paths,
       # for docs-only pull requests too; this is the local fast path.

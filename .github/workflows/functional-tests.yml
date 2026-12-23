@@ -730,6 +730,16 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-ci-guard-steps.py
 
+      # test-drift-fix.yml runs on a self-hosted runner that keeps its
+      # workspace between jobs, and uploads its logs with `if:
+      # always()`, so a path it collects but this run did not write is
+      # the previous run's. Its first step removes each of them; this
+      # asserts that list is still the artifact's own. Its unit tests
+      # are discovered by "Test the tools/ci Python helpers" above.
+      - name: Check the drift-fix artifact cleanup is complete
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/check-artifact-cleanup.py
+
   build-and-test:
     needs: check_paths
     if: needs.check_paths.outputs.code_changed != 'false'
