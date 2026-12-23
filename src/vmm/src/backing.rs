@@ -225,7 +225,7 @@ pub(crate) fn open_input(path: &Path, origin: PathOrigin) -> io::Result<File> {
         PathOrigin::Walked => open_without_following(path),
         PathOrigin::Argument => OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
             .open(path),
     }
 }
@@ -272,11 +272,10 @@ fn open_without_following(path: &Path) -> io::Result<File> {
 /// Open a path the host is about to write, the way [`open_input`] opens one
 /// it is about to read: an argument as typed, a walked path proved.
 ///
-/// `commit` probes its backing file for writability before the sandbox
-/// writes to it, and that path is the overlay's recorded reference whenever
-/// `-b` is absent. Probing it by name would report the writability of
-/// whatever a symlink planted since the walk points at, which is not the
-/// file the commit then writes. `O_NONBLOCK` is left out because a
+/// `commit`'s backing path is the overlay's recorded reference whenever
+/// `-b` is absent. The descriptor returned is the one the commit writes
+/// through ([`BackingStore::open_rw_file`]), so the writability it proves is
+/// the writability of the file written. `O_NONBLOCK` is left out because a
 /// read-write open of a FIFO returns without it, which is the whole reason
 /// `fetch::scope` gates only the reading direction.
 pub(crate) fn open_writable(path: &Path, origin: PathOrigin) -> io::Result<File> {
@@ -287,7 +286,7 @@ pub(crate) fn open_writable(path: &Path, origin: PathOrigin) -> io::Result<File>
         PathOrigin::Argument => OpenOptions::new()
             .read(true)
             .write(true)
-            .custom_flags(libc::O_NOCTTY)
+            .custom_flags(libc::O_NOCTTY | libc::O_CLOEXEC)
             .open(path),
     }
 }
@@ -322,12 +321,12 @@ fn openat2_no_symlinks(path: &Path, flags: libc::c_int) -> io::Result<File> {
     if fd < 0 {
         let err = io::Error::last_os_error();
         return Err(match err.raw_os_error() {
-            Some(libc::ENOSYS) | Some(libc::EPERM) => io::Error::new(
+            Some(libc::ENOSYS) => io::Error::new(
                 err.kind(),
                 format!(
-                    "'{}' could not be opened: {err}. The kernel or sandbox policy does not \
-                     provide openat2 (Linux 5.6), which instar requires to open a path named \
-                     by an image without following a symlink",
+                    "'{}' could not be opened: {err}. The kernel does not provide openat2 \
+                     (Linux 5.6), which instar requires to open a path named by an image \
+                     without following a symlink",
                     crate::escape::terminal_safe_path(path)
                 ),
             ),
@@ -342,7 +341,21 @@ fn openat2_no_symlinks(path: &Path, flags: libc::c_int) -> io::Result<File> {
 /// The type test is an `fstat` of the descriptor just opened, so the file
 /// examined is the file read.
 fn open_proved_file(path: &Path) -> io::Result<File> {
-    let file = open_without_following(path)?;
+    // A socket cannot be opened at all (`ENXIO`), so it never reaches the
+    // type test below and is named here instead.
+    let file = open_without_following(path).map_err(|e| {
+        if e.raw_os_error() == Some(libc::ENXIO) {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "'{}' is a socket, which holds no image to read",
+                    crate::escape::terminal_safe_path(path)
+                ),
+            )
+        } else {
+            e
+        }
+    })?;
     if let Some((kind, _)) = unreadable_file_type(&file.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -486,12 +499,8 @@ impl BackingStore {
     /// Open a read-only store over a path `chain::validate_backing_path`
     /// proved, and measure it from the descriptor that was opened.
     ///
-    /// Two resolutions of one name are two files if anything replaced it in
-    /// between, so this takes one: the length comes from
-    /// [`input_length`] of this descriptor rather than from a second open
-    /// of the path, which is what `input_byte_length` does and what made
-    /// the geometry handed to the guest describable from a different file
-    /// than the one finally read.
+    /// One resolution of the name: the length comes from [`input_length`]
+    /// of the descriptor opened, so the geometry describes the file read.
     ///
     /// Returns the store and its length, because every caller needs both
     /// and neither may come from a separate look at the path.
@@ -847,6 +856,13 @@ impl BackingStore {
     /// when the resize will append.
     pub fn open_rw_existing(path: &Path, capacity: Option<u64>) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
+        Self::open_rw_file(file, path, capacity)
+    }
+
+    /// As [`Self::open_rw_existing`], over a descriptor the caller already
+    /// opened (see [`open_writable`]). `path` names the file in the lock's
+    /// diagnostics only; it is not opened again.
+    pub fn open_rw_file(file: File, path: &Path, capacity: Option<u64>) -> io::Result<Self> {
         image_lock::lock_for_write(&file, path)?;
         let actual_size = file.metadata()?.len();
         let exposed = capacity.unwrap_or(actual_size).max(actual_size);

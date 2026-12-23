@@ -4504,6 +4504,18 @@ fn execute_info_operation(
     unsafe_quirks: bool,
     origin: PathOrigin,
 ) -> Result<InfoOperationResult, InfoOperationError> {
+    Ok(execute_info_operation_measured(input_path, sector_size, unsafe_quirks, origin)?.0)
+}
+
+/// [`execute_info_operation`], also returning the length of the input as
+/// measured for the probe -- for a walked path, from the descriptor the
+/// probe read, so a caller that records a length records the file's.
+fn execute_info_operation_measured(
+    input_path: &Path,
+    sector_size: u32,
+    unsafe_quirks: bool,
+    origin: PathOrigin,
+) -> Result<(InfoOperationResult, u64), InfoOperationError> {
     // A walked path is opened once, refusing to follow a symlink that was
     // not there when the walk proved the path, and measured from that
     // descriptor. This probe is where the geometry comes from, so a probe
@@ -4526,14 +4538,14 @@ fn execute_info_operation(
 
     // The store is let go here: a path can be opened again for nothing, so
     // there is nobody for it to be handed on to.
-    Ok(execute_info_operation_on(
+    let described = execute_info_operation_on(
         input_backing,
         input_size,
         &input_path.display().to_string(),
         sector_size,
         unsafe_quirks,
-    )?
-    .result)
+    )?;
+    Ok((described.result, input_size))
 }
 
 /// What the sandboxed parse found, and the store it read it through.
@@ -5235,7 +5247,8 @@ fn discover_backing_chain(
         // could not resolve. `info` reports and refuses nothing, and a
         // parent that resolved but cannot be described is the same kind
         // of dead end as one that did not resolve.
-        let info_result = match execute_info_operation(&current, sector_size, false, origin) {
+        let described = execute_info_operation_measured(&current, sector_size, false, origin);
+        let (info_result, measured_size) = match described {
             Ok(result) => result,
             // A sandbox that could not start is never a dead end in the
             // image, so it skips the fail-soft arm entirely and fails
@@ -5318,8 +5331,9 @@ fn discover_backing_chain(
         // length: a raw or unknown member's virtual size is derived from
         // this below, and a member wrongly measured as empty converts to
         // an empty image. Measured by seeking, because a device node's
-        // stat says zero (#1045).
-        let file_size = input_byte_length(&current)?;
+        // stat says zero (#1045). The length is the probe's own, from the
+        // descriptor it read, not a further look at the name.
+        let file_size = measured_size;
         let actual_size = if info_result.actual_size > 0 {
             info_result.actual_size
         } else {
@@ -6299,6 +6313,11 @@ fn open_chain_devices(
 /// number of devices actually opened are ignored, matching the
 /// "tolerate extra entries" convention used by the chain
 /// helpers elsewhere in this file.
+///
+/// A writable slot is opened by name, so it may only be one the operator
+/// typed: slot 0, the top image. A walked image or an external data file
+/// is image-derived and would need [`backing::open_writable`]; a debug
+/// build asserts that no `rw_slots` entry asks for either.
 #[allow(clippy::too_many_arguments)]
 fn open_chain_devices_rw(
     chain: &BackingChain,
@@ -6340,6 +6359,10 @@ fn open_chain_devices_rw(
         // upper bound. RO slots and hint-less RW slots keep the file's
         // current size as the capacity.
         let (backing, on_disk_size) = if is_rw {
+            debug_assert!(
+                path_origin(position) == PathOrigin::Argument,
+                "a writable slot must be an operator-typed path"
+            );
             (
                 BackingStore::open_rw_existing(&image.path, rw_capacity_hint)?,
                 std::fs::metadata(&image.path)?.len(),
@@ -6375,6 +6398,10 @@ fn open_chain_devices_rw(
         for data_file in image.data_devices() {
             let is_rw = rw_slots.contains(&slot_in_chain);
             let (data_backing, data_size) = if is_rw {
+                debug_assert!(
+                    false,
+                    "an external data file is image-derived, never writable"
+                );
                 (
                     BackingStore::open_rw_existing(&data_file.path, None)?,
                     std::fs::metadata(&data_file.path)?.len(),
@@ -13809,13 +13836,13 @@ fn run_commit(args: CommitArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // Backing-writability pre-check. We need O_RDWR for the
     // commit's data and metadata writes; surface a clearer
     // message than KVM-side EACCES.
-    if backing::open_writable(&resolved_backing_path, backing_origin).is_err() {
+    let Ok(backing_rw_file) = backing::open_writable(&resolved_backing_path, backing_origin) else {
         return Err(format!(
             "commit: backing file '{}' is not writable",
             terminal_safe_path(&resolved_backing_path)
         )
         .into());
-    }
+    };
 
     let backing_probe =
         probe_commit_target(&resolved_backing_path, None, "backing", backing_origin)?;
@@ -13975,12 +14002,17 @@ fn run_commit(args: CommitArgs, verbose: bool) -> Result<(), Box<dyn std::error:
     // overlay's allocator path appends new clusters (qcow2) or
     // grains (vmdk) at EOF — expose a generous capacity hint
     // so the virtio boundary doesn't reject those writes.
-    let backing_file_size = std::fs::metadata(&resolved_backing_path)
-        .map(|m| m.len())
-        .unwrap_or(0);
+    //
+    // Both come from the descriptor the writability check opened, so the
+    // file written is the file proved and no symlink planted since the walk
+    // is followed.
+    let backing_file_size = backing_rw_file.metadata().map(|m| m.len()).unwrap_or(0);
     let output_capacity_hint = backing_file_size.saturating_mul(2).max(1 << 30);
-    let output_backing =
-        BackingStore::open_rw_existing(&resolved_backing_path, Some(output_capacity_hint))?;
+    let output_backing = BackingStore::open_rw_file(
+        backing_rw_file,
+        &resolved_backing_path,
+        Some(output_capacity_hint),
+    )?;
 
     let mut flags: u32 = 0;
     if args.quiet {

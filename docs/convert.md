@@ -588,9 +588,10 @@ index where an extent is at fault:
   64 KiB and 1 MiB is refused here and converted there. The refusal
   replaces silent truncation, which dropped any extent line past
   the old 8 KiB cap (#1158).
-- **A descriptor that is not a regular file.** A path whose
-  descriptor text sits on a block or character device is refused
-  with "VMDK descriptor '*path*' is not a regular file", where
+- **A descriptor that is not a regular file.** The descriptor peek
+  treats a block or character device as not a descriptor at all, so
+  one whose text sits on a device is not read as one: it falls
+  through to ordinary format detection and is refused there, where
   qemu-img reads the device. Only a regular file has the length
   the bound above is measured against. This does not rescue a FIFO
   named as the input: the input is opened twice before a

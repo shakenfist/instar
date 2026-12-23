@@ -595,20 +595,17 @@ mod tests {
 
     #[test]
     fn every_path_shaped_key_is_classified() {
-        // The gate was built so that a new input path cannot slip past
-        // unclassified, and that held for subcommands -- `verdicts` is an
-        // exhaustive match -- but not for `-o` keys, which are string
-        // literals in parsers the compiler has nothing to say about
-        // (issue #1167). So the keys are read back out of the source: a key
-        // added to a parser has to be a path the gate classifies or be named
-        // here as something else.
+        // A new input path must not slip past unclassified. `verdicts` is an
+        // exhaustive match, but `-o` keys are string literals in parsers the
+        // compiler cannot check (issue #1167), so they are read back out of
+        // the source: a key must be classified here or named as not a path.
         //
         // Each candidate is found by its ending and read backwards to its
-        // opening quote, rather than by pairing quotes from the top of the
-        // file. A paired scan is only ever as correct as its phase, and one
-        // escaped quote inside any string above it reads every literal as a
-        // gap and every gap as a literal -- which passes, having examined
-        // nothing. The known keys are asserted below for the same reason.
+        // opening quote; pairing quotes from the top is only as correct as
+        // its phase, and one escaped quote reads everything wrong while
+        // passing. The known keys are asserted below for the same reason.
+        //
+        // Limits: only main.rs, and only keys ending `_file` or `_file_raw`.
         let source = include_str!("../main.rs");
         let mut keys = Vec::new();
         for suffix in ["_file\"", "_file_raw\""] {

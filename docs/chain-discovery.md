@@ -155,8 +155,8 @@ A reference is checked in this order:
    one the allowlist admits. The length instar gives the guest comes from
    that descriptor rather than from a third look at the path. A reference
    naming a FIFO or a socket is refused here by name, since neither holds
-   an image and a read-only open of one waits for a writer that may never
-   come; see [Security](security.md#what-a-path-may-name).
+   an image (a FIFO is not waited on: the open does not block, and a
+   socket cannot be opened at all); see [Security](security.md#what-a-path-may-name).
 
 ### Configuration
 

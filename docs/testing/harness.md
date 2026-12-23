@@ -809,6 +809,8 @@ new module is added here in the same change.
 - `tests/test_image_lock.py` - mutating subcommands refuse an image another
   process holds an OFD lock on (`Failed to get "write" lock`) and leave its
   bytes alone; the locks are taken by the test process, not by a VM
+- `tests/test_input_gate.py` - `info` refuses a FIFO or socket named as its
+  input instead of waiting on it (#1173)
 - `tests/test_info_chain_sizes.py` - `info --chain` reports a VMDK
   descriptor's allocation as the whole image's, as qemu-img does
 - `tests/test_info_http.py` - `info` over `http://` and `https://`, with the

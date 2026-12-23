@@ -3104,11 +3104,8 @@ mod tests {
     #[test]
     fn an_absent_extent_is_reported_by_the_open_that_failed() {
         // The file type is read from the descriptor, so a path that
-        // cannot be opened at all never reaches that test and says why
-        // the open failed. Stating the type of a file that is not there
-        // is what the `stat`-first form did, and it sent a reader of
-        // "is not a regular file" looking at a file rather than at the
-        // path it was given.
+        // cannot be opened at all never reaches that test: it is reported
+        // as the open that failed, not as "not a regular file".
         let tmp = TempDir::new().unwrap();
         let reason = read_sparse_extent_header(&tmp.path().join("gone.vmdk")).unwrap_err();
         assert!(reason.contains("could not be opened"), "{reason}");

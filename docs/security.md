@@ -257,8 +257,8 @@ write.
 
 The rule covers the chain's attachments, a VMDK descriptor read while the
 chain is discovered, the sparse extent headers a descriptor names, and the
-writability probe `commit` makes on a backing file it read out of the
-overlay rather than from `-b`. The
+open `commit` writes a backing file through when it read the file out
+of the overlay rather than from `-b`. The
 rule's exception is the operator's own argument, which is opened as typed so
 that a symlinked image path keeps working. A kernel or sandbox policy that
 provides no `openat2` fails the open with an error saying so.
@@ -299,7 +299,9 @@ the first already destroyed.
 
 The list above is the set of subcommands that reach one of the five
 places the lock is taken, rather than a list maintained beside the code:
-`BackingStore::open` in write mode, `BackingStore::open_rw_existing`,
+`BackingStore::open` in write mode, `BackingStore::open_rw_file`
+(behind `open_rw_existing`, and called by `commit` with the descriptor
+its writability check opened),
 `BackingStore::open_concatenated_rw`, `CreatedOutputFiles::open_with`
 (behind `open` and `open_read_write`), and `run_resize_raw`, which
 resizes a raw image through its own descriptor because it preallocates
