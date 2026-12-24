@@ -85,8 +85,8 @@ is asked, such as serving no byte ranges or no length, is refused when the
 source is opened and in different words; the ones that `--spool` bears on are
 under [a source that cannot serve byte ranges](#a-source-that-cannot-serve-byte-ranges).
 
-**The refusals above are permanent.** None of them says "yet", because none of them
-is waiting on something. An operation that writes cannot write to a URL, and
+**The refusals above are permanent.** None of them says "yet", because none
+of them is waiting on something. An operation that writes cannot write to a URL, and
 instar does not intend to learn to. A backing reference stays local whatever
 it came from, so `create --backing`, `rebase`'s new backing, `commit --base`
 and `bitmap --source-file` refuse a URL even though a read-only operation
@@ -105,8 +105,8 @@ followed.
 * **No backing chain over a URL, yet.** `info --chain` and `check --chain`
   are refused for a URL, as for `file://`. `info --chain`'s message says
   `yet`: this is the one input refusal here that is waiting on something
-  rather than settled. A backing reference is resolved against the directory of the image
-  that names it, and a URL has no directory, so discovery would need a second
+  rather than settled. A backing reference is resolved against the directory
+  of the image that names it, and a URL has no directory, so discovery would need a second
   remote object and a policy for which remote objects may be read. This
   applies to `file://` as much as to `https://`: a chain that succeeded over
   `file://` would never read a byte through the fetcher, and would look like

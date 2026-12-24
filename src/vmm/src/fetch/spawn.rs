@@ -155,10 +155,11 @@ fn open_regular_file(path: &Path) -> io::Result<File> {
 /// The fetcher is resolved out of the directory instar loads its runtime
 /// files from, which is where the developer build and both packages put it.
 ///
-/// Call this before opening `/dev/kvm`. A child cannot inherit a descriptor
-/// its parent has not opened yet, so the ordering is a guarantee that holds
-/// whatever flags someone else's `open` chooses, and it costs nothing:
-/// nothing in an operation needs the VM before it has its input.
+/// Call this before opening the `/dev/kvm` of the VM the fetcher serves. A
+/// child cannot inherit a descriptor its parent has not opened yet, so the
+/// ordering holds whatever flags someone else's `open` chooses. `compare`
+/// cannot keep it for its second input, whose fetcher starts after the first
+/// input's VM has run; see `docs/crates/fetch-protocol.md`.
 pub fn spawn_file_fetcher(path: &Path, verbose: bool) -> io::Result<RemoteSource> {
     spawn_fetcher_binary(&crate::get_binary_path(FETCHER_BINARY), path, verbose)
 }
