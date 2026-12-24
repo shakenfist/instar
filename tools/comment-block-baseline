@@ -68,7 +68,7 @@
 37 21 src/vmm/src/chain.rs
 48 48 src/vmm/src/fetch/spawn.rs
 18 18 src/vmm/src/ioevent.rs
-626 81 src/vmm/src/main.rs
+644 81 src/vmm/src/main.rs
 16 16 tests/helpers/range_server.py
 35 19 tests/test_bitmap.py
 17 17 tests/test_commit.py

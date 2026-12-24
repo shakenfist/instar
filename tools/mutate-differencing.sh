@@ -1869,9 +1869,9 @@ VMM_MAIN_LIB='src/vmm/src/main.rs'
 rust_case 'vmm-data-device-written-unmarked' "${VMM_MAIN_LIB}" \
     '            guest_mem.write_obj(
                 shared::ChainDeviceInfo::FLAG_DATA_DEVICE,
-                GuestAddress(dev_offset + 4),
+                device_field!(dev_offset, flags),
             )?;' \
-    '            guest_mem.write_obj(0u32, GuestAddress(dev_offset + 4))?; // MUTATED' \
+    '            guest_mem.write_obj(0u32, device_field!(dev_offset, flags))?; // MUTATED' \
     instar 'write_chain_device_entries_marks_every_data_device_and_nothing_else'
 
 rust_case 'vmm-image-flags-keep-the-data-device-mark' "${VMM_MAIN_LIB}" \
