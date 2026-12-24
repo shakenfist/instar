@@ -20015,13 +20015,9 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     // Each input resolved on its own: a discovered backing chain for a file,
     // or the one image an input with no path reduces to.
     //
-    // Each resolve starts a URL's fetcher before opening the `/dev/kvm` of
-    // the VM it is resolving for. Unlike every other subcommand, compare
-    // resolves twice, and the first resolve runs an info VM, so the second
-    // fetcher is spawned after a `/dev/kvm` has been opened and closed: the
-    // handle is a local that drops, and the KVM crate opens close-on-exec,
-    // so nothing crosses the second `exec`. Here that close-on-exec default
-    // is what carries the guarantee rather than the ordering.
+    // Compare resolves twice, so its second fetcher is spawned after a
+    // `/dev/kvm` has been opened and closed: close-on-exec carries the
+    // guarantee there, not the ordering. See `resolve_image_input`.
     //
     // Two URLs mean two fetchers alive together, which no other operation
     // produces. They cannot collide over descriptor numbers: each child's
