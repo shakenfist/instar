@@ -627,8 +627,10 @@ spool file arrives over the socket as well and is held alongside the
 connection. `RLIMIT_NOFILE` stays at 8 for both backends and covers both
 cases: a failed connection is closed *before* a replacement is asked for, so
 two network descriptors never coexist, and the loader has finished before a
-drain asks for the sixth. It was measured rather than argued, and raising the
-limit would have loosened the sandbox for nothing.
+drain asks for the sixth. The five was measured rather than argued, by serving
+every read with the limit lowered to five and to four; the sixth is counted
+and not measured. Raising the limit would have loosened the sandbox for
+nothing.
 
 The socketpair and `File::open` both set close-on-exec, so the two the child
 needs are placed with `dup2` in a `pre_exec` closure, which clears the flag on

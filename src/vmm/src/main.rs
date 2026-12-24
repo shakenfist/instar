@@ -5987,6 +5987,22 @@ fn open_chain_image_backing(
     Ok((backing, capacity))
 }
 
+/// The guest address of one field of the device entry based at `$base`.
+///
+/// The offsets come from `shared::ChainDeviceInfo` rather than from literals
+/// at the write sites, so a field added to it moves every write with it. A
+/// literal would keep writing at the old layout while the guest read at the
+/// new one, and the entry stride -- which is taken from the type already --
+/// would be the only half that moved.
+///
+/// It fixes the offset and not the width: `write_obj` is generic, so the
+/// value's type must match the field's.
+macro_rules! device_field {
+    ($base:expr, $field:ident) => {
+        GuestAddress($base + core::mem::offset_of!(shared::ChainDeviceInfo, $field) as u64)
+    };
+}
+
 /// Write device info entries for a single backing chain to guest memory.
 ///
 /// Writes one `ChainDeviceInfo` entry per device, the first at
@@ -6011,19 +6027,6 @@ fn open_chain_image_backing(
 /// call must carry on where the first stopped rather than start again
 /// at zero.
 ///
-/// The guest address of one field of the device entry based at `$base`.
-///
-/// The offsets come from `shared::ChainDeviceInfo` rather than from literals
-/// at the write sites, so a field added to it moves every write with it. A
-/// literal would keep writing at the old layout while the guest read at the
-/// new one, and the entry stride -- which is taken from the type already --
-/// would be the only half that moved.
-macro_rules! device_field {
-    ($base:expr, $field:ident) => {
-        GuestAddress($base + core::mem::offset_of!(shared::ChainDeviceInfo, $field) as u64)
-    };
-}
-
 /// Returns the number of device entries written.
 fn write_chain_device_entries(
     guest_mem: &GuestMemoryMmap,
@@ -11154,7 +11157,7 @@ impl ImageInput {
 /// spawned after a `/dev/kvm` has been opened and closed. Nothing is
 /// inherited -- the handle is a local of `execute_info_operation_on`, and
 /// the KVM crate opens close-on-exec -- but there the ordering is not what
-/// carries it, so do not restate the ordering as covering every caller.
+/// carries it.
 fn resolve_image_input(
     source: &fetch::InputSource,
     name: &str,

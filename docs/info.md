@@ -368,7 +368,7 @@ read.
 
 A failure at **open** — any of the refusals listed above — renders its own
 sentence, because the status travels back on the reply that opens the source.
-A failure **part-way through a read** is now named too: where the backing
+A failure **part-way through a read** is named too: where the backing
 store recorded a reason, `info` reports that reason and says that no
 information was read, rather than reporting that no result arrived.
 
@@ -378,7 +378,7 @@ The generic
 Error: "No info result received from guest"
 ```
 
-survives for the narrower case it describes: a guest that sent no result and
+is reported only for the narrower case it describes: a guest that sent no result and
 a backing store with no recorded reason to offer.
 
 The fetcher's own account of a changed or truncated source stays on its
@@ -395,8 +395,8 @@ a source whose later reads fail exits non-zero and prints nothing, instead of
 describing the image and exiting 0. That matters because the guest can reach
 a complete-looking description over a failed read: it bails only on a failed
 read of sector zero, and the VHD footer and DMG trailer probes both fall
-through when their read fails, so a truncated tail used to leave `file
-format: raw` behind.
+through when their read fails, so a result can describe a truncated tail as
+`file format: raw`, which is why the reason is consulted at the result.
 
 ### Known limitation: a source pinned by its modification date has one-second resolution
 
