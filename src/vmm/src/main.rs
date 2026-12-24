@@ -5987,6 +5987,22 @@ fn open_chain_image_backing(
     Ok((backing, capacity))
 }
 
+/// The guest address of one field of the device entry based at `$base`.
+///
+/// The offsets come from `shared::ChainDeviceInfo` rather than from literals
+/// at the write sites, so a field added to it moves every write with it. A
+/// literal would keep writing at the old layout while the guest read at the
+/// new one, and the entry stride -- which is taken from the type already --
+/// would be the only half that moved.
+///
+/// It fixes the offset and not the width: `write_obj` is generic, so the
+/// value's type must match the field's.
+macro_rules! device_field {
+    ($base:expr, $field:ident) => {
+        GuestAddress($base + core::mem::offset_of!(shared::ChainDeviceInfo, $field) as u64)
+    };
+}
+
 /// Write device info entries for a single backing chain to guest memory.
 ///
 /// Writes one `ChainDeviceInfo` entry per device, the first at
@@ -6126,7 +6142,7 @@ fn write_chain_device_entries(
         // formats needed to see all along.
         guest_mem.write_obj(
             image.format.read_format().to_shared_format_u32(),
-            GuestAddress(dev_offset),
+            device_field!(dev_offset, format),
         )?;
         // The flags are the info operation's, which runs on the image's
         // own bytes. The data device mark is the host's statement about
@@ -6134,11 +6150,11 @@ fn write_chain_device_entries(
         // image must not be able to make the guest step over itself.
         guest_mem.write_obj(
             image.flags & !shared::ChainDeviceInfo::FLAG_DATA_DEVICE,
-            GuestAddress(dev_offset + 4),
+            device_field!(dev_offset, flags),
         )?;
-        guest_mem.write_obj(image.virtual_size, GuestAddress(dev_offset + 8))?;
-        guest_mem.write_obj(image.actual_size, GuestAddress(dev_offset + 16))?;
-        guest_mem.write_obj(image.cluster_size, GuestAddress(dev_offset + 24))?;
+        guest_mem.write_obj(image.virtual_size, device_field!(dev_offset, virtual_size))?;
+        guest_mem.write_obj(image.actual_size, device_field!(dev_offset, actual_size))?;
+        guest_mem.write_obj(image.cluster_size, device_field!(dev_offset, cluster_size))?;
 
         // If this image has an external data device, point to it. A
         // descriptor has none, because its extents are not devices, so
@@ -6149,7 +6165,7 @@ fn write_chain_device_entries(
         } else {
             0 // data is in self
         };
-        guest_mem.write_obj(data_dev_idx, GuestAddress(dev_offset + 28))?;
+        guest_mem.write_obj(data_dev_idx, device_field!(dev_offset, data_device_idx))?;
 
         // The device's slice of the extent table. Zero and zero for
         // every device that is a single file, which is the value the
@@ -6159,10 +6175,10 @@ fn write_chain_device_entries(
         } else {
             *extent_cursor as u32
         };
-        guest_mem.write_obj(first_extent, GuestAddress(dev_offset + 32))?;
+        guest_mem.write_obj(first_extent, device_field!(dev_offset, first_extent))?;
         guest_mem.write_obj(
             descriptor_extents.len() as u32,
-            GuestAddress(dev_offset + 36),
+            device_field!(dev_offset, extent_count),
         )?;
 
         for extent in &descriptor_extents {
@@ -6193,19 +6209,22 @@ fn write_chain_device_entries(
             let dev_offset = devices_base + (idx as u64 * ENTRY_SIZE);
             guest_mem.write_obj(
                 ImageFormat::Raw.to_shared_format_u32(),
-                GuestAddress(dev_offset),
+                device_field!(dev_offset, format),
             )?;
             guest_mem.write_obj(
                 shared::ChainDeviceInfo::FLAG_DATA_DEVICE,
-                GuestAddress(dev_offset + 4),
+                device_field!(dev_offset, flags),
             )?;
-            guest_mem.write_obj(data_file.extent_size, GuestAddress(dev_offset + 8))?;
-            guest_mem.write_obj(data_size, GuestAddress(dev_offset + 16))?;
-            guest_mem.write_obj(0u32, GuestAddress(dev_offset + 24))?;
-            guest_mem.write_obj(0u32, GuestAddress(dev_offset + 28))?;
+            guest_mem.write_obj(
+                data_file.extent_size,
+                device_field!(dev_offset, virtual_size),
+            )?;
+            guest_mem.write_obj(data_size, device_field!(dev_offset, actual_size))?;
+            guest_mem.write_obj(0u32, device_field!(dev_offset, cluster_size))?;
+            guest_mem.write_obj(0u32, device_field!(dev_offset, data_device_idx))?;
             // A data device is a single file and owns no extents.
-            guest_mem.write_obj(0u32, GuestAddress(dev_offset + 32))?;
-            guest_mem.write_obj(0u32, GuestAddress(dev_offset + 36))?;
+            guest_mem.write_obj(0u32, device_field!(dev_offset, first_extent))?;
+            guest_mem.write_obj(0u32, device_field!(dev_offset, extent_count))?;
             idx += 1;
         }
     }
@@ -7171,10 +7190,11 @@ fn write_output_config(
 /// because an operation that attaches two inputs puts one of these in a slot
 /// that is not slot 0, so the slot cannot be the writer's own assumption.
 ///
-/// The field offsets and the entry stride come from the shared type for the
-/// reason [`write_chain_device_entries`] takes them from there: a field added
-/// to `ChainDeviceInfo` moves the entries after the first, and a literal here
-/// would write at the old stride while the guest read at the new one.
+/// The field offsets and the entry stride both come from the shared type, for
+/// the reason [`write_chain_device_entries`] takes them from there: a field
+/// added to `ChainDeviceInfo` moves the entries after the first and the
+/// fields within each, and a literal here would write at the old layout
+/// while the guest read at the new one. See `device_field!`.
 fn write_standalone_device_entry(
     guest_mem: &GuestMemoryMmap,
     devices_base: u64,
@@ -7191,19 +7211,19 @@ fn write_standalone_device_entry(
     // these bytes, not what to call them.
     guest_mem.write_obj(
         format.read_format().to_shared_format_u32(),
-        GuestAddress(dev_offset),
+        device_field!(dev_offset, format),
     )?;
     // No flags: the info parse's flags describe features the chain reader
     // does not consult for a single device, and the data-device mark is the
     // host's statement about a slot's role, which this slot does not have.
-    guest_mem.write_obj(0u32, GuestAddress(dev_offset + 4))?;
-    guest_mem.write_obj(virtual_size, GuestAddress(dev_offset + 8))?;
-    guest_mem.write_obj(actual_size, GuestAddress(dev_offset + 16))?;
-    guest_mem.write_obj(cluster_size, GuestAddress(dev_offset + 24))?;
+    guest_mem.write_obj(0u32, device_field!(dev_offset, flags))?;
+    guest_mem.write_obj(virtual_size, device_field!(dev_offset, virtual_size))?;
+    guest_mem.write_obj(actual_size, device_field!(dev_offset, actual_size))?;
+    guest_mem.write_obj(cluster_size, device_field!(dev_offset, cluster_size))?;
     // Its data is in itself, it owns no extent-table entries.
-    guest_mem.write_obj(0u32, GuestAddress(dev_offset + 28))?;
-    guest_mem.write_obj(0u32, GuestAddress(dev_offset + 32))?;
-    guest_mem.write_obj(0u32, GuestAddress(dev_offset + 36))?;
+    guest_mem.write_obj(0u32, device_field!(dev_offset, data_device_idx))?;
+    guest_mem.write_obj(0u32, device_field!(dev_offset, first_extent))?;
+    guest_mem.write_obj(0u32, device_field!(dev_offset, extent_count))?;
 
     Ok(())
 }
@@ -11127,9 +11147,17 @@ impl ImageInput {
 /// as its own and two of them single out an unsupported input format with a
 /// prefix the user has seen on every other message from that subcommand.
 ///
-/// The fetcher a URL needs is started here, which is before `/dev/kvm` is
-/// opened in every caller: a child cannot inherit a descriptor its parent
-/// has not opened yet, so no VM descriptor may be created first.
+/// The fetcher a URL needs is started here, before this resolve's own VM
+/// opens `/dev/kvm`: a child cannot inherit a descriptor its parent has not
+/// opened yet, so none of that VM's descriptors may be created first.
+///
+/// A caller that resolves one input therefore starts its fetcher with no
+/// `/dev/kvm` open anywhere in the process. `compare` resolves two, and
+/// resolving the first runs an info VM, so the second input's fetcher is
+/// spawned after a `/dev/kvm` has been opened and closed. Nothing is
+/// inherited -- the handle is a local of `execute_info_operation_on`, and
+/// the KVM crate opens close-on-exec -- but there the ordering is not what
+/// carries it.
 fn resolve_image_input(
     source: &fetch::InputSource,
     name: &str,
@@ -19987,10 +20015,9 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     // Each input resolved on its own: a discovered backing chain for a file,
     // or the one image an input with no path reduces to.
     //
-    // Resolved before `/dev/kvm` is opened, which is the ordering that
-    // matters: a URL's fetcher is started by the resolve, and a child cannot
-    // inherit a descriptor its parent has not opened yet, so none of the
-    // VM's descriptors may be created first.
+    // Compare resolves twice, so its second fetcher is spawned after a
+    // `/dev/kvm` has been opened and closed: close-on-exec carries the
+    // guarantee there, not the ordering. See `resolve_image_input`.
     //
     // Two URLs mean two fetchers alive together, which no other operation
     // produces. They cannot collide over descriptor numbers: each child's

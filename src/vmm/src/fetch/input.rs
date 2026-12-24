@@ -195,10 +195,11 @@ pub struct OpenedInput {
 
 /// Open `source` for the `info` operation, and measure what the host can.
 ///
-/// A URL is served by a fetcher, started here. That is before `/dev/kvm` is
-/// opened, which is the ordering that matters: a child cannot inherit a
-/// descriptor its parent has not opened yet, so none of the VM's descriptors
-/// can cross the `exec` whatever flags they were opened with. The fetcher is
+/// A URL is served by a fetcher, started here, before this call's VM opens
+/// `/dev/kvm`: a child cannot inherit a descriptor its parent has not opened
+/// yet. `compare` calls this twice, so its second fetcher starts after the
+/// first call's `/dev/kvm` handle has dropped; close-on-exec is the backstop
+/// there. The fetcher is
 /// owned by the store from here on, and the store by the device, so whichever
 /// way the caller returns -- an error out of the middle of it, or a panic in
 /// the vCPU loop -- the child is waited for as the device is dropped.

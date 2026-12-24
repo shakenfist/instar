@@ -575,8 +575,8 @@ mod tests {
     use super::*;
     use crate::fetch::url::parse_http_url;
     use fetch_protocol::{
-        InitReply, InitRequest, ReadReply, ReadRequest, Scheme, MAX_OPEN_REQUEST_LEN,
-        OPEN_REQUEST_FD_COUNT, RECONNECT_REPLY_FD_COUNT, RECONNECT_REPLY_LEN,
+        InitReply, InitRequest, ReadReply, ReadRequest, Scheme, DEFAULT_REPLY_TIMEOUT,
+        MAX_OPEN_REQUEST_LEN, OPEN_REQUEST_FD_COUNT, RECONNECT_REPLY_FD_COUNT, RECONNECT_REPLY_LEN,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1093,7 +1093,7 @@ mod tests {
              proves nothing"
         );
         assert!(
-            UNANSWERED_BUDGET < Duration::from_secs(60),
+            UNANSWERED_BUDGET < DEFAULT_REPLY_TIMEOUT,
             "the connection budget is longer than the protocol client's reply timeout, so a \
              fetcher waiting for a connection outlives the client waiting for the fetcher"
         );

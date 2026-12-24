@@ -197,9 +197,11 @@ impl Limits {
 /// a server making this process buffer headers without end.
 const MAX_RESPONSE_HEADERS: usize = 16 * 1024;
 
-/// Room for one request: a target of up to eight kilobytes, a `Host`, a
-/// validator and the fixed headers.
-const REQUEST_BUFFER: usize = 16 * 1024;
+/// Room for one HTTP request: a target of up to eight kilobytes, a `Host`, a
+/// validator and the fixed headers. Named for the HTTP request because the
+/// crate root has a `REQUEST_BUFFER` of its own for a protocol datagram, and
+/// this file refers to both.
+const HTTP_REQUEST_BUFFER: usize = 16 * 1024;
 
 /// How long an unused connection is kept for the next request.
 ///
@@ -505,7 +507,7 @@ impl<'a> Wire<'a> {
             // else.
             .accept_encoding("identity")
             .max_response_header_size(MAX_RESPONSE_HEADERS)
-            .output_buffer_size(REQUEST_BUFFER)
+            .output_buffer_size(HTTP_REQUEST_BUFFER)
             .max_idle_connections(1)
             .max_idle_connections_per_host(1)
             .max_idle_age(KEEP_IDLE)

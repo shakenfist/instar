@@ -36,17 +36,19 @@
 //! Three things about that child are worth saying here rather than leaving to
 //! be inferred:
 //!
-//! * **It is started before `/dev/kvm` is opened.** A child cannot inherit a
-//!   descriptor its parent has not opened, so the ordering is a guarantee that
-//!   does not depend on anyone remembering a flag. The KVM crate does open
-//!   `/dev/kvm` close-on-exec, so this is the second protection rather than
-//!   the only one -- but it is the one that costs nothing and cannot be
-//!   changed by a dependency bump.
-//! * **It holds five descriptors and no more:** the three standard ones, its
-//!   socket, and the file -- or, for a remote input, the connection, which
-//!   arrives over the socket instead of across the `exec`. Everything it is
-//!   handed is something the sandbox would otherwise have to take back off
-//!   it.
+//! * **It is started before the VM it serves opens `/dev/kvm`.** A child
+//!   cannot inherit a descriptor its parent has not opened, so the ordering
+//!   does not depend on anyone remembering a flag, or on a dependency's
+//!   default. `compare` resolves two inputs and is the exception: its second
+//!   fetcher starts after the first input's VM has opened and closed a
+//!   `/dev/kvm`. That handle is a local that has dropped by then, and the KVM
+//!   crate's close-on-exec default is the backstop.
+//! * **It holds five descriptors to serve a read, and six while draining:**
+//!   the three standard ones, its socket, and the file -- or, for a remote
+//!   input, the connection, which arrives over the socket instead of across
+//!   the `exec`. A `--spool` drain is handed the spool file over the socket
+//!   too and holds it alongside the connection. Everything it is handed is
+//!   something the sandbox would otherwise have to take back off it.
 //! * **It is confined before its first instruction, and again once it is
 //!   running.** What only a parent can set -- the resource limits, and the
 //!   promise that no `exec` of its can gain privilege -- is set between the
@@ -365,11 +367,11 @@ impl RemoteSource {
             .capacity()
     }
 
-    /// The fetcher's process id, for diagnostics and for the tests that
-    /// inspect what the child holds.
-    // Only the tests ask for it so far; everything else reaches the child
-    // through the client.
-    #[allow(dead_code)]
+    /// The fetcher's process id, for the tests that inspect what the child
+    /// holds. Everything else reaches the child through the client, so this
+    /// is gated rather than merely excused from the dead-code warning: a
+    /// production caller would fail to compile and be reconsidered.
+    #[cfg(test)]
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
