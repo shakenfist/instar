@@ -1425,23 +1425,20 @@ pub unsafe fn parse_snapshot_table(
 ///
 /// Returns the index into `SnapshotTable::entries` if found.
 pub fn find_snapshot(table: &SnapshotTable, needle: &[u8]) -> Option<usize> {
+    let entries = || table.entries.iter().take(table.count);
     // Pass 1: IDs only, over the whole table.
-    for i in 0..table.count {
-        let entry = &table.entries[i];
-        let id_len = entry.id_len as usize;
-        if id_len == needle.len() && entry.id[..id_len] == *needle {
-            return Some(i);
-        }
-    }
-    // Pass 2: names only, over the whole table.
-    for i in 0..table.count {
-        let entry = &table.entries[i];
-        let name_len = entry.name_len as usize;
-        if name_len == needle.len() && entry.name[..name_len] == *needle {
-            return Some(i);
-        }
-    }
-    None
+    entries()
+        .position(|entry| {
+            let id_len = entry.id_len as usize;
+            id_len == needle.len() && entry.id[..id_len] == *needle
+        })
+        // Pass 2: names only, over the whole table.
+        .or_else(|| {
+            entries().position(|entry| {
+                let name_len = entry.name_len as usize;
+                name_len == needle.len() && entry.name[..name_len] == *needle
+            })
+        })
 }
 
 /// Convert a parsed [`SnapshotEntry`] into the wire-FFI
