@@ -411,10 +411,7 @@ pub fn validate_bitmap_table_entry(raw: u64) -> bool {
         return false;
     }
     let offset = raw & BME_TABLE_ENTRY_OFFSET_MASK;
-    if offset != 0 && raw & BME_TABLE_ENTRY_FLAG_ALL_ONES != 0 {
-        return false;
-    }
-    true
+    offset == 0 || raw & BME_TABLE_ENTRY_FLAG_ALL_ONES == 0
 }
 
 /// Decode a raw bitmap-table entry word into a [`BitmapTableEntry`]. Returns
