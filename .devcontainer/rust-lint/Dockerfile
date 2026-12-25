@@ -1,7 +1,7 @@
 # Devcontainer for Rust linting (rustfmt and clippy)
 # Uses stable Rust for consistent, reliable lint checks
 
-FROM rust:1.99
+FROM rust:1.100
 
 # Install protobuf compiler (required for micropb-gen in guest-protocol crate)
 RUN apt-get update && apt-get install -y protobuf-compiler && rm -rf /var/lib/apt/lists/*
