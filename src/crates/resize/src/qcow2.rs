@@ -259,10 +259,8 @@ impl RequiredBlocks {
     /// signal, and means [`QCOW2_MAX_REQUIRED_BLOCKS`] needs
     /// raising rather than that the caller did anything wrong.
     fn add(&mut self, block_idx: u64) -> Result<(), ResizeError> {
-        for i in 0..self.len {
-            if self.storage[i] == block_idx {
-                return Ok(());
-            }
+        if self.storage[..self.len].contains(&block_idx) {
+            return Ok(());
         }
         if self.len >= QCOW2_MAX_REQUIRED_BLOCKS {
             return Err(ResizeError::ScratchTooSmall);

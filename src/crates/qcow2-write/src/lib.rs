@@ -1036,13 +1036,13 @@ impl WriteState {
     fn pick_victim(&self) -> usize {
         let mut best = 0usize;
         let mut best_access = u64::MAX;
-        for i in 0..self.config.l2_slots {
-            if !self.l2_slots[i].valid {
+        for (i, slot) in self.l2_slots.iter().enumerate().take(self.config.l2_slots) {
+            if !slot.valid {
                 return i;
             }
-            if self.l2_slots[i].last_access < best_access {
+            if slot.last_access < best_access {
                 best = i;
-                best_access = self.l2_slots[i].last_access;
+                best_access = slot.last_access;
             }
         }
         best
