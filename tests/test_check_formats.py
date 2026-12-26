@@ -2597,21 +2597,26 @@ class TestCheckDmgRefusal(InstarTestBase):
     host-side detect-only gate (issue #444) no longer refuses it for any
     op that discovers a backing chain.  check is deliberately NOT one of
     those consumers: it does not link the chain reader, and its own
-    format dispatch has no DMG arm.  Unlike VDI/Parallels -- whose header
-    *signatures* the check op still recognises -- DMG detection is a
-    koly-trailer probe that lives only in the info op, so check sees the
-    UDIF container as ``raw`` and refuses with exit 63 "This image format
-    (raw) does not support checks".
+    format dispatch has no DMG arm, so there is no DMG check to run and
+    exit 63 is the right answer.
+
+    What it used to get wrong was the name.  A DMG's identity is a koly
+    trailer, which the guest's header probe cannot see, so check named
+    the container ``raw`` -- a refusal about a file it had
+    misidentified, where instar's charter is to say what a file actually
+    is.  The question is now put on the host, where the file's real
+    length makes the trailer findable, and the refusal is rendered
+    through the same printer the guest's answers go through, so the
+    human line and the JSON envelope keep their shape and only the
+    format name changes.
 
     qemu-img check on the same file is ALSO exit 63 ("does not support
-    checks") -- it detects dmg (extension probe) and dmg has no check
-    driver.  So the exit code is parity; only the named format differs
-    (instar says raw, qemu says dmg), a documented consequence of check
-    not being a chain-discovery consumer.  Real DMG check is future work.
+    checks"); it names no format at all in that message, where instar
+    names the one it found.  Real DMG check is future work.
     """
 
     def test_check_refuses_dmg(self):
-        """check on dmg-simple exits 63 with the not-supported message."""
+        """check on dmg-simple exits 63 and names the format it found."""
         image = self.get_image('dmg-simple')
         if not image.path.exists():
             self.skipTest(f'Test image not found: {image.path}')
@@ -2625,21 +2630,23 @@ class TestCheckDmgRefusal(InstarTestBase):
             f'check on dmg should report not-supported (exit 63); '
             f'got {rc}, stdout={stdout!r} stderr={stderr!r}'
         )
-        # Exact wording (recorded empirically): check probes no koly
-        # trailer, so it names the container "raw", not "dmg".
         self.assertIn(
-            'This image format (raw) does not support checks',
+            'This image format (dmg) does not support checks',
             stdout + stderr,
-            f'Expected raw not-supported message for dmg: '
+            f'the refusal must name the format it found, not the raw '
+            f'container it would be without the trailer probe: '
             f'stdout={stdout!r} stderr={stderr!r}'
         )
 
-    def test_check_dmg_json_reports_raw_format(self):
-        """check --output json on dmg exits 63; format is raw (no koly probe).
+    def test_check_dmg_json_reports_dmg_format(self):
+        """check --output json on dmg exits 63 with format=dmg.
 
-        The JSON envelope is emitted (format=raw, zero errors) but the
+        The JSON envelope is still emitted (zero errors) and the
         process still exits non-zero, so no caller mistakes the empty
-        result for a successful check.
+        result for a successful check. The envelope is the assertion
+        that matters beyond the name: the refusal is raised on the host
+        now, and a host-side refusal that printed a sentence instead of
+        JSON would break every caller parsing this output.
         """
         image = self.get_image('dmg-simple')
         if not image.path.exists():
@@ -2656,9 +2663,12 @@ class TestCheckDmgRefusal(InstarTestBase):
         )
         result = json.loads(stdout)
         self.assertEqual(
-            result.get('format', '').lower(), 'raw',
-            f'Expected raw format in json (check does not koly-probe): '
-            f'{stdout}'
+            result.get('format', '').lower(), 'dmg',
+            f'Expected the format the trailer probe found: {stdout}'
+        )
+        self.assertEqual(
+            0, result.get('check-errors'),
+            f'a refusal reports no errors: {stdout}'
         )
 
 

@@ -779,21 +779,25 @@ class TestMapErrorPaths(TestMapSmoke):
         self.assertNotEqual(rc, 0, f'stdout: {stdout!r} stderr: {stderr!r}')
         self.assertIn('source format unrecognised', stderr)
 
-    def test_dmg_reads_as_raw(self):
-        """map does NOT refuse dmg-simple; it reads it as raw.
+    def test_dmg_refused_rather_than_read_as_raw(self):
+        """map refuses a DMG instead of mapping its container.
 
-        DMG detection is trailer-only and not wired into map's guest
-        format probe (`detect_format_from_header`), so a DMG source is
-        indistinguishable from raw here and map succeeds, mapping the
-        whole file as one allocated raw extent. Documents that detection
-        gap rather than asserting a refusal that does not exist.
+        A DMG's identity is a trailer, which map's header probe cannot
+        see, so the source used to read as raw and map described the
+        container's own bytes as one allocated extent of a raw disk.
+        `qemu-img map` declines the same image, naming its compressed
+        clusters; map's walk has no DMG arm either (#1002), so it says
+        so rather than describing the wrong file.
         """
         image = self.get_image('dmg-simple')
         if not image.path.exists():
             self.skipTest(f'fixture not available: {image.path}')
         stdout, stderr, rc = self.run_instar_map(str(image.path))
-        self.assertEqual(rc, 0, f'stdout: {stdout!r} stderr: {stderr!r}')
-        self.assertIn(str(image.path), stdout)
+        self.assertNotEqual(rc, 0, f'stdout: {stdout!r} stderr: {stderr!r}')
+        self.assertIn('DMG', stderr)
+        self.assertIn('qemu-img', stderr)
+        self.assertNotIn('Offset', stdout,
+                         f'a refusal maps nothing; stdout={stdout!r}')
 
 
 

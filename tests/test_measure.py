@@ -1334,21 +1334,28 @@ class TestMeasureNewFormatRefusal(TestMeasureSmoke):
         self.assertNotEqual(rc, 0, f'stdout: {stdout!r} stderr: {stderr!r}')
         self.assertIn('source image is unsupported format', stderr)
 
-    def test_dmg_measured_as_raw(self):
-        """measure does NOT refuse dmg-simple; it sizes it as raw.
+    def test_dmg_refused_rather_than_sized_as_raw(self):
+        """measure refuses a DMG instead of sizing its container.
 
-        DMG detection is trailer-only and measure has no DMG-trailer
-        probe, so a DMG source is indistinguishable from raw and
-        measure succeeds (rc 0), reporting sizes based on the raw
-        file length.
+        measure has no DMG allocation scanner, and a DMG's identity is
+        a trailer that the guest's header probe cannot see, so the
+        source used to read as raw and measure answered the
+        container's own length: 11,776 bytes for a `dmg-simple.dmg`
+        whose virtual size is 4 MiB, which `qemu-img measure` reports
+        instead. The number is what a caller sizes a conversion from,
+        so answering the wrong one is worse than refusing.
+
+        This is a divergence from qemu-img, which measures a DMG;
+        closing it needs the allocation scanner tracked as #1002.
         """
         image = self._refusal_image('dmg-simple')
         stdout, stderr, rc = self.run_instar_measure(
             str(image.path), '-O', 'qcow2', '--output', 'json')
-        self.assertEqual(rc, 0, f'stdout: {stdout!r} stderr: {stderr!r}')
-        data = json.loads(stdout)
-        self.assertGreater(data['required'], 0)
-        self.assertGreater(data['fully-allocated'], 0)
+        self.assertNotEqual(rc, 0, f'stdout: {stdout!r} stderr: {stderr!r}')
+        self.assertIn('DMG', stderr)
+        self.assertIn('qemu-img', stderr)
+        self.assertEqual('', stdout.strip(),
+                         f'a refusal prints no sizes; stdout={stdout!r}')
 
 
 MIB = 1024 * 1024

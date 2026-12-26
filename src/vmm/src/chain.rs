@@ -24,7 +24,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::backing::PathOrigin;
 use crate::config::{get_backing_allowlist, get_max_chain_depth, SecurityConfig};
 use crate::escape::terminal_safe;
-use shared::format_detection::VMDK_DESCRIPTOR_MAGIC;
+use shared::format_detection::{DMG_KOLY_TRAILER_LEN, VMDK_DESCRIPTOR_MAGIC};
 
 /// Image format detected by the sandboxed info operation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1670,6 +1670,69 @@ pub fn peek_is_vmdk_descriptor_from(path: &Path, origin: PathOrigin) -> std::io:
         && &buf[..VMDK_DESCRIPTOR_MAGIC.len()] == VMDK_DESCRIPTOR_MAGIC)
 }
 
+/// Peek at `path` and return true if it holds a DMG koly trailer.
+///
+/// A DMG is the one format instar reads whose identity lives at the end
+/// of the file rather than at offset 0, so `detect_format_from_header`
+/// cannot see it: given a header prefix it answers `Raw`, which is what
+/// every in-place operation acted on. `map` and `measure` then described
+/// the container's own bytes as though they were a raw disk -- `measure`
+/// answering a DMG's file length where `qemu-img measure` answers its
+/// virtual size -- and `resize` rewrote the container to the requested
+/// length, which moves the koly out of the final 512 bytes and leaves a
+/// file instar itself then reports as `unknown`. A format instar can
+/// identify is not a format it may silently destroy, so the host asks
+/// the question here, where the file's real length is known.
+///
+/// The real length is what makes this simple. qemu locates the trailer
+/// by scanning `[len - 1023, len - 512]` for the magic
+/// (`dmg_find_koly_offset`), and `detect_dmg_koly_offset` reproduces
+/// that window against a buffer holding the file's final bytes. In the
+/// guest the same probe has to recover the length first, because the
+/// virtio capacity is only `round_up(file_size, sector_size)` -- see
+/// `probe_dmg_trailer` in the info operation for that reasoning. On the
+/// host `metadata().len()` is the answer outright.
+///
+/// Opened like [`peek_is_vmdk_descriptor`]: `O_NONBLOCK` through
+/// `backing::open_input`, and the file type tested through that
+/// descriptor, so a FIFO is answered rather than waited on. A file that
+/// is not a regular file is not a DMG, which is the answer an unguarded
+/// read would reach anyway.
+///
+/// Detection only. The chunk table is a format structure and is parsed
+/// in the guest, by the operations that read a DMG
+/// (`convert`, `compare`, `dd`, `bench`), which reach it through chain
+/// discovery and so have always seen it.
+pub fn peek_is_dmg(path: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = crate::backing::open_input(path, PathOrigin::Argument)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(false);
+    }
+    let len = metadata.len();
+    // Shorter than a trailer, so there is nothing to find. The helper
+    // would answer the same; returning early keeps the seek off a file
+    // that cannot hold one.
+    if len < DMG_KOLY_TRAILER_LEN as u64 {
+        return Ok(false);
+    }
+
+    // The window and the trailer together are the file's last 1024
+    // bytes at most.
+    let tail_len = len.min(1024) as usize;
+    let mut tail = [0u8; 1024];
+    file.seek(SeekFrom::Start(len - tail_len as u64))?;
+    file.read_exact(&mut tail[..tail_len])?;
+
+    let tail = &tail[..tail_len];
+    let len = len as usize;
+    Ok(shared::format_detection::detect_dmg_koly_offset(tail, len)
+        .and_then(|koly| shared::format_detection::dmg_sector_count(tail, len, koly))
+        .is_some())
+}
+
 /// Peek at `path` and return true if it is a qcow2 v3 image
 /// (magic = "QFI\xfb", version = 3). Used host-side to decide
 /// whether `measure -O qcow2` should emit the `bitmaps` field —
@@ -2709,6 +2772,128 @@ mod tests {
         // file-type test answers instead of erroring.
         let tmp = TempDir::new().unwrap();
         assert!(!peek_is_vmdk_descriptor(tmp.path()).unwrap());
+    }
+
+    // ====================================================================
+    // DMG koly-trailer detection tests
+    // ====================================================================
+
+    /// A file of `len` bytes whose final 512 are a koly trailer with the
+    /// given sector count, preceded by `padding` bytes of trailing
+    /// filler between the trailer and the end of the file.
+    ///
+    /// Padding is what makes the window matter: qemu scans
+    /// `[len - 1023, len - 512]` rather than looking only at the final
+    /// 512 bytes, so a trailer that is not flush with the end is still
+    /// found. 511 bytes is the most padding that window tolerates.
+    fn dmg_file(body: usize, padding: usize, sector_count: u64) -> Vec<u8> {
+        let mut out = vec![0x5a; body];
+        let mut koly = vec![0u8; DMG_KOLY_TRAILER_LEN];
+        koly[..4].copy_from_slice(b"koly");
+        // SectorCount is a big-endian u64 at koly + 0x1ec.
+        koly[0x1ec..0x1ec + 8].copy_from_slice(&sector_count.to_be_bytes());
+        out.extend_from_slice(&koly);
+        out.extend(core::iter::repeat_n(0u8, padding));
+        out
+    }
+
+    #[test]
+    fn peek_is_dmg_detects_a_trailer_at_the_end() {
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.dmg");
+        std::fs::write(&image, dmg_file(4096, 0, 8192)).unwrap();
+        assert!(peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_detects_a_trailer_behind_padding() {
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.dmg");
+        std::fs::write(&image, dmg_file(4096, 511, 8192)).unwrap();
+        assert!(
+            peek_is_dmg(&image).unwrap(),
+            "qemu's window tolerates up to 511 bytes of trailing padding"
+        );
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_trailer_past_the_window() {
+        // 512 bytes of padding puts the magic one byte outside the
+        // window qemu scans, so qemu would not find it either. A probe
+        // that scanned the whole tail instead would disagree with the
+        // tool instar is measured against.
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.dmg");
+        std::fs::write(&image, dmg_file(4096, 512, 8192)).unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_negative_sector_count() {
+        // qemu rejects a top-bit-set SectorCount as a corrupt trailer
+        // (block/dmg.c), so a file carrying one is not answered as a
+        // DMG here either.
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.dmg");
+        std::fs::write(&image, dmg_file(4096, 0, 1 << 63)).unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_file_with_no_trailer() {
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.raw");
+        std::fs::write(&image, vec![0x5a; 4096]).unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_file_shorter_than_a_trailer() {
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("tiny.dmg");
+        std::fs::write(&image, b"koly").unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_magic_at_the_head() {
+        // The magic at offset 0 is not a trailer. A probe that searched
+        // the file rather than its tail window would answer yes, and
+        // would then route a raw image into a DMG refusal.
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("head.raw");
+        let mut bytes = vec![0x5a; 4096];
+        bytes[..4].copy_from_slice(b"koly");
+        std::fs::write(&image, bytes).unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_rejects_a_directory() {
+        // Answered rather than raised, as the descriptor peek is.
+        let tmp = TempDir::new().unwrap();
+        assert!(!peek_is_dmg(tmp.path()).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_answers_a_fifo_without_a_writer() {
+        // The probe is the first opener of a path the operator named,
+        // so it carries the same `O_NONBLOCK` and file-type guard the
+        // descriptor peek gained in #1171; without them `instar resize`
+        // on a FIFO would wait here with no timeout.
+        let tmp = TempDir::new().unwrap();
+        let fifo = tmp.path().join("pipe.dmg");
+        let as_c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
+
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(peek_is_dmg(&fifo));
+        });
+        assert!(!answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the open returns without a writer")
+            .expect("a FIFO is answered, not refused"));
     }
 
     /// Build the first 8 bytes of a qcow2 header (magic + u32 BE version).

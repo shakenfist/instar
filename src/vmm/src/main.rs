@@ -14374,6 +14374,16 @@ fn probe_resize_target(
                         == shared::ImageFormat::Vhd
                 {
                     shared::ImageFormat::Vhd
+                } else if chain::peek_is_dmg(path).unwrap_or(false) {
+                    // A DMG's identity is a trailer too, and resizing the
+                    // container is destruction rather than a resize: the
+                    // koly must be the file's final 512 bytes, so a grow
+                    // appends zeros behind it and a shrink cuts it off.
+                    // Measured before this probe existed: `instar resize`
+                    // took an 11,747-byte DMG to 16 MiB and `instar info`
+                    // then called the result `unknown`. Dmg reaches the
+                    // unsupported-format arm below.
+                    shared::ImageFormat::Dmg
                 } else {
                     by_header
                 }
@@ -18964,6 +18974,37 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         eprintln!(
             "warning: --repair=all rewrites image metadata in place; back up valuable images first"
         );
+    }
+
+    // A DMG is identified by its trailer, which the guest's header
+    // probe cannot see: before this, `check` refused the image -- the
+    // right answer, since instar has no DMG check -- but named the
+    // format "raw", so its refusal was about a file it had
+    // misidentified. instar's charter is to say what a file actually
+    // is, so the refusal is raised here, where the file's real length
+    // makes the trailer findable, and names the format it found.
+    //
+    // The rendering matches what the guest produces for every other
+    // unsupported format, line for line and exit for exit, because a
+    // caller cannot tell which side of the boundary answered and
+    // should not have to. `--repair` is not consulted: a format with
+    // no check has no repair either.
+    if chain::peek_is_dmg(Path::new(&args.input)).unwrap_or(false) {
+        let abs = std::fs::canonicalize(&args.input)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| args.input.clone());
+        let msg = guest_::GuestMessage {
+            payload: Some(guest_::GuestMessage_::Payload::CheckResult(
+                guest_::CheckResultMessage {
+                    format: "dmg".parse().expect("\"dmg\" fits the format field"),
+                    flags: CHECK_RESULT_FLAG_NOT_SUPPORTED,
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        print_check_result(&msg, &abs, &args.output, args.unsafe_quirks);
+        return Err(ExitCodeError(63).into());
     }
 
     // Auto-discover binaries in same directory as executable
@@ -23713,6 +23754,17 @@ fn measure_error_detail(code: u32) -> String {
 const MEASURE_VMDK_DESCRIPTOR_REFUSAL: &str =
     "measure: VMDK descriptor source images are not supported (use convert -f / qemu-img instead)";
 
+/// What `measure` says when its source is a DMG.
+///
+/// `measure` has no DMG allocation scanner, so before this it read the
+/// container as raw and answered the container's own length -- 11,776
+/// bytes for a `dmg-simple.dmg` whose virtual size is 4 MiB, which
+/// `qemu-img measure` reports instead. Answering the wrong number is
+/// worse than refusing, because the number is what a caller sizes a
+/// conversion from.
+const MEASURE_DMG_REFUSAL: &str =
+    "measure: DMG source images are not supported (use qemu-img measure instead)";
+
 /// Run the measure operation (predict output size for a target format).
 #[expect(
     clippy::too_many_lines,
@@ -23957,6 +24009,12 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     if let Some(input_path) = input_source.as_ref().and_then(|s| s.local_path().ok()) {
         if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
             return Err(MEASURE_VMDK_DESCRIPTOR_REFUSAL.into());
+        }
+        // A DMG is identified by a trailer, which the guest's header
+        // probe cannot see, so the question is put here where the file's
+        // real length is known. See `chain::peek_is_dmg`.
+        if chain::peek_is_dmg(input_path).unwrap_or(false) {
+            return Err(MEASURE_DMG_REFUSAL.into());
         }
     }
 
@@ -24448,6 +24506,11 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 const MAP_VMDK_DESCRIPTOR_REFUSAL: &str =
     "map: VMDK descriptor source images are not supported (use qemu-img map instead)";
 
+/// `map`'s counterpart of [`MEASURE_DMG_REFUSAL`]. `qemu-img map` also
+/// declines a DMG, naming its compressed clusters; what `map` must not
+/// do is succeed while describing the container.
+const MAP_DMG_REFUSAL: &str = "map: DMG source images are not supported (use qemu-img map instead)";
+
 /// Entry point for the `map` subcommand.
 ///
 /// Streams the source image's allocation map by launching the
@@ -24508,6 +24571,11 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     if let Ok(input_path) = input_source.local_path() {
         if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
             return Err(MAP_VMDK_DESCRIPTOR_REFUSAL.into());
+        }
+        // As in `measure`: a trailer-identified format is asked about
+        // here, not in the guest. See `chain::peek_is_dmg`.
+        if chain::peek_is_dmg(input_path).unwrap_or(false) {
+            return Err(MAP_DMG_REFUSAL.into());
         }
     }
 

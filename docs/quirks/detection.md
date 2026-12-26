@@ -541,24 +541,50 @@ extension-based probe also fails to recognise it, so qemu-img reads it
 as raw too), and the data-copying consumers that actually matter for
 safety — convert, compare, dd — already refuse DMG via the #444 gate
 above (they route through `info`, which does run the trailer probe).
-Only the single-image in-place ops are affected, and only for DMG.
 
 #### instar Behavior
 
-**Accepted and unchanged, pinned by tests**
-(`test_dmg_{resized,measured,reads}_as_raw`): resize, map, and measure
-treat a DMG the same as any other raw-detected file. The DMG read work
-graduated DMG to a full chunk-table reader for convert/compare/dd/bench
-— see the [DMG convert-from section](dmg.md#dmg-convert-from-read-path) — but deliberately did **not** wire
-the koly probe into these in-place ops or their host prefix probes;
-their raw pass-through is explicitly retained, not merely left over.
-Wiring the koly trailer probe into the host in-place-op prefix probes
-and the guest map/measure detection paths is tracked as
-[#1001](https://github.com/shakenfist/instar/issues/1001). `check`
-has the same retained-raw-pass-through shape for a different reason —
-it refuses DMG outright (exit 63) rather than reading it, but still
-names the format "raw" because its own dispatch never runs the koly
-probe either; see the [DMG convert-from section](dmg.md#dmg-convert-from-read-path).
+**The in-place operations refuse a DMG, naming it.** `resize`, `map`,
+`measure` and `check` each ask
+[`chain::peek_is_dmg`](https://github.com/shakenfist/instar/blob/develop/src/vmm/src/chain.rs)
+before any guest launches: `resize` routes `Dmg` to its
+unsupported-format arm, `map` and `measure` raise a refusal naming
+`qemu-img` as the way forward, and `check` refuses with exit 63 as it
+always did but now names `dmg` rather than the raw container.
+
+The question is asked on the host because that is where the file's real
+length is. A DMG's identity is a trailer in the file's final 512 bytes,
+located by scanning `[len - 1023, len - 512]`; the guest is handed a
+virtio capacity of `round_up(file_size, sector_size)` and so cannot
+derive that window without first recovering the length (which is what
+`probe_dmg_trailer` in the info operation does, and why its reasoning is
+worth reading). `metadata().len()` answers it outright. The guest's
+`detect_format_from_header` is unchanged and still answers `Raw` for a
+DMG; these four operations no longer reach it with one.
+
+**What this replaced** (#1001). `measure` answered the container's own
+length — 11,776 bytes for a `dmg-simple.dmg` whose virtual size is
+4 MiB, which `qemu-img measure` reports instead — and that number is
+what a caller sizes a conversion from. `map` described the container's
+bytes as one allocated extent of a raw disk, where `qemu-img map`
+declines the image. `check` refused correctly but named a file it had
+misidentified. And `resize` was destruction rather than divergence: the
+koly must be the file's final 512 bytes, so a grow appends zeros behind
+it and a shrink cuts it off. Measured before the probe existed, an
+11,747-byte DMG became 16,777,216 bytes and `instar info` then reported
+the result as `unknown`. `qemu-img resize` refuses the same image.
+
+**Remaining divergence.** `qemu-img map` and `qemu-img measure` read a
+DMG and answer about the image; instar refuses, because neither its
+allocation walk nor its source scanner has a DMG arm. Growing those is
+tracked as
+[#1002](https://github.com/shakenfist/instar/issues/1002). Pinned by
+`test_dmg_refused_rather_than_read_as_raw` (map),
+`test_dmg_refused_rather_than_sized_as_raw` (measure),
+`test_dmg_refused_and_left_byte_unchanged` and
+`test_dmg_shrink_refused_and_left_byte_unchanged` (resize), and
+`test_check_refuses_dmg` with
+`test_check_dmg_json_reports_dmg_format` (check).
 
 ## QED read-refusal as policy
 
