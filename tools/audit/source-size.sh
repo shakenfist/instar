@@ -8,11 +8,11 @@
 # cross 1,500 without one, and that growth of a file already over 800
 # lines is raised too. tools/source-size-ratchet.py enforces the first
 # two, so this script is not that. It measures what is left to the
-# auditor: growth inside the 5% headroom (which the ratchet only notes,
-# and --baseline 800 surfaces), the 800 to 1,500 band, and the file
-# types the fleet-wide extension list leaves out, of which workflow
-# YAML is the one instar has over either line. The auditor applies the
-# block's rule to those by hand, and this does the counting.
+# auditor: growth inside the 5% headroom (the ratchet only notes it; run
+# it to read the note), the 800 to 1,500 band, and the file types the
+# extension list leaves out, of which workflow YAML is the one instar
+# has over either line. The auditor applies the block's rule by hand;
+# this does the counting.
 #
 # The scope is audit-scope.sh's, so --commits-file means here what it
 # means everywhere else in the audit: on a push-audit branch the phases

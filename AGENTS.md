@@ -255,8 +255,8 @@ Per-format feature detail is in
   comment block over fifteen lines is ratcheted the same way, against
   `tools/comment-block-baseline`: lengthening or adding one fails the
   hook until the block is back within its entry -- by rewriting it to
-  the `comment-proportion` rule -- or the entry is raised by hand. Rewriting a bloated comment is not the
-  same as deleting a reason. See "Source file size" in
+  the `comment-proportion` rule -- or the entry is raised by hand.
+  Rewriting a bloated comment is not the same as deleting a reason. See "Source file size" in
   [docs/development/conventions.md](docs/development/conventions.md).
 
 - **A function over 320 lines must say why it is long.** The workspace

@@ -178,8 +178,8 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
 - `source-size-ratchet`, which fails when a source file over 1,500
   lines has grown more than 5% past its entry in
   `tools/source-size-baseline`, or has crossed 1,500 without one, or a
-  comment block over fifteen lines
-  has grown past its file's entry in `tools/comment-block-baseline`.
+  comment block over fifteen lines has grown past its file's entry in
+  `tools/comment-block-baseline`.
   See "Source file size" below.
 
 To auto-fix formatting issues:
