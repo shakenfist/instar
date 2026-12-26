@@ -2554,7 +2554,11 @@ mod vmdk_plan_tests {
         let bytes = run(&opts);
         let full = vmdk::Vmdk4HeaderFull::parse(&bytes[..512]).expect("parse header");
         let sectors_per_gt = full.num_gtes_per_gt as u64 * full.grain_size_sectors;
-        assert_eq!(sectors_per_gt, 1 << 16, "the target below assumes 32 MiB per table");
+        assert_eq!(
+            sectors_per_gt,
+            1 << 16,
+            "the target below assumes 32 MiB per table"
+        );
         assert_eq!(
             full.rgd_offset_sectors - full.gd_offset_sectors,
             2,
