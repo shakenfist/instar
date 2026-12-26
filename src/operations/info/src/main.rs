@@ -12,9 +12,10 @@ use core::panic::PanicInfo;
 use shared::{
     format_detection::{
         detect_dmg_koly_offset, detect_format_from_header, detect_iso_at_offset, detect_vhd_footer,
-        dmg_sector_count, vhd_footer_checksum_holds, vhd_footer_location, BOCHS_VERSION_2,
-        BOCHS_VERSION_OFFSET, DMG_KOLY_MAGIC, DMG_KOLY_TRAILER_LEN, ISO_MAGIC_BYTE_OFFSET,
-        PARALLELS_MAGIC_V1, VDI_SIGNATURE_OFFSET, VHD_COOKIE, VHD_FOOTER_SIZE,
+        dmg_sector_count, luks_payload_virtual_size, vhd_footer_checksum_holds,
+        vhd_footer_location, BOCHS_VERSION_2, BOCHS_VERSION_OFFSET, DMG_KOLY_MAGIC,
+        DMG_KOLY_TRAILER_LEN, ISO_MAGIC_BYTE_OFFSET, PARALLELS_MAGIC_V1, VDI_SIGNATURE_OFFSET,
+        VHD_COOKIE, VHD_FOOTER_SIZE,
     },
     validate_call_table, CallTable, ImageFormat, InfoConfig, InfoResult, LuksInfo, Qcow2Info,
     VdiInfo, VmdkInfo, ARGON2_MEM_BASE, CALL_TABLE_ADDR, MAX_SECTOR_SIZE, SCRATCH_MEM_BASE,
@@ -144,9 +145,9 @@ pub unsafe extern "C" fn _start() -> u64 {
     // Calculate device capacity (may be padded to sector boundary)
     let device_capacity = input_capacity * input_sector_size as u64;
     // The file's own length. `device_capacity` is the device's, rounded up
-    // to a whole input sector, so a structure found from the end of the
-    // file -- a fixed VHD's footer -- has to be counted back from this
-    // (issue #1162).
+    // to a whole input sector, so anything measured from the end of the
+    // file -- a fixed VHD's footer, a LUKS payload's extent -- has to be
+    // taken from this (issues #1162, #1150).
     let file_length = config.file_length(device_capacity);
 
     (call_table.verbose_print)(b"info: reading header\n\0".as_ptr());
@@ -688,13 +689,13 @@ pub unsafe extern "C" fn _start() -> u64 {
             );
 
             // Set virtual size to the payload area size (inner image).
-            // LUKS v1 payload_offset is in 512-byte sectors.
-            // LUKS v2 uses data_offset from JSON (stored in payload_offset).
+            // LUKS v1 payload_offset is in 512-byte sectors; LUKS v2 uses
+            // data_offset from JSON, stored in the same field. The rule,
+            // and why it takes the file's length rather than the device's
+            // capacity, is `luks_payload_virtual_size`.
             if luks_info.payload_offset > 0 {
-                let payload_byte_offset = luks_info.payload_offset as u64 * 512;
-                if device_capacity > payload_byte_offset {
-                    result.virtual_size = device_capacity - payload_byte_offset;
-                }
+                result.virtual_size =
+                    luks_payload_virtual_size(file_length, luks_info.payload_offset);
             }
 
             // Attempt LUKS decryption if passphrase provided

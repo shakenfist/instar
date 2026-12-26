@@ -322,6 +322,33 @@ pub fn detect_format_from_header(buffer: &[u8], len: usize, _extra_detail: bool)
 /// footer that constrains the other 500 bytes, so it is verified here
 /// rather than at each of the four sites that promote a tail to VHD.
 ///
+/// The virtual size of a LUKS container's payload: what `info` reports for
+/// the image, and the size a conversion of it writes.
+///
+/// `file_length` must be the file's own and not the device's capacity,
+/// which is that length rounded up to a whole input sector. Taking the
+/// capacity put a payload past the end of the file -- 28 KiB of it for
+/// every LUKS image qemu-img writes, whose length is 36864 bytes past a
+/// 64 KiB sector -- and a `convert` of one then failed at the offset
+/// where the real payload ran out (issue #1150).
+///
+/// The result is rounded *up* to a whole 512-byte sector, which is what
+/// qemu-img reports: measured against qemu-img 10.0.13, a 100000-byte
+/// payload is `virtual size: 100352`. That is the block layer's sector
+/// granularity rather than the input sector size, so it is 512 whatever
+/// the device was given.
+///
+/// A payload that starts at or past the end of the file is an empty one,
+/// reported as 0 bytes, which is what qemu-img reports for a container
+/// created at size 0 and what it converts to a zero-byte output.
+pub fn luks_payload_virtual_size(file_length: u64, payload_offset_sectors: u32) -> u64 {
+    let payload_byte_offset = payload_offset_sectors as u64 * 512;
+    match file_length.checked_sub(payload_byte_offset) {
+        Some(payload) => payload.div_ceil(512).saturating_mul(512),
+        None => 0,
+    }
+}
+
 /// Where a fixed VHD's footer lies on the device: the sector holding it,
 /// and its offset within that sector.
 ///
@@ -1106,5 +1133,51 @@ mod tests {
         // The divisor. Without its guard this divides by zero, which in a
         // guest operation is a triple fault rather than a panic.
         assert_eq!(vhd_footer_location(4096, 16, 0), None);
+    }
+    #[test]
+    fn luks_payload_virtual_size_matches_qemu_img() {
+        // Measured against qemu-img 10.0.13: a container created at each
+        // payload size, its file length, and the virtual size qemu-img
+        // reports for it. The header is 2068480 bytes, which is 4040
+        // 512-byte sectors and 36864 past a 64 KiB sector -- the rounding
+        // that made every one of these 28 KiB too large.
+        const HEADER_SECTORS: u32 = 4040;
+        for (payload, file_length, expected) in [
+            (0u64, 2068480u64, 0u64),
+            (1, 2068481, 512),
+            (511, 2068991, 512),
+            (512, 2068992, 512),
+            (513, 2068993, 1024),
+            (4096, 2072576, 4096),
+            (65536, 2134016, 65536),
+            (100000, 2168480, 100352),
+            (100001, 2168481, 100352),
+            (1048576, 3117056, 1048576),
+            (5242880, 7311360, 5242880),
+        ] {
+            assert_eq!(
+                luks_payload_virtual_size(file_length, HEADER_SECTORS),
+                expected,
+                "payload {payload} in a file of {file_length}"
+            );
+        }
+    }
+
+    #[test]
+    fn luks_payload_virtual_size_rejects_the_device_capacity() {
+        // The defect, stated as a test: the device's capacity for the
+        // 1 MiB container above is 3145728, and taking it as the length
+        // adds a 28 KiB payload that is not in the file.
+        const HEADER_SECTORS: u32 = 4040;
+        assert_eq!(luks_payload_virtual_size(3117056, HEADER_SECTORS), 1048576);
+        assert_eq!(luks_payload_virtual_size(3145728, HEADER_SECTORS), 1077248);
+    }
+
+    #[test]
+    fn luks_payload_virtual_size_of_a_header_past_the_file_is_empty() {
+        // A truncated or malformed container, where the payload offset is
+        // past the end of the file: no payload, rather than an underflow.
+        assert_eq!(luks_payload_virtual_size(1024, 4040), 0);
+        assert_eq!(luks_payload_virtual_size(0, 4040), 0);
     }
 }

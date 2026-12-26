@@ -840,6 +840,10 @@ new module is added here in the same change.
   images and reports the virtual size they declare
 - `tests/test_info_v2_extensions.py` - `instar info` reads a qcow2 v2
   header's extensions, as qemu-img does (#987)
+- `tests/test_luks_payload_size.py` - A LUKS container's payload size comes
+  from the file's length, not the device's padded capacity, at any
+  `--sector-size`; truncates a stored fixture rather than creating a
+  container, which costs four seconds of PBKDF
 - `tests/test_luks_probe_read_failure.py` - A failed read of the
   first payload sector must fail the conversion rather than read as
   "no inner format" (`strace -e inject=read:error=EIO`); see "Failed
