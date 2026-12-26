@@ -73,8 +73,7 @@
 # so it is visible, and that is the cheaper direction.
 #
 # The labels are `test-failure` and `needs-attention`, which already
-# exist in this repository and are what test-drift-fix.yml files its
-# unattended failures under. Reusing them keeps one queue of "CI found
+# exist in this repository. Reusing them keeps one queue of "CI found
 # something and nobody has looked" rather than starting a second.
 #
 # The caller treats a failure here as a warning, not a job-ending error:
