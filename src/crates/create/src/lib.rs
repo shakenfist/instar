@@ -2547,8 +2547,8 @@ mod vmdk_plan_tests {
         // directory is padded to whole sectors, so the target is one
         // sector past a sector-full of entries (128 tables of 32 MiB, then
         // one more), where truncation would size it a sector short. The
-        // redundant directory follows the primary, so the distance between
-        // them is the size the plan chose.
+        // metadata ends with the directory, so the overhead minus the
+        // directory's offset is the size the plan chose.
         let target: u64 = (128 * (32 << 20)) + 512;
         let opts = default_opts(target);
         let bytes = run(&opts);
@@ -2560,7 +2560,7 @@ mod vmdk_plan_tests {
             "the target below assumes 32 MiB per table"
         );
         assert_eq!(
-            full.rgd_offset_sectors - full.gd_offset_sectors,
+            full.overhead_sectors - full.gd_offset_sectors,
             2,
             "129 grain-directory entries need two sectors"
         );
