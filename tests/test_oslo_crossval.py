@@ -265,12 +265,15 @@ KNOWN_FORMAT_DIVERGENCES = {
     'dmg-gap': ('dmg', 'raw'),
 }
 
-# Known safety divergences: images where instar does not
-# expose certain safety-relevant fields in JSON output
-# (handled via KVM sandbox instead).
+# Known safety divergences: images where instar and oslo.utils
+# are expected to disagree about a safety-relevant field. The
+# test asserts the disagreement, so convergence fails loudly.
 KNOWN_SAFETY_DIVERGENCES = {
-    # No remaining divergences: instar reports the qcow2
-    # external data-file path in its JSON output.
+    # oslo.utils' VMDKInspector never flags backing_file: it does
+    # not look at parentFileNameHint. This image is also refused
+    # as an unsupported subformat, but a monolithicSparse with a
+    # parent passes its safety check outright.
+    'vmdk-flat-with-parent': {'backing_file'},
 }
 
 # Formats where virtual size is not comparable between
@@ -569,7 +572,13 @@ class TestOsloSafetyCheck(
                 f'backing_file but instar has no '
                 f'backing-filename'
             )
-        if instar_has_backing:
+        known = KNOWN_SAFETY_DIVERGENCES.get(
+            self.image_id, set()
+        )
+        if 'backing_file' in known:
+            self.assertTrue(instar_has_backing)
+            self.assertFalse(oslo_flags_backing)
+        elif instar_has_backing:
             self.assertTrue(
                 oslo_flags_backing,
                 f'{self.image_id}: instar reports '
@@ -579,9 +588,6 @@ class TestOsloSafetyCheck(
             )
 
         # Cross-validate external data file detection
-        known = KNOWN_SAFETY_DIVERGENCES.get(
-            self.image_id, set()
-        )
         oslo_flags_data = 'data_file' in oslo_failures
         fmt_data = (
             instar_data

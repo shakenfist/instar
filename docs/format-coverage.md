@@ -668,6 +668,7 @@ above.
 | Safety | QED images | pass | reject | oslo bans QED; instar uses KVM sandbox |
 | Safety | LUKS v2 | pass | reject | oslo rejects LUKS v2+; instar detects both |
 | Safety | qcow2-external-data-file | reports data-file | flags data_file | Match: both detect external data file path |
+| Safety | vmdk-flat-with-parent | reports backing-filename | no backing_file flag | oslo's VMDKInspector does not look at `parentFileNameHint` |
 | Vsize | VPC/VHD images | - | - | CHS geometry rounding (up to 8 MB delta allowed) |
 | Format | parallels-v1, parallels-v2 | parallels | raw | oslo has no Parallels inspector; falls back to RawFileInspector |
 | Format | bochs-growing | bochs | raw | oslo has no Bochs inspector; falls back to RawFileInspector |
