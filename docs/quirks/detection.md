@@ -301,17 +301,17 @@ and reports `vpc`.
 
 ### instar Behavior
 
-The footer is the file's last 512 bytes, and instar finds it there at any
-file length and any `--sector-size`. That is worth stating because it was
-not always so: the device's capacity is the file's length rounded up to a
-whole input sector, 64 KiB by default, and a footer counted back from the
-capacity is found only when the file happens to end exactly 512 bytes into
-its final sector. `qemu-img create -f vpc -o subformat=fixed` rounds the
-size to whole CHS geometry, so its images are the misread case, and before
-issue #1162 they were reported as `unknown` by `info` and `raw` by
-`check`; `-o force_size=on`, which does not round, was reported as `vpc`.
-The format instar reports no longer depends on the image's length or on
-the sector size the device was given.
+The footer is the file's last 512 bytes. instar finds it there at any
+`--sector-size` for any file length that is a whole number of 512-byte
+sectors, in `info` and in the chain reader every data operation uses. The
+device's capacity is the file's length rounded up to a whole input sector,
+64 KiB by default, so the footer can sit anywhere in the last sector.
+`qemu-img create -f vpc -o subformat=fixed` rounds the size to whole CHS
+geometry, so its images end mid-sector (#1162).
+
+The remaining gap: a length that is not a multiple of 512 puts the footer
+across two device sectors when the sector size exceeds 512, and such a
+file is reported as `raw` rather than as a truncated VHD.
 
 `check` validates such an image as a VHD, which includes comparing its
 declared size against the file's own length: a fixed VHD truncated by less
