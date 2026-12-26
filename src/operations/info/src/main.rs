@@ -360,12 +360,33 @@ pub unsafe extern "C" fn _start() -> u64 {
         }
         ImageFormat::Vmdk4 => {
             let mut vmdk_info = VmdkInfo::new();
+            // A vmdk's parent is named by its descriptor's
+            // `parentFileNameHint`, which is the field qemu-img reads to
+            // find the parent and the field `create` and `rebase`
+            // already write. It is reported here as `backing_file`, the
+            // same channel the qcow2 and VHD arms report theirs on, so
+            // every caller that asks an image for its parent asks one
+            // question. `commit`'s host pre-check is the caller that
+            // needed it: without this it compared `-b` against nothing
+            // and refused every vmdk commit that did not spell the
+            // parent out.
+            let mut backing_file_buf = [0u8; MAX_BACKING_FILE_LEN + 1];
 
             if detailed {
-                parse_vmdk4_header(&buffer, &mut result, &mut vmdk_info, call_table);
+                parse_vmdk4_header(
+                    &buffer,
+                    &mut result,
+                    &mut vmdk_info,
+                    call_table,
+                    &mut backing_file_buf,
+                );
                 // Set compressed flag if createType indicates compression
                 if vmdk_info.create_type_str() == "streamOptimized" {
                     result.flags |= InfoResult::FLAG_COMPRESSED;
+                }
+                if backing_file_buf[0] != 0 {
+                    result.flags |= InfoResult::FLAG_HAS_BACKING_FILE;
+                    (call_table.verbose_print)(b"info: VMDK has parent\n\0".as_ptr());
                 }
             }
 
@@ -376,7 +397,7 @@ pub unsafe extern "C" fn _start() -> u64 {
                 result.actual_size,
                 result.cluster_size,
                 result.flags,
-                b"\0".as_ptr(), // backing_file (empty for now)
+                backing_file_buf.as_ptr(),
                 b"\0".as_ptr(), // external_data_file (empty for now)
                 &vmdk_info,
             );
@@ -389,12 +410,24 @@ pub unsafe extern "C" fn _start() -> u64 {
             // and report a `vmdk` result with the extent's virtual
             // size and the descriptor-level metadata.
             let mut vmdk_info = VmdkInfo::new();
+            let mut backing_file_buf = [0u8; MAX_BACKING_FILE_LEN + 1];
 
             // `buffer` already holds the first input sector.
             // Descriptors emitted by qemu-img are well under 512
             // bytes, so a single sector covers the extent line.
-            // Parse legacy fields (CID, parentCID, createType).
-            vmdk::parse_descriptor(&buffer, buffer.len(), &mut vmdk_info);
+            // Parse legacy fields (CID, parentCID, createType) and the
+            // parent this descriptor names, reported as `backing_file`
+            // exactly as the embedded-descriptor arm above reports it.
+            vmdk::parse_descriptor(
+                &buffer,
+                buffer.len(),
+                &mut vmdk_info,
+                Some(&mut backing_file_buf),
+            );
+            if backing_file_buf[0] != 0 {
+                result.flags |= InfoResult::FLAG_HAS_BACKING_FILE;
+                (call_table.verbose_print)(b"info: VMDK descriptor has parent\n\0".as_ptr());
+            }
 
             // Parse the extent line to recover the virtual size.
             // Failure here means the descriptor was malformed — the
@@ -423,7 +456,7 @@ pub unsafe extern "C" fn _start() -> u64 {
                 result.actual_size,
                 result.cluster_size,
                 result.flags,
-                b"\0".as_ptr(),
+                backing_file_buf.as_ptr(),
                 b"\0".as_ptr(),
                 &vmdk_info,
             );
@@ -1378,6 +1411,7 @@ unsafe fn parse_vmdk4_header(
     result: &mut InfoResult,
     vmdk_info: &mut VmdkInfo,
     call_table: &CallTable,
+    backing_file_buf: &mut [u8; MAX_BACKING_FILE_LEN + 1],
 ) {
     let hdr = match vmdk::Vmdk4Header::parse(buffer) {
         Some(h) => h,
@@ -1391,7 +1425,7 @@ unsafe fn parse_vmdk4_header(
     // Read and parse the descriptor if present
     if hdr.desc_offset_sectors > 0 && hdr.desc_size_sectors > 0 {
         (call_table.verbose_print)(b"info: reading VMDK descriptor\n\0".as_ptr());
-        vmdk::read_and_parse_descriptor(call_table, 0, &hdr, vmdk_info);
+        vmdk::read_and_parse_descriptor(call_table, 0, &hdr, vmdk_info, Some(backing_file_buf));
     }
 }
 

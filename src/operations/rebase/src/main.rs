@@ -1843,7 +1843,7 @@ unsafe fn extract_parent_cid_from_input(
     let desc_bytes = core::slice::from_raw_parts(desc_ptr, desc_byte_size_usize);
 
     let mut info = shared::VmdkInfo::default();
-    vmdk::parse_descriptor(desc_bytes, desc_bytes.len(), &mut info);
+    vmdk::parse_descriptor(desc_bytes, desc_bytes.len(), &mut info, None);
     Some(info.cid)
 }
 

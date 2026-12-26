@@ -575,7 +575,7 @@ unsafe fn read_vmdk_parent_cid(call_table: &CallTable, sector_size: usize) -> Op
     }
     let desc_bytes = core::slice::from_raw_parts(header_ptr, sector_size);
     let mut info = shared::VmdkInfo::new();
-    vmdk::parse_descriptor(desc_bytes, sector_size, &mut info);
+    vmdk::parse_descriptor(desc_bytes, sector_size, &mut info, None);
     Some(info.cid)
 }
 

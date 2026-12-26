@@ -95,6 +95,7 @@ pub(crate) fn plan_grow<'a>(
         opts.existing_descriptor,
         opts.existing_descriptor.len(),
         &mut info,
+        None,
     );
     if info.create_type_str() != "monolithicSparse" {
         return Err(ResizeError::UnsupportedSubformat);

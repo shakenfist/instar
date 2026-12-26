@@ -10,9 +10,12 @@ fuzz_target!(|data: &[u8]| {
         let _ = full.num_gd_entries();
     }
 
-    // Text descriptor parsing (handles key=value pairs, extent lines)
+    // Text descriptor parsing (handles key=value pairs, extent lines).
+    // The parent hint buffer is deliberately shorter than a path can be,
+    // so the fuzzer reaches the length refusal as well as the copy.
     let mut vmdk_info = shared::VmdkInfo::default();
-    vmdk::parse_descriptor(data, data.len(), &mut vmdk_info);
+    let mut parent_hint = [0u8; 64];
+    vmdk::parse_descriptor(data, data.len(), &mut vmdk_info, Some(&mut parent_hint));
 
     // Hex value parsing (used for CID fields in descriptors)
     let _ = vmdk::parse_hex_value(data);

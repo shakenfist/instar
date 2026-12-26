@@ -1790,7 +1790,11 @@ shared::cached_read!(read_u32_le_cached, u32, le, 4);
 /// Read and parse the VMDK descriptor from the image.
 ///
 /// Uses the descriptor offset/size from the binary header to read the
-/// descriptor text and parse CID, parentCID, and createType fields.
+/// descriptor text and parse CID, parentCID, createType and, when
+/// `parent_hint` is given, `parentFileNameHint`.
+///
+/// One input sector of the descriptor is read, which is the whole of
+/// every descriptor qemu-img writes.
 ///
 /// # Safety
 ///
@@ -1800,6 +1804,7 @@ pub unsafe fn read_and_parse_descriptor(
     device_idx: u32,
     header: &Vmdk4Header,
     vmdk_info: &mut VmdkInfo,
+    parent_hint: Option<&mut [u8]>,
 ) {
     if header.desc_offset_sectors == 0 || header.desc_size_sectors == 0 {
         return;
@@ -1822,13 +1827,26 @@ pub unsafe fn read_and_parse_descriptor(
         input_sector_size,
     ) {
         let desc_data = &desc_buffer[offset_within_sector..input_sector_size];
-        parse_descriptor(desc_data, desc_data.len(), vmdk_info);
+        parse_descriptor(desc_data, desc_data.len(), vmdk_info, parent_hint);
     }
 }
 
-/// Parse VMDK descriptor text to extract CID, parentCID, and
-/// createType.
-pub fn parse_descriptor(buffer: &[u8], len: usize, vmdk_info: &mut VmdkInfo) {
+/// Parse VMDK descriptor text to extract CID, parentCID, createType
+/// and, when `parent_hint` is given, `parentFileNameHint`.
+///
+/// `parent_hint` is the one descriptor field that is a path rather than
+/// a number or a keyword, so it travels in a caller-owned buffer rather
+/// than in [`VmdkInfo`], whose layout crosses the call table. The buffer
+/// is left NUL-terminated. A hint too long for it is reported as no hint
+/// at all rather than truncated: a truncated path names a different file,
+/// and every caller of this field either opens that file or writes into
+/// it.
+pub fn parse_descriptor(
+    buffer: &[u8],
+    len: usize,
+    vmdk_info: &mut VmdkInfo,
+    mut parent_hint: Option<&mut [u8]>,
+) {
     let end = buffer[..len].iter().position(|&b| b == 0).unwrap_or(len);
     let text = &buffer[..end];
 
@@ -1855,6 +1873,22 @@ pub fn parse_descriptor(buffer: &[u8], len: usize, vmdk_info: &mut VmdkInfo) {
             if line.len() > value_start && line[11] == b'"' {
                 if let Some(quote_end) = line[value_start..].iter().position(|&b| b == b'"') {
                     vmdk_info.set_create_type(&line[value_start..value_start + quote_end]);
+                }
+            }
+        } else if line.starts_with(b"parentFileNameHint=") {
+            let value_start = 20; // After 'parentFileNameHint="'
+            if line.len() > value_start && line[19] == b'"' {
+                if let Some(quote_end) = line[value_start..].iter().position(|&b| b == b'"') {
+                    let value = &line[value_start..value_start + quote_end];
+                    if let Some(out) = parent_hint.as_deref_mut() {
+                        // An empty hint is how a detached vmdk spells
+                        // "no parent", which is already what an
+                        // untouched buffer says.
+                        if !value.is_empty() && value.len() < out.len() {
+                            out[..value.len()].copy_from_slice(value);
+                            out[value.len()] = 0;
+                        }
+                    }
                 }
             }
         }
@@ -2530,7 +2564,7 @@ mod tests {
     fn descriptor_parses_cid_and_parent_cid() {
         let desc = b"CID=fffffffe\nparentCID=12345678\n";
         let mut info = VmdkInfo::new();
-        parse_descriptor(desc, desc.len(), &mut info);
+        parse_descriptor(desc, desc.len(), &mut info, None);
         assert_eq!(info.cid, 0xFFFFFFFE);
         assert_eq!(info.parent_cid, 0x12345678);
     }
@@ -2539,7 +2573,7 @@ mod tests {
     fn descriptor_parses_create_type() {
         let desc = b"createType=\"monolithicSparse\"\n";
         let mut info = VmdkInfo::new();
-        parse_descriptor(desc, desc.len(), &mut info);
+        parse_descriptor(desc, desc.len(), &mut info, None);
         assert_eq!(info.create_type_str(), "monolithicSparse");
     }
 
@@ -2549,7 +2583,7 @@ mod tests {
         let text = b"CID=abcd\n";
         buf[..text.len()].copy_from_slice(text);
         let mut info = VmdkInfo::new();
-        parse_descriptor(&buf, buf.len(), &mut info);
+        parse_descriptor(&buf, buf.len(), &mut info, None);
         assert_eq!(info.cid, 0xABCD);
     }
 
@@ -2557,9 +2591,108 @@ mod tests {
     fn descriptor_ignores_unknown_lines() {
         let desc = b"version=1\nCID=1\nsomething=else\n";
         let mut info = VmdkInfo::new();
-        parse_descriptor(desc, desc.len(), &mut info);
+        parse_descriptor(desc, desc.len(), &mut info, None);
         assert_eq!(info.cid, 1);
         assert_eq!(info.parent_cid, 0xFFFFFFFF);
+    }
+
+    /// The parent hint as it is read back, without its NUL.
+    fn hint_text(buf: &[u8]) -> &str {
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        core::str::from_utf8(&buf[..end]).unwrap()
+    }
+
+    #[test]
+    fn descriptor_parses_parent_file_name_hint() {
+        let desc = b"parentCID=12345678\nparentFileNameHint=\"base.vmdk\"\n";
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 64];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "base.vmdk");
+        assert_eq!(info.parent_cid, 0x12345678);
+    }
+
+    #[test]
+    fn descriptor_parses_an_absolute_parent_hint() {
+        let desc = b"parentFileNameHint=\"/srv/images/base.vmdk\"\n";
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 64];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "/srv/images/base.vmdk");
+    }
+
+    #[test]
+    fn descriptor_reports_an_empty_parent_hint_as_no_hint() {
+        // `rebase -u ''` detaches a vmdk by emptying the hint, and an
+        // empty buffer is already how "no parent" reads.
+        let desc = b"parentFileNameHint=\"\"\n";
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 64];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "");
+    }
+
+    #[test]
+    fn descriptor_reports_an_overlong_parent_hint_as_no_hint() {
+        // Truncating would name a different file, and the caller of this
+        // field either opens that file or writes into it, so a hint that
+        // does not fit is reported as absent and the operator is left to
+        // name the parent.
+        let mut desc = [0u8; 128];
+        let head = b"parentFileNameHint=\"";
+        desc[..head.len()].copy_from_slice(head);
+        let mut pos = head.len();
+        for _ in 0..40 {
+            desc[pos] = b'a';
+            pos += 1;
+        }
+        desc[pos] = b'"';
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 16];
+        parse_descriptor(&desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "");
+    }
+
+    #[test]
+    fn descriptor_hint_exactly_filling_the_buffer_is_refused() {
+        // The buffer has to hold the NUL as well, so a hint of the
+        // buffer's own length does not fit.
+        let desc = b"parentFileNameHint=\"abcdefgh\"\n";
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 8];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "");
+
+        let mut roomier = [0u8; 9];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut roomier));
+        assert_eq!(hint_text(&roomier), "abcdefgh");
+    }
+
+    #[test]
+    fn descriptor_without_a_hint_leaves_the_buffer_empty() {
+        let desc = b"CID=1\nparentCID=ffffffff\ncreateType=\"monolithicSparse\"\n";
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 64];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "");
+    }
+
+    #[test]
+    fn descriptor_hint_without_its_opening_quote_is_ignored() {
+        let desc = b"parentFileNameHint=base.vmdk\n";
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 64];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "");
+    }
+
+    #[test]
+    fn descriptor_hint_without_its_closing_quote_is_ignored() {
+        let desc = b"parentFileNameHint=\"base.vmdk\n";
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 64];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "");
     }
 
     // ====================================================================

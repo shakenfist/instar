@@ -844,6 +844,10 @@ new module is added here in the same change.
   images and reports the virtual size they declare
 - `tests/test_info_v2_extensions.py` - `instar info` reads a qcow2 v2
   header's extensions, as qemu-img does (#987)
+- `tests/test_info_vmdk_parent.py` - `instar info` reports a VMDK
+  descriptor's `parentFileNameHint` as the image's backing file, in both
+  subformats, which is what lets `commit` find a parent without `-b`
+  (#1007)
 - `tests/test_luks_payload_size.py` - A LUKS container's payload size comes
   from the file's length, not the device's padded capacity, at any
   `--sector-size`; truncates a stored fixture rather than creating a

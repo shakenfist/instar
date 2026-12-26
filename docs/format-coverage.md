@@ -260,8 +260,10 @@ This matches qemu-img.
     `check` is R= (both exit 63, instar naming "raw"). The one divergence is
     `bench`, which instar refuses ("bench: unsupported input format") where
     qemu-img benches the raw container (rc 0). Measured 2026-07-20.
-14. **VMDK `commit`** — parity via explicit `-b base.vmdk`; the implicit-`-b`
-    form is blocked by the info-side `parentFileNameHint` gap. See the Commit
+14. **VMDK `commit`** — both the explicit and the implicit `-b` forms work on
+    an overlay with nothing to merge; an overlay with an allocated grain is
+    refused by the guest
+    ([#1198](https://github.com/shakenfist/instar/issues/1198)). See the Commit
     Format Support table below.
 15. **Output side** — instar's write roster (raw / qcow2 / vmdk / vpc / vhdx)
     is deliberately unchanged: write, create and output support for the
@@ -495,13 +497,19 @@ byte-for-byte across every shipped version. Coverage is via
 version, both buckets) and `TestCommitRoundTrip` (live
 cross-tool diff).
 
-For vmdk monolithicSparse, the implicit-`-b` resolution
-path is blocked because the host info operation doesn't
-currently expose vmdk monolithicSparse's
-`parentFileNameHint` via the `backing_file` field. The matrix and round-trip tests use explicit `-b base.vmdk` to
-sidestep this; once the info-side gap lifts (tracked as
-[#1007](https://github.com/shakenfist/instar/issues/1007)), the
-implicit form will work too. See [docs/commit.md](commit.md) and [Known divergences from `qemu-img commit`](commit.md#known-divergences-from-qemu-img-commit).
+For vmdk monolithicSparse the implicit-`-b` form resolves
+the parent from the descriptor, as qemu-img does: the info
+operation reports `parentFileNameHint` through the
+`backing_file` field, so the host pre-check has a recorded
+parent to compare against.
+
+What a vmdk commit still cannot do is merge a grain. An
+overlay with an allocated grain is refused inside the guest
+with `ERROR_HEADER_MISMATCH`, where qemu-img commits it
+([#1198](https://github.com/shakenfist/instar/issues/1198)); an
+overlay with nothing to merge commits in either `-b` form. The
+matrix and round-trip suites skip their seeded vmdk cases on
+that issue and run the empty ones. See [docs/commit.md](commit.md) and [Known divergences from `qemu-img commit`](commit.md#known-divergences-from-qemu-img-commit).
 
 ---
 

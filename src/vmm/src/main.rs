@@ -4092,16 +4092,20 @@ fn print_info_result_json(
         // Use the format from header extension if available, otherwise
         // default to qcow2.
         //
-        // A differencing VHD or VHDX is the exception: its "backing
-        // file" is a parent recorded in the image's own header, and
-        // SPEC(VHD)/SPEC(VHDX) both require that parent to be of the
-        // same format as the child. There is no header extension to
-        // read, so the qcow2 default would assert -- in a machine-read
-        // field -- that a .vhd's parent is a qcow2. Name the format the
-        // spec guarantees instead.
+        // A differencing VHD, VHDX or VMDK is the exception: its
+        // "backing file" is a parent recorded in the image's own
+        // descriptor or header, and SPEC(VHD)/SPEC(VHDX)/SPEC(VMDK) all
+        // require that parent to be of the same format as the child. A
+        // vmdk descriptor records `parentFileNameHint` and no format at
+        // all, which is why qemu's own vmdk driver fills the field in
+        // from the only value it can be. There is no header extension
+        // to read, so the qcow2 default would assert -- in a
+        // machine-read field -- that a .vhd's or .vmdk's parent is a
+        // qcow2. Name the format the spec guarantees instead.
         let backing_format = match info.format.as_str() {
             "vpc" => "vpc",
             "vhdx" => "vhdx",
+            "vmdk" => "vmdk",
             _ if !info.qcow2_info.backing_format.is_empty() => {
                 info.qcow2_info.backing_format.as_str()
             }

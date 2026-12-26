@@ -554,7 +554,7 @@ class TestCommitSuccessPaths(TestCommitSmoke):
             self.assertIn('overlay_clusters_cleared', envelope)
 
     def test_vmdk_commit_smoke(self):
-        """vmdk monolithicSparse commit smoke.
+        """vmdk monolithicSparse commit smoke, with an explicit ``-b``.
 
         The fixtures are built via ``qemu-img create`` rather than
         ``instar create``: instar's vmdk-with-backing create
@@ -562,12 +562,9 @@ class TestCommitSuccessPaths(TestCommitSmoke):
         parent"), which makes the chain discovery on the backing
         miss the parent relationship.
 
-        Uses an explicit ``-b`` because the host's info operation
-        doesn't currently expose vmdk monolithicSparse's
-        ``parentFileNameHint`` via ``backing_file``; the implicit
-        ``-b`` resolution path therefore can't find the parent.
-        That's a pre-existing info gap (tracked separately), not a
-        commit gap.
+        ``test_vmdk_commit_smoke_without_an_explicit_base`` is the
+        same commit without the ``-b``, which the info operation's
+        ``parentFileNameHint`` gap used to make impossible.
         """
         self._require_qemu_img()
         with tempfile.TemporaryDirectory() as td:
@@ -594,10 +591,53 @@ class TestCommitSuccessPaths(TestCommitSmoke):
 
             stdout, stderr, rc = self.run_instar_commit(
                 overlay, '-b', str(backing))
-            if rc != 0:
-                self.skipTest(
-                    f'vmdk commit smoke: known info vmdk backing_file gap '
-                    f'(stderr={stderr!r})')
+            self.assertEqual(0, rc, f'commit failed: {stderr!r}')
+            self.assertIn('Image committed.', stdout,
+                          f'unexpected stdout: {stdout!r}')
+
+    def test_vmdk_commit_smoke_without_an_explicit_base(self):
+        """vmdk commit finds the parent its descriptor names.
+
+        qemu-img needs no ``-b`` here: it reads the parent out of the
+        descriptor's ``parentFileNameHint``. instar refused every such
+        commit until the info operation reported that field as the
+        image's backing file, because the host pre-check compares the
+        supplied base against the overlay's recorded parent and found
+        nothing recorded to compare against.
+
+        The refusal this replaces named the absence rather than the
+        format -- "overlay has no recorded backing file; pass -b BASE
+        to name one" -- so a regression here is a commit that refuses
+        an image whose parent is written in it.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            backing = td / 'base.vmdk'
+            overlay = td / 'overlay.vmdk'
+
+            r = subprocess.run(
+                ['qemu-img', 'create', '-f', 'vmdk', str(backing), '4M'],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(
+                r.returncode, 0,
+                f'qemu-img create backing failed: {r.stderr!r}')
+
+            r = subprocess.run(
+                ['qemu-img', 'create', '-f', 'vmdk',
+                 '-o', 'backing_file=base.vmdk,backing_fmt=vmdk',
+                 str(overlay), '4M'],
+                capture_output=True, text=True, timeout=30,
+                cwd=str(td))
+            self.assertEqual(
+                r.returncode, 0,
+                f'qemu-img create overlay failed: {r.stderr!r}')
+
+            stdout, stderr, rc = self.run_instar_commit(overlay)
+            self.assertEqual(
+                0, rc,
+                f'commit must find the descriptor\'s recorded parent '
+                f'without -b; stderr={stderr!r}')
             self.assertIn('Image committed.', stdout,
                           f'unexpected stdout: {stdout!r}')
 
@@ -684,10 +724,16 @@ class TestCommitRoundTrip(TestCommitSmoke):
             _, stderr, rc = self.run_instar_commit(
                 overlay_a, *i_args, timeout=120)
             if rc != 0:
-                if target == 'vmdk':
+                # A vmdk overlay with a grain to merge is refused by the
+                # guest (#1198). An *empty* vmdk overlay commits, so the
+                # escape is the seeded case alone: a blanket vmdk escape
+                # reported every vmdk failure as whatever gap was open
+                # at the time, which is how #1198 stayed hidden behind
+                # #1007's host-side refusal.
+                if target == 'vmdk' and seed_spec == 'seed-64k':
                     self.skipTest(
-                        f'vmdk round-trip: known info vmdk backing_file gap '
-                        f'(stderr={stderr!r})')
+                        f'vmdk round-trip: a seeded vmdk commit is refused '
+                        f'by the guest, issue 1198 (stderr={stderr!r})')
                 self.fail(f'instar commit failed: stderr={stderr!r}')
 
             # --- qemu-img commit on pair B -----------------------
@@ -768,16 +814,16 @@ class TestCommitRoundTrip(TestCommitSmoke):
             target='qcow2', overlay_size='1M',
             explicit_base='base.qcow2', seed_spec='seed-64k')
 
-    def test_vmdk_explicit_round_trip_skips_known_gap(self):
-        """vmdk round-trip is gated on the info vmdk backing_file gap.
+    def test_vmdk_explicit_round_trip_matches_qemu(self):
+        """vmdk explicit-`-b` seeded commit matches qemu-img.
 
-        Instar's explicit-`-b` path for vmdk currently refuses
-        because the host info operation doesn't expose vmdk
-        monolithicSparse's `parentFileNameHint` via
-        `backing_file`. The round-trip driver returns skipTest
-        from the catch when commit fails; this method exercises
-        a single vmdk case explicitly so the gap is visible in
-        the test output rather than hidden inside the matrix.
+        This case was gated on the info operation's vmdk
+        `parentFileNameHint` gap, which refused the commit on the
+        host before it could be compared against qemu-img's. With
+        that closed it reaches the guest and is refused there
+        instead, which is #1198 -- a second defect the first was
+        hiding. The skip now names it, and the empty vmdk cases,
+        which the same escape used to cover, run for real.
         """
         self._assert_round_trip(
             target='vmdk', overlay_size='1M',
@@ -1013,10 +1059,12 @@ def _make_commit_baseline_test(target, case):
             _, stderr, rc = self.run_instar_commit(
                 overlay, *instar_args, timeout=120)
             if rc != 0:
-                if target == 'vmdk':
+                # Seeded only; see the note in
+                # `TestCommitRoundTrip._assert_round_trip`.
+                if target == 'vmdk' and seed_spec == 'seed-64k':
                     self.skipTest(
-                        f'vmdk matrix: known info vmdk backing_file gap '
-                        f'(stderr={stderr!r})')
+                        f'vmdk matrix: a seeded vmdk commit is refused by '
+                        f'the guest, issue 1198 (stderr={stderr!r})')
                 self.fail(
                     f'instar commit failed for {target}/{case_name}: '
                     f'stderr={stderr!r}')
