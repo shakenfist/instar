@@ -2,6 +2,8 @@
 # "@shakenfist-bot please re-review"
 #
 # Template source: shakenfist/development/templates/ci-review-automation/
+# The template's retest and fix lanes are deliberately absent here; see
+# docs/development/ci.md before restoring them in a template sync.
 #
 # The trigger and the review are separate jobs on purpose. A claude-code
 # runner is scarce, and doing the permission check, the reaction and the

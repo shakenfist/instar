@@ -395,10 +395,6 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-devcontainer-pins.sh
 
-      - name: Test the Claude result parser
-        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: tools/ci/test-claude-result.sh
-
       # The mutation harness classifies every case it runs, so nothing
       # else checks the classifier itself. It shipped reading unittest's
       # `FAILED (errors=1)` as a caught mutation, which no run of the
@@ -581,15 +577,6 @@ jobs:
       - name: Test the workflow shell lint guard
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-workflow-shell.sh
-
-      # test-drift-fix.yml runs the collector only against a pull
-      # request that has already failed CI, so nothing else executes it.
-      # The test stubs the GitHub API and drives each of the three
-      # states, including the one the inline version reported as an
-      # all-clear.
-      - name: Test the prior CI failure collector
-        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: tools/ci/test-collect-prior-ci-failures.sh
 
       # Five operations compose a differencing image, so anything in
       # the tree saying instar cannot read or compose one is false.
@@ -792,16 +779,6 @@ jobs:
       - name: Check every ci-tooling guard step is independent
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-ci-guard-steps.py
-
-      # test-drift-fix.yml runs on a self-hosted runner that keeps its
-      # workspace between jobs, and uploads its logs with `if:
-      # always()`, so a path it collects but this run did not write is
-      # the previous run's. Its first step removes each of them; this
-      # asserts that list is still the artifact's own. Its unit tests
-      # are discovered by "Test the tools/ci Python helpers" above.
-      - name: Check the drift-fix artifact cleanup is complete
-        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: tools/ci/check-artifact-cleanup.py
 
       # Runs make, not docker: no image is built and no container
       # starts. A test container with no --memory took the host down

@@ -20,7 +20,6 @@
 17 17 .github/workflows/release.yml
 18 18 .github/workflows/rust-nightly-bump.yml
 22 22 .github/workflows/supply-chain.yml
-77 23 .github/workflows/test-drift-fix.yml
 41 41 .gitleaks.toml
 47 26 .pre-commit-config.yaml
 120 120 .vscode/review-scope.toml
@@ -102,8 +101,6 @@
 37 37 tools/ci/check-testdata-fixtures.sh
 31 31 tools/ci/check-tests-relocatable.sh
 30 30 tools/ci/check-workflow-shell.sh
-163 163 tools/ci/claude-result.sh
-26 26 tools/ci/collect-prior-ci-failures.sh
 26 26 tools/ci/compare-stestr-timing.py
 58 58 tools/ci/dnf.sh
 79 79 tools/ci/fetch-previous-stestr-timing.sh

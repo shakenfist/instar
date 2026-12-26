@@ -10,13 +10,40 @@ This project uses Claude Code-powered GitHub automation for PR management.
 
 ### Bot commands
 
-Comment on a PR with these commands (requires write access):
+Comment on a PR with this command (requires write access):
 
 | Command | Description |
 |---------|-------------|
 | `@shakenfist-bot please re-review` | Request a fresh automated code review |
-| `@shakenfist-bot please retest` | Re-run functional tests without pushing a new commit |
-| `@shakenfist-bot please attempt to fix` | Attempt to fix failing tests |
+
+Re-running a pull request's CI is not self-service from the pull request.
+Anyone with write access can use GitHub's *Re-run failed jobs* on the failed
+run, which reports against the pull request. Maintainers also have *Rerun CI*
+on the private-ci dashboard, which is reachable only from the maintainers'
+own fleet and is offered only where a run has failed. A maintainer with write
+access can also dispatch the functional tests
+on a branch of this repository without pushing a commit:
+
+```bash
+gh workflow run functional-tests.yml --ref <branch>
+```
+
+A dispatched run is not the merge-queue run the release `ci-gate` requires;
+see [releases.md](releases.md). It reports against the branch, not the pull
+request, so the PR's required checks are unchanged and a red check still
+needs a re-run of the original run or a new commit. It also skips `ci-tooling`, which is gated
+to `pull_request`, so those guards are only re-run by pushing a commit.
+
+Anyone else, including fork contributors, should push an empty commit
+(`git commit --allow-empty`) or ask a maintainer.
+
+The `retest` and `fix` bot commands, and the `test-drift-fix` schedule, were
+retired here on purpose. The nightly matrix files an issue per failed leg,
+so tests that start failing against a fresh instar-testdata are still
+found. Onboarding a new testdata image is now manual (the
+`instar-add-test-image` skill), and nothing reports an image that no test
+covers. A later sync from the shared `ci-review-automation` template should
+not restore the retired lanes.
 
 ### GitHub issues
 
@@ -28,7 +55,6 @@ automatically closed when the PR merges.
 
 - **Automated Review**: same-repository PRs automatically receive code review
   after CI passes, and GitHub issues are created for actionable items
-- **Test Fixing**: On-demand test failure resolution via PR comment
 
 Pull requests from forks are not reviewed automatically. The reviewer runs
 Claude Code with `--dangerously-skip-permissions` on a runner holding a token
@@ -89,94 +115,27 @@ whatever you write. `tools/ci/test-check-workflow-shell.sh`, in
 `ci-tooling`, breaks each property in turn and requires the guard to
 notice.
 
-### Capturing a Claude Code run's output
+### Capturing Claude Code output in unattended runs
 
-An automation that runs `claude -p` captures
-`--output-format stream-json --verbose` and reads the resulting JSONL
-with `tools/ci/claude-result.sh`, rather than `--output-format text`
-or a plain `--output-format json`. Both of the alternatives were
-measured, at CLI 2.1.238, and both lose output:
+`pr-re-review.yml` still runs Claude Code unattended, via
+`shakenfist/actions/review-pr-with-claude`, which implements the output
+parsing; these are the measurements (CLI 2.1.238) it is built on:
 
-- **Plain `json` is written atomically at exit.** A run killed by a
-  job timeout leaves zero bytes on *both* streams, so a failure that
-  ran for hours reports nothing at all, and there is no live output in
-  the CI log while it runs. The line-delimited stream can be piped
-  through `tee`, so the log stays live and a killed run still leaves a
-  usable partial file.
-- **Turn exhaustion carries no text.** When `--max-turns` is hit --
-  the dominant outcome for an unattended run -- `.result` is absent
-  entirely, not null and not empty, `.errors` holds
-  `["Reached maximum number of turns (N)"]`, and stderr is empty, so a
-  fallback to stderr has nothing to fall back to. The assistant text
-  reconstructed from the stream is a superset of what
-  `--output-format text` prints, so a turn-exhausted attempt still
-  reports what Claude actually said.
+- Plain `--output-format json` is written atomically at exit, so a run killed
+  by a job timeout leaves nothing; `--output-format stream-json --verbose`
+  piped through `tee` stays live and leaves a partial file.
+- Turn exhaustion (`--max-turns`) leaves `.result` absent, not empty, with
+  the message in `.errors`; stderr is empty.
+- `.subtype` is not an error signal (an unknown model reports `success` with
+  `is_error: true`); gate on `.is_error` and the exit status. `.modelUsage`
+  is a map whose key can differ from the `.canonicalModel` inside its value.
 
-Two traps in reading the result line:
+### Workspace files outlive the job
 
-- **`.subtype` is not an error signal.** An unknown `--model` reports
-  `"subtype": "success"` alongside `"is_error": true` and
-  `"api_error_status": 404`. Gate on `.is_error` and the process exit
-  status, never on `.subtype`.
-- **`.modelUsage` is a map, and not always of one entry.** A subagent
-  on a different model adds a key; a same-model subagent collapses
-  into the existing one; it can also be `{}`. The helper takes the
-  entry with the greatest `.outputTokens`, and reads the model id from
-  `.canonicalModel` *inside* that value rather than from the map key,
-  because the two differ -- for haiku the key carries a date suffix
-  (`claude-haiku-4-5-20251001`) where `.canonicalModel` does not.
-
-The `Co-Authored-By` trailer these automations commit therefore names
-the model the CLI actually resolved to, derived per run. It emits the
-canonical id verbatim -- `Claude claude-opus-5 (1M context)` -- and
-deliberately does not prettify it to the `Claude Opus 5` form that
-human commits here use. Prettifying needs either a lookup table, which
-is the same staleness the derivation exists to remove, or a mechanical
-de-slugging that mangles a dated id. Three automations once carried
-three *different* hardcoded model names, two of them stale, which is
-what the derivation replaced; only the automations use this path, so
-human-authored commits are unaffected. A run whose stream cannot be
-parsed falls back to an unqualified
-`Co-Authored-By: Claude <noreply@anthropic.com>` rather than guessing.
-
-### An artifact from a workspace that outlives the job
-
-A self-hosted runner keeps its workspace between jobs. `test-drift-fix.yml`
-checks out with `path: instar` and writes its outputs beside that
-checkout, at the workspace root, so actions/checkout's own clean does
-not reach them: every file the run's `Upload artifacts` step collects
-is still there when the next job starts on that runner.
-
-That upload runs with `if: always()`, and most of the steps that write
-those files do not -- they gate on
-`steps.claude_fix.outputs.claude_available`, which is set only when the
-Claude step actually ran. A run that found nothing to fix therefore
-uploads the *previous* run's logs under its own artifact name. Nothing
-reads them as this run's output, so the only reader misled is a person
-opening the artifact, which is the worst kind of wrong log: a real one,
-of a different run.
-
-`claude-logs/` is worse again. The transcripts are copied *into* it,
-not written over it, so a run on a runner that has done this before
-uploads its predecessors' transcripts beside its own whether or not its
-own Claude step ran.
-
-The workflow's first step removes each path the artifact collects, and
-`tools/ci/check-artifact-cleanup.py` asserts that the two lists still
-agree, in pre-commit and in the `ci-tooling` job. Two lists that have
-to match is a rule nothing enforces on its own: the cleanup originally
-covered `claude-stream.jsonl` and `claude-stderr.txt`, and when the
-gzip step arrived the artifact began naming `claude-stream.jsonl.gz`,
-which the cleanup did not remove. So the contaminated path returned
-through a change that looked purely additive, which is what the guard
-is there to catch.
-
-Two runners carry the `claude-code` label, and each is its own VM with
-its own workspace. A runner also takes one job at a time. So two of
-these workflows cannot share a workspace concurrently, and a shared
-concurrency group would not help: the contamination arrives in
-sequence, from the last job this runner ran, not from a sibling
-running beside it.
+A self-hosted runner keeps its workspace between jobs, so a workspace-root
+file uploaded under `if: always()` or read under `if: failure()` can be the
+previous run's when the step that writes it never ran. Clear such outputs in
+a first `if: always()` step.
 
 ### Self-hosted runners and Docker
 
@@ -274,15 +233,14 @@ has been got wrong here before:
   `issue_comment` and `workflow_run` are outside it. This repository
   declares no `pull_request_target` workflow, and a job added under it
   would need a fork guard of its own, or to read the head as data and
-  never check it out. It does declare three `issue_comment` workflows,
-  `pr-re-review.yml`, `pr-retest.yml` and `pr-fix-tests.yml`, which run
-  on the base ref with write scopes; `shakenfist/actions/pr-bot-trigger`
-  refusing fork pull requests and unauthorised commenters is what
-  stands in for the gate there. `pr-re-review.yml` and `pr-retest.yml`
-  also gate their work job on `needs.<trigger>.outputs.same_repo` in the
-  file, deliberately repeating what `pr-bot-trigger` already folded into
+  never check it out. It does declare one `issue_comment` workflow,
+  `pr-re-review.yml`, which runs on the base ref with write scopes;
+  `shakenfist/actions/pr-bot-trigger` refusing fork pull requests and
+  unauthorised commenters is what stands in for the gate there. It also
+  gates its work job on `needs.<trigger>.outputs.same_repo` in the file,
+  deliberately repeating what `pr-bot-trigger` already folded into
   `authorized`, so that a regression in the shared action cannot widen
-  what runs. Do not delete those as redundant either.
+  what runs. Do not delete that as redundant either.
 
 The setting itself is not in any file here. It is read with
 
@@ -796,9 +754,6 @@ Each review item has an `action` field:
   (`shakenfist/actions/.github/workflows/pr-auto-review.yml`)
 - `.github/workflows/release.yml` - Release workflow, on a `v*` tag: the CI gate, the version check, the build, then Sigstore-signed tags and GitHub Releases with pre-compiled binaries (see [Releases](releases.md))
 - `.github/workflows/pr-re-review.yml` - Manual re-review trigger
-- `.github/workflows/pr-retest.yml` - Manual retest trigger via bot command
-- `.github/workflows/pr-fix-tests.yml` - Test failure fixing
-- `.github/workflows/test-drift-fix.yml` - Scheduled/on-demand test maintenance
 - `.github/workflows/differential-fuzz.yml` - On-demand differential fuzzing (instar vs qemu-img + libyal)
 - `.github/workflows/coverage-fuzz.yml` - Coverage-guided fuzzing of parser crates (nightly + PR)
 - `.github/workflows/nightly-matrix.yml` - The nightly half of the distro matrix: the six heavy VHD conversion tests on all seven distros, plus a full-suite leg that measures `tests/stestr-timing.txt` and a separate job, holding the only write scopes in the workflow and running no tests, that publishes the refresh. Files an issue when a leg fails, when the refresh fails, and when there was no measurement to refresh from (see "The nightly matrix's timing refresh and failure reporting" in `docs/testing/running.md`)
