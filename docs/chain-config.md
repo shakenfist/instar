@@ -183,7 +183,10 @@ but whose extents together do not.
   closer to the base image), except external data file devices
 - An external data file device sits immediately after the image that
   owns it, so the owner's `data_device_idx` is its own index plus one.
-  It is not a backing file, and the next backing file follows it
+  It is not a backing file, and the next backing file follows it. Any
+  image in the chain may own one, not just the top (#806): the index
+  arithmetic is the same at every depth, and the guest's chain reader
+  steps over a slot marked `FLAG_DATA_DEVICE` wherever it sits
 - A VMDK descriptor's extents take no device slot. The descriptor is
   attached as one device whose bytes are its extent files laid end to
   end, so a descriptor with twenty-six extents costs one slot and its

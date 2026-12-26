@@ -341,15 +341,31 @@ The chain discovery infrastructure is used by the following operations:
   skipped. A rebase detach covers the whole virtual size; a benchmark
   covers only the offsets it was asked to read.
 
+## External data files at any depth
+
+A qcow2 anywhere in the chain may have an external data file. Discovery
+resolves each against the allowlist and records it on the image that
+owns it; the device table then places it in the slot directly after its
+owner and writes that slot's index into the owner's `data_device_idx`,
+which is the arrangement the top image has always had. The guest's chain
+reader steps over a slot marked as a data device whatever its depth, so
+nothing in the guest distinguishes the top image's data file from a
+backing image's.
+
+A *reporting* caller resolves only the top image's. It reads no member's
+content, so a backing image's data file would occupy a device slot
+nothing reads, and resolving it would let a data file outside the
+allowlist turn a chain listing into an error. `instar info --chain` is
+how an operator diagnoses a chain they cannot otherwise open, so it
+goes on describing one it would refuse to read.
+
+Until #806 a composing caller was refused by name instead ("external
+data files are only supported on the top image of a chain"), which had
+replaced an earlier in-guest failure that gave no reason at all --
+"convert operation failed", "Input/output error", a rebase blaming the
+overlay's header.
+
 ## Known limitations
-
-### Only the top image of a chain may have an external data file
-
-A qcow2 backing image that has an external data file is refused by name
-("external data files are only supported on the top image of a chain")
-by every operation that reads the chain (#806). qemu-img reads such a
-chain, so this is a deliberate divergence. `instar info --chain` still
-lists it, since reporting a chain reads no data from it.
 
 ### A differencing VHD or VHDX parent is resolved only by the operations that read it
 

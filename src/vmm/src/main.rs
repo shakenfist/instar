@@ -4886,11 +4886,12 @@ enum ChainUse {
     Compose,
     /// The caller attaches the chain and launches a guest that reads
     /// only the top image: the ancestor slots are populated and never
-    /// read. `commit` walks its backing's ancestors this way. A backing
-    /// image's external data file is refused for [`ChainUse::Compose`]
-    /// because a read through that image would fail with no reason
-    /// given (issue #806); nothing reads through an ancestor here, so
-    /// refusing would withdraw a command that works.
+    /// read. `commit` walks its backing's ancestors this way. An
+    /// ancestor's external data file is not resolved here, for the same
+    /// reason a differencing parent is not: nothing reads through these
+    /// slots, so resolving one could only turn a command that works
+    /// into a path error. [`ChainUse::Compose`] does resolve one at any
+    /// depth (issue #806).
     ComposeTopOnly,
     /// The caller only prints the chain and returns.
     Report,
@@ -5373,28 +5374,24 @@ fn discover_backing_chain(
             file_size
         };
 
-        // Only the top image's QCOW2 external data file is discovered and
-        // passed to the guest. A backing image's data file is refused by
-        // name for a caller that will compose the chain: attached without
-        // it, the backing's data device index would be 0, and every read
-        // of a cluster it maps would fail in the guest with no reason
-        // given -- "convert operation failed", "Input/output error", a
-        // rebase blaming the overlay's header (issue #806). A reporting
-        // caller reads nothing, so it lists the chain as before, and a
-        // caller that reads only the top image (commit's walk of its
-        // backing's ancestors) never reads through the backing either.
+        // A QCOW2 external data file is discovered and attached at any
+        // depth in the chain, not only at its top: the device table
+        // places each one directly after its owner and writes that
+        // slot's index into the owner's `data_device_idx`, which is the
+        // arrangement the top image has always had (issue #806).
+        //
+        // A reporting caller still attaches only the top image's. It
+        // reads no member's content, so a backing's data file would
+        // occupy a device slot nothing reads, and resolving it would let
+        // a data file outside the allowlist turn a chain listing into an
+        // error -- `info --chain` is how an operator diagnoses a chain
+        // they cannot otherwise open, so it keeps describing one it
+        // would refuse to read.
+        //
         // The data file path is untrusted (parsed from the QCOW2 header
         // inside the sandbox), so we validate it against the allowlist.
         let mut data_files = Vec::new();
-        if !chain.images.is_empty() && chain_use == ChainUse::Compose {
-            if let Some(ref data_path) = info_result.external_data_file {
-                return Err(ChainError::BackingDataFileUnsupported {
-                    image: current.clone(),
-                    data_file: data_path.clone(),
-                });
-            }
-        }
-        if chain.images.is_empty() {
+        if chain.images.is_empty() || chain_use == ChainUse::Compose {
             if let Some(ref data_path) = info_result.external_data_file {
                 let data_resolved = validate_backing_path(&current, data_path, security_config)?;
                 let data_size = std::fs::metadata(&data_resolved)
@@ -19683,7 +19680,7 @@ enum ProbeVerdict {
 /// that does not resolve. None of those names a backing file, and a
 /// damaged qcow2 is the very class `--repair` exists for, so they are
 /// left to the guest. Matched exhaustively so a new variant has to be
-/// placed; the data-file and parent-format ones cannot arise here.
+/// placed; the parent-format one cannot arise here.
 fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {
     match error {
         ChainError::BackingFileNotAllowed { .. }
@@ -19692,7 +19689,6 @@ fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {
         | ChainError::CircularReference(_)
         | ChainError::WindowsReference { .. }
         | ChainError::SchemeReference { .. }
-        | ChainError::BackingDataFileUnsupported { .. }
         | ChainError::DifferencingParentFormat { .. } => ProbeVerdict::BackingWillNotOpen,
         // `ExtentFileNotFound` is a VMDK's own data, not a backing file,
         // and `DescriptorTooLong` is its own descriptor: refusing here

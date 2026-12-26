@@ -45,6 +45,12 @@ absorbs every failure, including a regression to wrong bytes under exit 0.
 `TestQcow2RefusalReaders` drives an invalid entry and a data-file entry through
 the readers the table above does not reach, dd, bench and rebase, and checks
 each renders the refusal by name, at the offset of the refused cluster.
+
+`test_mid_chain_data_file_read_by_*` drives the same four readers through
+`data_file_mid_chain`, whose middle layer owns an external data file, and holds
+each to qemu-img's bytes. The table above covers the other five operations on
+that fixture, so the readers that compose a chain cannot quietly diverge from
+the ones that do (#806).
 """
 
 import json
@@ -88,16 +94,12 @@ for _fixture in ('mixed_classic_nobacking_nodatafile', 'mixed_ext_nobacking_noda
 # exits non-zero, and no output is claimed correct. When instar starts reading
 # one, that check fails, and the entry has to move back to the ordinary check.
 FAILS_CLOSED = {}
-_MID_CHAIN = 'the VMM attaches no external data file below the top image, so it refuses the chain by name (#806)'
-for _operation in ('convert', 'compare'):
-    FAILS_CLOSED[(_operation, 'data_file_mid_chain')] = _MID_CHAIN
 
 # fixture -> the phrase a fails-closed refusal must carry, so the refusal says
-# why rather than failing with no reason given, as it did before #806's
-# interim refusal.
-FAILS_CLOSED_MESSAGES = {
-    'data_file_mid_chain': 'external data files are only supported on the top image of a chain',
-}
+# why rather than failing with no reason given. Empty while FAILS_CLOSED is:
+# `data_file_mid_chain` was the last entry in both, and #806 made that chain
+# readable rather than refusable.
+FAILS_CLOSED_MESSAGES = {}
 
 # Images that check --chain must pass without a chain error. The first
 # three are data-file images over qcow2 backing files; the rest are backed
@@ -237,37 +239,60 @@ class TestQcow2Subclusters(InstarTestBase):
 
     # ------------------------------------------------- the mid-chain data file
 
-    def check_mid_chain_refused(self, operation):
-        """One operation that composes a chain refuses a mid-chain data file by name.
+    def check_mid_chain_read(self, operation):
+        """One operation that composes a chain reads through a mid-chain data file.
 
-        convert and compare are pinned through FAILS_CLOSED. dd, bench, rebase
-        and check --chain reach the same refusal through the same discovery
-        call, and each is pinned by its own test below, so moving one to
-        commit's top-only walk cannot quietly bring back the reasonless
-        in-guest failure #806 was filed over.
+        convert, compare, map, check and measure go through the ordinary
+        table above, which holds them to qemu-img's answer. dd, bench,
+        rebase and check --chain compose the chain through the same
+        discovery call but are not in that table, so each is driven here.
+        rebase is the demanding one: flattening writes every cluster the
+        chain resolves to into the overlay, so comparing the result with
+        qemu-img's conversion of the same chain checks the bytes and not
+        just the exit code.
+
+        The fixture is built so that reading it is not the same as reading
+        its data file: the middle layer's data file holds bytes at cluster
+        3 that the middle layer does not map, and those bytes must not
+        appear in the output. Before #806 a composing caller was refused
+        by name, which was itself an improvement on the in-guest failure
+        with no reason given that the issue was filed over.
         """
         name = 'data_file_mid_chain'
         path = self._fixtures[name].path
+        expected = self._qemu_raw[name][0].read_bytes()
         if operation == 'dd':
-            result = self._instar('dd', f'if={path}', f'of={self._tmpdir / "mid-chain.dd.raw"}')
-        elif operation == 'bench':
-            result = self._instar('bench', '-c', '1', '-s', '4096', '--output', 'json', path)
-        elif operation == 'rebase':
-            # rebase writes its overlay, so it is given a copy: a regression
-            # must not change the fixture the other tests read. The copy sits
-            # beside the fixture, because the backing allowlist is the image's
-            # own directory, and so still reads the same chain.
+            out = self._tmpdir / 'mid-chain.dd.raw'
+            stdout, stderr, rc = self._instar('dd', f'if={path}', f'of={out}')
+            self.assertEqual(rc, 0, f'dd refused a readable chain; stderr={stderr!r}')
+            self.assertEqual(out.read_bytes(), expected, 'dd through a mid-chain data file wrote the wrong bytes')
+            return
+        if operation == 'bench':
+            stdout, stderr, rc = self._instar('bench', '-c', '1', '-s', '4096', '--output', 'json', path)
+            self.assertEqual(rc, 0, f'bench refused a readable chain; stderr={stderr!r}')
+            self.assertIn('requests-per-second', stdout, f'bench reported no result; stdout={stdout!r}')
+            return
+        if operation == 'rebase':
+            # rebase writes its overlay, so it is given a copy: the other
+            # tests read the fixture. The copy sits beside the fixture,
+            # because the backing allowlist is the image's own directory,
+            # and so still reads the same chain.
             overlay = path.with_name(f'{name}.rebase-copy.qcow2')
             shutil.copyfile(path, overlay)
-            result = self._instar('rebase', '-b', '', overlay)
-            self.assertEqual(overlay.read_bytes(), path.read_bytes(), 'rebase changed the overlay it refused')
-        else:
-            result = self.run_instar_check(path, output_format='json', chain=True)
-        stdout, stderr, rc = result
-        self.assertNotEqual(rc, 0, f'{operation}: read through a mid-chain data file; '
-                                   f'stdout={stdout!r} stderr={stderr!r}')
-        self.assertIn(FAILS_CLOSED_MESSAGES[name], stderr + stdout,
-                      f'{operation}: the refusal must say why; stderr={stderr!r}')
+            stdout, stderr, rc = self._instar('rebase', '-b', '', overlay)
+            self.assertEqual(rc, 0, f'rebase refused a readable chain; stderr={stderr!r}')
+            flat = self._tmpdir / 'mid-chain.rebase.raw'
+            convert = subprocess.run(['qemu-img', 'convert', '-O', 'raw', str(overlay), str(flat)],
+                                     capture_output=True, text=True, check=False)
+            self.assertEqual(convert.returncode, 0,
+                             f'qemu-img could not read the detached overlay: {convert.stderr}')
+            self.assertEqual(flat.read_bytes(), expected,
+                             'rebase flattened a mid-chain data file to the wrong bytes')
+            return
+        stdout, stderr, rc = self.run_instar_check(path, output_format='json', chain=True)
+        self.assertEqual(rc, 0, f'check --chain refused a readable chain; stderr={stderr!r}')
+        self.assertEqual(json.loads(stdout)['chain-errors'], 0,
+                         f'check --chain reported a chain error; stdout={stdout!r}')
 
     def test_info_chain_lists_a_mid_chain_data_file(self):
         """info --chain reads no data, so it still reports a chain with a mid-chain data file."""
@@ -430,13 +455,13 @@ for _operation, _names in (('compare_reversed', REVERSED_COMPARE_FIXTURES), ('ch
 
 def _make_mid_chain_test(operation):
     def test(self):
-        self.check_mid_chain_refused(operation)
-    test.__doc__ = f'{operation} refuses a chain with an external data file below the top image, by name (#806).'
+        self.check_mid_chain_read(operation)
+    test.__doc__ = f'{operation} reads a chain with an external data file below the top image (#806).'
     return test
 
 
 for _operation in ('dd', 'bench', 'rebase', 'check --chain'):
-    setattr(TestQcow2Subclusters, f'test_mid_chain_data_file_refused_by_{_operation.replace(" --", "_")}',
+    setattr(TestQcow2Subclusters, f'test_mid_chain_data_file_read_by_{_operation.replace(" --", "_")}',
             _make_mid_chain_test(_operation))
 
 for _label, _table in (('EXPECTED_FAILURES', EXPECTED_FAILURES), ('FAILS_CLOSED', FAILS_CLOSED)):
@@ -727,3 +752,53 @@ class TestQcow2MalformedHostOffsets(InstarTestBase):
         self.assertEqual(
             data[self._CLUSTER:self._CLUSTER + 8], b'\x55' * 8,
             'the written data did not survive the conversion')
+class TestBackingDataFileOutsideTheAllowlist(InstarTestBase):
+    """A backing image's data file outside the allowlist is refused for a read, and still listed.
+
+    The two halves of the rule discovery applies to a data file below the
+    top of a chain, and the only shape that tells them apart. Every other
+    fixture keeps its data file beside its image, where resolving it
+    succeeds, so resolving one for a caller that will never read it
+    changes nothing a test can see.
+
+    Here it fails: the middle layer's data file sits in a sibling
+    directory, outside the allowlist, which is the image's own directory.
+    A composing caller must refuse the chain, because it would read
+    through that file. `info --chain` must still list it, because it
+    reads nothing and is how an operator diagnoses a chain they cannot
+    otherwise open.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.instar = self.get_instar_binary()
+        self._root = Path(tempfile.mkdtemp(prefix='backing-data-file-outside.'))
+        self.addCleanup(shutil.rmtree, self._root, ignore_errors=True)
+        images = self._root / 'images'
+        elsewhere = self._root / 'elsewhere'
+        images.mkdir()
+        elsewhere.mkdir()
+        self._data = elsewhere / 'mid.data'
+        self._mid = images / 'mid.qcow2'
+        self._top = images / 'top.qcow2'
+        _run(['qemu-img', 'create', '-q', '-f', 'raw', self._data, '512K'])
+        _run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-o',
+              f'data_file={self._data},data_file_raw=on', self._mid, '512K'])
+        _run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-o',
+              'backing_file=mid.qcow2,backing_fmt=qcow2', self._top])
+
+    def _instar(self, *args):
+        return _run([self.instar, *args])
+
+    def test_a_composing_caller_refuses_the_chain(self):
+        stdout, stderr, rc = self._instar('convert', '-O', 'raw', self._top, self._root / 'out.raw')
+        self.assertNotEqual(rc, 0, f'convert read through an unallowed data file; stdout={stdout!r}')
+        self.assertIn('outside allowed paths', stderr, f'the refusal must name the allowlist; stderr={stderr!r}')
+        self.assertIn('mid.data', stderr, f'the refusal must name the file it refused; stderr={stderr!r}')
+
+    def test_info_chain_still_lists_the_chain(self):
+        stdout, stderr, rc = self.run_instar_info(self._top, output_format='json', chain=True)
+        self.assertEqual(rc, 0, f'info --chain refused a chain it only reports; stderr={stderr!r}')
+        self.assertEqual([Path(image['filename']).name for image in json.loads(stdout)],
+                         [self._top.name, self._mid.name],
+                         f'info --chain did not list the whole chain: {stdout}')
