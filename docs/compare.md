@@ -37,25 +37,24 @@ the start of the first 512-byte sector whose content diverges, which is what
 `qemu-img compare` reports: a difference at byte 513 is reported at offset
 512, and one at byte 1500 at offset 1024. 512 here is the block layer's
 sector, not `--sector-size`, which sets the size of the reads and not the
-granularity a difference is named at. Until issue #1042 instar reported the
-differing byte itself, which agreed only where that byte began a sector. For QCOW2 and VMDK images, this
-includes cluster/grain/block table lookup and compressed cluster decompression
-(zlib, ZSTD, and DEFLATE), so comparisons work across formats (e.g., QCOW2
-vs raw, VMDK vs raw, VHD vs raw, compressed QCOW2 vs uncompressed QCOW2).
-LUKS-encrypted QCOW2 images (crypt_method=2) can be compared at the
-plaintext level using `--luks-passphrase`. Backing chains are automatically
-discovered and flattened: unallocated clusters/grains are resolved by walking
-the backing chain, so overlay images compare correctly against their flattened
-equivalents.
-When images differ in size, non-strict mode (default) treats extra zero-filled
-regions as matching, while strict mode (`-s`) fails immediately on any size
-difference.
+granularity a difference is named at.
 
-Output is byte-for-byte identical with `qemu-img compare` for the cases
-`tests/test_compare.py` and `tests/test_compare_mismatch_offset.py` run both
-tools over, which is every verdict the operation can reach, with both the
-offset above and the size-mismatch wording checked against the oracle rather
-than against a copy of its rules.
+For QCOW2 and VMDK images, this includes cluster/grain/block table lookup
+and compressed cluster decompression (zlib, ZSTD, and DEFLATE), so
+comparisons work across formats (e.g., QCOW2 vs raw, VMDK vs raw, VHD vs
+raw, compressed QCOW2 vs uncompressed QCOW2). LUKS-encrypted QCOW2 images
+(crypt_method=2) can be compared at the plaintext level using
+`--luks-passphrase`. Backing chains are automatically discovered and
+flattened: unallocated clusters/grains are resolved by walking the backing
+chain, so overlay images compare correctly against their flattened
+equivalents. When images differ in size, non-strict mode (default) treats
+extra zero-filled regions as matching, while strict mode (`-s`) fails
+immediately on any size difference.
+
+The reported offset and the size-mismatch wording are checked against
+`qemu-img compare` over the same images by `tests/test_compare.py` and
+`tests/test_compare_mismatch_offset.py`. Until issue #1042 instar reported
+the differing byte itself, which agreed only where that byte began a sector.
 
 ## Differencing images
 
