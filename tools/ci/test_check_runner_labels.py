@@ -110,11 +110,10 @@ class CheckRunnerLabels(unittest.TestCase):
         self.assertIn('queue for 24 hours', done.stderr)
 
     def test_a_consumer_on_the_static_fleet_is_allowed(self):
-        # test-and-fix in test-drift-fix.yml: it consumes testdata and
-        # deliberately carries neither label, because the fleet it runs
-        # on has no disk to ask for.
+        # The static fleet has no disk to ask for, so a consumer there
+        # has to clone and must not be told to carry the label.
         done = self.run_check(workflow(
-            job('test-and-fix', ('self-hosted', 'claude-code')),
+            job('fixer', ('self-hosted', 'claude-code')),
             self.good('other')))
         self.assertEqual(done.returncode, 0, done.stderr)
 

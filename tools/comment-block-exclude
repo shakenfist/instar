@@ -13,7 +13,6 @@ prototypes/
 # is trusted, not verified.
 .github/workflows/mermaid-lint.yml
 .github/workflows/pr-re-review.yml
-.github/workflows/pr-retest.yml
 .github/workflows/prune-reviews.yml
 tools/ci-prune-reviews.sh
 tools/mermaid-lint.sh
