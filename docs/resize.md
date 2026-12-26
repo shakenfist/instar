@@ -634,13 +634,20 @@ grows it to 512 MiB, keeps the 16385-entry table and still reports no
 errors.
 
 instar refuses it. The grow planner sizes the rebuilt L1 region for
-the *target* table and rounds it up to a cluster, so when the refcount
-tables grow and the L1 does not — the one flavour that copies the old
-table into a region sized for the new one — the staged table can be
-longer than the region, and the planner refuses with a header mismatch
-rather than copying past its end. Supporting the image instead would
+the *target* table, so when the refcount tables grow and the L1 does
+not — the one flavour that copies the old table into a region sized for
+the new one — the staged table can have more entries than the rebuilt
+header declares. The planner refuses on the entry count, with a header
+mismatch, rather than copying past the region or dropping the extra
+entries. Supporting the image instead would
 mean sizing that region from whichever table is larger and refcounting
 the result, which is why it is a refusal and not a carry.
+
+The operator sees "the image's metadata is internally inconsistent or
+changed between the host's pre-probe and the guest's read ... retry the
+operation, or run `instar check` if the image may be corrupt". For this
+image neither helps: it is consistent, so a retry refuses again and
+`instar check` reports nothing.
 
 ## Future work
 

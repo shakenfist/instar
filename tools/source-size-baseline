@@ -21,7 +21,7 @@
 4426 src/crates/qcow2-write/src/lib.rs
 1711 src/crates/qcow2-write/tests/ordering.rs
 21585 src/crates/qcow2/src/lib.rs
-2455 src/crates/resize/src/qcow2.rs
+2456 src/crates/resize/src/qcow2.rs
 3280 src/crates/snapshot/src/qcow2.rs
 5655 src/crates/vhd/src/lib.rs
 9416 src/crates/vhdx/src/lib.rs
