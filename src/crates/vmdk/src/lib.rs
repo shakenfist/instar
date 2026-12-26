@@ -2679,11 +2679,21 @@ mod tests {
 
     #[test]
     fn descriptor_hint_without_its_opening_quote_is_ignored() {
-        let desc = b"parentFileNameHint=base.vmdk\n";
-        let mut info = VmdkInfo::new();
-        let mut hint = [0u8; 64];
-        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
-        assert_eq!(hint_text(&hint), "");
+        // Both values are unquoted. The second carries a quote further
+        // along, which is what makes the opening-quote test load-bearing:
+        // without it the scan for a closing quote finds that one and
+        // reports `ase.` as the parent, a file name the descriptor never
+        // wrote. The first value alone cannot tell the two apart, since
+        // it has no quote to find.
+        for desc in [
+            &b"parentFileNameHint=base.vmdk\n"[..],
+            &b"parentFileNameHint=base.\"vmdk\"\n"[..],
+        ] {
+            let mut info = VmdkInfo::new();
+            let mut hint = [0u8; 64];
+            parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+            assert_eq!(hint_text(&hint), "", "{:?}", core::str::from_utf8(desc));
+        }
     }
 
     #[test]
