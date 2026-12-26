@@ -2491,7 +2491,7 @@ mod vmdk_plan_tests {
         // 16 MiB + 512 bytes: one sector past a 64 KiB grain. qemu-img
         // 10.0.13 records 32769 sectors for the same request, in both the
         // header and the descriptor's extent line; rounding on to the next
-        // grain recorded 32896, claiming 64512 bytes of address space the
+        // grain recorded 32896, claiming 65024 bytes of address space the
         // caller never asked for (issue #904).
         let target: u64 = (16 << 20) + 512;
         let opts = default_opts(target);
@@ -2544,26 +2544,21 @@ mod vmdk_plan_tests {
         // directory is the thing that must still round up: its entries have
         // to reach the image's final sector, or the last partial grain has
         // no metadata behind it and the bytes there cannot be written. The
-        // file length is the evidence -- the plan reserves the directory it
-        // sized, so a directory sized by truncation leaves a shorter file.
-        let target: u64 = (16 << 20) + 512;
+        // directory is padded to whole sectors, so the target is one
+        // sector past a sector-full of entries (128 tables of 32 MiB, then
+        // one more), where truncation would size it a sector short. The
+        // redundant directory follows the primary, so the distance between
+        // them is the size the plan chose.
+        let target: u64 = (128 * (32 << 20)) + 512;
         let opts = default_opts(target);
         let bytes = run(&opts);
-        let parsed = vmdk::Vmdk4Header::parse(&bytes).expect("parse header");
-        let grain_sectors = parsed.grain_size_sectors;
-        let full = vmdk::Vmdk4HeaderFull::parse(&bytes[..512]).expect("parse full header");
-        let sectors_per_gt = full.num_gtes_per_gt as u64 * grain_sectors;
-        let gd_entries = (target / 512).div_ceil(sectors_per_gt);
-        assert!(
-            gd_entries * sectors_per_gt >= target / 512,
-            "the grain tables stop short of the image's last sector"
-        );
-        // And the grain directory the plan actually wrote is that large.
-        let gd_bytes = gd_entries as usize * 4;
-        let gd_offset = full.gd_offset_sectors as usize * 512;
-        assert!(
-            bytes.len() >= gd_offset + gd_bytes,
-            "the file is too short to hold {gd_entries} grain-directory entries"
+        let full = vmdk::Vmdk4HeaderFull::parse(&bytes[..512]).expect("parse header");
+        let sectors_per_gt = full.num_gtes_per_gt as u64 * full.grain_size_sectors;
+        assert_eq!(sectors_per_gt, 1 << 16, "the target below assumes 32 MiB per table");
+        assert_eq!(
+            full.rgd_offset_sectors - full.gd_offset_sectors,
+            2,
+            "129 grain-directory entries need two sectors"
         );
     }
 

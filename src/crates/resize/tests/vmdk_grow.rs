@@ -252,7 +252,7 @@ fn capacity_is_the_size_asked_for_not_the_next_grain() {
     // 16 MiB + 512 bytes: one sector past a 64 KiB grain. qemu-img
     // records the size it was given -- `qemu-img create -f vmdk q.vmdk
     // 16777728` writes capacity 32769 -- where rounding on to the next
-    // grain records 32896, claiming 64512 bytes of address space the
+    // grain records 32896, claiming 65024 bytes of address space the
     // caller never asked for (issue #904).
     let target = (16u64 << 20) + 512;
     let bytes = build_starting_vmdk(1u64 << 20, 65536);
