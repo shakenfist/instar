@@ -45,17 +45,6 @@
         "verified": true
       }
     },
-    "tools/source-size-ratchet.py": {
-      "sha": "9418050c80fcc4f70fb90bf3fb696818a2bba178",
-      "date": "2026-12-11",
-      "imported": {
-        "repo": "shakenfist/development",
-        "reviewer": "mikal",
-        "path": "templates/source-size-ratchet/source-size-ratchet.py",
-        "commit": "0935cbc7834c60bfde998472cefd4908fbfbd3b0",
-        "verified": true
-      }
-    },
     "tools/tag-release.sh": {
       "sha": "16a49ce3cf6bfa3420093406c981401eaab19c90",
       "date": "2026-10-22",
