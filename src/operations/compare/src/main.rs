@@ -452,11 +452,14 @@ pub unsafe extern "C" fn _start() -> u64 {
             return bytes_read;
         }
 
-        // Compare the chunk byte by byte to find exact mismatch offset
+        // Compare the chunk byte by byte to find the first differing
+        // byte, which is reported as the start of the sector it falls in:
+        // qemu-img compares sector by sector and names the sector. See
+        // `CompareResult::mismatch_offset`.
         let mut i: usize = 0;
         while i < this_chunk as usize {
             if *buf1.add(i) != *buf2.add(i) {
-                let mismatch_offset = virtual_offset + i as u64;
+                let mismatch_offset = CompareResult::mismatch_offset(virtual_offset + i as u64);
                 result.identical = 0;
                 result.first_mismatch_offset = mismatch_offset;
                 result.total_bytes_compared = compare_size;
@@ -566,7 +569,11 @@ pub unsafe extern "C" fn _start() -> u64 {
 
             if extra_nonzero {
                 result.identical = 0;
-                result.first_mismatch_offset = extra_mismatch_byte;
+                // The sector the first non-zero byte falls in, as in the
+                // main loop above: the region past the shorter image is
+                // compared against zeros, and a non-zero sector there is a
+                // difference like any other.
+                result.first_mismatch_offset = CompareResult::mismatch_offset(extra_mismatch_byte);
             } else {
                 result.identical = 1;
             }
