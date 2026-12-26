@@ -1052,6 +1052,13 @@ fn plan_l1_and_refcount_grow<'a>(
         let l1_buf = &mut scratch[l1_off..l1_end];
         l1_buf.fill(0);
         let old_l1_size_bytes = (opts.current_l1_entries as u64) * 8;
+        // `decide_action` reaches this arm when the refcount tables grow and the L1 does
+        // not, so the target the destination is sized for can be smaller than the current
+        // L1; refuse rather than index past it. The source length was checked in
+        // `plan_resize_qcow2`, so the cast cannot truncate.
+        if old_l1_size_bytes > l1_buf.len() as u64 {
+            return Err(ResizeError::HeaderMismatch);
+        }
         let old_l1 = &opts.existing_l1_bytes[..old_l1_size_bytes as usize];
         l1_buf[..old_l1.len()].copy_from_slice(old_l1);
     }
@@ -1428,6 +1435,7 @@ fn plan_shrink<'a>(
     {
         let l1_buf = &mut scratch[l1_off..l1_end];
         l1_buf.fill(0);
+        // Length checked in `plan_resize_qcow2`; the cast cannot truncate.
         let old_l1 = &opts.existing_l1_bytes[..old_l1_size_bytes as usize];
         l1_buf[..old_l1.len()].copy_from_slice(old_l1);
     }

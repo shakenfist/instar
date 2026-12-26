@@ -849,3 +849,59 @@ fn grow_refuses_an_l1_slice_shorter_than_the_entry_count() {
         Err(ResizeError::HeaderMismatch)
     ));
 }
+
+#[test]
+fn grow_refuses_an_l1_table_longer_than_the_target_region() {
+    // The mirror of the short-slice case above, and the one the planner used to index past:
+    // a header may declare an `l1_size` far larger than its virtual size needs, because the
+    // parser bounds it only by qemu's absolute QCOW_MAX_L1_SIZE and qemu itself refuses only
+    // a table too *small*. `decide_action` then reaches L1AndRefcountGrow with the refcount
+    // tables growing and the L1 not, so the region is sized for the smaller target while the
+    // staged table is longer, and the copy overruns it. At 512-byte clusters each L1 entry
+    // covers 32 KiB, so 512 MiB needs 16384 entries and one more than that is the smallest
+    // table that overruns.
+    let (bytes, header) = build_starting_image(1 << 20, 512);
+    let oversized_entries = 16385u32;
+    // The slice must be as long as the entry count claims, or `plan_resize_qcow2` refuses it
+    // for the short-slice reason above and the copy is never reached.
+    let l1_off = header.l1_table_offset as usize;
+    let l1_len = (header.l1_size as usize) * 8;
+    let mut staged_l1 = vec![0u8; (oversized_entries as usize) * 8];
+    staged_l1[..l1_len].copy_from_slice(&bytes[l1_off..l1_off + l1_len]);
+
+    let mut opts = opts_from_image(&bytes, &header, 512 << 20, Preallocation::Off, false);
+    opts.current_l1_entries = oversized_entries;
+    opts.existing_l1_bytes = &staged_l1;
+
+    // Pin the flavour: a planner change that routed this case elsewhere would leave the
+    // overrunning copy uncovered while this test still passed.
+    let query = Qcow2ResizeGrowQuery {
+        cluster_size: opts.cluster_size,
+        refcount_bits: opts.refcount_bits,
+        extended_l2: opts.extended_l2,
+        current_virtual_size: opts.current_virtual_size,
+        new_virtual_size: opts.new_virtual_size,
+        current_file_size: opts.current_file_size,
+        current_l1_entries: opts.current_l1_entries,
+        current_l1_table_offset: opts.current_l1_table_offset,
+        current_refcount_table_offset: opts.current_refcount_table_offset,
+        current_refcount_table_clusters: opts.current_refcount_table_clusters,
+        current_incompatible_features: opts.current_incompatible_features,
+        current_autoclear_features: opts.current_autoclear_features,
+        current_crypt_method: opts.current_crypt_method,
+        preallocation: opts.preallocation,
+        allow_shrink: opts.allow_shrink,
+        existing_refcount_table_bytes: opts.existing_refcount_table_bytes,
+    };
+    assert_eq!(
+        compute_qcow2_grow_query(&query).expect("grow query").action,
+        Qcow2GrowAction::L1AndRefcountGrow,
+        "the case must still reach the flavour that copies the old L1"
+    );
+
+    let mut scratch = vec![0u8; QCOW2_MAX_RESIZE_SCRATCH];
+    assert_eq!(
+        plan_resize_qcow2(&opts, &mut scratch).unwrap_err(),
+        ResizeError::HeaderMismatch
+    );
+}
