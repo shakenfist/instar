@@ -16,14 +16,22 @@ Comment on a PR with this command (requires write access):
 |---------|-------------|
 | `@shakenfist-bot please re-review` | Request a fresh automated code review |
 
-To re-run a pull request's failed CI, use *Rerun CI* on the private-ci
-dashboard. That control is offered only where a run has failed, so to
-start the functional tests on any other branch without pushing a commit,
-dispatch them:
+Re-running a pull request's CI is not self-service from the pull request.
+Maintainers use *Rerun CI* on the private-ci dashboard, which is reachable
+only from the maintainers' own fleet and is offered only where a run has
+failed. A maintainer with write access can also dispatch the functional tests
+on a branch of this repository without pushing a commit:
 
 ```bash
 gh workflow run functional-tests.yml --ref <branch>
 ```
+
+Anyone else, including fork contributors, should push an empty commit
+(`git commit --allow-empty`) or ask a maintainer.
+
+The `retest` and `fix` bot commands, and the `test-drift-fix` schedule, were
+retired here on purpose. A later sync from the shared `ci-review-automation`
+template should not restore them.
 
 ### GitHub issues
 
@@ -94,6 +102,20 @@ editing a workflow, or the lint on your edit is the one that passes
 whatever you write. `tools/ci/test-check-workflow-shell.sh`, in
 `ci-tooling`, breaks each property in turn and requires the guard to
 notice.
+
+### Capturing Claude Code output in unattended runs
+
+`pr-re-review.yml` still runs Claude Code unattended, via
+`shakenfist/actions/review-pr-with-claude`. Measured at CLI 2.1.238:
+
+- Plain `--output-format json` is written atomically at exit, so a run killed
+  by a job timeout leaves nothing; `--output-format stream-json --verbose`
+  piped through `tee` stays live and leaves a partial file.
+- Turn exhaustion (`--max-turns`) leaves `.result` absent, not empty, with
+  the message in `.errors`; stderr is empty.
+- `.subtype` is not an error signal (an unknown model reports `success` with
+  `is_error: true`); gate on `.is_error` and the exit status. `.modelUsage`
+  is a map whose key can differ from the `.canonicalModel` inside its value.
 
 ### Self-hosted runners and Docker
 
