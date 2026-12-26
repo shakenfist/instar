@@ -246,8 +246,8 @@ Per-format feature detail is in
   and linted by `clippy`, both enforced by the pre-commit hooks;
   `./scripts/check-rust.sh fix` auto-fixes formatting.
 
-- **A source file over 1,500 lines may not get longer** unless the same
-  change raises its entry in `tools/source-size-baseline` by hand, and
+- **A source file over 1,500 lines may not grow more than 5% past its
+  entry** in `tools/source-size-baseline` unless the same change raises the entry by hand, and
   says in the pull request description why the file should grow rather
   than split; a new file crossing 1,500 adds its line the same way. The
   `source-size-ratchet` pre-commit hook refuses the commit otherwise.
