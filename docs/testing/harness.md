@@ -751,6 +751,10 @@ new module is added here in the same change.
 - `tests/test_compare.py` - Tests for compare operation
   (raw-vs-raw, QCOW2-vs-raw, QCOW2-vs-QCOW2, compressed
   QCOW2, backing chains, LUKS-in-QCOW2 decryption)
+- `tests/test_compare_mismatch_offset.py` - A difference is reported at the
+  start of the 512-byte sector it falls in, in the common region and past a
+  shorter image alike, measured against qemu-img rather than asserted from
+  the rule
 - `tests/test_convert.py` - Tests for convert operation
   (QCOW2-to-raw, raw-to-QCOW2, QCOW2 re-encoding,
   compressed output with `-c` flag, backing chains,

@@ -2791,6 +2791,27 @@ impl CompareResult {
         result
     }
 
+    /// The offset a difference is reported at, given the first byte at
+    /// which the images differ: the start of the 512-byte sector that
+    /// byte falls in.
+    ///
+    /// `qemu-img compare` compares sector by sector and names the first
+    /// sector that does not match, so a difference at byte 513 is
+    /// reported at 512 and one at byte 1500 at 1024. instar named the
+    /// byte, which agreed only when the first differing byte was itself
+    /// sector-aligned -- which every stored fixture's is, so the suite
+    /// could not see it (issue #1042).
+    ///
+    /// 512 is the block layer's sector, not the input sector size: it is
+    /// the granularity qemu compares at whatever the device was given.
+    /// This is for a difference alone. A failed read's offset, which
+    /// shares the field, names a read rather than a difference and is
+    /// reported as it happened.
+    pub const fn mismatch_offset(first_differing_byte: u64) -> u64 {
+        const COMPARE_SECTOR: u64 = 512;
+        first_differing_byte / COMPARE_SECTOR * COMPARE_SECTOR
+    }
+
     /// A result saying a read of the first image (`image2` false) or the
     /// second (`image2` true) failed at virtual byte `offset`. Nothing
     /// was compared past `offset`, which `total_bytes_compared` records.
@@ -7116,6 +7137,40 @@ mod tests {
         assert_eq!(ImageFormat::Vhd.qemu_driver_name(), "vpc");
         assert_eq!(ImageFormat::Vmdk3.qemu_driver_name(), "vmdk");
         assert_eq!(ImageFormat::Iso.qemu_driver_name(), "raw");
+    }
+
+    #[test]
+    fn compare_mismatch_offset_names_the_sector_qemu_names() {
+        // Measured against qemu-img 10.0.13. Each pair is the first byte
+        // at which two images differ and the offset `qemu-img compare`
+        // prints for them, in the common region and in the region past a
+        // shorter image alike.
+        for (first_differing_byte, reported) in [
+            (0u64, 0u64),
+            (1, 0),
+            (511, 0),
+            (512, 512),
+            (513, 512),
+            (1024, 1024),
+            (1500, 1024),
+            (2148, 2048),
+        ] {
+            assert_eq!(
+                CompareResult::mismatch_offset(first_differing_byte),
+                reported,
+                "a difference at byte {first_differing_byte}"
+            );
+        }
+    }
+
+    #[test]
+    fn compare_read_failure_offsets_are_not_rounded() {
+        // The failed read's offset shares `first_mismatch_offset` with a
+        // difference, but names a read rather than a sector of content,
+        // so it is reported as it happened. 4097 is not a sector start.
+        let failed = CompareResult::read_failed(false, 4097);
+        assert_eq!(failed.first_mismatch_offset, 4097);
+        assert_eq!(failed.total_bytes_compared, 4097);
     }
 
     #[test]

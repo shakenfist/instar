@@ -32,8 +32,13 @@ A failure is never reported as a difference. An error goes to stderr as
 `Error: "..."` and nothing is printed on stdout, so a script can rely on
 exit 1 meaning the images really differ.
 
-The compare operation reads the virtual content of both images and reports the
-first byte offset where content diverges. For QCOW2 and VMDK images, this
+The compare operation reads the virtual content of both images and reports
+the start of the first 512-byte sector whose content diverges, which is what
+`qemu-img compare` reports: a difference at byte 513 is reported at offset
+512, and one at byte 1500 at offset 1024. 512 here is the block layer's
+sector, not `--sector-size`, which sets the size of the reads and not the
+granularity a difference is named at. Until issue #1042 instar reported the
+differing byte itself, which agreed only where that byte began a sector. For QCOW2 and VMDK images, this
 includes cluster/grain/block table lookup and compressed cluster decompression
 (zlib, ZSTD, and DEFLATE), so comparisons work across formats (e.g., QCOW2
 vs raw, VMDK vs raw, VHD vs raw, compressed QCOW2 vs uncompressed QCOW2).
@@ -46,7 +51,11 @@ When images differ in size, non-strict mode (default) treats extra zero-filled
 regions as matching, while strict mode (`-s`) fails immediately on any size
 difference.
 
-Output is byte-for-byte identical with `qemu-img compare`.
+Output is byte-for-byte identical with `qemu-img compare` for the cases
+`tests/test_compare.py` and `tests/test_compare_mismatch_offset.py` run both
+tools over, which is every verdict the operation can reach, with both the
+offset above and the size-mismatch wording checked against the oracle rather
+than against a copy of its rules.
 
 ## Differencing images
 
