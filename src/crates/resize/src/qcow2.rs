@@ -1052,6 +1052,14 @@ fn plan_l1_and_refcount_grow<'a>(
         let l1_buf = &mut scratch[l1_off..l1_end];
         l1_buf.fill(0);
         let old_l1_size_bytes = (opts.current_l1_entries as u64) * 8;
+        // `decide_action` reaches this arm when the refcount tables grow and the L1 does
+        // not, so the current L1 can be longer than the target. The rebuilt header declares
+        // the target entry count, so a longer table cannot be carried: refuse on the entry
+        // count, not the cluster-rounded region, or the slack would drop live entries
+        // silently. The source length was checked in `plan_resize_qcow2`.
+        if opts.current_l1_entries > new_l1_entries {
+            return Err(ResizeError::HeaderMismatch);
+        }
         let old_l1 = &opts.existing_l1_bytes[..old_l1_size_bytes as usize];
         l1_buf[..old_l1.len()].copy_from_slice(old_l1);
     }
@@ -1428,6 +1436,7 @@ fn plan_shrink<'a>(
     {
         let l1_buf = &mut scratch[l1_off..l1_end];
         l1_buf.fill(0);
+        // Length checked in `plan_resize_qcow2`; the cast cannot truncate.
         let old_l1 = &opts.existing_l1_bytes[..old_l1_size_bytes as usize];
         l1_buf[..old_l1.len()].copy_from_slice(old_l1);
     }

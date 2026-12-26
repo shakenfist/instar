@@ -76,6 +76,9 @@ pub enum ResizeError {
     /// * a qcow2 shrink of an image whose L1 table is too small
     ///   to cover its own virtual size (a crafted image qemu
     ///   refuses to open);
+    /// * a qcow2 grow whose L1 table has more entries than the
+    ///   target table (a crafted image qemu opens and resizes;
+    ///   see docs/resize.md);
     /// * vhd / vhdx / vmdk header or footer fields that disagree
     ///   with what the host pre-probed.
     ///
