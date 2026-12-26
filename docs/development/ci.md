@@ -17,9 +17,11 @@ Comment on a PR with this command (requires write access):
 | `@shakenfist-bot please re-review` | Request a fresh automated code review |
 
 Re-running a pull request's CI is not self-service from the pull request.
-Maintainers use *Rerun CI* on the private-ci dashboard, which is reachable
-only from the maintainers' own fleet and is offered only where a run has
-failed. A maintainer with write access can also dispatch the functional tests
+Anyone with write access can use GitHub's *Re-run failed jobs* on the failed
+run, which reports against the pull request. Maintainers also have *Rerun CI*
+on the private-ci dashboard, which is reachable only from the maintainers'
+own fleet and is offered only where a run has failed. A maintainer with write
+access can also dispatch the functional tests
 on a branch of this repository without pushing a commit:
 
 ```bash
@@ -27,7 +29,9 @@ gh workflow run functional-tests.yml --ref <branch>
 ```
 
 A dispatched run is not the merge-queue run the release `ci-gate` requires;
-see [releases.md](releases.md). It also skips `ci-tooling`, which is gated
+see [releases.md](releases.md). It reports against the branch, not the pull
+request, so the PR's required checks are unchanged and a red check still
+needs a re-run of the original run or a new commit. It also skips `ci-tooling`, which is gated
 to `pull_request`, so those guards are only re-run by pushing a commit.
 
 Anyone else, including fork contributors, should push an empty commit
@@ -125,6 +129,13 @@ parsing; these are the measurements (CLI 2.1.238) it is built on:
 - `.subtype` is not an error signal (an unknown model reports `success` with
   `is_error: true`); gate on `.is_error` and the exit status. `.modelUsage`
   is a map whose key can differ from the `.canonicalModel` inside its value.
+
+### Workspace files outlive the job
+
+A self-hosted runner keeps its workspace between jobs, so a workspace-root
+file uploaded under `if: always()` or read under `if: failure()` can be the
+previous run's when the step that writes it never ran. Clear such outputs in
+a first `if: always()` step.
 
 ### Self-hosted runners and Docker
 
