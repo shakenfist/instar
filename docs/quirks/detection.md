@@ -287,18 +287,11 @@ These images should be placed in `custom/format-coverage/` when created.
 | Default (secure) | All formats | QCOW2, VMDK, VHDX, VHD |
 | `--unsafe-quirks` | QCOW2 only | QCOW2 only |
 
-## Parallels, Bochs, cloop and DMG detection
-
-Instar added content-based detection and info parity for Parallels,
-Bochs, cloop, and DMG. The five entries below record the deliberate
-divergences this introduced, plus the closure of a pre-existing consumer
-defect the work surfaced along the way.
-
-### Fixed VHD Footer Probing vs qemu's Cookie-at-Offset-Zero Probe
+## Fixed VHD Footer Probing vs qemu's Cookie-at-Offset-Zero Probe
 
 **Classification: Safe Quirk**
 
-#### Observed Behavior
+### Observed Behavior
 
 A fixed VHD carries no header: its only `conectix` block is the footer in
 the file's last 512 bytes. qemu-img's `vpc` probe looks only at offset 0,
@@ -306,7 +299,7 @@ so it reports every fixed VHD as `raw` — including the ones it writes
 itself. instar probes the footer by content, as it does the DMG trailer,
 and reports `vpc`.
 
-#### instar Behavior
+### instar Behavior
 
 The footer is the file's last 512 bytes, and instar finds it there at any
 file length and any `--sector-size`. That is worth stating because it was
@@ -324,6 +317,13 @@ the sector size the device was given.
 declared size against the file's own length: a fixed VHD truncated by less
 than one input sector fits inside the device's padding, so the padded
 capacity cannot see it.
+
+## Parallels, Bochs, cloop and DMG detection
+
+Instar added content-based detection and info parity for Parallels,
+Bochs, cloop, and DMG. The five entries below record the deliberate
+divergences this introduced, plus the closure of a pre-existing consumer
+defect the work surfaced along the way.
 
 ### DMG Detection: Content-Based Trailer Probing vs qemu's Filename Extension
 

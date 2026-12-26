@@ -13,10 +13,10 @@ rather than as a test that was written to agree.
 """
 
 import subprocess
+import tempfile
 from pathlib import Path
 
 from base import InstarTestBase, QEMU_TOOL_TIMEOUT
-from helpers.scratch import ScratchFile
 
 # (description, length of image 1, length of image 2, offset written in
 # image 2, expected reported offset). A difference not at a sector start
@@ -66,25 +66,18 @@ class TestCompareMismatchOffset(InstarTestBase):
         instar = str(self.get_instar_binary())
         for name, len1, len2, poke_at, expected in cases:
             with self.subTest(case=name):
-                with ScratchFile(suffix='.dir') as holder:
-                    directory = Path(holder.name).parent
+                with tempfile.TemporaryDirectory() as directory:
                     first, second = self._pair(
                         directory, len1, len2, poke_at)
-                    try:
-                        got = self._reported(
-                            [instar, 'compare', str(first), str(second)])
-                        oracle = self._reported(
-                            ['qemu-img', 'compare', str(first), str(second)])
-                        self.assertEqual(
-                            expected, got,
-                            f'{name}: instar reported {got}')
-                        self.assertEqual(
-                            got, oracle,
-                            f'{name}: instar says {got}, qemu-img says '
-                            f'{oracle}')
-                    finally:
-                        for path in (first, second):
-                            path.unlink(missing_ok=True)
+                    got = self._reported(
+                        [instar, 'compare', str(first), str(second)])
+                    oracle = self._reported(
+                        ['qemu-img', 'compare', str(first), str(second)])
+                    self.assertEqual(
+                        expected, got, f'{name}: instar reported {got}')
+                    self.assertEqual(
+                        got, oracle,
+                        f'{name}: instar says {got}, qemu-img says {oracle}')
 
     def test_a_difference_in_the_common_region(self):
         """The ordinary comparison path, which the issue did not cover."""
