@@ -394,7 +394,7 @@ reader does not need `actual_size` to find it. `VhdState::init()` reads
 sector 0 first, because a dynamic or differencing VHD carries a footer
 *copy* there, and falls back to the last sector only for a fixed VHD.
 The virtio capacity is the file's length rounded up to a whole sector
-with the padding zeroed, so the footer can sit anywhere in that sector;
+with the padding zeroed, so the footer sits at one of the 512-aligned offsets within that sector;
 the reader finds it with `VhdFooter::parse_last_sector_verified` (#1162).
 So unlike the VMDK arm above, `init_chain_states()` hands this reader no
 `actual_size`; the one the crate computes internally is a local

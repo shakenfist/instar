@@ -2405,6 +2405,7 @@ unsafe fn check_vhd(
         let Some((footer_sector, offset_in_sector)) =
             vhd_footer_location(file_length, input_capacity, sector_size)
         else {
+            (call_table.debug_print)(b"check: no VHD footer in last 512 bytes\n\0".as_ptr());
             result.corruptions += 1;
             result.total_errors += 1;
             result.flags |= CheckResult::FLAG_HAS_CORRUPTIONS;

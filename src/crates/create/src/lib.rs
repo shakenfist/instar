@@ -2564,6 +2564,7 @@ mod vmdk_plan_tests {
             2,
             "129 grain-directory entries need two sectors"
         );
+        assert_eq!(full.capacity_sectors, target / 512);
     }
 
     #[test]
