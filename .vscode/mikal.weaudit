@@ -179,6 +179,406 @@
     {
       "path": ".github/workflows/supply-chain.yml",
       "author": "mikal"
+    },
+    {
+      "path": "tools/ci/bump-rust-nightly.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-artifact-cleanup.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-ci-guard-steps.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-container-limits.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-devcontainer-pins.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-doc-links.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-doc-order.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-doc-phrases.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-function-length-lint.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-fuzz-targets.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-glibc-floor.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-image-lock-sites.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-install-versions.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-no-changelog.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-no-named-temporary-file.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-no-runtime-luks-create.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-renovate-manager.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-run-guest.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-runner-labels.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-rust-feature-tests.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-stestr-run.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-test-modules.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-test-partition.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-test-partition.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-testdata-fixtures.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-tests-relocatable.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-vcpu-cpuid.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-vmdk-sparse-geometry.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-vmdk-split-pins.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/check-workflow-shell.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/claude-result.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/collect-prior-ci-failures.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/compare-stestr-timing.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/fetch-previous-stestr-timing.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/fuzz-tier.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/generate-stestr-timing.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/gitlab-credential.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/install-docker.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/install-gh-cli.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/pick-fuzz-artifact.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/pre-commit-requirements.txt",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/prepare-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/publish-stestr-timing.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/push-fuzz-corpus.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/report-fuzz-crash.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/report-nightly-matrix-failure.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/resolve-package.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/resparsify-prepared-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/resparsify-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/run-matrix-entry.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/rust-feature-tests.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/seed-stestr-timing.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/summarise-matrix-entry.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_check_artifact_cleanup.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_check_doc_links.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_check_doc_order.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_check_function_length_lint.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_check_install_versions.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_check_runner_labels.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_check_test_modules.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_check_test_partition.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_ci_guard_steps.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_compare_stestr_timing.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_differential_fuzz_issues.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_differential_fuzz_oracles.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_extract_fuzz_corpus.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test_package_readme.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-container-limits.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-devcontainer-pins.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-doc-phrases.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-fuzz-targets.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-glibc-floor.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-no-changelog.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-no-named-temporary-file.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-no-runtime-luks-create.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-run-guest.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-stestr-run.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-testdata-fixtures.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-tests-relocatable.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-vcpu-cpuid.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-vmdk-sparse-geometry.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-vmdk-split-pins.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-check-workflow-shell.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-claude-result.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-collect-prior-ci-failures.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-fetch-previous-stestr-timing.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-fuzz-tier.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-generate-stestr-timing.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-pick-fuzz-artifact.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-prepare-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-publish-stestr-timing.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-push-fuzz-corpus.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-replace-once.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-report-fuzz-crash.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-report-nightly-matrix-failure.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-resparsify-prepared-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-resparsify-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-seed-stestr-timing.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/test-testdata-changed-files.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/ci/verify-corpus-push-token.sh",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
