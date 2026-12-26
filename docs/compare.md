@@ -51,9 +51,9 @@ equivalents. When images differ in size, non-strict mode (default) treats
 extra zero-filled regions as matching, while strict mode (`-s`) fails
 immediately on any size difference.
 
-The reported offset and the size-mismatch wording are checked against
-`qemu-img compare` over the same images by `tests/test_compare.py` and
-`tests/test_compare_mismatch_offset.py`, and the output is otherwise
+The size-mismatch wording is checked against `qemu-img compare` over the same
+images by `tests/test_compare.py`, and the reported offset by
+`tests/test_compare_mismatch_offset.py`. The output is otherwise
 byte-for-byte identical with `qemu-img compare`. Until issue #1042 instar
 reported the differing byte itself, which agreed only where that byte began a
 sector.
