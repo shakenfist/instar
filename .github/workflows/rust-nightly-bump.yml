@@ -54,7 +54,11 @@ jobs:
       # ends with: tools/test-package-install.sh builds its fixture with
       # qemu-img on the host before handing it to the container.
       - name: Install Docker and qemu-utils
-        run: tools/ci/install-docker.sh qemu-utils
+        id: docker
+        timeout-minutes: 15
+        uses: ./.github/actions/install-docker
+        with:
+          packages: qemu-utils
 
       # Both images. The script force-builds each with `docker build`
       # rather than through make, so a stale tag cannot hide a broken
@@ -70,9 +74,11 @@ jobs:
       # bump PR with it; installing it here is what the 2026-08-24 run
       # was missing.
       - name: Install GitHub CLI on host
-        run: tools/ci/install-gh-cli.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-gh-cli
 
       - name: Bump the nightly pin if a newer one validates
         env:
+          APT_GET_SH: ${{ steps.docker.outputs.apt-get }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: tools/ci/bump-rust-nightly.sh

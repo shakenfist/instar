@@ -206,6 +206,13 @@ elif [ -n "$SELECT" ]; then
     SELECT_RE="$SELECT"
 fi
 
+APT_MOUNT=()
+APT_CONTAINER=''
+if [ "$PKG_KIND" = deb ]; then
+    # shellcheck source=tools/ci/apt-wrapper.sh
+    . "$REPO_ROOT/tools/ci/apt-wrapper.sh"
+fi
+
 echo "=== Functional-testing $PKG_FILE on $DISTRO_IMAGE ==="
 if [ "$SMOKE" -eq 1 ]; then
     echo "    mode: smoke subset, concurrency $CONCURRENCY"
@@ -230,20 +237,18 @@ set -euo pipefail
 echo "--- Installing package and test prerequisites ---"
 if [ "$PKG_KIND" = deb ]; then
     export DEBIAN_FRONTEND=noninteractive
-    # Through the apt wrapper from the mounted repository, for the
-    # reason the dnf branch below gives: a mirror part way through
-    # publishing fails this leg late in a merge-queue run, and nothing
-    # here is wrong when it does. APT_GET drops the wrappers default
-    # sudo, which no distro image carries.
-    export APT_GET=apt-get
-    /workspace/tools/ci/apt-get.sh update -qq
-    /workspace/tools/ci/apt-get.sh install -y -q "/pkg/$PKG_FILE"
+    # APT_CONTAINER is the shared apt wrapper in CI, for the reason the
+    # dnf branch below gives: a mirror part way through publishing fails
+    # this leg late in a merge-queue run, and nothing here is wrong when
+    # it does.
+    "$APT_CONTAINER" update -qq
+    "$APT_CONTAINER" install -y -q "/pkg/$PKG_FILE"
     # Every .deb matrix distro ships python3 >= 3.10 by default.
     # qemu-storage-daemon is the oracle for the bitmap differential
     # tests; Debian 12 (bookworm) ships it in qemu-system-common, while
     # Debian 13 (trixie) moved it into qemu-utils. Installing both covers
     # every .deb distro (the extra package is harmless where redundant).
-    /workspace/tools/ci/apt-get.sh install -y -q python3 python3-venv python3-pip \
+    "$APT_CONTAINER" install -y -q python3 python3-venv python3-pip \
         qemu-utils qemu-system-common
 else
     # Through the dnf wrapper from the mounted repository, because
@@ -466,6 +471,8 @@ docker run --rm \
     -v "$REPO_ROOT:/workspace:ro" \
     -v "$TESTDATA_PATH:/testdata:ro" \
     -v "$PKG_DIR:/pkg:ro" \
+    "${APT_MOUNT[@]}" \
+    -e APT_CONTAINER="$APT_CONTAINER" \
     -e INSTAR_TESTDATA_PATH=/testdata \
     -e INSTAR_BINARY_PATH=/usr/bin/instar \
     -e PKG_KIND="$PKG_KIND" \

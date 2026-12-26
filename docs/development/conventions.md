@@ -601,12 +601,12 @@ review through `import`.
 - `tools/ci/test-check-container-limits.sh` - Tests that guard against throwaway Makefiles that lose each flag; the `ci-tooling` CI job runs it
 - `scripts/differential-fuzz.py` - Differential fuzzing script (instar vs qemu-img + libyal)
 - `scripts/extract-fuzz-corpus.py` - Seeds + restores the coverage-fuzz corpus from instar-testdata
-- `tools/ci/apt-get.sh` - Runs `apt-get`, waiting for apt's locks and retrying a distro mirror that is mid-push rather than failing on either; every `apt-get` in CI goes through it, host-side and in the container legs (see [apt and its locks](ci.md#apt-and-its-locks) and [Distro mirrors, apt and dnf](ci.md#distro-mirrors-apt-and-dnf))
-- `tools/ci/test-apt-get.sh` - Tests for that wrapper against a fake `apt-get`; the `ci-tooling` CI job runs it
+- `tools/ci/apt-wrapper.sh` - Sourced by the scripts that need `apt-get`: finds the shared wrapper from `shakenfist/actions/apt-install` through `APT_GET_SH`, and falls back to plain `apt-get` outside CI (see [apt and its locks](ci.md#apt-and-its-locks))
+- `tools/ci/check-direct-apt.sh` - Fails on an `apt-get` in `tools/`, the workflows or `.github/actions/` that does not go through that wrapper; the `ci-tooling` CI job runs it
 - `tools/ci/dnf.sh` - Runs `dnf`, retrying a repository-metadata failure rather than failing the job on it; every dnf that resolves against a distro repository goes through it (see [Distro mirrors, apt and dnf](ci.md#distro-mirrors-apt-and-dnf))
 - `tools/ci/test-dnf.sh` - Tests for that wrapper against a fake `dnf`, and that nothing in `tools/` or the workflows calls dnf around it; the `ci-tooling` CI job runs it
-- `tools/ci/install-docker.sh` - Installs the Docker client and daemon on a self-hosted runner, plus any extra packages passed as arguments (see [Self-hosted runners and Docker](ci.md#self-hosted-runners-and-docker))
-- `tools/ci/install-gh-cli.sh` - Installs the GitHub CLI on a self-hosted runner if absent (see [Self-hosted runners and the GitHub CLI](ci.md#self-hosted-runners-and-the-github-cli))
+- `tools/ci/install-docker.sh` - Installs the Docker client and daemon on a self-hosted runner, plus any extra packages passed as arguments; workflows run it through `.github/actions/install-docker` (see [Self-hosted runners and Docker](ci.md#self-hosted-runners-and-docker))
+- `tools/ci/install-gh-cli.sh` - Installs the GitHub CLI on a self-hosted runner if absent; workflows run it through `.github/actions/install-gh-cli` (see [Self-hosted runners and the GitHub CLI](ci.md#self-hosted-runners-and-the-github-cli))
 - `tools/propose-release.sh`, `tools/tag-release.sh` - The two release steps: open the version-bump pull request, then tag the commit that merged it (see [Releases](releases.md))
 - `tools/release-version.sh` - Reads and checks the release version in `src/vmm/Cargo.toml`; `check-version` in `release.yml` and `make check-version` run it
 - `tools/sign-release-tag.sh` - Re-signs the release tag with gitsign and force-pushes it; `sign-tag` in `release.yml` runs it on a throwaway runner

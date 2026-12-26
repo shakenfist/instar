@@ -95,7 +95,8 @@ jobs:
         run: tools/ci/verify-corpus-push-token.sh
 
       - name: Install Docker
-        run: tools/ci/install-docker.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -106,7 +107,8 @@ jobs:
           make instar-devcontainer
 
       - name: Install GitHub CLI on host
-        run: tools/ci/install-gh-cli.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-gh-cli
 
       - name: Ensure security-audit label exists
         env:

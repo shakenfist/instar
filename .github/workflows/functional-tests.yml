@@ -199,12 +199,17 @@ jobs:
       # Python and git ls-files; well under a second. -I keeps tools/
       # off sys.path, so a module planted there cannot shadow the
       # standard library.
-      - name: Ensure Python is available
+      - name: Check whether Python is available
+        id: python
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        run: |
-          command -v python3 && exit 0
-          tools/ci/apt-get.sh update
-          tools/ci/apt-get.sh install -y python3
+        run: command -v python3 || echo 'missing=true' >> "$GITHUB_OUTPUT"
+
+      - name: Install Python
+        if: steps.python.outputs.missing == 'true'
+        timeout-minutes: 15
+        uses: shakenfist/actions/apt-install@main
+        with:
+          packages: python3
 
       # Gated on `non_review` as well: a review-only pull request cannot
       # move either baseline, and running the ratchet on one hands the
@@ -307,20 +312,15 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Ensure Python venv support
-        run: |
-          tools/ci/apt-get.sh update
-          tools/ci/apt-get.sh install -y python3 python3-venv python3-pip
-          # python3-yaml for the runner-label guard, which reads the
-          # workflows' job structure rather than grepping their text.
-          tools/ci/apt-get.sh install -y python3-yaml
-
-      # Identifies the setup steps as a group for the guard steps below:
-      # the two before it are what this one depends on, so if either fails
-      # this step is skipped and its conclusion is not `success` either.
-      - name: Ensure jq is available
+      # python3-yaml is for the runner-label guard, which reads the
+      # workflows' job structure rather than grepping their text.
+      # Every guard step below runs only if this one succeeded.
+      - name: Install what the guards need
         id: setup
-        run: command -v jq || tools/ci/apt-get.sh install -y jq
+        timeout-minutes: 15
+        uses: shakenfist/actions/apt-install@main
+        with:
+          packages: python3 python3-venv python3-pip python3-yaml jq
 
       # Every step from here down is an independent guard, so stopping at
       # the first failure hides the rest: one drifted mutation literal
@@ -452,9 +452,9 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-replace-once.sh
 
-      - name: Test the apt lock wrapper
+      - name: Check that every apt-get goes through the shared wrapper
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: tools/ci/test-apt-get.sh
+        run: tools/ci/check-direct-apt.sh
 
       - name: Test the dnf metadata retry wrapper
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
@@ -859,7 +859,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Docker
-        run: tools/ci/install-docker.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1106,7 +1107,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Docker and qemu-utils
-        run: tools/ci/install-docker.sh qemu-utils
+        id: docker
+        timeout-minutes: 15
+        uses: ./.github/actions/install-docker
+        with:
+          packages: qemu-utils
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1138,6 +1143,8 @@ jobs:
       # in the matrix -- a floor regression cannot fail on it by
       # definition. Debian 13 still covers trixie in the queue.
       - name: Run install smoke test on ubuntu:22.04
+        env:
+          APT_GET_SH: ${{ steps.docker.outputs.apt-get }}
         run: |
           tools/test-package-install.sh \
             src/target/debian/instar_*.deb \
@@ -1204,7 +1211,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Docker
-        run: tools/ci/install-docker.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1353,8 +1361,9 @@ jobs:
           "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
+        id: docker
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-docker
 
       - name: Download packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1364,6 +1373,7 @@ jobs:
 
       - name: Run the suite on ${{ matrix.distro.image }}
         env:
+          APT_GET_SH: ${{ steps.docker.outputs.apt-get }}
           PACKAGE_DIR: ${{ github.workspace }}/packages
           MATRIX_LOG: ${{ github.workspace }}/matrix.log
         run: |
@@ -1421,8 +1431,8 @@ jobs:
           "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1719,8 +1729,8 @@ jobs:
           "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1809,8 +1819,8 @@ jobs:
           "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1882,7 +1892,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Docker
-        run: tools/ci/install-docker.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -1952,8 +1963,8 @@ jobs:
           "${GITHUB_WORKSPACE}/instar/tools/ci/resparsify-prepared-testdata.sh"
 
       - name: Install Docker
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh"
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |

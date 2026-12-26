@@ -21,11 +21,11 @@
   },
   "functional-tests.yml:check_paths": {
     "exposure": "RUNS_PR_CODE",
-    "reason": "Checks out the branch and runs its repository guards from the checkout: tools/ci/check-no-changelog.sh, tools/source-size-ratchet.py, tools/ci/check-doc-links.py and the other tools/ci check scripts, and tools/ci/apt-get.sh under sudo if python3 is missing; then a pinned dorny/paths-filter reads the diff. Unguarded; a fork's run waits for approval."
+    "reason": "Checks out the branch and runs its repository guards from the checkout: tools/ci/check-no-changelog.sh, tools/source-size-ratchet.py, tools/ci/check-doc-links.py and the other tools/ci check scripts, and the shared apt-install action, which runs sudo apt-get, if python3 is missing; then a pinned dorny/paths-filter reads the diff. Unguarded; a fork's run waits for approval."
   },
   "functional-tests.yml:ci-tooling": {
     "exposure": "RUNS_PR_CODE",
-    "reason": "Runs tools/ci/apt-get.sh under sudo and some sixty guard and self-test scripts from the checkout's tools/ci, tools/audit, tools/mutate and tools/, plus python3 -m unittest over tools/ci. Every script it runs is the branch's copy. Unguarded; a fork's run waits for approval."
+    "reason": "Installs packages through the shared apt-install action, which runs sudo apt-get, and runs some sixty guard and self-test scripts from the checkout's tools/ci, tools/audit, tools/mutate and tools/, plus python3 -m unittest over tools/ci. Every script it runs is the branch's copy. Unguarded; a fork's run waits for approval."
   },
   "functional-tests.yml:build-and-test": {
     "exposure": "RUNS_PR_CODE",
@@ -69,6 +69,6 @@
   },
   "supply-chain.yml:gitleaks": {
     "exposure": "RUNS_PR_CODE",
-    "reason": "Checks out the branch's full history and installs gitleaks from Debian through the branch's tools/ci/apt-get.sh, which runs sudo apt-get, then runs gitleaks detect over the history with the branch's .gitleaks.toml. The scanner is the distribution's, but the wrapper it is installed through and the rules it applies are the branch's. Unguarded; a fork's run waits for approval."
+    "reason": "Checks out the branch's full history and installs gitleaks from Debian through the shared apt-install action, which runs sudo apt-get, then runs gitleaks detect over the history with the branch's .gitleaks.toml. The scanner is the distribution's and the install action comes from shakenfist/actions, but the rules it applies are the branch's. Unguarded; a fork's run waits for approval."
   }
 }

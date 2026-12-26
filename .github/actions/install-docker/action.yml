@@ -1,0 +1,33 @@
+name: 'Install Docker'
+description: >-
+  Install Docker on a self-hosted runner through tools/ci/install-docker.sh,
+  with the shared apt wrapper that waits for apt's locks and retries a
+  mirror. A composite action cannot carry a timeout, so put timeout-minutes
+  on the step that uses this.
+
+inputs:
+  packages:
+    description: 'Further packages to install in the same apt run, separated by spaces.'
+    required: false
+    default: ''
+
+outputs:
+  apt-get:
+    description: 'Path of the apt wrapper, for a later step to pass on as APT_GET_SH.'
+    value: ${{ steps.apt.outputs.apt-get }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Find the apt wrapper
+      id: apt
+      uses: shakenfist/actions/apt-install@main
+
+    - name: Install Docker
+      shell: bash
+      env:
+        APT_GET_SH: ${{ steps.apt.outputs.apt-get }}
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        read -ra packages <<<"${PACKAGES}"
+        "${GITHUB_ACTION_PATH}/../../../tools/ci/install-docker.sh" "${packages[@]}"

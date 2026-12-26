@@ -51,19 +51,22 @@ PKG_FILE=$(basename "$PKG_PATH")
 
 REPO_ROOT=$(realpath "$(dirname "$0")/..")
 
+APT_MOUNT=()
 case "$PKG_FILE" in
     *.deb)
         # apt-get install <abs-path> requires the leading ./ or absolute
         # path to disambiguate from a package name lookup.
         #
-        # Through /apt-get.sh, the wrapper mounted below, for the same
+        # Through the shared apt wrapper, when there is one, for the same
         # reason the rpm arm goes through /dnf.sh: a Debian or Ubuntu
         # mirror caught part way through publishing answers with a hash
         # sum mismatch or a 404 for a payload its own index still names,
         # and fails this leg for reasons that have nothing to do with
         # the package. See "Distro mirrors, apt and dnf" in
         # docs/development/ci.md.
-        INSTALL_CMD="/apt-get.sh update -qq && /apt-get.sh install -y -q /pkg/${PKG_FILE}"
+        # shellcheck source=tools/ci/apt-wrapper.sh
+        . "$REPO_ROOT/tools/ci/apt-wrapper.sh"
+        INSTALL_CMD="$APT_CONTAINER update -qq && $APT_CONTAINER install -y -q /pkg/${PKG_FILE}"
         ;;
     *.rpm)
         # dnf install accepts an absolute path directly. -y to skip
@@ -178,8 +181,7 @@ docker run --rm \
     -v "$PKG_DIR:/pkg:ro" \
     -v "$WORKDIR:/work:ro" \
     -v "$REPO_ROOT/tools/ci/dnf.sh:/dnf.sh:ro" \
-    -v "$REPO_ROOT/tools/ci/apt-get.sh:/apt-get.sh:ro" \
-    -e APT_GET=apt-get \
+    "${APT_MOUNT[@]}" \
     "$DISTRO_IMAGE" \
     bash -c "
         set -euo pipefail

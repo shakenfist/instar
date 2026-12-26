@@ -185,7 +185,7 @@ Almost every job in this repository runs on the self-hosted runner pool
 Docker. Since instar is built and tested inside the devcontainer image,
 any job that runs `docker`, `make instar`, `make test-rust`, `make lint`
 or any other container-backed Makefile target must install it first. Do
-not paste an apt block into the workflow -- call the shared installer,
+not paste an apt block into the workflow -- use the shared installer,
 after the checkout step that puts it on disk:
 
 ```yaml
@@ -197,12 +197,14 @@ after the checkout step that puts it on disk:
         uses: actions/checkout@v7
 
       - name: Install Docker
-        run: tools/ci/install-docker.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-docker
 ```
 
-Anything else the job needs from the same apt run is passed as an
-argument, which saves a second `apt-get update`:
-`tools/ci/install-docker.sh qemu-utils`.
+Anything else the job needs from the same apt run goes in the action's
+`packages` input, which saves a second `apt-get update`. A job that
+checks out into `instar/` uses `./instar/.github/actions/install-docker`.
+The action runs `tools/ci/install-docker.sh`, which also works by hand.
 
 Omitting the step does not fail at job start -- it fails part way through
 with `docker: command not found`, whenever the first container command is
@@ -322,27 +324,36 @@ unattended upgrade) when a job's first step arrives, and by default
 `integration-convert-vhd` on a PR that never touched it, with `Could
 not get lock /var/lib/dpkg/lock-frontend`.
 
-So every host-side `apt-get` in CI goes through `tools/ci/apt-get.sh`,
-and so should any new one -- in a workflow step and in an installer
-script alike:
+So every `apt-get` in CI goes through the wrapper in
+[`shakenfist/actions/apt-install`](https://github.com/shakenfist/actions/blob/main/docs/actions.md),
+which waits for the locks and retries, and so should any new one. The
+wrapper, its tests and the reasons `-o DPkg::Lock::Timeout` is not enough
+all live there. A step that only installs packages uses the action:
 
 ```yaml
       - name: Install gitleaks
-        run: |
-          tools/ci/apt-get.sh update
-          tools/ci/apt-get.sh install -y gitleaks
+        timeout-minutes: 15
+        uses: shakenfist/actions/apt-install@main
+        with:
+          packages: gitleaks
 ```
 
-Passing `-o DPkg::Lock::Timeout=300` yourself is not the same thing.
-Measured against apt 3.0.3, the version on the `debian-13` runners, that
-option makes apt wait for the dpkg frontend lock and nothing else: the
-lists lock that `update` takes and the archives lock that `install`
-takes to download both still fail at once, and those are the two locks
-`apt-daily` itself holds. The wrapper passes the option and also retries
-any command that failed on a held lock, inside one five-minute deadline
--- far longer than the competing job takes, and short enough that a
-genuinely wedged apt still fails the step. `tools/ci/test-apt-get.sh`
-checks the retry logic against a fake `apt-get`.
+A script that needs apt sources `tools/ci/apt-wrapper.sh`, which reads
+the wrapper's path from `APT_GET_SH`. The step running it passes that on
+from the action's `apt-get` output, which `./.github/actions/install-docker`
+publishes too:
+
+```yaml
+      - name: Run install smoke test on ubuntu:22.04
+        env:
+          APT_GET_SH: ${{ steps.docker.outputs.apt-get }}
+```
+
+Without `APT_GET_SH` such a script uses plain `apt-get` when run by hand,
+and fails under Actions, where a silent loss of the retries would only
+show at the next held lock. `tools/ci/check-direct-apt.sh` fails on any
+direct `apt-get` in `tools/`, the workflows or `.github/actions/`, unless
+its line ends in `# direct apt-get: <reason>`.
 
 `apt-get` run inside a fresh container needs none of *this*: nothing
 else in the container is running apt, so no lock is contended. It needs
@@ -413,27 +424,16 @@ the waiting is paid once per install rather than once per arm.
 apt fails the same way and for the same reason -- a mirror part way
 through publishing answers `Hash Sum mismatch` while its indices
 disagree with what `InRelease` signs, or 404s a payload that index still
-names -- so `tools/ci/apt-get.sh` retries those wordings too, on the
-same five-minute deadline it uses for locks. Every `apt-get` in
-`tools/` and the workflows goes through the wrapper, including the deb
-arms of the container legs (`tools/test-package-functional.sh`,
-`tools/test-package-install.sh`, `tools/probe-qemu-versions.sh` and the
-deb branch of `tools/validate-published-release.sh`). `tools/ci/test-apt-get.sh`
-fails on any that does not, unless its line ends in
-`# direct apt-get: <reason>`, exactly as `tools/ci/test-dnf.sh` does for
-dnf (#955).
+names -- so the shared apt wrapper retries those wordings too, on the
+same five-minute deadline it uses for locks. The deb arms of the
+container legs (`tools/test-package-functional.sh`,
+`tools/test-package-install.sh` and `tools/probe-qemu-versions.sh`) mount
+it into the container at `/apt-get.sh`. The deb branch of
+`tools/validate-published-release.sh` is run by hand, so it uses the
+wrapper only if `APT_GET_SH` names a copy, and otherwise says that a
+mirror mid-push will look like a broken artifact (#955).
 
-What the wrapper does between attempts depends on the subcommand, which
-is why it has to come first. An `update` is retried as it stands, with
-the partial downloads discarded so a half-fetched index cannot be
-reused; anything else is retried after an `update`, because a payload
-the mirror has rotated away stays missing for as long as the local
-index names it. That recovery update is best-effort: a retry against a
-stale index is no worse than no retry at all. Inside a container, set
-`APT_GET=apt-get` -- the wrapper defaults to `sudo apt-get`, and no
-distro image carries sudo.
-
-It has four callers:
+`tools/ci/dnf.sh` has four callers:
 
 - `tools/test-package-install.sh` and `tools/probe-qemu-versions.sh` run
   dnf inside a container, where the wrapper has to be mounted to be
@@ -464,24 +464,18 @@ It has four callers:
 The wrapper needs bash, `mktemp`, `tee` and `grep` wherever it runs,
 which every image in the matrix has.
 
-The deb arms of the same container legs carry the same third-party risk
--- a Debian or Ubuntu mirror caught mid-push fails with `Hash Sum
-mismatch`, or a 404 for a `Packages` file its `InRelease` still names --
-and still call `apt-get` directly. That is deliberate for now, to keep
-this wrapper about dnf, and is tracked in
-[#955](https://github.com/shakenfist/instar/issues/955).
-
 ### Self-hosted runners and the GitHub CLI
 
 The same applies to `gh`: the `[self-hosted, debian-13, ...]` runners do
 not ship it either, so any job that files an issue, opens a PR or
 otherwise calls the GitHub CLI must install it first. Do not paste an
-apt block into the workflow -- call the shared installer, which is a
+apt block into the workflow -- use the shared installer, which is a
 no-op when `gh` is already present:
 
 ```yaml
       - name: Install GitHub CLI on host
-        run: tools/ci/install-gh-cli.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-gh-cli
 ```
 
 The `[self-hosted, claude-code]` and `[self-hosted, static]` runners do
@@ -817,6 +811,6 @@ step -- see
 [Self-hosted runners and Docker](#self-hosted-runners-and-docker).
 
 The `debian-13` runners have no `gh` preinstalled either, so any job on
-those that calls the GitHub CLI needs a `tools/ci/install-gh-cli.sh`
-step -- see
+those that calls the GitHub CLI needs a
+`./.github/actions/install-gh-cli` step -- see
 [Self-hosted runners and the GitHub CLI](#self-hosted-runners-and-the-github-cli).

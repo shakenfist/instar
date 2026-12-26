@@ -30,9 +30,10 @@ sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
     | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
 
-apt_get="$(dirname "$0")/apt-get.sh"
+# shellcheck source=tools/ci/apt-wrapper.sh
+. "$(dirname "$0")/apt-wrapper.sh"
 
-"${apt_get}" update
-"${apt_get}" install -y gh
+"${APT_HOST[@]}" update
+"${APT_HOST[@]}" install -y gh
 
 echo "gh installed: $(gh --version | head -1)"

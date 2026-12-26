@@ -142,7 +142,8 @@ jobs:
           persist-credentials: false
 
       - name: Install Docker
-        run: tools/ci/install-docker.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |
