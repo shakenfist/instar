@@ -20,7 +20,7 @@
 17 17 .github/workflows/release.yml
 18 18 .github/workflows/rust-nightly-bump.yml
 22 22 .github/workflows/supply-chain.yml
-77 23 .github/workflows/test-drift-fix.yml
+59 23 .github/workflows/test-drift-fix.yml
 41 41 .gitleaks.toml
 47 26 .pre-commit-config.yaml
 120 120 .vscode/review-scope.toml
@@ -54,7 +54,7 @@
 18 18 src/operations/amend/src/main.rs
 40 23 src/operations/bench/src/main.rs
 38 20 src/operations/bitmap/src/main.rs
-237 43 src/operations/check/src/main.rs
+232 43 src/operations/check/src/main.rs
 83 26 src/operations/commit/src/main.rs
 28 28 src/operations/convert/src/main.rs
 85 19 src/operations/create/src/main.rs
@@ -69,7 +69,7 @@
 37 21 src/vmm/src/chain.rs
 48 48 src/vmm/src/fetch/spawn.rs
 18 18 src/vmm/src/ioevent.rs
-644 81 src/vmm/src/main.rs
+626 81 src/vmm/src/main.rs
 16 16 tests/helpers/range_server.py
 35 19 tests/test_bitmap.py
 17 17 tests/test_commit.py
@@ -154,7 +154,7 @@
 24 24 tools/snapshot-cli-parity.sh
 19 19 tools/snapshot-delete-matrix.sh
 115 80 tools/test-package-functional.sh
-32 32 tools/test-package-install.sh
+30 30 tools/test-package-install.sh
 56 40 tools/validate-published-release.sh
 19 19 tools/verify-block-device-parity.sh
 30 30 tools/verify-glibc-floor.sh

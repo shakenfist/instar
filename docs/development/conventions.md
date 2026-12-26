@@ -176,9 +176,10 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   and a runaway test takes the host instead. It runs on a change to the
   `Makefile` or to the check.
 - `source-size-ratchet`, which fails when a source file over 1,500
-  lines has grown past its entry in `tools/source-size-baseline`, or
-  has crossed 1,500 without one, or a comment block over fifteen lines
-  has grown past its file's entry in `tools/comment-block-baseline`.
+  lines has grown more than 5% past its entry in
+  `tools/source-size-baseline`, or has crossed 1,500 without one, or a
+  comment block over fifteen lines has grown past its file's entry in
+  `tools/comment-block-baseline`.
   See "Source file size" below.
 
 To auto-fix formatting issues:
@@ -268,14 +269,16 @@ re-sync as the reason.
 
 There is no cap and nothing is ever forced to split. Every tracked
 source file over 1,500 lines is listed in `tools/source-size-baseline`
-with its length. A listed file may stay exactly that long for ever; it
-may not grow, and no new file may cross 1,500, unless the change that
-does it also edits the baseline -- a one-line diff a reviewer cannot
-scroll past -- and says in the pull request description why the file
-should grow rather than split. Raising an entry is allowed: it *is* the
-stated reason the block asks for.
+with a floor at or under its length. An entry is a floor with 5% of headroom above it: a
+listed file may stay that long for ever and may grow up to 5% past its
+entry without any edit, which also stops two pull requests that both
+grow one file conflicting over that line. Growing further, or a new file
+crossing 1,500, needs the same change to edit the baseline -- a one-line
+diff a reviewer cannot scroll past -- and say in the pull request
+description why the file should grow rather than split. Raising an entry
+is allowed: it *is* the stated reason the block asks for.
 
-Three things follow that are easy to get wrong:
+Four things follow that are easy to get wrong:
 
 - **Shrinking needs nothing.** An entry higher than its file is not a
   failure. `python3 -I tools/source-size-ratchet.py --update` lowers
@@ -284,6 +287,11 @@ Three things follow that are easy to get wrong:
   because that edit is the reviewable decision. `--init` is for
   adoption only: run it later and it silently accepts whatever has
   grown.
+- **Headroom is noted, not failed, and `--update` never spends it.**
+  Growth inside the 5% band prints a note rather than failing, which is
+  why the hook is `verbose`. The note clears when the file is back at or under its
+  entry, or the entry is raised to at least the file's length. The comment-block
+  baseline has no headroom.
 - **Never buy lines back by deleting comments or docstrings.** The
   tool counts lines and cannot tell the difference; the block counts
   that trade as a finding rather than a win.
@@ -357,8 +365,8 @@ own reach suggests.
 library and binaries and nothing else: a `#[cfg(test)]` module is not
 built, an integration test under `tests/` is not built, and no test
 function is flagged however long it is. This is the biggest of the
-four by volume -- `src/crates/create/tests/round_trip.rs` is 3,301
-lines in `tools/source-size-baseline`. It is the absence of a flag
+four by volume -- `src/crates/create/tests/round_trip.rs` is over 3,300
+lines. It is the absence of a flag
 rather than an exclusion, so adding `--all-targets` is what closes it,
 at the cost of a longer clippy run and a fresh set of exemptions. The
 measurement in `src/clippy.toml` was taken on the same footing, over
@@ -628,7 +636,7 @@ review through `import`.
 - `tools/ci/test-check-no-changelog.sh` - Tests for that guard: the root file, a nested one, no extension, another case, and names that only contain the word; the `ci-tooling` CI job runs it
 - `tools/ci/check-no-named-temporary-file.sh` - Fails if a Python file under `tests/` names `NamedTemporaryFile`: a failed `convert`, `dd` or `copy` removes the empty output it created (#849), and on Python 3.10 and 3.11 the stdlib's cleanup then raises, which only the merge queue's older-Python legs see (#959). Tests use `ScratchFile` from `tests/helpers/scratch.py`, the one exempt file. Runs as the `no-named-temporary-file` pre-commit hook and in the `ci-tooling` CI job
 - `tools/ci/test-check-no-named-temporary-file.sh` - Tests for that guard: the refused-convert shape #959 was about, an import by name, a helper module, every hit counted, the exemption holding only for its named file, code outside `tests/` not read, and a git failure exiting 2 rather than reading as clean; the `ci-tooling` CI job runs it
-- `tools/source-size-ratchet.py` - Fails when a tracked source file over 1,500 lines has grown past its entry in `tools/source-size-baseline`, or has crossed 1,500 with no entry. Copied verbatim from shakenfist/development's `templates/source-size-ratchet/` and not to be edited here; `tools/source-size-exclude` is this repository's own, and holds `prototypes/`. Its comment-block pass fails when a comment block over fifteen lines has grown past its file's entry in `tools/comment-block-baseline`, or a file gains one with no entry; `tools/comment-block-exclude` holds `prototypes/` and the byte-identical template copies for that pass. Runs as the `source-size-ratchet` pre-commit hook and, because instar does not run `pre-commit run --all-files` in CI, also as a step of `functional-tests.yml`'s `Check paths` job, which every pull request and merge group runs. See "Source file size" above
+- `tools/source-size-ratchet.py` - Fails when a tracked source file over 1,500 lines has grown more than 5% past its entry in `tools/source-size-baseline`, or has crossed 1,500 with no entry. Copied verbatim from shakenfist/development's `templates/source-size-ratchet/` and not to be edited here; `tools/source-size-exclude` is this repository's own, and holds `prototypes/`. Its comment-block pass fails when a comment block over fifteen lines has grown past its file's entry in `tools/comment-block-baseline`, or a file gains one with no entry; `tools/comment-block-exclude` holds `prototypes/` and the byte-identical template copies for that pass. Runs as the `source-size-ratchet` pre-commit hook and, because instar does not run `pre-commit run --all-files` in CI, also as a step of `functional-tests.yml`'s `Check paths` job, which every pull request and merge group runs. See "Source file size" above
 - `tools/check-no-capability-claims.py` - Fails, naming the line, if anything in the tree claims instar cannot read or compose a differencing image; five operations compose one, so the claim is false wherever it is made. It reads flattened paragraphs across `src/**/*.rs`, `tests/**/*.py`, `docs/**/*.md`, `tools/**/*.py` and `scripts/**/*.py`, so a sentence wrapped mid-phrase and one inside an assertion message are both caught. `docs/plans/` is exempt: it records what was true when each phase was planned. `--self-test` checks the pattern against the nine forms it must and must not catch, plus that the globs still read the tree from any working directory; the `ci-tooling` CI job runs both
 - `tools/ci/check-stestr-run.sh` - Decides whether a stestr run is a result at all: a worker lost to the subunit >4MB packet-size limit, a worker reported with `N/A` elapsed, a test left at `inprogress` with no elapsed time (a failing `subTest`, which stestr reports in the subunit stream but not in its totals -- named here so the diagnosis does not cost a second run), a missing totals block, a run shorter than its own discovery count, and a selection in which every test skipped all exit 0 with a totals block that reads like a pass. Takes the output file and the discovery count, the count either as a number or as `in-output` to read the `selection contains N tests` line the run printed; the count is mandatory, because the one caller that could omit it did, and a count of zero is refused in either spelling, because a selection that matched nothing clears every floor there is. It expects one run per file and refuses a file holding two totals blocks, because every number it reads is the last one in the file. The `integration-core` and two `integration-convert-*` CI jobs and `tools/test-package-functional.sh` all call it, so every job that runs a stestr selection shares one implementation
 - `tools/ci/test-check-stestr-run.sh` - Tests for that guard against totals blocks in the shape stestr really prints, including that a legitimate run with many skips still passes; the `ci-tooling` CI job runs it

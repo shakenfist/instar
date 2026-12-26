@@ -338,7 +338,7 @@ copy lives in shakenfist/development at
     each raised entry. See "Source file size" in
     `docs/development/conventions.md`.
 
-<!-- shared-block: source-file-size v2 -->
+<!-- shared-block: source-file-size v3 -->
 Source file size (shared block; do not edit -- the canonical
 copy lives in shakenfist/development at
 `templates/shared-blocks/source-file-size.md`):
@@ -355,10 +355,11 @@ copy lives in shakenfist/development at
   measurable, not what makes a long file expensive to read.
 - There is no cap, and no file is ever forced to split: a file
   already over 1,500 lines may stay exactly that long. What it may
-  not do is grow, and no file may cross 1,500, without a reviewed
-  edit to the repository's baseline of oversize files -- the
-  ratchet in shakenfist/development's
-  `templates/source-size-ratchet/` checks that on every commit.
+  not do is grow more than 5% past its baseline entry, and no file
+  may cross 1,500, without a reviewed edit to the repository's
+  baseline of oversize files -- the ratchet in
+  shakenfist/development's `templates/source-size-ratchet/`
+  checks that on every commit.
   Raising an entry is allowed: it is the stated reason, asked for
   where a reviewer cannot scroll past it. Where a repository has
   not adopted the ratchet, the push auditor applies the same rule
@@ -399,23 +400,31 @@ copy lives in shakenfist/development at
 
     instar has adopted the ratchet. `tools/source-size-ratchet.py` is
     the template's script, copied verbatim; `tools/source-size-baseline`
-    is the list of files over 1,500 lines with their lengths, and
-    `tools/source-size-exclude` holds the one tree left out,
-    `prototypes/`, which AGENTS.md calls reference material rather than
-    shipped code. The `source-size-ratchet` pre-commit hook runs it on
-    every commit, and the `Check paths` job runs it on every pull
+    lists every file over 1,500 lines against a floor at or under its
+    own length, and `tools/source-size-exclude` holds the one tree left
+    out, `prototypes/`, which AGENTS.md calls reference material rather
+    than shipped code. The `source-size-ratchet` pre-commit hook runs
+    it on every commit, and the `Check paths` job runs it on every pull
     request and merge group -- this repository does not run
     `pre-commit run --all-files` in CI, so the hook alone would gate
     nothing a contributor had not installed. "Baselined" below means
     "listed in that file".
 
     So the ratchet, not the auditor, is what catches a baselined file
-    growing or a new file crossing 1,500: by the time a branch reaches
-    the push audit it has already had to raise the entry. What wave 2
-    adds is the judgement a one-line baseline diff asks for -- whether
-    the file should have grown rather than split -- and the two bands
-    the ratchet does not cover:
+    crossing its ceiling or a new file crossing 1,500: by the time such
+    a branch reaches the push audit it has already had to raise the
+    entry. What wave 2 adds is the judgement a one-line baseline diff
+    asks for -- whether the file should have grown rather than split --
+    and the three bands the ratchet does not fail on:
 
+    - **Inside the headroom.** An entry is a floor with 5% above it, so
+      a baselined file can grow up to its ceiling with no baseline edit
+      and no failure. The ratchet names every such file on every run,
+      which is why the hook is `verbose: true`, but naming it is all it
+      does. `tools/audit/source-size.sh` lists the same files as net
+      growth of an over-800-line file, and
+      `python3 -I tools/source-size-ratchet.py` prints the headroom
+      note against each ceiling; reading that growth is the auditor's.
     - **800 to 1,500 lines.** The ratchet's threshold is 1,500, so a
       file growing through the candidate-to-split band is invisible to
       it. `tools/audit/source-size.sh` over the audit scope is wave 2's
