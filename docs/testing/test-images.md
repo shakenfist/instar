@@ -170,8 +170,8 @@ runs in pre-commit) rejects the `runs-on` before it can be committed.
 Those same eight jobs also set `TESTDATA_REQUIRE_CACHE: '1'` on their
 prepare step. A job that asked for the disk and did not get it must say so,
 rather than quietly falling back to the clone the label exists to avoid. They
-are `package-matrix`, `integration-core`, `integration-convert-qcow2`, `integration-convert-vhd`
-and `oslo-crossval-master` in `functional-tests.yml`; `nightly-legs` and
+are `package-matrix`, `integration-core`, `integration-convert-qcow2`,
+`integration-convert-vhd` and `oslo-crossval-master` in `functional-tests.yml`; `nightly-legs` and
 `measure` in `nightly-matrix.yml`; and `coverage-fuzz` in
 `coverage-fuzz.yml`.
 
@@ -206,8 +206,9 @@ two in `nightly-matrix.yml`.
 
 They call **`tools/ci/resparsify-prepared-testdata.sh`**, which takes no
 arguments: it reads the `TESTDATA_SOURCE` and `TESTDATA_CHANGED_FILES` above
-and calls `tools/ci/resparsify-testdata.sh` in whichever of its two forms the tree needs — the whole tree for a fresh clone
-or an `unverified-cache`, and only the paths the update changed for the
+and calls `tools/ci/resparsify-testdata.sh` in whichever of its two forms
+the tree needs — the whole tree for a fresh clone or an
+`unverified-cache`, and only the paths the update changed for the
 fleet's disk updated in place. An unset or unrecognised `TESTDATA_SOURCE` is
 an error there rather than a fall back to the whole tree, because the
 fallback is the expensive branch and taking it silently would cost the most
