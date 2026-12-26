@@ -112,9 +112,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
 
-      # First, so that the whole-tree guards below can gate on its
-      # `non_review` output. It needs no checkout: dorny/paths-filter
-      # reads the changed-file list from the API.
+      # Early, so that the source size ratchet below can gate on its
+      # `non_review` output, but after the checkout: on merge_group the
+      # action has no pull request to query and diffs base_sha..HEAD
+      # with git.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -161,13 +162,15 @@ jobs:
               - '!.vscode/*.weaudit'
               - '!.vscode/*.weaudit-shas.json'
             # The same thing without the docs/ and markdown exclusions,
-            # for the whole-tree guards in this job. Their verdict
-            # depends on files the pull request did not touch -- a
-            # 2,000-line docs/*.sh moves the source size ratchet -- so
-            # the `code` output is the wrong one to gate them on. Review
-            # state cannot move them at all: the ratchet measures files
-            # by extension, and .json is in neither its SOURCE_EXTENSIONS
-            # nor its comment-pass map.
+            # for the source size ratchet. Its verdict depends on files
+            # the pull request did not touch -- a 2,000-line docs/*.sh
+            # moves it -- so the `code` output is the wrong one to gate
+            # it on. Review state cannot move it at all: it measures
+            # files by extension, and .json is in neither its
+            # SOURCE_EXTENSIONS nor its comment-pass map. The other
+            # whole-tree guards stay ungated: a false red from them is
+            # cheap, and only the ratchet's baselines are state a review
+            # session cannot repair on its branch.
             non_review:
               - '**'
               - '!REVIEWS.md'

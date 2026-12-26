@@ -126,7 +126,10 @@ Per-format feature detail is in
   because what replaces it looks like an ordinary regeneration. Adding
   a file type to the tree means deciding whether it is reviewable:
   `.vscode/review-scope.toml` must name it in `include` or `exclude`,
-  or the `review-scope-completeness` audit fails. See "Review tracking"
+  or the `review-scope-completeness` audit fails. Check locally with
+  `tools/review-tracking.sh scope-orphans`: that audit is a daily run in
+  shakenfist/development, so this repository's hooks and CI will not
+  catch an orphan. See "Review tracking"
   in
   [docs/development/conventions.md](docs/development/conventions.md).
 
