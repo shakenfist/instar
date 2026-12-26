@@ -171,9 +171,9 @@ Those same eight jobs also set `TESTDATA_REQUIRE_CACHE: '1'` on their
 prepare step. A job that asked for the disk and did not get it must say so,
 rather than quietly falling back to the clone the label exists to avoid. They
 are `package-matrix`, `integration-core`, `integration-convert-qcow2`,
-`integration-convert-vhd` and `oslo-crossval-master` in `functional-tests.yml`; `nightly-legs` and
-`measure` in `nightly-matrix.yml`; and `coverage-fuzz` in
-`coverage-fuzz.yml`.
+`integration-convert-vhd` and `oslo-crossval-master` in
+`functional-tests.yml`; `nightly-legs` and `measure` in `nightly-matrix.yml`;
+and `coverage-fuzz` in `coverage-fuzz.yml`.
 
 `tools/ci/check-runner-labels.py` enforces that correspondence, as a
 `ci-tooling` step on every pull request. It parses the workflows rather than

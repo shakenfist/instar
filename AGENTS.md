@@ -218,7 +218,7 @@ Per-format feature detail is in
   `pull_request` job also needs an entry in `.github/fork-exposure.json`,
   or the fleet's fork-inventory audit fails.
 
-- **A job that consumes testdata carries three things, and may not run on
+- **A job that consumes testdata carries three things, unless it runs on
   the `claude-code` fleet.** `instar`, `debian-13` and
   `TESTDATA_REQUIRE_CACHE: '1'` go together on any job whose own `run:`
   invokes `prepare-testdata.sh`; `tools/ci/check-runner-labels.py` fails
