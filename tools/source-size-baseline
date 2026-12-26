@@ -12,7 +12,7 @@
 
 2006 scripts/create-vhd-testdata.sh
 6579 scripts/differential-fuzz.py
-3119 src/crates/create/src/lib.rs
+3203 src/crates/create/src/lib.rs
 3308 src/crates/create/tests/round_trip.rs
 1503 src/crates/dmg/src/tests.rs
 1694 src/crates/fetch-protocol/src/client.rs

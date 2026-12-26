@@ -247,6 +247,47 @@ fn header_capacity_field_updated() {
     assert_eq!(cap, (8u64 << 30) / 512);
 }
 
+#[test]
+fn capacity_is_the_size_asked_for_not_the_next_grain() {
+    // 16 MiB + 512 bytes: one sector past a 64 KiB grain. qemu-img
+    // records the size it was given -- `qemu-img create -f vmdk q.vmdk
+    // 16777728` writes capacity 32769 -- where rounding on to the next
+    // grain records 32896, claiming 64512 bytes of address space the
+    // caller never asked for (issue #904).
+    let target = (16u64 << 20) + 512;
+    let bytes = build_starting_vmdk(1u64 << 20, 65536);
+    let opts = opts_from_image(&bytes, target, false);
+    let mut scratch = vec![0u8; VMDK_SCRATCH];
+    let plan = plan_resize_vmdk(&opts, &mut scratch).expect("plan");
+
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+    let (cap, ext_size, _cid, _pcid, _name) = read_post_resize(&file);
+
+    assert_eq!(cap, target / 512, "header capacity");
+    // The descriptor's extent line carries the same figure, so the two
+    // cannot disagree about how large the image is.
+    assert_eq!(ext_size, target / 512, "extent line size");
+}
+
+#[test]
+fn a_grain_aligned_capacity_is_unchanged() {
+    // The common case, pinned so that the fix above is not read as
+    // licence to stop rounding where rounding was right: a size that is
+    // already a whole grain records exactly itself, as it always did.
+    let target = 8u64 << 30;
+    let bytes = build_starting_vmdk(1u64 << 30, 65536);
+    let opts = opts_from_image(&bytes, target, false);
+    let mut scratch = vec![0u8; VMDK_SCRATCH];
+    let plan = plan_resize_vmdk(&opts, &mut scratch).expect("plan");
+
+    let mut file = bytes.clone();
+    apply_resize(&mut file, &plan);
+    let (cap, ext_size, _cid, _pcid, _name) = read_post_resize(&file);
+    assert_eq!(cap, target / 512);
+    assert_eq!(ext_size, target / 512);
+}
+
 // ---------------------------------------------------------------------------
 // Crash-safety ordering
 // ---------------------------------------------------------------------------
