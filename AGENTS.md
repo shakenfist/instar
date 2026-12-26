@@ -119,6 +119,17 @@ Per-format feature detail is in
   is read by the privileged side and passed over the protocol. See
   [docs/crates/fetch-protocol.md](docs/crates/fetch-protocol.md).
 
+- **`REVIEWS.md` and `.vscode/*.weaudit*` are generated; never edit
+  them by hand.** They are the whole-file human review state, rewritten
+  from weAudit's marks by `tools/review-tracking.sh`, so a hand edit is
+  discarded by the next `stamp`, `prune` or `regen` -- silently,
+  because what replaces it looks like an ordinary regeneration. Adding
+  a file type to the tree means deciding whether it is reviewable:
+  `.vscode/review-scope.toml` must name it in `include` or `exclude`,
+  or the `review-scope-completeness` audit fails. See "Review tracking"
+  in
+  [docs/development/conventions.md](docs/development/conventions.md).
+
 - **Never call `.unwrap()` in production code.** The workspace enables
   clippy's `unwrap_used` lint and CI runs `-D warnings`, so a new unwrap
   fails lint. Use `?` and proper error propagation, or

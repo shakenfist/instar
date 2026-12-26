@@ -19,11 +19,36 @@ name: CodeQL
 
 permissions: {}
 
+# The paths-ignore blocks drop the whole-file review state (REVIEWS.md
+# and .vscode/*.weaudit*; see "Review tracking" in
+# docs/development/conventions.md) and .vscode/review-scope.toml with
+# it: none of the four is Python or a workflow, so there is nothing
+# here to analyse. functional-tests.yml deliberately keeps the scope
+# config in its gate, because there it decides what reaches lint and
+# the automated reviewer.
+#
+# A trigger filter stops the workflow rather than skipping a job, so
+# the check never reports at all -- safe only while `Analyze` backs no
+# required status check, as it does not here. Make it required and this
+# has to move to a check_paths job, as the fleet template does.
 on:
   push:
     branches: [develop]
+    # Spelled out on both triggers rather than shared through a YAML
+    # anchor: GitHub Actions does not resolve anchors in a workflow
+    # file.
+    paths-ignore:
+      - 'REVIEWS.md'
+      - '.vscode/*.weaudit'
+      - '.vscode/*.weaudit-shas.json'
+      - '.vscode/review-scope.toml'
   pull_request:
     branches: [develop]
+    paths-ignore:
+      - 'REVIEWS.md'
+      - '.vscode/*.weaudit'
+      - '.vscode/*.weaudit-shas.json'
+      - '.vscode/review-scope.toml'
   schedule:
     - cron: '0 17 * * 2'
 

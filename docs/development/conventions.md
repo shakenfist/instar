@@ -526,6 +526,64 @@ a hard CI failure. Deliberate exclusions live in an allowlist in
 `tools/ci/check-test-partition.py` (currently just the malicious
 suite). See [running the tests](../testing/running.md).
 
+## Review tracking
+
+Every file in review scope is read end to end by a human periodically,
+which is a different thing from reviewing the diffs that changed it:
+the inconsistencies in style, architecture and approach that creep in
+over years of incremental change are invisible in any single diff.
+That state lives in `REVIEWS.md` and `.vscode/*.weaudit*`, and is
+maintained with `tools/review-tracking.sh`, a wrapper around the
+shared helper in
+[shakenfist/development](https://github.com/shakenfist/development/blob/main/docs/code-review-tracking.md).
+Each review is recorded by a signed commit binding the reviewer, the
+date and the exact content reviewed, so a review is discarded
+automatically once the file changes.
+
+In a clone the wrapper is run by hand, never from a git hook: `prune`
+after a pull to discard reviews of files that have since changed,
+`stamp` before committing new marks, `regen` to rebuild `REVIEWS.md`,
+`next` to pick the next unreviewed file, `status` to report coverage at
+HEAD, and `scope-orphans` to list tracked files in neither `include`
+nor `exclude`. On `develop` itself, `prune-reviews.yml` runs `prune`
+and then `import` after every push and once a day, committing the
+result back as shakenfist-bot, and the daily consistency audit in
+shakenfist/development files an issue when five or more in-scope files
+need review.
+
+`REVIEWS.md` is generated. Never edit it by hand: `stamp`, `prune` and
+`regen` all rewrite it from the marks in `.vscode/*.weaudit` and the
+stamped blob SHAs beside them, so a hand edit is discarded by the next
+run of any of the three -- silently, because what replaces it looks
+like an ordinary regeneration. Change the review state and let the
+tooling render it.
+
+`.vscode/review-scope.toml` decides what is in scope, and its comments
+carry the reasoning for each entry. The shape of it: the Rust, shell,
+Python, awk and protobuf sources, the linker scripts that fix the
+guest's memory layout, the workflow and `order.yml` YAML, the TOML,
+JSON and `.conf` configuration that decides what gets built and what is
+allowed into it, the Dockerfiles and requirements manifests, and the
+Markdown. Out of scope: `prototypes/`, which `scripts/check-rust.sh`
+calls archived proofs-of-concept and whose faults nobody will fix;
+`docs/plans/`; the recorded output under `tests/golden/` and the
+measured `tests/stestr-timing.txt`; the two ratchet baselines, which
+the tool rewrites wholesale; `.github/exported-config/`, a snapshot of
+settings configured in the GitHub UI; and `LICENSE`. Every tracked file
+must be in one list or the other -- a file that is out of scope only
+because no `include` pattern happens to name it fails the
+`review-scope-completeness` audit, which is what `scope-orphans`
+reports locally.
+
+The three files copied from shakenfist/development --
+`tools/review-tracking.sh`, `tools/ci-prune-reviews.sh` and
+`.github/workflows/prune-reviews.yml` -- are byte-identical to that
+repository's `templates/review-tracking/`, and the
+`review-tracking-templates` audit holds them that way. Change them
+there and re-copy, never in place: a copy that differs by a character
+has to be reviewed again here instead of inheriting the template's own
+review through `import`.
+
 ## Scripts
 
 - `tools/ci/check-doc-order.py` - Holds each `docs/` directory's `order.yml` to the pages beside it (the `doc-order` hook); its tests, `tools/ci/test_check_doc_order.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
@@ -599,4 +657,6 @@ suite). See [running the tests](../testing/running.md).
 - `tools/ci/publish-stestr-timing.sh` - Opens or updates the one long-lived timing-refresh pull request when a material move has also persisted: with `--previous`, the measurement must be immaterial against the previous night's, and both must be material against the committed file, which holds back a single contended night (its header records the three-night oscillation that made this necessary). Never pushes to `develop`, assigns nobody unless `TIMING_PR_ASSIGNEE` says so, and the same header records why the pull request it opens needs a maintainer to approve its checks
 - `tools/ci/report-nightly-matrix-failure.sh` - Files or updates the `test-failure` issue for a failed nightly leg, naming the distro and the failing tests, with separate deduplication keys for a failed timing refresh and for timings that could not be refreshed at all
 - `tools/ci/test-seed-stestr-timing.sh`, `tools/ci/test-generate-stestr-timing.sh`, `tools/ci/test_compare_stestr_timing.py`, `tools/ci/test-fetch-previous-stestr-timing.sh`, `tools/ci/test-publish-stestr-timing.sh`, `tools/ci/test-report-nightly-matrix-failure.sh` - Tests for those six; the `ci-tooling` CI job runs them all
+- `tools/review-tracking.sh` - Wrapper that finds a `shakenfist/development` clone and passes its arguments to that repository's `scripts/review-tracking.py` (see "Review tracking" above); byte-identical to the template there
+- `tools/ci-prune-reviews.sh` - The CI half: `prune-reviews.yml` runs it on `develop` to prune stale marks, import byte-identical reviews from shakenfist/development and commit the result; byte-identical to the template there, and not run by hand
 - `tools/mermaid-lint.sh` - Wrapper that finds a `shakenfist/actions` clone and runs its checker, which renders every tracked markdown file containing a mermaid fence in the upstream mermaid-cli container (see "Diagrams" above); the push audit's wave 1 runs it, and `mermaid-lint.yml` reaches the same checker through the `mermaid-lint` composite action
