@@ -144,3 +144,49 @@ class TestCheckVhdFooterRounding(InstarTestBase):
             # 2, the corruption class, and not 1, which is a refusal or an
             # I/O error (docs/check.md).
             self.assertEqual(2, rc, f'check should exit 2: {stderr}')
+
+    def test_convert_reads_a_chs_rounded_fixed_vhd(self):
+        """The chain reader finds the footer wherever the file ends.
+
+        `info` now says `vpc`, which routes the image through the VHD
+        chain reader in every data operation, so each of them must find
+        the footer in the padded last sector too.
+        """
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            for size in self.CHS_SIZES:
+                with self.subTest(size=size):
+                    path, length = self._create(td, size)
+                    ours = Path(td) / f'ours-{size}.raw'
+                    theirs = Path(td) / f'theirs-{size}.raw'
+                    _, stderr, rc = self.run_instar_convert(
+                        path, ours, output_format='raw')
+                    self.assertEqual(
+                        0, rc, f'convert of {length} bytes failed: {stderr}')
+                    subprocess.run(
+                        ['qemu-img', 'convert', '-f', 'vpc', '-O', 'raw',
+                         str(path), str(theirs)],
+                        capture_output=True, check=True,
+                        timeout=QEMU_TOOL_TIMEOUT)
+                    self.assertEqual(
+                        self.sha256(theirs), self.sha256(ours),
+                        f'{size}: converted payload differs from qemu-img')
+
+    def test_compare_reads_a_chs_rounded_fixed_vhd(self):
+        """compare finds the footer, and sees the image equal to its payload."""
+        self._require_qemu_img()
+        with tempfile.TemporaryDirectory() as td:
+            for size in self.CHS_SIZES:
+                with self.subTest(size=size):
+                    path, length = self._create(td, size)
+                    raw = Path(td) / f'payload-{size}.raw'
+                    subprocess.run(
+                        ['qemu-img', 'convert', '-f', 'vpc', '-O', 'raw',
+                         str(path), str(raw)],
+                        capture_output=True, check=True,
+                        timeout=QEMU_TOOL_TIMEOUT)
+                    _, stderr, rc = self.run_instar_compare(path, raw)
+                    self.assertEqual(
+                        0, rc,
+                        f'a fixed VHD of {length} bytes differs from its own '
+                        f'payload: {stderr}')
