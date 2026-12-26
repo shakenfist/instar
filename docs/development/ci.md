@@ -27,16 +27,19 @@ gh workflow run functional-tests.yml --ref <branch>
 ```
 
 A dispatched run is not the merge-queue run the release `ci-gate` requires;
-see [releases.md](releases.md).
+see [releases.md](releases.md). It also skips `ci-tooling`, which is gated
+to `pull_request`, so those guards are only re-run by pushing a commit.
 
 Anyone else, including fork contributors, should push an empty commit
 (`git commit --allow-empty`) or ask a maintainer.
 
 The `retest` and `fix` bot commands, and the `test-drift-fix` schedule, were
-retired here on purpose. Suite drift against a fresh instar-testdata is now
-found by the nightly matrix, which files an issue per failed leg, or at
-pull-request time; nothing else re-runs the suite on a schedule. A later sync from the shared `ci-review-automation`
-template should not restore them.
+retired here on purpose. The nightly matrix files an issue per failed leg,
+so tests that start failing against a fresh instar-testdata are still
+found. Onboarding a new testdata image is now manual (the
+`instar-add-test-image` skill), and nothing reports an image that no test
+covers. A later sync from the shared `ci-review-automation` template should
+not restore the retired lanes.
 
 ### GitHub issues
 
