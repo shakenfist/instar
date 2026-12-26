@@ -928,17 +928,19 @@ pub fn plan_vmdk<'a>(
     let grain_size_sectors: u64 = opts.grain_size as u64 / SECTOR;
     let gtes_per_gt: u32 = vmdk::DEFAULT_NUM_GTES_PER_GT;
 
-    // Capacity (round up virtual_size to grain boundary, then to sector).
-    // `div_ceil(_, grain) * grain` can exceed u64::MAX when virtual_size is
-    // close to u64::MAX (e.g. fuzzer-generated inputs). Surface as Overflow
-    // rather than panicking under overflow-checks=on.
-    let grain_size_bytes = opts.grain_size as u64;
-    let capacity_bytes = opts
-        .virtual_size
-        .div_ceil(grain_size_bytes)
-        .checked_mul(grain_size_bytes)
-        .ok_or(CreateError::Overflow)?;
-    let capacity_sectors = capacity_bytes / SECTOR;
+    // The capacity the image declares, in sectors: the size asked for,
+    // rounded up to a whole 512-byte sector and no further. qemu-img
+    // records the size it was given -- `qemu-img create -f vmdk q.vmdk
+    // 16777728` writes capacity 32769 in both the header and the extent
+    // line -- and rounding on to the next grain recorded up to a grain
+    // less a sector of address space the caller never asked for (issue
+    // #904).
+    //
+    // The grain directory is still sized to cover whole grains, by the
+    // `div_ceil` below: the capacity is what the image says it holds, and
+    // the directory is how much metadata stands behind it. The two are not
+    // the same number.
+    let capacity_sectors = opts.virtual_size.div_ceil(SECTOR);
 
     // GD entries cover the full virtual size. The GD is a flat u32 array
     // in the on-disk header, so the entry count must fit in u32; reject
@@ -2485,6 +2487,87 @@ mod vmdk_plan_tests {
     }
 
     #[test]
+    fn plan_vmdk_records_the_size_asked_for_not_the_next_grain() {
+        // 16 MiB + 512 bytes: one sector past a 64 KiB grain. qemu-img
+        // 10.0.13 records 32769 sectors for the same request, in both the
+        // header and the descriptor's extent line; rounding on to the next
+        // grain recorded 32896, claiming 64512 bytes of address space the
+        // caller never asked for (issue #904).
+        let target: u64 = (16 << 20) + 512;
+        let opts = default_opts(target);
+        let bytes = run(&opts);
+        let parsed = vmdk::Vmdk4Header::parse(&bytes).expect("parse header");
+        assert_eq!(parsed.virtual_size, target);
+
+        // The extent line has to agree with the header: a descriptor that
+        // declares a different size is an image whose two readers disagree.
+        let desc = &bytes[512..512 + (vmdk::DESC_SECTORS * 512) as usize];
+        let end = desc.iter().position(|&b| b == 0).unwrap_or(desc.len());
+        let text = core::str::from_utf8(&desc[..end]).expect("descriptor utf8");
+        let extent = text
+            .lines()
+            .find(|l| l.starts_with("RW "))
+            .expect("extent line");
+        let declared: u64 = extent
+            .split_whitespace()
+            .nth(1)
+            .expect("extent line sector count")
+            .parse()
+            .expect("extent line sector count is a number");
+        assert_eq!(declared, target / 512, "extent line in {text}");
+    }
+
+    #[test]
+    fn plan_vmdk_rounds_a_sub_sector_size_up_to_a_whole_sector() {
+        // A capacity is a count of 512-byte sectors, so a size that is not
+        // a whole number of them has to round up: truncating would drop the
+        // final partial sector, and the bytes there are part of the image
+        // the caller asked for. The CLI rounds before it gets here, so only
+        // a direct caller of this function can see the difference -- which
+        // is why it is pinned here rather than through `instar create`.
+        let opts = default_opts(1000);
+        let bytes = run(&opts);
+        let parsed = vmdk::Vmdk4Header::parse(&bytes).expect("parse header");
+        assert_eq!(parsed.virtual_size, 1024, "1000 bytes needs two sectors");
+
+        // qemu-img agrees: `qemu-img create -f vmdk q.vmdk 1000` records
+        // capacity 2, measured against qemu-img 10.0.13.
+        let opts = default_opts(513);
+        let bytes = run(&opts);
+        let parsed = vmdk::Vmdk4Header::parse(&bytes).expect("parse header");
+        assert_eq!(parsed.virtual_size, 1024);
+    }
+
+    #[test]
+    fn plan_vmdk_still_reaches_the_last_sector_of_a_partial_grain() {
+        // The capacity is no longer a whole number of grains, so the grain
+        // directory is the thing that must still round up: its entries have
+        // to reach the image's final sector, or the last partial grain has
+        // no metadata behind it and the bytes there cannot be written. The
+        // file length is the evidence -- the plan reserves the directory it
+        // sized, so a directory sized by truncation leaves a shorter file.
+        let target: u64 = (16 << 20) + 512;
+        let opts = default_opts(target);
+        let bytes = run(&opts);
+        let parsed = vmdk::Vmdk4Header::parse(&bytes).expect("parse header");
+        let grain_sectors = parsed.grain_size_sectors;
+        let full = vmdk::Vmdk4HeaderFull::parse(&bytes[..512]).expect("parse full header");
+        let sectors_per_gt = full.num_gtes_per_gt as u64 * grain_sectors;
+        let gd_entries = (target / 512).div_ceil(sectors_per_gt);
+        assert!(
+            gd_entries * sectors_per_gt >= target / 512,
+            "the grain tables stop short of the image's last sector"
+        );
+        // And the grain directory the plan actually wrote is that large.
+        let gd_bytes = gd_entries as usize * 4;
+        let gd_offset = full.gd_offset_sectors as usize * 512;
+        assert!(
+            bytes.len() >= gd_offset + gd_bytes,
+            "the file is too short to hold {gd_entries} grain-directory entries"
+        );
+    }
+
+    #[test]
     fn plan_vmdk_stream_optimized_round_trips() {
         let mut opts = default_opts(1 << 20);
         opts.subformat = VmdkSubformat::StreamOptimized;
@@ -2549,11 +2632,12 @@ mod vmdk_plan_tests {
 
     #[test]
     fn plan_vmdk_rejects_capacity_overflow() {
-        // virtual_size = u64::MAX with the largest valid grain rounds up
-        // past u64::MAX in the capacity computation. Must return Overflow,
-        // not panic. Regression test for coverage-fuzz panics at lib.rs:526
+        // virtual_size = u64::MAX must return Overflow, not panic.
+        // Regression test for coverage-fuzz panics at lib.rs:526
         // (github.com/shakenfist/instar issues #309, #314, #318, #322,
-        // #328, #331, #339).
+        // #328, #331, #339). The refusal comes from the grain-directory
+        // entry count, which such a size pushes past u32; the capacity
+        // itself no longer multiplies, so it cannot overflow there.
         let mut opts = default_opts(u64::MAX);
         opts.grain_size = 65536;
         let mut scratch = vec![0u8; VMDK_MAX_METADATA_SCRATCH];
