@@ -38,7 +38,10 @@ use core::panic::PanicInfo;
 
 use shared::{
     bitmap::{BitmapContext, BitmapSetResult},
-    format_detection::{detect_format_from_header, detect_vhd_footer, QCOW2_MAGIC},
+    format_detection::{
+        detect_format_from_header, detect_vhd_footer, vhd_footer_location, QCOW2_MAGIC,
+        VHD_FOOTER_SIZE,
+    },
     validate_call_table, CallTable, ChainConfig, ChainExtent, CheckConfig, CheckResult,
     DifferencingRefusal, ImageFormat, CALL_TABLE_ADDR, MAX_SECTOR_SIZE,
 };
@@ -252,8 +255,8 @@ pub unsafe extern "C" fn _start() -> u64 {
     let actual_size = input_capacity.saturating_mul(input_sector_size as u64);
     // The file's own length. `actual_size` is the device's, rounded up to a
     // whole input sector, so a footer counted back from it lands in padding.
-    // Only the VMDK footer uses it so far: a fixed VHD's footer is still
-    // read from the last device sector, here and in check_vhd.
+    // Both trailing footers are found from it: a streamOptimized VMDK's
+    // (issue #1141) and a fixed VHD's (issue #1162).
     let file_length = config.file_length(actual_size);
 
     (call_table.verbose_print)(b"check: reading header\n\0".as_ptr());
@@ -285,19 +288,30 @@ pub unsafe extern "C" fn _start() -> u64 {
         detect_format_from_header(&buffer, input_sector_size, false)
     };
 
-    // If format is still Raw and we're not in unsafe_quirks mode, check for VHD footer
-    // (fixed VHDs have their signature at the end of the file)
+    // If format is still Raw and we're not in unsafe_quirks mode, check for
+    // a VHD footer: a fixed VHD's is the file's last 512 bytes, which is
+    // the start of the device's last sector only when the file ends 512
+    // bytes into it. It is found from the file's length, and shifted to the
+    // front of the buffer so that `detect_vhd_footer` takes it as it takes
+    // the copy a dynamic VHD keeps at offset 0 (issue #1162).
     if format == ImageFormat::Raw && !unsafe_quirks && input_capacity > 0 {
-        let last_sector = input_capacity - 1;
-        let mut footer_buffer = [0u8; MAX_SECTOR_SIZE];
-        if (call_table.read_input_sector)(
-            0,
-            last_sector,
-            footer_buffer.as_mut_ptr(),
-            input_sector_size,
-        ) {
-            bytes_read += input_sector_size as u64;
-            format = detect_vhd_footer(&footer_buffer);
+        if let Some((footer_sector, offset_in_sector)) =
+            vhd_footer_location(file_length, input_capacity, input_sector_size)
+        {
+            let mut footer_buffer = [0u8; MAX_SECTOR_SIZE];
+            if (call_table.read_input_sector)(
+                0,
+                footer_sector,
+                footer_buffer.as_mut_ptr(),
+                input_sector_size,
+            ) {
+                bytes_read += input_sector_size as u64;
+                if offset_in_sector > 0 {
+                    footer_buffer
+                        .copy_within(offset_in_sector..offset_in_sector + VHD_FOOTER_SIZE, 0);
+                }
+                format = detect_vhd_footer(&footer_buffer);
+            }
         }
     }
 
@@ -490,6 +504,7 @@ pub unsafe extern "C" fn _start() -> u64 {
                     call_table,
                     input_sector_size,
                     actual_size,
+                    file_length,
                 );
                 // check_vhd sets image_end_offset; fall back to actual_size
                 if result.image_end_offset == 0 {
@@ -2365,6 +2380,7 @@ unsafe fn check_vhd(
     call_table: &CallTable,
     sector_size: usize,
     actual_size: u64,
+    file_length: u64,
 ) -> u64 {
     let mut bytes_read: u64 = 0;
     let input_capacity = (call_table.get_input_capacity)(0);
@@ -2380,26 +2396,32 @@ unsafe fn check_vhd(
         // Footer found at start — dynamic or differencing VHD
         (f, header)
     } else {
-        // Try last sector (fixed VHDs)
-        if input_capacity == 0 {
+        // Try the file's last 512 bytes (fixed VHDs). Detection found the
+        // footer there; this re-reads it because detection does not pass
+        // the buffer on. It is not the start of the device's last sector
+        // unless the file ends 512 bytes into it, so it is located from
+        // the file's own length and shifted to the front of the buffer
+        // (issue #1162).
+        let Some((footer_sector, offset_in_sector)) =
+            vhd_footer_location(file_length, input_capacity, sector_size)
+        else {
             result.corruptions += 1;
             result.total_errors += 1;
             result.flags |= CheckResult::FLAG_HAS_CORRUPTIONS;
             return bytes_read;
-        }
-        // We already read the last sector during format detection,
-        // but we need to re-read it here to get the buffer.
-        // (The format detection code doesn't pass the buffer to us.)
-        let last_sector = input_capacity - 1;
+        };
         // Use a static buffer on the stack
         let mut last_buf = [0u8; MAX_SECTOR_SIZE];
-        if !(call_table.read_input_sector)(0, last_sector, last_buf.as_mut_ptr(), sector_size) {
+        if !(call_table.read_input_sector)(0, footer_sector, last_buf.as_mut_ptr(), sector_size) {
             result.corruptions += 1;
             result.total_errors += 1;
             result.flags |= CheckResult::FLAG_HAS_CORRUPTIONS;
             return bytes_read;
         }
         bytes_read += sector_size as u64;
+        if offset_in_sector > 0 {
+            last_buf.copy_within(offset_in_sector..offset_in_sector + VHD_FOOTER_SIZE, 0);
+        }
 
         match vhd::VhdFooter::parse(&last_buf) {
             Some(f) => {
@@ -2439,11 +2461,13 @@ unsafe fn check_vhd(
                         b"check: fixed VHD has non-empty data_offset\n\0".as_ptr(),
                     );
                 }
-                // Fixed VHD: virtual size must fit in the device
-                // (actual_size may be padded to sector boundaries by VMM)
+                // Fixed VHD: the payload and its footer must both be in
+                // the file. Against the file's own length, not the device's
+                // capacity, which is rounded up to a whole input sector and
+                // so hides a truncation of up to a sector less one byte.
                 if f.disk_type == vhd::DISK_TYPE_FIXED {
                     let min_expected = f.current_size.saturating_add(vhd::FOOTER_SIZE as u64);
-                    if actual_size < min_expected {
+                    if file_length < min_expected {
                         result.corruptions += 1;
                         result.total_errors += 1;
                         (call_table.debug_print)(b"check: fixed VHD truncated\n\0".as_ptr());
@@ -2452,7 +2476,9 @@ unsafe fn check_vhd(
                     let total_sectors = f.current_size / 512;
                     result.clusters_checked = total_sectors;
                     result.clusters_allocated = total_sectors;
-                    result.image_end_offset = actual_size;
+                    // Where the image ends, which is the end of its file and
+                    // not of the padding after it.
+                    result.image_end_offset = file_length;
                 }
                 if result.corruptions > 0 {
                     result.flags |= CheckResult::FLAG_HAS_CORRUPTIONS;

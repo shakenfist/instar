@@ -2048,6 +2048,13 @@ pub struct InfoConfig {
     /// When non-zero, memory at ARGON2_MEM_BASE is available for
     /// Argon2id key derivation (LUKS v2 decryption).
     pub argon2_mem_size: u64,
+
+    /// Length in bytes of the file on device 0, or zero when the host
+    /// did not say. The device's capacity is that length rounded up to a
+    /// whole input sector (64 KiB by default), so anything counted from
+    /// the end of the file -- a fixed VHD's footer, a LUKS payload's
+    /// extent -- has to be counted back from this, not from the capacity.
+    pub input_byte_length: u64,
 }
 
 impl InfoConfig {
@@ -2079,12 +2086,27 @@ impl InfoConfig {
             _pad: 0,
             passphrase: [0; INFO_CONFIG_MAX_PASSPHRASE],
             argon2_mem_size: 0,
+            input_byte_length: 0,
         }
     }
 
     /// Check if config is valid
     pub fn is_valid(&self) -> bool {
         self.magic == Self::MAGIC
+    }
+
+    /// The length of the file on device 0, given its padded `capacity_bytes`.
+    ///
+    /// The host's figure when it gave one that fits the device, otherwise
+    /// the capacity. A figure past the capacity would point reads at
+    /// sectors the device does not have.
+    pub fn file_length(&self, capacity_bytes: u64) -> u64 {
+        if self.is_valid() && self.input_byte_length > 0 && self.input_byte_length <= capacity_bytes
+        {
+            self.input_byte_length
+        } else {
+            capacity_bytes
+        }
     }
 
     /// Check if detailed flag is set
