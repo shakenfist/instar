@@ -269,7 +269,7 @@ re-sync as the reason.
 
 There is no cap and nothing is ever forced to split. Every tracked
 source file over 1,500 lines is listed in `tools/source-size-baseline`
-with its length. An entry is a floor with 5% of headroom above it: a
+with a floor at or under its length. An entry is a floor with 5% of headroom above it: a
 listed file may stay that long for ever and may grow up to 5% past its
 entry without any edit, which also stops two pull requests that both
 grow one file conflicting over that line. Growing further, or a new file
@@ -289,8 +289,8 @@ Four things follow that are easy to get wrong:
   grown.
 - **Headroom is noted, not failed, and `--update` never spends it.**
   Growth inside the 5% band prints a note rather than failing, which is
-  why the hook is `verbose`. The note stays until the file shrinks, the
-  entry is raised by hand, or the file is split. The comment-block
+  why the hook is `verbose`. The note clears when the file is back at or under its
+  entry, or the entry is raised to at least the file's length. The comment-block
   baseline has no headroom.
 - **Never buy lines back by deleting comments or docstrings.** The
   tool counts lines and cannot tell the difference; the block counts
@@ -365,8 +365,8 @@ own reach suggests.
 library and binaries and nothing else: a `#[cfg(test)]` module is not
 built, an integration test under `tests/` is not built, and no test
 function is flagged however long it is. This is the biggest of the
-four by volume -- `src/crates/create/tests/round_trip.rs` is 3,301
-lines in `tools/source-size-baseline`. It is the absence of a flag
+four by volume -- `src/crates/create/tests/round_trip.rs` is over 3,300
+lines. It is the absence of a flag
 rather than an exclusion, so adding `--all-targets` is what closes it,
 at the cost of a longer clippy run and a fresh set of exemptions. The
 measurement in `src/clippy.toml` was taken on the same footing, over
