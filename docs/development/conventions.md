@@ -176,8 +176,9 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   and a runaway test takes the host instead. It runs on a change to the
   `Makefile` or to the check.
 - `source-size-ratchet`, which fails when a source file over 1,500
-  lines has grown more than 5% past its entry in `tools/source-size-baseline`, or
-  has crossed 1,500 without one, or a comment block over fifteen lines
+  lines has grown more than 5% past its entry in
+  `tools/source-size-baseline`, or has crossed 1,500 without one, or a
+  comment block over fifteen lines
   has grown past its file's entry in `tools/comment-block-baseline`.
   See "Source file size" below.
 
@@ -277,7 +278,7 @@ diff a reviewer cannot scroll past -- and say in the pull request
 description why the file should grow rather than split. Raising an entry
 is allowed: it *is* the stated reason the block asks for.
 
-Three things follow that are easy to get wrong:
+Four things follow that are easy to get wrong:
 
 - **Shrinking needs nothing.** An entry higher than its file is not a
   failure. `python3 -I tools/source-size-ratchet.py --update` lowers

@@ -422,7 +422,6 @@ copy lives in shakenfist/development at
       and no failure. The ratchet names every such file on every run,
       which is why the hook is `verbose: true`, but naming it is all it
       does; reading that growth is the auditor's.
-
     - **800 to 1,500 lines.** The ratchet's threshold is 1,500, so a
       file growing through the candidate-to-split band is invisible to
       it. `tools/audit/source-size.sh` over the audit scope is wave 2's
