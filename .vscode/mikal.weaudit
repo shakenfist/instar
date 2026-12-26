@@ -1,0 +1,186 @@
+{
+  "clientRemote": "",
+  "gitRemote": "",
+  "gitSha": "",
+  "treeEntries": [],
+  "auditedFiles": [
+    {
+      "path": ".claude/skills/instar-debug/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/instar-debug",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/build-and-test/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/build-and-test",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/correct-fixes/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/correct-fixes",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/documentation-updates/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/documentation-updates",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/error-handling/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/error-handling",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/instar-add-test-image/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/instar-add-test-image",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/instar-calltable/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/instar-calltable",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/instar-format/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/instar-format",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/instar-new-op/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/instar-new-op",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/pr-preparation/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/pr-preparation",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/testing-discipline/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/testing-discipline",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/verbose-print/SKILL.md",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills/verbose-print",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/skills",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude/settings.json",
+      "author": "mikal"
+    },
+    {
+      "path": ".claude",
+      "author": "mikal"
+    },
+    {
+      "path": ".devcontainer/rust-lint/Dockerfile",
+      "author": "mikal"
+    },
+    {
+      "path": ".devcontainer/rust-lint",
+      "author": "mikal"
+    },
+    {
+      "path": ".devcontainer",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/agent-context.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/codeql-analysis.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/coverage-fuzz.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/differential-fuzz.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/export-repo-config.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/functional-tests.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/lint.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/mermaid-lint.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/nightly-matrix.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/pr-re-review.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/prune-reviews.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/rust-nightly-bump.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/supply-chain.yml",
+      "author": "mikal"
+    }
+  ],
+  "partiallyAuditedFiles": [],
+  "resolvedEntries": []
+}
