@@ -294,6 +294,37 @@ Bochs, cloop, and DMG. The five entries below record the deliberate
 divergences this introduced, plus the closure of a pre-existing consumer
 defect the work surfaced along the way.
 
+### Fixed VHD Footer Probing vs qemu's Cookie-at-Offset-Zero Probe
+
+**Classification: Safe Quirk**
+
+#### Observed Behavior
+
+A fixed VHD carries no header: its only `conectix` block is the footer in
+the file's last 512 bytes. qemu-img's `vpc` probe looks only at offset 0,
+so it reports every fixed VHD as `raw` — including the ones it writes
+itself. instar probes the footer by content, as it does the DMG trailer,
+and reports `vpc`.
+
+#### instar Behavior
+
+The footer is the file's last 512 bytes, and instar finds it there at any
+file length and any `--sector-size`. That is worth stating because it was
+not always so: the device's capacity is the file's length rounded up to a
+whole input sector, 64 KiB by default, and a footer counted back from the
+capacity is found only when the file happens to end exactly 512 bytes into
+its final sector. `qemu-img create -f vpc -o subformat=fixed` rounds the
+size to whole CHS geometry, so its images are the misread case, and before
+issue #1162 they were reported as `unknown` by `info` and `raw` by
+`check`; `-o force_size=on`, which does not round, was reported as `vpc`.
+The format instar reports no longer depends on the image's length or on
+the sector size the device was given.
+
+`check` validates such an image as a VHD, which includes comparing its
+declared size against the file's own length: a fixed VHD truncated by less
+than one input sector fits inside the device's padding, so the padded
+capacity cannot see it.
+
 ### DMG Detection: Content-Based Trailer Probing vs qemu's Filename Extension
 
 **Classification: Safe Quirk**

@@ -322,6 +322,45 @@ pub fn detect_format_from_header(buffer: &[u8], len: usize, _extra_detail: bool)
 /// footer that constrains the other 500 bytes, so it is verified here
 /// rather than at each of the four sites that promote a tail to VHD.
 ///
+/// Where a fixed VHD's footer lies on the device: the sector holding it,
+/// and its offset within that sector.
+///
+/// The footer is the file's last 512 bytes. `file_length` must therefore
+/// be the file's own and not the device's capacity, which is that length
+/// rounded up to a whole input sector: counting back from the capacity
+/// finds the footer only when the file ends exactly 512 bytes into its
+/// final sector, and lands in the padding after the image for every other
+/// length (issue #1162). qemu-img's own default fixed VHDs are
+/// CHS-rounded, so they are the misread case.
+///
+/// `None` when there is no footer to read: a file shorter than one, a
+/// footer past the device's last sector, or one straddling two sectors,
+/// which a file whose length is not a whole number of 512-byte sectors
+/// can produce and no fixed VHD has.
+pub fn vhd_footer_location(
+    file_length: u64,
+    input_capacity: u64,
+    input_sector_size: usize,
+) -> Option<(u64, usize)> {
+    // Before the division below: a guest operation that triple-faults on a
+    // zero sector size is a worse answer than no footer. A sector too small
+    // to hold a footer is refused by the straddle test further down
+    // whatever this says, so this guard is here for the divisor alone.
+    if input_sector_size == 0 {
+        return None;
+    }
+    let footer_byte_offset = file_length.checked_sub(VHD_FOOTER_SIZE as u64)?;
+    let footer_sector = footer_byte_offset / input_sector_size as u64;
+    if footer_sector >= input_capacity {
+        return None;
+    }
+    let offset_in_sector = (footer_byte_offset % input_sector_size as u64) as usize;
+    if offset_in_sector + VHD_FOOTER_SIZE > input_sector_size {
+        return None;
+    }
+    Some((footer_sector, offset_in_sector))
+}
+
 /// A buffer shorter than a whole footer cannot be checked, and an
 /// unverifiable footer is not a verified one, so it reads as `Raw`. Every
 /// production caller passes at least one 512-byte sector.
@@ -989,5 +1028,83 @@ mod tests {
         let negative: u64 = 0x8000_0000_0000_0001;
         buf[sector_count_idx..sector_count_idx + 8].copy_from_slice(&negative.to_be_bytes());
         assert_eq!(dmg_sector_count(&buf, len, koly_offset), None);
+    }
+    /// A device sector count for a file of `len` bytes, as the VMM
+    /// advertises it: the length rounded up to a whole sector.
+    fn capacity(len: u64, sector_size: usize) -> u64 {
+        len.div_ceil(sector_size as u64)
+    }
+
+    #[test]
+    fn vhd_footer_location_finds_a_chs_rounded_fixed_vhd() {
+        // `qemu-img create -f vpc -o subformat=fixed f.vhd 10M` is 10514944
+        // bytes, which is 29184 past a whole 64 KiB sector. Counting back
+        // from the device's capacity put the footer at the start of sector
+        // 160, where the payload's last bytes are; the file's last 512
+        // bytes are 28672 into it.
+        let len: u64 = 10514944;
+        let sector_size = 65536;
+        assert_eq!(
+            vhd_footer_location(len, capacity(len, sector_size), sector_size),
+            Some((160, 28672))
+        );
+    }
+
+    #[test]
+    fn vhd_footer_location_finds_a_force_size_fixed_vhd() {
+        // The one length the old reading got right: 512 bytes past a whole
+        // sector, so the footer is the start of the final partial sector.
+        let len: u64 = 1049088;
+        let sector_size = 65536;
+        assert_eq!(
+            vhd_footer_location(len, capacity(len, sector_size), sector_size),
+            Some((16, 0))
+        );
+    }
+
+    #[test]
+    fn vhd_footer_location_follows_the_sector_size() {
+        // The same file under `--sector-size 512`: a whole number of
+        // sectors, so the footer is the last one of them.
+        let len: u64 = 1049088;
+        assert_eq!(
+            vhd_footer_location(len, capacity(len, 512), 512),
+            Some((2048, 0))
+        );
+    }
+
+    #[test]
+    fn vhd_footer_location_refuses_a_file_too_short_to_hold_one() {
+        assert_eq!(vhd_footer_location(0, 0, 65536), None);
+        assert_eq!(vhd_footer_location(511, 1, 65536), None);
+    }
+
+    #[test]
+    fn vhd_footer_location_refuses_a_footer_past_the_device() {
+        // A length the host overstated: the sector it points at is not on
+        // the device, and reading it would fail or answer for another file.
+        assert_eq!(vhd_footer_location(1049088, 2, 65536), None);
+    }
+
+    #[test]
+    fn vhd_footer_location_refuses_a_straddling_footer() {
+        // A file whose length is not a whole number of 512-byte sectors
+        // puts its last 512 bytes across two device sectors. No fixed VHD
+        // has such a length, and the readers take the footer from one
+        // sector, so it is refused rather than read short.
+        assert_eq!(vhd_footer_location(1000, capacity(1000, 512), 512), None);
+    }
+
+    #[test]
+    fn vhd_footer_location_refuses_a_sector_smaller_than_a_footer() {
+        // Refused by the straddle test: 512 bytes cannot sit inside 256.
+        assert_eq!(vhd_footer_location(4096, 16, 256), None);
+    }
+
+    #[test]
+    fn vhd_footer_location_refuses_a_zero_sector_size() {
+        // The divisor. Without its guard this divides by zero, which in a
+        // guest operation is a triple fault rather than a panic.
+        assert_eq!(vhd_footer_location(4096, 16, 0), None);
     }
 }

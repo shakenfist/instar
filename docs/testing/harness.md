@@ -904,6 +904,9 @@ new module is added here in the same change.
   behaviour. JSON goldens in `tests/golden/snapshot-list/`.
 - `tests/test_version_detection.py` - Detection of the installed qemu-img
   version and the output profile it selects
+- `tests/test_vhd_footer_rounding.py` - A fixed VHD is found by its footer at
+  any file length and any `--sector-size`, built from qemu-img's own
+  CHS-rounded images rather than a fixture, which pins one length
 - `tests/test_vhdx_fixed_fixtures.py` - What qemu's fixed VHDX fixtures
   contain, and what instar reads from them
 - `tests/test_vhdx_structure.py` - Checks the structural VHDX parser in

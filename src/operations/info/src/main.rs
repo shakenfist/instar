@@ -12,9 +12,9 @@ use core::panic::PanicInfo;
 use shared::{
     format_detection::{
         detect_dmg_koly_offset, detect_format_from_header, detect_iso_at_offset, detect_vhd_footer,
-        dmg_sector_count, vhd_footer_checksum_holds, BOCHS_VERSION_2, BOCHS_VERSION_OFFSET,
-        DMG_KOLY_MAGIC, DMG_KOLY_TRAILER_LEN, ISO_MAGIC_BYTE_OFFSET, PARALLELS_MAGIC_V1,
-        VDI_SIGNATURE_OFFSET, VHD_COOKIE,
+        dmg_sector_count, vhd_footer_checksum_holds, vhd_footer_location, BOCHS_VERSION_2,
+        BOCHS_VERSION_OFFSET, DMG_KOLY_MAGIC, DMG_KOLY_TRAILER_LEN, ISO_MAGIC_BYTE_OFFSET,
+        PARALLELS_MAGIC_V1, VDI_SIGNATURE_OFFSET, VHD_COOKIE, VHD_FOOTER_SIZE,
     },
     validate_call_table, CallTable, ImageFormat, InfoConfig, InfoResult, LuksInfo, Qcow2Info,
     VdiInfo, VmdkInfo, ARGON2_MEM_BASE, CALL_TABLE_ADDR, MAX_SECTOR_SIZE, SCRATCH_MEM_BASE,
@@ -143,6 +143,11 @@ pub unsafe extern "C" fn _start() -> u64 {
 
     // Calculate device capacity (may be padded to sector boundary)
     let device_capacity = input_capacity * input_sector_size as u64;
+    // The file's own length. `device_capacity` is the device's, rounded up
+    // to a whole input sector, so a structure found from the end of the
+    // file -- a fixed VHD's footer -- has to be counted back from this
+    // (issue #1162).
+    let file_length = config.file_length(device_capacity);
 
     (call_table.verbose_print)(b"info: reading header\n\0".as_ptr());
 
@@ -188,17 +193,29 @@ pub unsafe extern "C" fn _start() -> u64 {
     // Buffer for VHD footer (may be reused)
     let mut footer_buffer = [0u8; MAX_SECTOR_SIZE];
 
-    // If no format detected from header, try VHD detection (footer at end of file)
+    // If no format detected from header, try VHD detection: the footer is
+    // the file's last 512 bytes, which is not the start of the device's
+    // last sector unless the file happens to end 512 bytes into it. It is
+    // found from the file's length, and shifted to the front of the
+    // buffer so that every reader below takes a footer the same way
+    // wherever it came from (issue #1162).
     if format == ImageFormat::Raw && input_capacity > 0 {
         (call_table.verbose_print)(b"info: checking VHD footer\n\0".as_ptr());
-        let last_sector = input_capacity - 1;
-        if (call_table.read_input_sector)(
-            0,
-            last_sector,
-            footer_buffer.as_mut_ptr(),
-            input_sector_size,
-        ) {
-            format = detect_vhd_footer(&footer_buffer);
+        if let Some((footer_sector, offset_in_sector)) =
+            vhd_footer_location(file_length, input_capacity, input_sector_size)
+        {
+            if (call_table.read_input_sector)(
+                0,
+                footer_sector,
+                footer_buffer.as_mut_ptr(),
+                input_sector_size,
+            ) {
+                if offset_in_sector > 0 {
+                    footer_buffer
+                        .copy_within(offset_in_sector..offset_in_sector + VHD_FOOTER_SIZE, 0);
+                }
+                format = detect_vhd_footer(&footer_buffer);
+            }
         }
     }
 
