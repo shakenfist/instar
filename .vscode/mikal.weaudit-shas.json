@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "files": {
+    ".claude/settings.json": {
+      "sha": "5e8c6e97cc2a8a93c7ad59557718eda31f33f11d",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/build-and-test/SKILL.md": {
+      "sha": "cbd2a12435fdd544b054198ad5478a818662735c",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/correct-fixes/SKILL.md": {
+      "sha": "2e7d26a10380d24ae78097759d39fa3faa979dd2",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/documentation-updates/SKILL.md": {
+      "sha": "34fc8c19967f4b26f55fee73b8afa802f8958adf",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/error-handling/SKILL.md": {
+      "sha": "d00776fa5db03cdd40068d4e07db53ec9fdacfd7",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/instar-add-test-image/SKILL.md": {
+      "sha": "c2cc3ffb7c6f034469506b9091d9eaf7831d1213",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/instar-calltable/SKILL.md": {
+      "sha": "6fb5fca41aa27075997c23657eecc1ab2159e0f2",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/instar-debug/SKILL.md": {
+      "sha": "4027548920235e783a6b632d7c33d7ac12762a5c",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/instar-format/SKILL.md": {
+      "sha": "cc6782c75ee8531155cbba42575c5aeb83e59f1a",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/instar-new-op/SKILL.md": {
+      "sha": "33fcf0860f05c6827d9815e1320ab6b6ddff9a0d",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/pr-preparation/SKILL.md": {
+      "sha": "778976ed2445b63d516773fa88f1c4cbc10d29b7",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/testing-discipline/SKILL.md": {
+      "sha": "b611a487bfa59a79bfe8a04418f6d304a66620e0",
+      "date": "2026-12-26"
+    },
+    ".claude/skills/verbose-print/SKILL.md": {
+      "sha": "7996c5c5c79e221d7c5bda08e9592bc73c3491c6",
+      "date": "2026-12-26"
+    },
+    ".devcontainer/rust-lint/Dockerfile": {
+      "sha": "40be83d3e7c6d3d77f86fd1d7459846da1c9c43a",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/agent-context.yml": {
+      "sha": "057f6290e388db93518e13bc16276200bc5d9977",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/codeql-analysis.yml": {
+      "sha": "6c425ae622e1b3d52a0f1fa29715fcdb8455466e",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/coverage-fuzz.yml": {
+      "sha": "4e8ec43e4f72042d359ee04e392ebea7c5ff077e",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/differential-fuzz.yml": {
+      "sha": "4a4da6d746e59e6ac10b74455228859f5107c385",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/export-repo-config.yml": {
+      "sha": "d199e4e868917440bb6f783e6c7036d94897c662",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/functional-tests.yml": {
+      "sha": "3f5936b6ff8909d2bc474bf8c1dacf1e63766c88",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/lint.yml": {
+      "sha": "600756570be64705b54b3cf16512acc0b55352d5",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/mermaid-lint.yml": {
+      "sha": "b03b52d15c5486cd099dd93c8e75876a03e4fb1f",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/nightly-matrix.yml": {
+      "sha": "d1bfae96ff0cfa127a25b5c9e107305f40a5c248",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/pr-re-review.yml": {
+      "sha": "5d5e2b03ecd52e2d0f1aa30fca95cd0fcd03c8f9",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/prune-reviews.yml": {
+      "sha": "e26503ce741b47a1e1fa6edceae8ab710619ac54",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/release.yml": {
+      "sha": "78deb3e5e6495e6e4e4ab47eabfd8435867a4200",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/rust-nightly-bump.yml": {
+      "sha": "cc04ac4cca58faf6ee44b01ec6092820b2113c2b",
+      "date": "2026-12-26"
+    },
+    ".github/workflows/supply-chain.yml": {
+      "sha": "db55117fc73d3843fe0f7fec08aaaf49a8950a57",
+      "date": "2026-12-26"
+    }
+  }
+}
