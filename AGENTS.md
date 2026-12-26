@@ -222,8 +222,8 @@ Per-format feature detail is in
   job carries none of them.** `instar`, `debian-13` and
   `TESTDATA_REQUIRE_CACHE: '1'` go together on any job whose own `run:`
   invokes `prepare-testdata.sh`; `tools/ci/check-runner-labels.py` fails
-  `ci-tooling` otherwise, and on the label alone for a `claude-code`
-  job. See "The `instar` runner label" in
+  `ci-tooling` otherwise, and on the label alone for a job on the
+  `claude-code` fleet (no such consumer exists today). See "The `instar` runner label" in
   [docs/testing/test-images.md](docs/testing/test-images.md).
 
 - **The call table is append-at-end and versioned.** Adding an entry
