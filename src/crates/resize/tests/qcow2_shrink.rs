@@ -1011,7 +1011,9 @@ fn shrink_refuses_an_l1_table_too_small_for_the_virtual_size() {
     // 3-entry table whose slice is exactly as long as it claims.
     let (bytes, header) = build_starting_image(4u64 << 30, 65536);
     let full = opts_from_image(&bytes, &header, (3u64 << 29) + 4096, true, &[]);
-    for entries in [2u32, 3] {
+    // 4 GiB needs 8 entries; 4..=7 keep the straddle in range and are refused only by the
+    // coverage comparison against the current size.
+    for entries in [2u32, 3, 4, 7] {
         let opts = Qcow2ResizeOpts {
             existing_l1_bytes: &full.existing_l1_bytes[..entries as usize * 8],
             current_l1_entries: entries,
