@@ -26,11 +26,16 @@ on a branch of this repository without pushing a commit:
 gh workflow run functional-tests.yml --ref <branch>
 ```
 
+A dispatched run is not the merge-queue run the release `ci-gate` requires;
+see [releases.md](releases.md).
+
 Anyone else, including fork contributors, should push an empty commit
 (`git commit --allow-empty`) or ask a maintainer.
 
 The `retest` and `fix` bot commands, and the `test-drift-fix` schedule, were
-retired here on purpose. A later sync from the shared `ci-review-automation`
+retired here on purpose. Suite drift against a fresh instar-testdata is now
+found by the nightly matrix, which files an issue per failed leg, or at
+pull-request time; nothing else re-runs the suite on a schedule. A later sync from the shared `ci-review-automation`
 template should not restore them.
 
 ### GitHub issues
@@ -106,7 +111,8 @@ notice.
 ### Capturing Claude Code output in unattended runs
 
 `pr-re-review.yml` still runs Claude Code unattended, via
-`shakenfist/actions/review-pr-with-claude`. Measured at CLI 2.1.238:
+`shakenfist/actions/review-pr-with-claude`, which implements the output
+parsing; these are the measurements (CLI 2.1.238) it is built on:
 
 - Plain `--output-format json` is written atomically at exit, so a run killed
   by a job timeout leaves nothing; `--output-format stream-json --verbose`
