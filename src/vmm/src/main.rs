@@ -4662,6 +4662,12 @@ fn execute_info_operation_on(
     guest_mem
         .write_obj(info_flags, GuestAddress(OPERATION_CONFIG_ADDR + 4))
         .sandbox()?;
+    // The input's own length (offset 280), not the capacity its device
+    // advertises: `input_size` here is what the probe measured, and a
+    // trailing footer is counted back from it.
+    guest_mem
+        .write_obj(input_size, GuestAddress(OPERATION_CONFIG_ADDR + 280))
+        .sandbox()?;
 
     // Create device set for managing virtio-block devices
     let mut device_set = DeviceSet::new();
@@ -17995,8 +18001,18 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     let argon2_mem_size: u64 = guest_mem_size.saturating_sub(GUEST_MEM_SIZE);
     guest_mem.write_obj(argon2_mem_size, GuestAddress(OPERATION_CONFIG_ADDR + 272))?;
 
+    // The length of the file on device 0 (offset 280), which the guest
+    // counts a trailing footer and a LUKS payload back from: the device's
+    // capacity is that length rounded up to a whole sector, so neither can
+    // be found from the capacity. `device_size` and not `apparent_size`,
+    // because a device node's stat carries no length (#1030) and a remote
+    // object has only the length its protocol reported.
+    guest_mem.write_obj(input.device_size, GuestAddress(OPERATION_CONFIG_ADDR + 280))?;
+
     debug!(
-        "Wrote info config at 0x{OPERATION_CONFIG_ADDR:x} (flags=0x{info_flags:x}, argon2_mem_size={argon2_mem_size})"
+        "Wrote info config at 0x{OPERATION_CONFIG_ADDR:x} (flags=0x{info_flags:x}, \
+         argon2_mem_size={argon2_mem_size}, input_byte_length={})",
+        input.device_size
     );
 
     // Create device set for managing virtio-block devices

@@ -1711,9 +1711,9 @@ impl VhdState {
             }
             *bytes_read += sector_size as u64;
 
-            // For large sectors the footer is at the start of the
-            // last sector (footer is only 512 bytes).
-            let footer = VhdFooter::parse_verified(&last_sector)?;
+            // The footer is the file's last 512 bytes, which the
+            // zero-padded final sector holds anywhere within it (#1162).
+            let footer = VhdFooter::parse_last_sector_verified(last_sector.get(..sector_size)?)?;
             return Self::init_fixed(
                 footer,
                 device_idx,

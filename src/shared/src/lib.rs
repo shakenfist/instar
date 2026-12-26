@@ -2048,6 +2048,13 @@ pub struct InfoConfig {
     /// When non-zero, memory at ARGON2_MEM_BASE is available for
     /// Argon2id key derivation (LUKS v2 decryption).
     pub argon2_mem_size: u64,
+
+    /// Length in bytes of the file on device 0, or zero when the host
+    /// did not say. The device's capacity is that length rounded up to a
+    /// whole input sector (64 KiB by default), so anything counted from
+    /// the end of the file -- a fixed VHD's footer, a LUKS payload's
+    /// extent -- has to be counted back from this, not from the capacity.
+    pub input_byte_length: u64,
 }
 
 impl InfoConfig {
@@ -2079,12 +2086,27 @@ impl InfoConfig {
             _pad: 0,
             passphrase: [0; INFO_CONFIG_MAX_PASSPHRASE],
             argon2_mem_size: 0,
+            input_byte_length: 0,
         }
     }
 
     /// Check if config is valid
     pub fn is_valid(&self) -> bool {
         self.magic == Self::MAGIC
+    }
+
+    /// The length of the file on device 0, given its padded `capacity_bytes`.
+    ///
+    /// The host's figure when it gave one that fits the device, otherwise
+    /// the capacity. A figure past the capacity would point reads at
+    /// sectors the device does not have.
+    pub fn file_length(&self, capacity_bytes: u64) -> u64 {
+        if self.is_valid() && self.input_byte_length > 0 && self.input_byte_length <= capacity_bytes
+        {
+            self.input_byte_length
+        } else {
+            capacity_bytes
+        }
     }
 
     /// Check if detailed flag is set
@@ -2767,6 +2789,27 @@ impl CompareResult {
         let mut result = Self::new();
         result.flags = Self::FLAG_SETUP_FAILED;
         result
+    }
+
+    /// The offset a difference is reported at, given the first byte at
+    /// which the images differ: the start of the 512-byte sector that
+    /// byte falls in.
+    ///
+    /// `qemu-img compare` compares sector by sector and names the first
+    /// sector that does not match, so a difference at byte 513 is
+    /// reported at 512 and one at byte 1500 at 1024. instar named the
+    /// byte, which agreed only when the first differing byte was itself
+    /// sector-aligned -- which every stored fixture's is, so the suite
+    /// could not see it (issue #1042).
+    ///
+    /// 512 is the block layer's sector, not the input sector size: it is
+    /// the granularity qemu compares at whatever the device was given.
+    /// This is for a difference alone. A failed read's offset, which
+    /// shares the field, names a read rather than a difference and is
+    /// reported as it happened.
+    pub const fn mismatch_offset(first_differing_byte: u64) -> u64 {
+        const COMPARE_SECTOR: u64 = 512;
+        first_differing_byte / COMPARE_SECTOR * COMPARE_SECTOR
     }
 
     /// A result saying a read of the first image (`image2` false) or the
@@ -7097,6 +7140,40 @@ mod tests {
     }
 
     #[test]
+    fn compare_mismatch_offset_names_the_sector_qemu_names() {
+        // Measured against qemu-img 10.0.13. Each pair is the first byte
+        // at which two images differ and the offset `qemu-img compare`
+        // prints for them, in the common region and in the region past a
+        // shorter image alike.
+        for (first_differing_byte, reported) in [
+            (0u64, 0u64),
+            (1, 0),
+            (511, 0),
+            (512, 512),
+            (513, 512),
+            (1024, 1024),
+            (1500, 1024),
+            (2148, 2048),
+        ] {
+            assert_eq!(
+                CompareResult::mismatch_offset(first_differing_byte),
+                reported,
+                "a difference at byte {first_differing_byte}"
+            );
+        }
+    }
+
+    #[test]
+    fn compare_read_failure_offsets_are_not_rounded() {
+        // The failed read's offset shares `first_mismatch_offset` with a
+        // difference, but names a read rather than a sector of content,
+        // so it is reported as it happened. 4097 is not a sector start.
+        let failed = CompareResult::read_failed(false, 4097);
+        assert_eq!(failed.first_mismatch_offset, 4097);
+        assert_eq!(failed.total_bytes_compared, 4097);
+    }
+
+    #[test]
     fn compare_failure_results_carry_no_verdict() {
         let setup = CompareResult::setup_failed();
         assert!(setup.has_failure());
@@ -8775,6 +8852,18 @@ mod tests {
         // verbosity so subsequent flags can extend from bit 0
         // upwards without colliding.
         assert_eq!(MapConfig::FLAG_VERBOSE, 1 << 31);
+    }
+
+    #[test]
+    fn info_config_layout_is_pinned() {
+        // `input_byte_length` is written by the VMM at
+        // `OPERATION_CONFIG_ADDR + 280` from two sites; see the comment on
+        // `map_and_measure_config_layouts_are_pinned`.
+        use core::mem::offset_of;
+
+        assert_eq!(offset_of!(InfoConfig, argon2_mem_size), 272);
+        assert_eq!(offset_of!(InfoConfig, input_byte_length), 280);
+        assert_eq!(core::mem::size_of::<InfoConfig>(), 288);
     }
 
     #[test]

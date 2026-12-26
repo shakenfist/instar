@@ -287,6 +287,37 @@ These images should be placed in `custom/format-coverage/` when created.
 | Default (secure) | All formats | QCOW2, VMDK, VHDX, VHD |
 | `--unsafe-quirks` | QCOW2 only | QCOW2 only |
 
+## Fixed VHD Footer Probing vs qemu's Cookie-at-Offset-Zero Probe
+
+**Classification: Safe Quirk**
+
+### Observed Behavior
+
+A fixed VHD carries no header: its only `conectix` block is the footer in
+the file's last 512 bytes. qemu-img's `vpc` probe looks only at offset 0,
+so it reports every fixed VHD as `raw` — including the ones it writes
+itself. instar probes the footer by content, as it does the DMG trailer,
+and reports `vpc`.
+
+### instar Behavior
+
+The footer is the file's last 512 bytes. instar finds it there at any
+`--sector-size` for any file length that is a whole number of 512-byte
+sectors, in `info` and in the chain reader every data operation uses. The
+device's capacity is the file's length rounded up to a whole input sector,
+64 KiB by default, so the footer can sit anywhere in the last sector.
+`qemu-img create -f vpc -o subformat=fixed` rounds the size to whole CHS
+geometry, so its images end mid-sector (#1162).
+
+The remaining gap: a length that is not a multiple of 512 puts the footer
+across two device sectors when the sector size exceeds 512, and such a
+file is reported as `raw` rather than as a truncated VHD.
+
+`check` validates such an image as a VHD, which includes comparing its
+declared size against the file's own length: a fixed VHD truncated by less
+than one input sector fits inside the device's padding, so the padded
+capacity cannot see it.
+
 ## Parallels, Bochs, cloop and DMG detection
 
 Instar added content-based detection and info parity for Parallels,
