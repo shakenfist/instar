@@ -23,6 +23,7 @@
 77 23 .github/workflows/test-drift-fix.yml
 41 41 .gitleaks.toml
 47 26 .pre-commit-config.yaml
+120 120 .vscode/review-scope.toml
 20 20 scripts/check-binary-sizes.sh
 19 19 scripts/check-rust.sh
 17 17 scripts/create-qcow2-luks-testdata.sh

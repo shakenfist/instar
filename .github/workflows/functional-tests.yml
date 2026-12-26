@@ -104,13 +104,81 @@ jobs:
     runs-on: [self-hosted, static]
     timeout-minutes: 10
     outputs:
+      # Only `code` is exported. The second filter key, `non_review`, is
+      # read by a step of this job rather than by a job gated on it, so
+      # exporting it would be an output nothing consumes.
       code_changed: ${{ steps.filter.outputs.code || 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
 
+      # Early, so that the source size ratchet below can gate on its
+      # `non_review` output, but after the checkout: on merge_group the
+      # action has no pull request to query and diffs base_sha..HEAD
+      # with git.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        id: filter
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        with:
+          # On merge_group, compare against the base_sha fixed in the
+          # event payload -- the develop commit the queue built this
+          # group on -- and not against develop itself. The branch
+          # moves: once the queue has merged this group, develop holds
+          # it, so a "Re-run all jobs" diffing against develop would
+          # find nothing, skip everything and let "Can merge" go green
+          # having tested nothing. A re-run keeps its original payload,
+          # so it sees the same diff as the first attempt. Over a group
+          # of several pull requests base_sha..head is the whole group,
+          # which is the granularity the gate needs. On pull_request
+          # the action ignores base and uses the pull request's own.
+          base: ${{ github.event.merge_group.base_sha || 'develop' }}
+          # By default a file matches if it matches ANY listed pattern,
+          # which makes '**' match everything and silently defeats the
+          # exclusions. 'every' requires a file to match ALL patterns,
+          # which is the correct semantics for "everything except the
+          # files listed with a !".
+          #
+          # Both keys are written as "something outside these paths
+          # changed" rather than as "only these paths changed", because
+          # predicate-quantifier is a property of the step, not of a
+          # key: under `every` a file must match every pattern in a key,
+          # so a positive key listing REVIEWS.md and the weAudit files
+          # would match nothing, since no file is both.
+          predicate-quantifier: 'every'
+          filters: |
+            code:
+              - '**'
+              - '!docs/**'
+              - '!**/*.md'
+              - '!.github/exported-config/**'
+              # The whole-file review state (shakenfist/development
+              # docs/code-review-tracking.md): weAudit's marks and the
+              # sidecar of blob SHAs the tooling stamps beside them.
+              # REVIEWS.md is the third such file and is already covered
+              # by '!**/*.md' above. Not .vscode/review-scope.toml: that
+              # decides which files are reviewed at all, so a pull
+              # request narrowing it gets the full gate and the
+              # automated reviewer like any other change.
+              - '!.vscode/*.weaudit'
+              - '!.vscode/*.weaudit-shas.json'
+            # The same thing without the docs/ and markdown exclusions,
+            # for the source size ratchet. Its verdict depends on files
+            # the pull request did not touch -- a 2,000-line docs/*.sh
+            # moves it -- so the `code` output is the wrong one to gate
+            # it on. Review state cannot move it at all: it measures
+            # files by extension, and .json is in neither its
+            # SOURCE_EXTENSIONS nor its comment-pass map. The other
+            # whole-tree guards stay ungated: a false red from them is
+            # cheap, and only the ratchet's baselines are state a review
+            # session cannot repair on its branch.
+            non_review:
+              - '**'
+              - '!REVIEWS.md'
+              - '!.vscode/*.weaudit'
+              - '!.vscode/*.weaudit-shas.json'
+
       # A guard, here rather than in ci-tooling: a pull request that
-      # only brings back CHANGELOG.md is docs-only by the filter below,
+      # only brings back CHANGELOG.md is docs-only by the filter above,
       # so ci-tooling would skip, and this job is the one that always
       # runs. Its failure fails Can enqueue and Can merge, which both
       # need this job. See the script's header for what it matches.
@@ -121,7 +189,7 @@ jobs:
       # The source size ratchet, here for the same reason as the
       # changelog guard above: its verdict depends on the whole tree
       # and on tools/source-size-baseline and tools/comment-block-baseline,
-      # and the filter below counts neither docs/ nor any markdown as
+      # and the filter above counts neither docs/ nor any markdown as
       # code, so a pull request adding a 2,000-line docs/*.sh would skip
       # ci-tooling entirely.
       # The pre-commit hook alone is too easy to skip -- it needs
@@ -138,8 +206,17 @@ jobs:
           tools/ci/apt-get.sh update
           tools/ci/apt-get.sh install -y python3
 
+      # Gated on `non_review` as well: a review-only pull request cannot
+      # move either baseline, and running the ratchet on one hands the
+      # review session a failure it did not cause and cannot fix on its
+      # branch -- which is how ryll#921, five files of review marks,
+      # went red on a 3-line overrun that had landed on the default
+      # branch the day before.
       - name: Check the source size ratchet
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: >-
+          (github.event_name == 'pull_request'
+           || github.event_name == 'merge_group')
+          && steps.filter.outputs.non_review != 'false'
         run: python3 -I tools/source-size-ratchet.py
 
       # Here rather than in ci-tooling because a docs-only pull request,
@@ -193,34 +270,6 @@ jobs:
       - name: Check no shellcheck rule is suppressed for the workflows
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: tools/ci/check-workflow-shell.sh --config-only
-
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        id: filter
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        with:
-          # On merge_group, compare against the base_sha fixed in the
-          # event payload -- the develop commit the queue built this
-          # group on -- and not against develop itself. The branch
-          # moves: once the queue has merged this group, develop holds
-          # it, so a "Re-run all jobs" diffing against develop would
-          # find nothing, skip everything and let "Can merge" go green
-          # having tested nothing. A re-run keeps its original payload,
-          # so it sees the same diff as the first attempt. Over a group
-          # of several pull requests base_sha..head is the whole group,
-          # which is the granularity the gate needs. On pull_request
-          # the action ignores base and uses the pull request's own.
-          base: ${{ github.event.merge_group.base_sha || 'develop' }}
-          # By default a file matches if it matches ANY listed pattern,
-          # which makes '**' match everything and silently defeats the
-          # exclusions. 'every' requires a file to match ALL patterns,
-          # which is the correct semantics for "everything except docs".
-          predicate-quantifier: 'every'
-          filters: |
-            code:
-              - '**'
-              - '!docs/**'
-              - '!**/*.md'
-              - '!.github/exported-config/**'
 
   # Guards over CI's own tooling: cheap enough (pure Python, bash and
   # jq -- no /dev/kvm, no testdata, no build) to share one small runner

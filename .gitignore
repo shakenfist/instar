@@ -6,9 +6,18 @@
 # Cargo cache for docker builds
 .cargo-cache/
 
-# IDE
+# IDE. .vscode/* rather than .vscode/, because git cannot re-include
+# a file whose parent directory is excluded, and the review tracking
+# state lives there and is committed (see REVIEWS.md and
+# shakenfist/development docs/code-review-tracking.md). weAudit also
+# writes .vscode/.weauditdaylog, a per-session log of which files were
+# opened; it is not attestation and nothing reads it, so it stays
+# ignored along with everything else under .vscode/.
 .idea/
-.vscode/
+.vscode/*
+!.vscode/*.weaudit
+!.vscode/*.weaudit-shas.json
+!.vscode/review-scope.toml
 *.swp
 *.swo
 
