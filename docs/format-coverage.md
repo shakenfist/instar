@@ -239,8 +239,10 @@ This matches qemu-img.
  "Always" note above already describes for detection: instar refuses it on
  content, where qemu-img's extension probe guesses raw and grows the file
  (with a warning). Recorded in
- [quirks/detection.md](quirks/detection.md) ("DMG Pass-Through as Raw in the In-Place Ops") and
-. Measured 2026-07-20.
+ [quirks/detection.md](quirks/detection.md#dmg-in-the-in-place-ops-refused-on-content-1001).
+ The refusal is made on a local path only: an `http(s)://` input to
+ `check`, `map` or `measure` has no path to probe and is still read as raw
+ (tracked with #1002).
 7. **QED (all cells)** — instar refuses every op except `info` **by policy**
  (nil demand + oslo.utils' explicit QED ban), not by inability. qemu-img
  performs convert / compare / dd / bench / check / map / measure / resize /

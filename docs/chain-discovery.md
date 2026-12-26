@@ -228,6 +228,12 @@ The one exception is a VMDK descriptor, a text file with no binary header
 for the guest to find: the host reads it, and each sparse extent's header,
 to resolve the extent files and the `parentFileNameHint`
 (`resolve_vmdk_flat_descriptor` in `src/vmm/src/chain.rs`).
+
+A monolithicSparse VMDK's parent is found differently: its descriptor is
+embedded in the binary header, so `info` reports the `parentFileNameHint`
+as the backing file and discovery follows it like a qcow2 backing file.
+Reads of a sparse overlay therefore resolve unallocated grains through
+the parent, and an unresolvable parent fails discovery for every caller.
 [ARCHITECTURE.md](https://github.com/shakenfist/instar/blob/develop/ARCHITECTURE.md#instars-approach)
 lists every read the host makes before the guest launches.
 

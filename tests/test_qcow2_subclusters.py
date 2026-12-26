@@ -752,6 +752,8 @@ class TestQcow2MalformedHostOffsets(InstarTestBase):
         self.assertEqual(
             data[self._CLUSTER:self._CLUSTER + 8], b'\x55' * 8,
             'the written data did not survive the conversion')
+
+
 class TestBackingDataFileOutsideTheAllowlist(InstarTestBase):
     """A backing image's data file outside the allowlist is refused for a read, and still listed.
 

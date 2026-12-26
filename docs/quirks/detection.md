@@ -514,33 +514,10 @@ tests asserting the exact ISO pass-through byte size, 376832 for
 Before issue #821 was fixed, `convert` wrote 393216 here, padding the
 ISO out to a 64 KiB boundary that neither `dd` nor qemu-img adds.
 
-### DMG pass-through as raw in the in-place ops (accepted behaviour)
+### DMG in the in-place ops: refused on content (#1001)
 
-**Classification: Safe Quirk** (accepted, tracked for future work)
-
-#### Observed Behavior
-
-The koly-trailer probe is wired only into the guest
-`info` op, deliberately. The in-place single-image ops
-— `resize`, `map`, `measure`, and the other guest ops that detect via
-`detect_format_from_header` directly rather than through the `info`
-chain — never see the trailer probe, so they detect a DMG (valid or
-adversarial) as `Raw` and pass it through as a raw disk image, exactly
-as they would for any other undetected file. Parallels, Bochs, and
-cloop are unaffected for these in-place ops — they are header-detected
-at offset 0, which *is* wired into `detect_format_from_header`, so
-`resize`/`map`/`measure` refuse all three correctly. Bochs and cloop
-still refuse in every op; `parallels`'s convert/compare/dd/bench
-refusal was lifted, which gave it a full reader instead —
-see [format coverage](../format-coverage.md) for the current per-op picture.
-
-#### Why This Matters
-
-This mirrors qemu-img's own treatment of a misnamed DMG (qemu's
-extension-based probe also fails to recognise it, so qemu-img reads it
-as raw too), and the data-copying consumers that actually matter for
-safety — convert, compare, dd — already refuse DMG via the #444 gate
-above (they route through `info`, which does run the trailer probe).
+**Classification: Fixed** (a DMG is refused by `resize`, `map`, `measure`
+and `check`; reading one in `map` and `measure` is tracked as #1002)
 
 #### instar Behavior
 
@@ -562,7 +539,9 @@ worth reading). `metadata().len()` answers it outright. The guest's
 `detect_format_from_header` is unchanged and still answers `Raw` for a
 DMG; these four operations no longer reach it with one.
 
-**What this replaced** (#1001). `measure` answered the container's own
+#### What it used to do
+
+**Pass-through as raw** (#1001). `measure` answered the container's own
 length — 11,776 bytes for a `dmg-simple.dmg` whose virtual size is
 4 MiB, which `qemu-img measure` reports instead — and that number is
 what a caller sizes a conversion from. `map` described the container's
@@ -573,6 +552,10 @@ koly must be the file's final 512 bytes, so a grow appends zeros behind
 it and a shrink cuts it off. Measured before the probe existed, an
 11,747-byte DMG became 16,777,216 bytes and `instar info` then reported
 the result as `unknown`. `qemu-img resize` refuses the same image.
+
+Before the fix the guest-side in-place ops never saw the trailer probe,
+so they detected a DMG as `Raw` and passed it through, which mirrors
+how qemu-img's extension probe treats a *misnamed* DMG.
 
 **Remaining divergence.** `qemu-img map` and `qemu-img measure` read a
 DMG and answer about the image; instar refuses, because neither its

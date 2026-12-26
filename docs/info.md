@@ -533,6 +533,14 @@ answer "what is this image's parent" the same way. `commit` is the
 caller that depends on it: with no recorded parent to compare against, it
 refused every vmdk commit that did not name the parent with `-b`.
 
+Reporting the parent also composes it. A sparse vmdk overlay's unallocated
+grains now read through the parent, as `qemu-img` does, where they used to
+read as zeros, for every caller that reads the chain. And an unresolvable
+recorded parent (missing, outside the backing allowlist, or in Windows
+convention) is a hard error for a vmdk hop as it is for a qcow2 one, so
+`info --chain` on such an overlay exits 1 with `error discovering backing
+chain` where it used to list the one image.
+
 `backing-filename-format` reports `vpc`, `vhdx` or `vmdk` to match the
 child, not the `qcow2` that field defaults to when no backing format is
 recorded. A differencing image records no backing-format field of its

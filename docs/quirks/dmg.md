@@ -360,7 +360,7 @@ one subcommand over.
 The refusal is raised on the host, by `chain::peek_is_dmg`, before any
 guest launches — that is where the file's real length is, and the real
 length is what makes the trailer findable (see the [in-place
-operations](detection.md#dmg-pass-through-as-raw-in-the-in-place-ops-accepted-behaviour)
+operations](detection.md#dmg-in-the-in-place-ops-refused-on-content-1001)
 entry, which covers `map`, `measure` and `resize` alongside it). It is
 rendered through the same printer the guest's own answers go through,
 so the human line and the JSON envelope keep their shape and only the
