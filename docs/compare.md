@@ -53,8 +53,10 @@ immediately on any size difference.
 
 The reported offset and the size-mismatch wording are checked against
 `qemu-img compare` over the same images by `tests/test_compare.py` and
-`tests/test_compare_mismatch_offset.py`. Until issue #1042 instar reported
-the differing byte itself, which agreed only where that byte began a sector.
+`tests/test_compare_mismatch_offset.py`, and the output is otherwise
+byte-for-byte identical with `qemu-img compare`. Until issue #1042 instar
+reported the differing byte itself, which agreed only where that byte began a
+sector.
 
 ## Differencing images
 

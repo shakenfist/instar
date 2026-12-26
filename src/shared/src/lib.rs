@@ -8855,6 +8855,18 @@ mod tests {
     }
 
     #[test]
+    fn info_config_layout_is_pinned() {
+        // `input_byte_length` is written by the VMM at
+        // `OPERATION_CONFIG_ADDR + 280` from two sites; see the comment on
+        // `map_and_measure_config_layouts_are_pinned`.
+        use core::mem::offset_of;
+
+        assert_eq!(offset_of!(InfoConfig, argon2_mem_size), 272);
+        assert_eq!(offset_of!(InfoConfig, input_byte_length), 280);
+        assert_eq!(core::mem::size_of::<InfoConfig>(), 288);
+    }
+
+    #[test]
     fn check_config_layout_is_pinned() {
         // Written field by field by `run_check` at
         // `OPERATION_CONFIG_ADDR + <offset>`; see the comment on

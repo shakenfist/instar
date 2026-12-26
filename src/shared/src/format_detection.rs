@@ -297,31 +297,6 @@ pub fn detect_format_from_header(buffer: &[u8], len: usize, _extra_detail: bool)
     ImageFormat::Raw
 }
 
-/// Detect VHD format from file footer (last 512 bytes).
-///
-/// Fixed VHDs store their footer only at the end of the file, so this function
-/// should be called when the header-based detection returns Raw but the caller
-/// suspects it might be a fixed VHD.
-///
-/// # Arguments
-///
-/// * `buffer` - Buffer containing the last sector of the file
-///
-/// # Returns
-///
-/// `ImageFormat::Vhd` if the buffer holds a whole footer whose cookie is
-/// `conectix` and whose checksum is the one the rest of the footer
-/// computes to; otherwise `Raw`.
-///
-/// The cookie alone is not enough. It is eight bytes of an image's own
-/// payload, so any file ending in a sector that happens to start with
-/// `conectix` promotes to VHD on the strength of it, and every field the
-/// footer declares -- size, disk type, parent identity -- is then taken
-/// from attacker-chosen bytes. qemu's vpc driver refuses such a file
-/// ("Incorrect header checksum"), and the checksum is the only thing in a
-/// footer that constrains the other 500 bytes, so it is verified here
-/// rather than at each of the four sites that promote a tail to VHD.
-///
 /// The virtual size of a LUKS container's payload: what `info` reports for
 /// the image, and the size a conversion of it writes.
 ///
@@ -388,6 +363,31 @@ pub fn vhd_footer_location(
     Some((footer_sector, offset_in_sector))
 }
 
+/// Detect VHD format from file footer (last 512 bytes).
+///
+/// Fixed VHDs store their footer only at the end of the file, so this function
+/// should be called when the header-based detection returns Raw but the caller
+/// suspects it might be a fixed VHD.
+///
+/// # Arguments
+///
+/// * `buffer` - Buffer containing the last sector of the file
+///
+/// # Returns
+///
+/// `ImageFormat::Vhd` if the buffer holds a whole footer whose cookie is
+/// `conectix` and whose checksum is the one the rest of the footer
+/// computes to; otherwise `Raw`.
+///
+/// The cookie alone is not enough. It is eight bytes of an image's own
+/// payload, so any file ending in a sector that happens to start with
+/// `conectix` promotes to VHD on the strength of it, and every field the
+/// footer declares -- size, disk type, parent identity -- is then taken
+/// from attacker-chosen bytes. qemu's vpc driver refuses such a file
+/// ("Incorrect header checksum"), and the checksum is the only thing in a
+/// footer that constrains the other 500 bytes, so it is verified here
+/// rather than at each of the four sites that promote a tail to VHD.
+///
 /// A buffer shorter than a whole footer cannot be checked, and an
 /// unverifiable footer is not a verified one, so it reads as `Raw`. Every
 /// production caller passes at least one 512-byte sector.
