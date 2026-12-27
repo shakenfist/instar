@@ -65,20 +65,8 @@
       "sha": "6c425ae622e1b3d52a0f1fa29715fcdb8455466e",
       "date": "2026-12-26"
     },
-    ".github/workflows/coverage-fuzz.yml": {
-      "sha": "4e8ec43e4f72042d359ee04e392ebea7c5ff077e",
-      "date": "2026-12-26"
-    },
-    ".github/workflows/differential-fuzz.yml": {
-      "sha": "4a4da6d746e59e6ac10b74455228859f5107c385",
-      "date": "2026-12-26"
-    },
     ".github/workflows/export-repo-config.yml": {
       "sha": "d199e4e868917440bb6f783e6c7036d94897c662",
-      "date": "2026-12-26"
-    },
-    ".github/workflows/lint.yml": {
-      "sha": "600756570be64705b54b3cf16512acc0b55352d5",
       "date": "2026-12-26"
     },
     ".github/workflows/mermaid-lint.yml": {
@@ -87,18 +75,6 @@
     },
     ".github/workflows/prune-reviews.yml": {
       "sha": "e26503ce741b47a1e1fa6edceae8ab710619ac54",
-      "date": "2026-12-26"
-    },
-    ".github/workflows/release.yml": {
-      "sha": "78deb3e5e6495e6e4e4ab47eabfd8435867a4200",
-      "date": "2026-12-26"
-    },
-    ".github/workflows/rust-nightly-bump.yml": {
-      "sha": "cc04ac4cca58faf6ee44b01ec6092820b2113c2b",
-      "date": "2026-12-26"
-    },
-    ".github/workflows/supply-chain.yml": {
-      "sha": "db55117fc73d3843fe0f7fec08aaaf49a8950a57",
       "date": "2026-12-26"
     },
     "tools/ci/bump-rust-nightly.sh": {
@@ -235,14 +211,6 @@
     },
     "tools/ci/gitlab-credential.sh": {
       "sha": "0259618d66418ec9b40cacb4f3998d11940c4531",
-      "date": "2026-12-27"
-    },
-    "tools/ci/install-docker.sh": {
-      "sha": "6ef42b79aa7d36aed973e268b07bee52abe2097b",
-      "date": "2026-12-27"
-    },
-    "tools/ci/install-gh-cli.sh": {
-      "sha": "32df1cdb21651312c4c66db60191d917e9355739",
       "date": "2026-12-27"
     },
     "tools/ci/pick-fuzz-artifact.sh": {

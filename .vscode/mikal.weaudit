@@ -133,19 +133,7 @@
       "author": "mikal"
     },
     {
-      "path": ".github/workflows/coverage-fuzz.yml",
-      "author": "mikal"
-    },
-    {
-      "path": ".github/workflows/differential-fuzz.yml",
-      "author": "mikal"
-    },
-    {
       "path": ".github/workflows/export-repo-config.yml",
-      "author": "mikal"
-    },
-    {
-      "path": ".github/workflows/lint.yml",
       "author": "mikal"
     },
     {
@@ -154,18 +142,6 @@
     },
     {
       "path": ".github/workflows/prune-reviews.yml",
-      "author": "mikal"
-    },
-    {
-      "path": ".github/workflows/release.yml",
-      "author": "mikal"
-    },
-    {
-      "path": ".github/workflows/rust-nightly-bump.yml",
-      "author": "mikal"
-    },
-    {
-      "path": ".github/workflows/supply-chain.yml",
       "author": "mikal"
     },
     {
@@ -302,14 +278,6 @@
     },
     {
       "path": "tools/ci/gitlab-credential.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/install-docker.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/install-gh-cli.sh",
       "author": "mikal"
     },
     {
