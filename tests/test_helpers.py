@@ -27,6 +27,7 @@ from helpers.info_json import (
     normalise_info_json,
 )
 from helpers.scratch import ScratchFile
+from helpers.testdata import testdata_root
 
 
 class TestNormaliseInfoJsonStripsDivergence(unittest.TestCase):
@@ -1040,3 +1041,48 @@ class TestScratchFile(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestTestdataRoot(unittest.TestCase):
+    """`testdata_root` resolves the checkout the way every caller needs it."""
+
+    def test_environment_override_wins(self):
+        """`INSTAR_TESTDATA_PATH` is used verbatim, existing or not."""
+        with mock.patch.dict(os.environ, {'INSTAR_TESTDATA_PATH': '/nowhere/td'}):
+            self.assertEqual(Path('/nowhere/td'), testdata_root())
+
+    def test_sibling_of_the_repository_without_an_override(self):
+        """With no override the checkout is a sibling of the repository.
+
+        `make test` sets no environment variable, so an env-only lookup
+        would fail for the whole suite. The expected path is derived
+        from this file rather than from the helper, so that a helper
+        that walked the wrong number of parents would fail here.
+        """
+        repository = Path(__file__).parent.parent
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(repository.parent / 'instar-testdata', testdata_root())
+
+    def test_require_raises_when_the_checkout_is_absent(self):
+        """`require` turns a missing checkout into an error naming it."""
+        with mock.patch.dict(os.environ, {'INSTAR_TESTDATA_PATH': '/nowhere/td'}):
+            with self.assertRaises(RuntimeError) as caught:
+                testdata_root(require=True)
+        self.assertIn('/nowhere/td', str(caught.exception))
+        self.assertIn('INSTAR_TESTDATA_PATH', str(caught.exception))
+
+    def test_require_returns_the_root_when_it_is_present(self):
+        """A present checkout is returned rather than raising."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {'INSTAR_TESTDATA_PATH': tmp}):
+                self.assertEqual(Path(tmp), testdata_root(require=True))
+
+    def test_absent_checkout_is_not_an_error_without_require(self):
+        """Import-time callers get the path and decide for themselves.
+
+        `test_info_safe` and `test_map` enumerate fixtures at import
+        time and must not raise during collection, which is the reason
+        `require` is not the default.
+        """
+        with mock.patch.dict(os.environ, {'INSTAR_TESTDATA_PATH': '/nowhere/td'}):
+            self.assertFalse(testdata_root().exists())

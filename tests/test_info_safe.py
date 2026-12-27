@@ -18,6 +18,8 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from helpers.testdata import testdata_root as resolve_testdata_root
+
 import testscenarios
 
 from base import InstarTestBase
@@ -42,18 +44,11 @@ def _generate_scenarios():
     """
     scenarios = []
 
-    tests_dir = Path(__file__).parent
-
-    # Resolve testdata root - can be overridden by environment variable
-    testdata_env = os.environ.get('INSTAR_TESTDATA_PATH')
-    if testdata_env:
-        testdata_root = Path(testdata_env)
-    else:
-        testdata_root = tests_dir.parent.parent / 'instar-testdata'
+    testdata_root = resolve_testdata_root()
 
     if not testdata_root.exists():
-        # Return empty scenarios if testdata not available
-        # Tests will be skipped appropriately
+        # An absent checkout yields no scenarios, so collection succeeds
+        # and the tests skip rather than erroring.
         return scenarios
 
     # Test both human and json output formats

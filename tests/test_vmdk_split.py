@@ -13,26 +13,13 @@ import unittest
 from pathlib import Path
 
 from helpers import qemu_pins
+from helpers.testdata import testdata_root as _testdata_root
 from helpers.vmdk_split import split_flat_image
 from helpers.vmdk_structure import descriptor_extents, read_descriptor
 
 
 class _DeliberateFailure(Exception):
     """Raised inside the context manager, to prove cleanup runs anyway."""
-
-
-def _testdata_root() -> Path:
-    """The testdata checkout, resolved the way base.py resolves it.
-
-    The environment variable wins, and otherwise the checkout is the
-    sibling directory. `make test` sets no environment variable, so an
-    env-only lookup would fail here while every other test in the suite
-    found its data.
-    """
-    override = os.environ.get('INSTAR_TESTDATA_PATH')
-    if override:
-        return Path(override)
-    return Path(__file__).parent.parent.parent / 'instar-testdata'
 
 
 class TestSplitFlatImage(unittest.TestCase):
