@@ -947,21 +947,46 @@ class TestResizeErrorPaths(TestResizeSmoke):
                 stderr,
             )
 
-    def test_dmg_resized_as_raw(self):
-        """resize does NOT refuse dmg-simple; it treats it as raw.
+    def test_dmg_refused_and_left_byte_unchanged(self):
+        """resize refuses a DMG and does not touch the file.
 
-        DMG detection is trailer-only and resize has no DMG-trailer
-        probe, so a DMG source is indistinguishable from raw and the
-        resize succeeds (rc 0), rewriting the file to the new raw
-        length. Run on a scratch copy since this mutates the file.
+        This was destruction, not a divergence. A DMG's koly trailer
+        must be the file's final 512 bytes, so growing the container
+        appends zeros behind the trailer and shrinking cuts it off; in
+        either case the file stops being a DMG. Measured before the
+        probe existed: an 11,747-byte `dmg-simple.dmg` became
+        16,777,216 bytes and `instar info` then reported the result as
+        `unknown`. `qemu-img resize` refuses the same image.
+
+        The size assertion is the point. A refusal that still
+        truncated or extended the file would pass a check on the exit
+        code alone.
         """
         with tempfile.TemporaryDirectory() as td:
             path = self._copy_fixture('dmg-simple', td, '.dmg')
-            original_size = path.stat().st_size
+            original = path.read_bytes()
             _, stderr, rc = self.run_instar_resize(str(path), '16M')
-            self.assertEqual(rc, 0, f'stderr: {stderr!r}')
-            self.assertEqual(path.stat().st_size, 16 * 1024 * 1024)
-            self.assertNotEqual(path.stat().st_size, original_size)
+            self.assertNotEqual(rc, 0, f'stderr: {stderr!r}')
+            self.assertIn('Dmg', stderr)
+            self.assertEqual(
+                original, path.read_bytes(),
+                'a refused resize must leave the image byte-identical')
+
+    def test_dmg_shrink_refused_and_left_byte_unchanged(self):
+        """The shrink direction is refused too.
+
+        A shrink reaches the same refusal, which the grow case alone
+        would not show: the refusal is raised by the host probe before
+        the direction is resolved.
+        """
+        with tempfile.TemporaryDirectory() as td:
+            path = self._copy_fixture('dmg-simple', td, '.dmg')
+            original = path.read_bytes()
+            _, stderr, rc = self.run_instar_resize(str(path), '4K')
+            self.assertNotEqual(rc, 0, f'stderr: {stderr!r}')
+            self.assertEqual(
+                original, path.read_bytes(),
+                'a refused resize must leave the image byte-identical')
 
     def test_qed_refused(self):
         """resize refuses a qed-simple target and leaves it byte-unchanged.

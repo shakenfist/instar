@@ -369,6 +369,12 @@ compat=0.10` is the way to get a v2 image out of instar today.
 
 This section records the measured parity findings and migration notes alongside the divergences.
 
+- **A DMG is refused**, grow and shrink alike, with `resize: format Dmg is
+  not supported for in-place resize`, and the file is left byte-identical.
+  The koly trailer must be the final 512 bytes, so a rewrite used to move
+  it and destroy the image. This is parity: `qemu-img resize` refuses a
+  `.dmg` too. See [quirks/detection.md#dmg-in-the-in-place-ops-refused-on-content-1001](quirks/detection.md#dmg-in-the-in-place-ops-refused-on-content-1001).
+
 - **A qcow2 encrypted other than with LUKS is refused**, grow and
  shrink alike, with `refusing to resize a qcow2 encrypted other than
  with LUKS` (`ResizeResult::ERROR_ENCRYPTED_UNSUPPORTED`). Legacy

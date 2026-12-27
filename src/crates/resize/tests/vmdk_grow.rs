@@ -120,7 +120,7 @@ fn read_post_resize<'a>(bytes: &'a [u8]) -> (u64, u64, u32, u32, String) {
     let desc = &bytes[desc_off..desc_off + desc_len];
 
     let mut info = VmdkInfo::new();
-    parse_descriptor(desc, desc.len(), &mut info);
+    parse_descriptor(desc, desc.len(), &mut info, None);
 
     let end = desc.iter().position(|&b| b == 0).unwrap_or(desc.len());
     let text = core::str::from_utf8(&desc[..end]).expect("descriptor utf8");

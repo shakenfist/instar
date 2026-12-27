@@ -844,6 +844,10 @@ new module is added here in the same change.
   images and reports the virtual size they declare
 - `tests/test_info_v2_extensions.py` - `instar info` reads a qcow2 v2
   header's extensions, as qemu-img does (#987)
+- `tests/test_info_vmdk_parent.py` - `instar info` reports a VMDK
+  descriptor's `parentFileNameHint` as the image's backing file, in both
+  subformats, which is what lets `commit` find a parent without `-b`
+  (#1007)
 - `tests/test_luks_payload_size.py` - A LUKS container's payload size comes
   from the file's length, not the device's padded capacity, at any
   `--sector-size`; truncates a stored fixture rather than creating a
@@ -926,6 +930,11 @@ new module is added here in the same change.
 - `tests/test_vmdk_exact_capacity.py` - A VMDK records the size asked for,
   not the next grain, in both its header and its descriptor's extent line,
   and data in the final partial grain round-trips through both tools
+- `tests/test_vmdk_parent_read.py` - A monolithicSparse VMDK overlay read
+  through the parent its descriptor records: `convert`, `dd` and `compare`
+  against qemu-img on a chain whose three seeded windows each catch a
+  different way of getting composition wrong, plus what `info --chain` and
+  single-image `info` do when the recorded parent is gone
 - `tests/test_vmdk_split.py` - Unit tests for the split-flat VMDK generator
   in `tests/helpers/vmdk_split.py`, which needs a pinned qemu-img build
 - `tests/test_vmdk_structure.py` - Checks the structural VMDK parser in

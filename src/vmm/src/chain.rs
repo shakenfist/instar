@@ -24,7 +24,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::backing::PathOrigin;
 use crate::config::{get_backing_allowlist, get_max_chain_depth, SecurityConfig};
 use crate::escape::terminal_safe;
-use shared::format_detection::VMDK_DESCRIPTOR_MAGIC;
+use shared::format_detection::{DMG_KOLY_TRAILER_LEN, VMDK_DESCRIPTOR_MAGIC};
 
 /// Image format detected by the sandboxed info operation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,13 +401,6 @@ pub enum ChainError {
     /// no read path, so treating it as raw would silently misrepresent its
     /// contents. Carries the detected format string reported by info.
     UnsupportedInputFormat(String),
-    /// A backing image (not the top of the chain) records a qcow2
-    /// external data file. Only the top image's data file is attached
-    /// to the guest, so a read through this image would find no device
-    /// behind its data and fail with no explanation (issue #806).
-    /// Carries the backing image's path and the data file reference as
-    /// its header records it, which is untrusted text.
-    BackingDataFileUnsupported { image: PathBuf, data_file: String },
     /// A reference read from an image's header or descriptor is in
     /// Windows convention (`C:\images\base.qcow2`, `\\server\share`).
     /// No file on this host is named by it, and the same spelling is
@@ -483,15 +476,6 @@ impl std::fmt::Display for ChainError {
                     f,
                     "input format '{fmt}' is detected but not supported for reading \
                      (detection and info only)"
-                )
-            }
-            ChainError::BackingDataFileUnsupported { image, data_file } => {
-                write!(
-                    f,
-                    "backing image {} has an external data file ({}), and external data \
-                     files are only supported on the top image of a chain",
-                    terminal_safe(&image.to_string_lossy()),
-                    terminal_safe(data_file)
                 )
             }
             ChainError::UnroundableLength { image, length } => {
@@ -1432,9 +1416,12 @@ fn extent_cluster_size(path: &Path, kind: VmdkExtentKind) -> Option<u64> {
 /// extents). Every extent must be `FLAT` or `SPARSE` with
 /// `offset_sectors == 0`.
 ///
-/// If the descriptor contains a `parentFileNameHint=` line, the
-/// hint is returned in `parent_hint` so the caller can continue
-/// chain discovery.
+/// If the descriptor names a parent in a `parentFileNameHint=` line, the
+/// hint is returned in `parent_hint` so the caller can continue chain
+/// discovery. What counts as naming one is
+/// [`vmdk::parent_hint_from_line`]'s, which is also what the guest's
+/// `info` applies, so this walk and that report cannot disagree about
+/// whether an image has a parent.
 ///
 /// Each extent filename is resolved relative to the descriptor's
 /// directory and validated against the security allowlist.
@@ -1500,16 +1487,23 @@ pub fn resolve_vmdk_flat_descriptor_from(
         ))
     })?;
 
-    // Extract parentFileNameHint if present.
+    // Extract parentFileNameHint if present, by the one rule the guest's
+    // `info` also applies: `vmdk::parent_hint_from_line` decides what
+    // counts as a hint, so a descriptor cannot make this walk follow a
+    // parent that `info` reports as absent. A line that carries no usable
+    // hint clears any earlier one, because the descriptor's last word on
+    // the field is the descriptor's answer.
     let mut parent_hint: Option<String> = None;
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("parentFileNameHint=") {
-            let hint = rest.trim_matches('"').trim();
-            if !hint.is_empty() {
-                parent_hint = Some(hint.to_string());
-            }
+        if !vmdk::line_is_parent_hint(line.as_bytes()) {
+            continue;
         }
+        parent_hint = vmdk::parent_hint_from_line(line.as_bytes()).and_then(|hint| {
+            // The descriptor is already valid UTF-8, so this holds for
+            // any slice of it; `and_then` rather than `expect` keeps a
+            // malformed descriptor from aborting a walk.
+            core::str::from_utf8(hint).ok().map(ToString::to_string)
+        });
     }
 
     let extents = vmdk::parse_descriptor_extents(text).map_err(|e| {
@@ -1670,6 +1664,91 @@ pub fn peek_is_vmdk_descriptor_from(path: &Path, origin: PathOrigin) -> std::io:
         && &buf[..VMDK_DESCRIPTOR_MAGIC.len()] == VMDK_DESCRIPTOR_MAGIC)
 }
 
+/// Peek at `path` and return true if it holds a DMG koly trailer.
+///
+/// A DMG's identity lives in the file's final 512 bytes rather than at
+/// offset 0, so `detect_format_from_header` answers `Raw` for one. The
+/// in-place operations acted on that answer, and a format instar can
+/// identify is not a format it may silently destroy, so the host asks
+/// the question here, where the file's real length is known. What that
+/// cost -- a `measure` reporting a container's file length, a `resize`
+/// moving the koly out of the final sector -- is recorded in
+/// docs/quirks/detection.md.
+///
+/// The real length is what makes this simple. In the guest the same
+/// probe has to recover it first, because the virtio capacity is only
+/// `round_up(file_size, sector_size)` -- see `probe_dmg_trailer` in the
+/// info operation. On the host `metadata().len()` is the answer
+/// outright.
+///
+/// Opened like [`peek_is_vmdk_descriptor`]: `O_NONBLOCK` through
+/// `backing::open_input`, and the file type tested through that
+/// descriptor, so a FIFO is answered rather than waited on. A file that
+/// is not a regular file is not a DMG, which is the answer an unguarded
+/// read would reach anyway.
+///
+/// Detection only. The chunk table is a format structure and is parsed
+/// in the guest, by the operations that read a DMG
+/// (`convert`, `compare`, `dd`, `bench`), which reach it through chain
+/// discovery and so have always seen it.
+pub fn peek_is_dmg(path: &Path) -> std::io::Result<bool> {
+    peek_is_dmg_from(path, PathOrigin::Argument)
+}
+
+/// [`peek_is_dmg`] for a path of the given origin: a walked path is
+/// opened without following a symlink.
+pub fn peek_is_dmg_from(path: &Path, origin: PathOrigin) -> std::io::Result<bool> {
+    let mut file = crate::backing::open_input(path, origin)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Ok(false);
+    }
+    let len = metadata.len();
+    holds_dmg_trailer(&mut file, len)
+}
+
+/// The DMG trailer test itself, against a descriptor already open and a
+/// length already read from it.
+///
+/// A caller that has the file open asks through this rather than through
+/// [`peek_is_dmg`], because two resolutions of one name are two files if
+/// anything replaced it in between, and the decision has to rest on the
+/// bytes the rest of the probe read. `probe_resize_target` is that
+/// caller: its VHD-footer test reads the tail from the same descriptor
+/// for the same reason.
+///
+/// qemu locates the trailer by scanning `[len - 1023, len - 512]` for
+/// the magic (`dmg_find_koly_offset`), and `detect_dmg_koly_offset`
+/// reproduces that window against a buffer holding the file's final
+/// bytes, so `len` must be the length of the file this descriptor names
+/// rather than any rounded-up capacity.
+///
+/// The seek position is not restored: every caller reads what it needs
+/// before asking, and seeking back would be a second thing to keep true.
+pub fn holds_dmg_trailer(file: &mut std::fs::File, len: u64) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    // Shorter than a trailer, so there is nothing to find. The helper
+    // would answer the same; returning early keeps the seek off a file
+    // that cannot hold one.
+    if len < DMG_KOLY_TRAILER_LEN as u64 {
+        return Ok(false);
+    }
+
+    // The window and the trailer together are the file's last 1024
+    // bytes at most.
+    let tail_len = len.min(1024) as usize;
+    let mut tail = [0u8; 1024];
+    file.seek(SeekFrom::Start(len - tail_len as u64))?;
+    file.read_exact(&mut tail[..tail_len])?;
+
+    let tail = &tail[..tail_len];
+    let len = len as usize;
+    Ok(shared::format_detection::detect_dmg_koly_offset(tail, len)
+        .and_then(|koly| shared::format_detection::dmg_sector_count(tail, len, koly))
+        .is_some())
+}
+
 /// Peek at `path` and return true if it is a qcow2 v3 image
 /// (magic = "QFI\xfb", version = 3). Used host-side to decide
 /// whether `measure -O qcow2` should emit the `bitmaps` field —
@@ -1739,23 +1818,6 @@ pub fn check_circular_reference(path: &Path, seen_paths: &[PathBuf]) -> Result<(
 mod tests {
     use super::*;
     use tempfile::TempDir;
-
-    #[test]
-    fn backing_data_file_refusal_names_both_files_and_escapes_them() {
-        // The data file reference comes out of the image's header, so a
-        // control character in it must not reach the terminal raw.
-        let err = ChainError::BackingDataFileUnsupported {
-            image: PathBuf::from("/images/mid.qcow2"),
-            data_file: "mid\x1b[2J.data".to_string(),
-        };
-        let message = err.to_string();
-        assert!(message.contains("/images/mid.qcow2"), "{message}");
-        assert!(
-            message.contains("only supported on the top image of a chain"),
-            "{message}"
-        );
-        assert!(!message.contains('\x1b'), "{message:?}");
-    }
 
     #[test]
     fn descriptor_too_long_message_names_the_bound_and_escapes_the_path() {
@@ -2711,6 +2773,166 @@ mod tests {
         assert!(!peek_is_vmdk_descriptor(tmp.path()).unwrap());
     }
 
+    // ====================================================================
+    // DMG koly-trailer detection tests
+    // ====================================================================
+
+    /// A file of `len` bytes whose final 512 are a koly trailer with the
+    /// given sector count, preceded by `padding` bytes of trailing
+    /// filler between the trailer and the end of the file.
+    ///
+    /// Padding is what makes the window matter: qemu scans
+    /// `[len - 1023, len - 512]` rather than looking only at the final
+    /// 512 bytes, so a trailer that is not flush with the end is still
+    /// found. 511 bytes is the most padding that window tolerates.
+    fn dmg_file(body: usize, padding: usize, sector_count: u64) -> Vec<u8> {
+        let mut out = vec![0x5a; body];
+        let mut koly = vec![0u8; DMG_KOLY_TRAILER_LEN];
+        koly[..4].copy_from_slice(b"koly");
+        // SectorCount is a big-endian u64 at koly + 0x1ec.
+        koly[0x1ec..0x1ec + 8].copy_from_slice(&sector_count.to_be_bytes());
+        out.extend_from_slice(&koly);
+        out.extend(core::iter::repeat_n(0u8, padding));
+        out
+    }
+
+    #[test]
+    fn peek_is_dmg_detects_a_trailer_at_the_end() {
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.dmg");
+        std::fs::write(&image, dmg_file(4096, 0, 8192)).unwrap();
+        assert!(peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_detects_a_trailer_behind_padding() {
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.dmg");
+        std::fs::write(&image, dmg_file(4096, 511, 8192)).unwrap();
+        assert!(
+            peek_is_dmg(&image).unwrap(),
+            "qemu's window tolerates up to 511 bytes of trailing padding"
+        );
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_trailer_past_the_window() {
+        // 512 bytes of padding puts the magic one byte outside the
+        // window qemu scans, so qemu would not find it either. A probe
+        // that scanned the whole tail instead would disagree with the
+        // tool instar is measured against.
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.dmg");
+        std::fs::write(&image, dmg_file(4096, 512, 8192)).unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_negative_sector_count() {
+        // qemu rejects a top-bit-set SectorCount as a corrupt trailer
+        // (block/dmg.c), so a file carrying one is not answered as a
+        // DMG here either.
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.dmg");
+        std::fs::write(&image, dmg_file(4096, 0, 1 << 63)).unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn holds_dmg_trailer_answers_about_the_descriptor_it_is_given() {
+        // The point of the helper: a caller that already has the file
+        // open does not resolve the name a second time. Replacing the
+        // name with a DMG after the open must not change the answer,
+        // because the open descriptor is the file being decided about.
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.raw");
+        std::fs::write(&image, vec![0x5a; 4096]).unwrap();
+        let mut file = crate::backing::open_input(&image, PathOrigin::Argument).unwrap();
+        let len = file.metadata().unwrap().len();
+
+        std::fs::write(&image, dmg_file(4096, 0, 8192)).unwrap();
+        assert!(peek_is_dmg(&image).unwrap(), "the name is a DMG now");
+        assert!(
+            !holds_dmg_trailer(&mut file, len).unwrap(),
+            "the open descriptor is not"
+        );
+    }
+
+    #[test]
+    fn peek_is_dmg_from_does_not_follow_a_walked_symlink() {
+        // The origin is a parameter so a call site has to say which it
+        // is; a path read out of an image is opened without following a
+        // link, exactly as the descriptor peek beside it does.
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.dmg");
+        std::fs::write(&image, dmg_file(4096, 0, 8192)).unwrap();
+        let link = tmp.path().join("link.dmg");
+        std::os::unix::fs::symlink(&image, &link).unwrap();
+
+        assert!(peek_is_dmg_from(&link, PathOrigin::Argument).unwrap());
+        assert!(
+            peek_is_dmg_from(&link, PathOrigin::Walked).is_err(),
+            "a walked path does not follow a symlink"
+        );
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_file_with_no_trailer() {
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("disk.raw");
+        std::fs::write(&image, vec![0x5a; 4096]).unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_file_shorter_than_a_trailer() {
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("tiny.dmg");
+        std::fs::write(&image, b"koly").unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_refuses_a_magic_at_the_head() {
+        // The magic at offset 0 is not a trailer. A probe that searched
+        // the file rather than its tail window would answer yes, and
+        // would then route a raw image into a DMG refusal.
+        let tmp = TempDir::new().unwrap();
+        let image = tmp.path().join("head.raw");
+        let mut bytes = vec![0x5a; 4096];
+        bytes[..4].copy_from_slice(b"koly");
+        std::fs::write(&image, bytes).unwrap();
+        assert!(!peek_is_dmg(&image).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_rejects_a_directory() {
+        // Answered rather than raised, as the descriptor peek is.
+        let tmp = TempDir::new().unwrap();
+        assert!(!peek_is_dmg(tmp.path()).unwrap());
+    }
+
+    #[test]
+    fn peek_is_dmg_answers_a_fifo_without_a_writer() {
+        // The probe is the first opener of a path the operator named,
+        // so it carries the same `O_NONBLOCK` and file-type guard the
+        // descriptor peek gained in #1171; without them `instar resize`
+        // on a FIFO would wait here with no timeout.
+        let tmp = TempDir::new().unwrap();
+        let fifo = tmp.path().join("pipe.dmg");
+        let as_c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(as_c.as_ptr(), 0o600) }, 0);
+
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(peek_is_dmg(&fifo));
+        });
+        assert!(!answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the open returns without a writer")
+            .expect("a FIFO is answered, not refused"));
+    }
+
     /// Build the first 8 bytes of a qcow2 header (magic + u32 BE version).
     fn qcow2_magic_bytes(version: u32) -> [u8; 8] {
         let mut buf = [0u8; 8];
@@ -2824,6 +3046,68 @@ mod tests {
         let resolved = resolve_vmdk_flat_descriptor(&desc, &cfg).unwrap();
         assert_eq!(resolved.parent_hint.as_deref(), Some("parent.vmdk"));
         assert_eq!(resolved.extents.len(), 1);
+    }
+
+    #[test]
+    fn resolve_descriptor_reads_the_hint_by_the_guest_rule() {
+        // The host used to strip quotes from either end and accept a
+        // value with none, so these three descriptors each gave this
+        // walk a parent that `info` reports as absent. One image, two
+        // answers about one field, which is why both sides now ask
+        // `vmdk::parent_hint_from_line`.
+        for hint_line in [
+            "parentFileNameHint=parent.vmdk",
+            "parentFileNameHint=\"parent.vmdk",
+            "parentFileNameHint=parent.\"vmdk\"",
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let desc = tmp.path().join("foo.vmdk");
+            let flat = tmp.path().join("foo-flat.vmdk");
+            let text = format!(
+                "# Disk DescriptorFile\n\
+                 version=1\n\
+                 CID=1\n\
+                 parentCID=2\n\
+                 createType=\"monolithicFlat\"\n\
+                 {hint_line}\n\
+                 RW 1024 FLAT \"foo-flat.vmdk\" 0\n"
+            );
+            std::fs::write(&desc, text).unwrap();
+            std::fs::write(&flat, vec![0u8; 512]).unwrap();
+
+            let cfg = default_security_config();
+            let resolved = resolve_vmdk_flat_descriptor(&desc, &cfg).unwrap();
+            assert!(
+                resolved.parent_hint.is_none(),
+                "{hint_line} is not a hint instar acts on, so the walk must \
+                 not follow one: {:?}",
+                resolved.parent_hint
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_descriptor_takes_the_last_hint_line() {
+        // Two lines, the second unusable. Keeping the first would make
+        // this walk follow a parent the descriptor overrode, and `info`
+        // reads the same text the same way.
+        let tmp = TempDir::new().unwrap();
+        let desc = tmp.path().join("foo.vmdk");
+        let flat = tmp.path().join("foo-flat.vmdk");
+        let text = "# Disk DescriptorFile\n\
+             version=1\n\
+             CID=1\n\
+             parentCID=2\n\
+             createType=\"monolithicFlat\"\n\
+             parentFileNameHint=\"first.vmdk\"\n\
+             parentFileNameHint=second.vmdk\n\
+             RW 1024 FLAT \"foo-flat.vmdk\" 0\n";
+        std::fs::write(&desc, text).unwrap();
+        std::fs::write(&flat, vec![0u8; 512]).unwrap();
+
+        let cfg = default_security_config();
+        let resolved = resolve_vmdk_flat_descriptor(&desc, &cfg).unwrap();
+        assert!(resolved.parent_hint.is_none(), "{:?}", resolved.parent_hint);
     }
 
     #[test]

@@ -4092,16 +4092,20 @@ fn print_info_result_json(
         // Use the format from header extension if available, otherwise
         // default to qcow2.
         //
-        // A differencing VHD or VHDX is the exception: its "backing
-        // file" is a parent recorded in the image's own header, and
-        // SPEC(VHD)/SPEC(VHDX) both require that parent to be of the
-        // same format as the child. There is no header extension to
-        // read, so the qcow2 default would assert -- in a machine-read
-        // field -- that a .vhd's parent is a qcow2. Name the format the
-        // spec guarantees instead.
+        // A differencing VHD, VHDX or VMDK is the exception: its
+        // "backing file" is a parent recorded in the image's own
+        // descriptor or header, and SPEC(VHD)/SPEC(VHDX)/SPEC(VMDK) all
+        // require that parent to be of the same format as the child. A
+        // vmdk descriptor records `parentFileNameHint` and no format at
+        // all, which is why qemu's own vmdk driver fills the field in
+        // from the only value it can be. There is no header extension
+        // to read, so the qcow2 default would assert -- in a
+        // machine-read field -- that a .vhd's or .vmdk's parent is a
+        // qcow2. Name the format the spec guarantees instead.
         let backing_format = match info.format.as_str() {
             "vpc" => "vpc",
             "vhdx" => "vhdx",
+            "vmdk" => "vmdk",
             _ if !info.qcow2_info.backing_format.is_empty() => {
                 info.qcow2_info.backing_format.as_str()
             }
@@ -4882,11 +4886,12 @@ enum ChainUse {
     Compose,
     /// The caller attaches the chain and launches a guest that reads
     /// only the top image: the ancestor slots are populated and never
-    /// read. `commit` walks its backing's ancestors this way. A backing
-    /// image's external data file is refused for [`ChainUse::Compose`]
-    /// because a read through that image would fail with no reason
-    /// given (issue #806); nothing reads through an ancestor here, so
-    /// refusing would withdraw a command that works.
+    /// read. `commit` walks its backing's ancestors this way. An
+    /// ancestor's external data file is not resolved here, for the same
+    /// reason a differencing parent is not: nothing reads through these
+    /// slots, so resolving one could only turn a command that works
+    /// into a path error. [`ChainUse::Compose`] does resolve one at any
+    /// depth (issue #806).
     ComposeTopOnly,
     /// The caller only prints the chain and returns.
     Report,
@@ -5369,28 +5374,22 @@ fn discover_backing_chain(
             file_size
         };
 
-        // Only the top image's QCOW2 external data file is discovered and
-        // passed to the guest. A backing image's data file is refused by
-        // name for a caller that will compose the chain: attached without
-        // it, the backing's data device index would be 0, and every read
-        // of a cluster it maps would fail in the guest with no reason
-        // given -- "convert operation failed", "Input/output error", a
-        // rebase blaming the overlay's header (issue #806). A reporting
-        // caller reads nothing, so it lists the chain as before, and a
-        // caller that reads only the top image (commit's walk of its
-        // backing's ancestors) never reads through the backing either.
-        // The data file path is untrusted (parsed from the QCOW2 header
-        // inside the sandbox), so we validate it against the allowlist.
+        // A QCOW2 external data file is discovered and attached at any
+        // depth in the chain, not only at its top: the device table
+        // places each one directly after its owner and writes that
+        // slot's index into the owner's `data_device_idx`, which is the
+        // arrangement the top image has always had (issue #806). Each
+        // path comes out of a header parsed inside the sandbox.
+        //
+        // A reporting caller still attaches only the top image's. It
+        // reads no member's content, so a backing's data file would
+        // occupy a device slot nothing reads, and resolving it would let
+        // a data file outside the allowlist turn a chain listing into an
+        // error -- `info --chain` is how an operator diagnoses a chain
+        // they cannot otherwise open, so it keeps describing one it
+        // would refuse to read.
         let mut data_files = Vec::new();
-        if !chain.images.is_empty() && chain_use == ChainUse::Compose {
-            if let Some(ref data_path) = info_result.external_data_file {
-                return Err(ChainError::BackingDataFileUnsupported {
-                    image: current.clone(),
-                    data_file: data_path.clone(),
-                });
-            }
-        }
-        if chain.images.is_empty() {
+        if chain.images.is_empty() || chain_use == ChainUse::Compose {
             if let Some(ref data_path) = info_result.external_data_file {
                 let data_resolved = validate_backing_path(&current, data_path, security_config)?;
                 let data_size = std::fs::metadata(&data_resolved)
@@ -14370,6 +14369,22 @@ fn probe_resize_target(
                         == shared::ImageFormat::Vhd
                 {
                     shared::ImageFormat::Vhd
+                } else if chain::holds_dmg_trailer(&mut file, current_file_size)? {
+                    // A DMG's identity is a trailer too, and resizing the
+                    // container is destruction rather than a resize: the
+                    // koly must be the file's final 512 bytes, so a grow
+                    // appends zeros behind it and a shrink cuts it off.
+                    // Dmg reaches the unsupported-format arm below; what
+                    // the resize did before this probe existed is in
+                    // docs/quirks/detection.md.
+                    //
+                    // Asked of the descriptor the header came from, and
+                    // the error propagated rather than read as "not a
+                    // DMG": a tail instar cannot read is not a tail it
+                    // may assume holds nothing, because that assumption
+                    // routes the image to the raw arm -- the container
+                    // rewrite this probe exists to prevent.
+                    shared::ImageFormat::Dmg
                 } else {
                     by_header
                 }
@@ -19003,6 +19018,36 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // it has to be the one the user asked about.
     let result_name = fetch::input_display_unredacted(&input_source);
 
+    // A DMG is identified by its trailer, which the guest's header probe
+    // cannot see, so the question is put here, where the file's real
+    // length makes the trailer findable. The refusal is rendered as the
+    // guest renders every other unsupported format, line for line and
+    // exit for exit, because a caller cannot tell which side of the
+    // boundary answered. `--repair` is not consulted: a format with no
+    // check has no repair either.
+    //
+    // Only a source with a path is asked; an `http(s)://` source keeps
+    // the raw answer, for the reason docs/quirks/detection.md gives.
+    if let Ok(input_path) = input_source.local_path() {
+        if chain::peek_is_dmg(input_path).unwrap_or(false) {
+            let abs = std::fs::canonicalize(input_path)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| args.input.clone());
+            let msg = guest_::GuestMessage {
+                payload: Some(guest_::GuestMessage_::Payload::CheckResult(
+                    guest_::CheckResultMessage {
+                        format: "dmg".parse().expect("\"dmg\" fits the format field"),
+                        flags: CHECK_RESULT_FLAG_NOT_SUPPORTED,
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            };
+            print_check_result(&msg, &abs, &args.output, args.unsafe_quirks);
+            return Err(ExitCodeError(63).into());
+        }
+    }
+
     // An input with no path has no chain, and `--chain` is refused for one
     // rather than answered about the top image alone. A backing reference is
     // resolved against the directory of the image that named it, so with a
@@ -19638,7 +19683,7 @@ enum ProbeVerdict {
 /// that does not resolve. None of those names a backing file, and a
 /// damaged qcow2 is the very class `--repair` exists for, so they are
 /// left to the guest. Matched exhaustively so a new variant has to be
-/// placed; the data-file and parent-format ones cannot arise here.
+/// placed; the parent-format one cannot arise here.
 fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {
     match error {
         ChainError::BackingFileNotAllowed { .. }
@@ -19647,7 +19692,6 @@ fn classify_probe_failure(error: &ChainError) -> ProbeVerdict {
         | ChainError::CircularReference(_)
         | ChainError::WindowsReference { .. }
         | ChainError::SchemeReference { .. }
-        | ChainError::BackingDataFileUnsupported { .. }
         | ChainError::DifferencingParentFormat { .. } => ProbeVerdict::BackingWillNotOpen,
         // `ExtentFileNotFound` is a VMDK's own data, not a backing file,
         // and `DescriptorTooLong` is its own descriptor: refusing here
@@ -23709,6 +23753,15 @@ fn measure_error_detail(code: u32) -> String {
 const MEASURE_VMDK_DESCRIPTOR_REFUSAL: &str =
     "measure: VMDK descriptor source images are not supported (use convert -f / qemu-img instead)";
 
+/// What `measure` says when its source is a DMG.
+///
+/// `measure` has no DMG allocation scanner, and answering the wrong
+/// number is worse than refusing, because the number is what a caller
+/// sizes a conversion from. The container length it used to answer is
+/// recorded in docs/quirks/detection.md.
+const MEASURE_DMG_REFUSAL: &str =
+    "measure: DMG source images are not supported (use qemu-img measure instead)";
+
 /// Run the measure operation (predict output size for a target format).
 #[expect(
     clippy::too_many_lines,
@@ -23953,6 +24006,15 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     if let Some(input_path) = input_source.as_ref().and_then(|s| s.local_path().ok()) {
         if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
             return Err(MEASURE_VMDK_DESCRIPTOR_REFUSAL.into());
+        }
+        // A DMG is identified by a trailer, which the guest's header
+        // probe cannot see, so the question is put here where the file's
+        // real length is known. See `chain::peek_is_dmg`. Unlike the
+        // descriptor refusal above, a source with no path has no DMG
+        // counterpart and is still read as raw: see
+        // docs/quirks/detection.md, tracked on #1002.
+        if chain::peek_is_dmg(input_path).unwrap_or(false) {
+            return Err(MEASURE_DMG_REFUSAL.into());
         }
     }
 
@@ -24444,6 +24506,11 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
 const MAP_VMDK_DESCRIPTOR_REFUSAL: &str =
     "map: VMDK descriptor source images are not supported (use qemu-img map instead)";
 
+/// `map`'s counterpart of [`MEASURE_DMG_REFUSAL`]. `qemu-img map` also
+/// declines a DMG, naming its compressed clusters; what `map` must not
+/// do is succeed while describing the container.
+const MAP_DMG_REFUSAL: &str = "map: DMG source images are not supported (use qemu-img map instead)";
+
 /// Entry point for the `map` subcommand.
 ///
 /// Streams the source image's allocation map by launching the
@@ -24504,6 +24571,12 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     if let Ok(input_path) = input_source.local_path() {
         if peek_is_vmdk_descriptor(input_path).unwrap_or(false) {
             return Err(MAP_VMDK_DESCRIPTOR_REFUSAL.into());
+        }
+        // As in `measure`: a trailer-identified format is asked about
+        // here, not in the guest, and an input with no path keeps the
+        // raw answer. See `chain::peek_is_dmg`.
+        if chain::peek_is_dmg(input_path).unwrap_or(false) {
+            return Err(MAP_DMG_REFUSAL.into());
         }
     }
 
