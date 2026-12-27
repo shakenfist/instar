@@ -17,8 +17,8 @@
 # so the output is a paste-ready table for bucketing distros by the
 # qemu version profile they select.
 #
-# The distro lists mirror tools/verify-glibc-floor.sh and can be
-# overridden for a narrower run, e.g.:
+# The distro lists mirror tools/verify-glibc-floor.sh; override them for a
+# narrower run (an empty list skips that arm), e.g.:
 #   DEB_DISTROS="debian:12" RPM_DISTROS="rockylinux:9" \
 #       tools/probe-qemu-versions.sh
 
@@ -56,10 +56,10 @@ probe_one() {
     # install_cmd below is an `||` or `&&` list, and a redirection on a
     # list binds to its last command alone -- leaving the first arm
     # writing to the container's stdout, which is what `out` captures
-    # and the version table is built from. The dnf wrapper merges dnf's stderr
-    # into its stdout so that it can match on it, so an unredirected
-    # arm now puts dnf's errors in the table rather than on the stderr
-    # this discards.
+    # and the version table is built from. The dnf wrapper merges dnf's
+    # stderr into its stdout so that it can match on it, so an unredirected
+    # arm now puts dnf's errors in the table rather than on the stderr this
+    # discards.
     if out=$(docker run --rm \
             "${APT_MOUNT[@]}" \
             "${DNF_MOUNT[@]}" \
@@ -87,11 +87,11 @@ for distro in $RPM_DISTROS; do
     # EL9, provided by qemu-kvm-tools on some EL10 spins). Install by the
     # binary it provides so the probe is package-name agnostic.
     # Through the dnf wrapper, if any, so that a mirror mid-rotation reads
-    # as a slow probe rather than an unsupported distro. The fallback arm gets a
-    # short deadline of its own: the retrying is worth paying once per
+    # as a slow probe rather than an unsupported distro. The fallback arm gets
+    # a short deadline of its own: the retrying is worth paying once per
     # install, not once per arm, and by the time the second arm runs the
-    # first has already spent five minutes establishing that the
-    # mirrors are unwell.
+    # first has already spent five minutes establishing that the mirrors are
+    # unwell.
     probe_one "$distro" "$DNF_CONTAINER install -y -q qemu-img || \
         DNF_RETRY_TIMEOUT=60 $DNF_CONTAINER install -y -q /usr/bin/qemu-img"
 done

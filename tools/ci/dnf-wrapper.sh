@@ -6,6 +6,10 @@
 # passed in by a workflow step. Under Actions its absence is an error: an
 # install that quietly lost its retries would look fine until the next
 # mirror rotation.
+# What callers depend on is shakenfist/actions' contract, not this repo's:
+# DNF_RETRY_TIMEOUT sets the retry deadline (the fallback arms set it to 60,
+# the default is five minutes), and dnf's stderr is merged into its stdout.
+# If a fallback arm starts costing two full deadlines, check those first.
 #   DNF_MOUNT      array, docker arguments that mount the wrapper
 #   DNF_CONTAINER  the command to run inside that container, as root
 
@@ -18,5 +22,5 @@ elif [ -n "${GITHUB_ACTIONS:-}" ]; then
     exit 1
 else
     DNF_MOUNT=()
-    DNF_CONTAINER=dnf
+    DNF_CONTAINER=dnf  # direct dnf: by hand, with no wrapper
 fi

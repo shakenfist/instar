@@ -59,11 +59,10 @@ case "$PKG_FILE" in
         # path to disambiguate from a package name lookup.
         #
         # Through the shared apt wrapper, when there is one, for the same
-        # reason the rpm arm has one: a Debian or Ubuntu
-        # mirror caught part way through publishing answers with a hash
-        # sum mismatch or a 404 for a payload its own index still names,
-        # and fails this leg for reasons that have nothing to do with
-        # the package. See "Distro mirrors, apt and dnf" in
+        # reason the rpm arm has one: a Debian or Ubuntu mirror caught part
+        # way through publishing answers with a hash sum mismatch or a 404
+        # for a payload its own index still names, and fails this leg for
+        # reasons that have nothing to do with the package. See "Distro mirrors, apt and dnf" in
         # docs/development/ci.md.
         # shellcheck source=tools/ci/apt-wrapper.sh
         . "$REPO_ROOT/tools/ci/apt-wrapper.sh"

@@ -382,7 +382,8 @@ disagree with what `InRelease` signs, or 404s a payload that index still
 names -- so the shared apt wrapper retries those wordings too, on the
 same five-minute deadline it uses for locks.
 
-The wrappers have the same four callers:
+Both wrappers are used by these callers; the apt wrapper also has two self-hosted
+installers, `tools/ci/install-docker.sh` and `tools/ci/install-gh-cli.sh`:
 
 - `tools/test-package-functional.sh`, `tools/test-package-install.sh` and
   `tools/probe-qemu-versions.sh` install inside a container, and mount the
@@ -393,7 +394,8 @@ The wrappers have the same four callers:
   with a message that hides the mirror, and losing `qemu-storage-daemon`
   skips the bitmap oracle tests without a word.
 - `tools/validate-published-release.sh` is run by hand on a clean VM, so
-  it uses a wrapper only if `APT_GET_SH` or `DNF_SH` names a copy, and
+  it uses a wrapper (under `sudo`, as the wrappers run the package manager as the caller) only if
+  `APT_GET_SH` or `DNF_SH` names a copy, and
   otherwise says that a mirror mid-push will look like a broken artifact
   (#955). It does not search for one: this runs with `sudo` already
   primed, and a path it guessed could be one another local user planted.

@@ -20,7 +20,7 @@
 # A distro mirror that is part way through publishing reads as a failed
 # install, so rerun before you blame the artifact. To have that retried
 # instead, set APT_GET_SH or DNF_SH to the path of tools/apt-get.sh or
-# tools/dnf.sh in a checkout of shakenfist/actions.
+# tools/dnf.sh in a checkout of shakenfist/actions (run under sudo here).
 #
 # Requires on the VM: /dev/kvm accessible to your user (kvm group),
 # curl, sudo, and qemu-utils (for the fixture; installed if missing on
@@ -75,7 +75,7 @@ if [ "$PKG_TYPE" = "deb" ]; then
     curl -fsSL -o "$ASSET" "${BASE_URL}/${ASSET}"
     apt=(sudo apt-get)  # direct apt-get: by hand, no wrapper to use
     if [ -n "${APT_GET_SH:-}" ]; then
-        apt=("$APT_GET_SH")
+        apt=(sudo "$APT_GET_SH")
     else
         note_unwrapped apt-get
     fi
@@ -89,7 +89,7 @@ else
     curl -fsSL -o "$ASSET" "${BASE_URL}/${ASSET}"
     dnf=(sudo dnf)  # direct dnf: by hand, no wrapper to use
     if [ -n "${DNF_SH:-}" ]; then
-        dnf=("$DNF_SH")
+        dnf=(sudo "$DNF_SH")
     else
         note_unwrapped dnf
     fi

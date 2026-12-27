@@ -25,5 +25,5 @@ elif [ -n "${GITHUB_ACTIONS:-}" ]; then
 else
     APT_HOST=(sudo apt-get)  # direct apt-get: by hand, with no wrapper
     APT_MOUNT=()
-    APT_CONTAINER=apt-get
+    APT_CONTAINER=apt-get  # direct apt-get: by hand, with no wrapper
 fi
