@@ -130,6 +130,11 @@ Per-format feature detail is in
   in
   [docs/development/conventions.md](docs/development/conventions.md).
 
+- **No program inside a file of another language**, such as Python in a
+  shell heredoc or `python3 -c`: no linter reads it. Give it its own
+  file. See "Embedded languages" in
+  [docs/development/conventions.md](docs/development/conventions.md).
+
 - **Never call `.unwrap()` in production code.** The workspace enables
   clippy's `unwrap_used` lint and CI runs `-D warnings`, so a new unwrap
   fails lint. Use `?` and proper error propagation, or

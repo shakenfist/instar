@@ -36,7 +36,9 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   `scripts/` and `tools/`.
 - `flake8` over every tracked Python file, wrapped at 120 columns by
   `.flake8`. The hook is pinned by `rev` in `.pre-commit-config.yaml`,
-  and the `ci-tooling` CI job runs the same hook.
+  and the `ci-tooling` CI job runs the same hook. It reads only `.py`
+  files, which is one reason for the rule in
+  [Embedded languages](#embedded-languages).
 - `workflow-shell-lint`, which runs `tools/ci/check-workflow-shell.sh`
   and fails when the shell inside a workflow's `run:` blocks is not
   really being linted: when `.github/actionlint.yaml` suppresses a
@@ -462,6 +464,27 @@ and changes no diagram. Name it as an argument to lint it anyway.
 The container runs with `--network none`, so a diagram that reaches for a
 remote font or icon pack fails here rather than rendering differently
 depending on the runner.
+
+## Embedded languages
+
+A program in one language does not live inside a file of another: no
+Python in a shell heredoc or a `python3 -c` string. `flake8` reads only
+`.py` files and shellcheck sees the embedded program as a string, so
+nothing checks it. `PUSH-AUDIT.md`'s `embedded-languages` block is the
+policy, including what is not a finding (a short `awk`, `sed` or `jq`
+filter, a workflow's `run:` step, a fixture fed to the guard under test)
+and the `audit-ok: embedded-language -- <reason>` comment an exception
+needs. There are no exceptions in the tree today.
+
+Before writing a helper, check whether one of these already does the job:
+
+- `tools/replace-once.py` replaces one literal in a file, or counts it
+  with `--count`.
+- `scripts/write-pattern.py` fills a fixture file with a byte pattern.
+- `tools/snapshot-qcow2-helper.py` patches and inspects qcow2 metadata
+  for the snapshot harnesses.
+- `tools/ci/stestr-repository.py` reads a stestr repository for the
+  timing tests.
 
 ## CI tooling guards
 
