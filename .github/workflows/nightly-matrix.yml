@@ -140,7 +140,8 @@ jobs:
           persist-credentials: false
 
       - name: Install Docker
-        run: tools/ci/install-docker.sh
+        timeout-minutes: 15
+        uses: ./.github/actions/install-docker
 
       - name: Remove previous devcontainers, if any
         run: |
@@ -302,8 +303,11 @@ jobs:
       # the failure path -- but installing it there would be one more
       # thing to go wrong on the night something is already wrong.
       - name: Install Docker
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh" jq
+        id: docker
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-docker
+        with:
+          packages: jq
 
       - name: Download packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -313,6 +317,7 @@ jobs:
 
       - name: Run the nightly selection on ${{ matrix.distro.image }}
         env:
+          APT_GET_SH: ${{ steps.docker.outputs.apt-get }}
           PACKAGE_DIR: ${{ github.workspace }}/packages
           MATRIX_LOG: ${{ github.workspace }}/matrix.log
           # The six tests, read out of the Makefile target that defines
@@ -327,8 +332,8 @@ jobs:
 
       - name: Install GitHub CLI on host
         if: failure()
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-gh-cli.sh"
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-gh-cli
 
       # The point of the whole job. The issue names the distro and the
       # failing tests, because that pair is the signal: one distro red
@@ -452,8 +457,11 @@ jobs:
       # the failure path -- but installing it there would be one more
       # thing to go wrong on the night something is already wrong.
       - name: Install Docker
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-docker.sh" jq
+        id: docker
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-docker
+        with:
+          packages: jq
 
       - name: Download packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -464,6 +472,7 @@ jobs:
       - name: Run the whole suite and measure it
         id: suite
         env:
+          APT_GET_SH: ${{ steps.docker.outputs.apt-get }}
           PACKAGE_DIR: ${{ github.workspace }}/packages
           MATRIX_LOG: ${{ github.workspace }}/matrix.log
           # No selector: the union of the queue and nightly halves, which
@@ -500,8 +509,8 @@ jobs:
 
       - name: Install GitHub CLI on host
         if: failure()
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-gh-cli.sh"
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-gh-cli
 
       # Keyed on the suite step rather than on the job, and on "did not
       # succeed" rather than "failed": a suite that failed and a leg that
@@ -655,14 +664,14 @@ jobs:
       # is for the issue reporter's deduplication. No Docker: this job
       # runs no container.
       - name: Install python3 and jq on host
-        run: |
-          cd "${GITHUB_WORKSPACE}/instar"
-          tools/ci/apt-get.sh update
-          tools/ci/apt-get.sh install -y python3 jq
+        timeout-minutes: 15
+        uses: shakenfist/actions/apt-install@main
+        with:
+          packages: python3 jq
 
       - name: Install GitHub CLI on host
-        run: |
-          "${GITHUB_WORKSPACE}/instar/tools/ci/install-gh-cli.sh"
+        timeout-minutes: 15
+        uses: ./instar/.github/actions/install-gh-cli
 
       # The two ways a refresh can fail to happen rather than fail: the
       # measuring job did not succeed, or it succeeded without writing

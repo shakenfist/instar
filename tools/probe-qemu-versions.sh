@@ -31,6 +31,12 @@ DEB_DISTROS="${DEB_DISTROS:-debian:12 debian:13 ubuntu:22.04 ubuntu:24.04}"
 RPM_DISTROS="${RPM_DISTROS:-fedora:latest rockylinux:9 rockylinux/rockylinux:10}"
 
 REPO_ROOT=$(realpath "$(dirname "$0")/..")
+APT_MOUNT=()
+APT_CONTAINER=''
+if [ -n "$DEB_DISTROS" ]; then
+    # shellcheck source=tools/ci/apt-wrapper.sh
+    . "${REPO_ROOT}/tools/ci/apt-wrapper.sh"
+fi
 
 RESULTS=""
 FAILED=""
@@ -50,8 +56,7 @@ probe_one() {
     # this discards.
     if out=$(docker run --rm \
             -v "${REPO_ROOT}/tools/ci/dnf.sh:/dnf.sh:ro" \
-            -v "${REPO_ROOT}/tools/ci/apt-get.sh:/apt-get.sh:ro" \
-            -e APT_GET=apt-get \
+            "${APT_MOUNT[@]}" \
             "$distro" bash -c "
             set -e
             { $install_cmd; } >/dev/null 2>&1
@@ -65,11 +70,11 @@ probe_one() {
 }
 
 for distro in $DEB_DISTROS; do
-    # Through /apt-get.sh for the reason the rpm arm goes through
+    # Through the apt wrapper, if any, for the reason the rpm arm goes through
     # /dnf.sh: a mirror mid-push should read as a slow probe rather than
     # a distro whose qemu-img version this table then records as
     # unknown.
-    probe_one "$distro" "/apt-get.sh update -qq && /apt-get.sh install -y -qq qemu-utils"
+    probe_one "$distro" "$APT_CONTAINER update -qq && $APT_CONTAINER install -y -qq qemu-utils"
 done
 for distro in $RPM_DISTROS; do
     # EL renamed/split the qemu-img package across releases (qemu-img on

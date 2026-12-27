@@ -38,9 +38,10 @@ jobs:
           fetch-depth: 0
 
       - name: Install gitleaks
-        run: |
-          tools/ci/apt-get.sh update
-          tools/ci/apt-get.sh install -y gitleaks
+        timeout-minutes: 15
+        uses: shakenfist/actions/apt-install@main
+        with:
+          packages: gitleaks
 
       # Findings are suppressed in two places, both of which document
       # the rotate-before-suppressing rule: .gitleaks.toml carries an

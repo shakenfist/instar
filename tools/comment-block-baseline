@@ -87,7 +87,6 @@
 43 27 tools/audit/wave1.sh
 37 21 tools/audit/wave2-mechanical.sh
 20 20 tools/check-no-capability-claims.py
-44 44 tools/ci/apt-get.sh
 46 46 tools/ci/bump-rust-nightly.sh
 92 47 tools/ci/check-devcontainer-pins.sh
 40 40 tools/ci/check-doc-phrases.sh
@@ -106,7 +105,7 @@
 79 79 tools/ci/fetch-previous-stestr-timing.sh
 62 37 tools/ci/fuzz-tier.sh
 33 33 tools/ci/gitlab-credential.sh
-36 36 tools/ci/install-docker.sh
+39 39 tools/ci/install-docker.sh
 49 28 tools/ci/pick-fuzz-artifact.sh
 127 70 tools/ci/prepare-testdata.sh
 161 138 tools/ci/publish-stestr-timing.sh

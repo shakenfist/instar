@@ -1,0 +1,21 @@
+name: 'Install the GitHub CLI'
+description: >-
+  Install gh on a self-hosted runner through tools/ci/install-gh-cli.sh, if
+  it is not there already. It finds the shared apt wrapper itself rather
+  than taking it from an earlier step, because the nightly matrix reports a
+  failure with gh and that failure may be the earlier step. The
+  runner may not apply a timeout-minutes on the step that uses this
+  (actions/runner#1979), so rely on the job's own.
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Find the apt wrapper
+      id: apt
+      uses: shakenfist/actions/apt-install@main
+
+    - name: Install the GitHub CLI
+      shell: bash
+      env:
+        APT_GET_SH: ${{ steps.apt.outputs.apt-get }}
+      run: '"${GITHUB_ACTION_PATH}/../../../tools/ci/install-gh-cli.sh"'
