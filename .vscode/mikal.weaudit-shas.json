@@ -57,6 +57,26 @@
       "sha": "40be83d3e7c6d3d77f86fd1d7459846da1c9c43a",
       "date": "2026-12-26"
     },
+    ".github/actionlint.yaml": {
+      "sha": "610b7168fc6dddaa024480362a4121c873d2cc3c",
+      "date": "2026-12-28"
+    },
+    ".github/actions/install-docker/action.yml": {
+      "sha": "419ece6fec83bd14a8f5a07006ca00195485956c",
+      "date": "2026-12-28"
+    },
+    ".github/actions/install-gh-cli/action.yml": {
+      "sha": "5ba0ab2b312e22228efeebb244f978e455d96b0a",
+      "date": "2026-12-28"
+    },
+    ".github/fork-exposure.json": {
+      "sha": "583be8cefdf19040c237c54897011b10a9f4bc20",
+      "date": "2026-12-28"
+    },
+    ".github/fork-posture.json": {
+      "sha": "549c9187513a0892764a3b121a148b168bdc4a08",
+      "date": "2026-12-28"
+    },
     ".github/workflows/agent-context.yml": {
       "sha": "057f6290e388db93518e13bc16276200bc5d9977",
       "date": "2026-12-26"
@@ -65,17 +85,145 @@
       "sha": "6c425ae622e1b3d52a0f1fa29715fcdb8455466e",
       "date": "2026-12-26"
     },
+    ".github/workflows/coverage-fuzz.yml": {
+      "sha": "a5223408b02c99c1e0a29a9f54408acce6763a37",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/differential-fuzz.yml": {
+      "sha": "1d0100656f98cc8770e641e7014dc18f7f645781",
+      "date": "2026-12-28"
+    },
     ".github/workflows/export-repo-config.yml": {
       "sha": "d199e4e868917440bb6f783e6c7036d94897c662",
       "date": "2026-12-26"
+    },
+    ".github/workflows/functional-tests.yml": {
+      "sha": "b8e78af6e962c23e9b740a13d6e8839eea337012",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/lint.yml": {
+      "sha": "9046cfcfa2d6585e9e0e155179063875dc51d015",
+      "date": "2026-12-28"
     },
     ".github/workflows/mermaid-lint.yml": {
       "sha": "b03b52d15c5486cd099dd93c8e75876a03e4fb1f",
       "date": "2026-12-26"
     },
+    ".github/workflows/nightly-matrix.yml": {
+      "sha": "2f1fba7543b7d265c37401a9066c46c6de49ec2a",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/pr-re-review.yml": {
+      "sha": "589499959b707143a2bc7eae3a4e37abb60cc59e",
+      "date": "2026-12-28"
+    },
     ".github/workflows/prune-reviews.yml": {
       "sha": "e26503ce741b47a1e1fa6edceae8ab710619ac54",
       "date": "2026-12-26"
+    },
+    ".github/workflows/release.yml": {
+      "sha": "484096a7aa4756dc903861bcb3a52c85d1a04eae",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/rust-nightly-bump.yml": {
+      "sha": "81e5431686cd9c58c78dd83f27da567c1c10fb60",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/supply-chain.yml": {
+      "sha": "db57cfb9b0d8ebeb55b8202368c044584767ca64",
+      "date": "2026-12-28"
+    },
+    "crates/guest-protocol/Cargo.toml": {
+      "sha": "3fe6042667ad83e47a226295938a59d630e01dd4",
+      "date": "2026-12-28"
+    },
+    "crates/guest-protocol/build.rs": {
+      "sha": "08fd7693c0154aa890cce4e8c148b0aa1d0cc3db",
+      "date": "2026-12-28"
+    },
+    "crates/guest-protocol/clippy.toml": {
+      "sha": "4c677364a1ed27ba6ea935550641f06401f5fd1a",
+      "date": "2026-12-28"
+    },
+    "crates/guest-protocol/proto/guest.proto": {
+      "sha": "7787dc20674be71205be582e962feb21a1ba4c5f",
+      "date": "2026-12-28"
+    },
+    "crates/guest-protocol/src/lib.rs": {
+      "sha": "a544fabee3907549120bc350290b6d931d8ada98",
+      "date": "2026-12-28"
+    },
+    "scripts/check-binary-sizes.sh": {
+      "sha": "a9e45f6853e50859a99ed1e699e6abb719451f0a",
+      "date": "2026-12-28"
+    },
+    "scripts/check-rust.sh": {
+      "sha": "3151c3658bb52a9e14ccc05c8a9f1b5d46f07bd6",
+      "date": "2026-12-28"
+    },
+    "scripts/create-external-data-testdata.sh": {
+      "sha": "cd78cd283fe2c1f4ebb344b1e12ed7bd675d6f6b",
+      "date": "2026-12-28"
+    },
+    "scripts/create-luks-headers.py": {
+      "sha": "232f34944d1b3fd7bdcf4f1b0154458db2d9c7d0",
+      "date": "2026-12-28"
+    },
+    "scripts/create-luks-testdata.sh": {
+      "sha": "49f16535d1cbec22830e32597f4d5a7317cf7149",
+      "date": "2026-12-28"
+    },
+    "scripts/create-native-luks-testdata.py": {
+      "sha": "2a7b3f703baafe3b1c131452156c21c677b7c675",
+      "date": "2026-12-28"
+    },
+    "scripts/create-qcow2-encrypted-testdata.sh": {
+      "sha": "0a2615f61009023e0783e7c1c06bdcfc6939d81f",
+      "date": "2026-12-28"
+    },
+    "scripts/create-qcow2-luks-testdata.sh": {
+      "sha": "f2845879360f120407b95f968e97902a88a5baa2",
+      "date": "2026-12-28"
+    },
+    "scripts/create-qcow2-snapshot-testdata.sh": {
+      "sha": "6ff0af58c11ce0f9ff179ce762c35d8c88171986",
+      "date": "2026-12-28"
+    },
+    "scripts/create-vhd-testdata.sh": {
+      "sha": "0c9baa548f51b519a2ace04480d223eb0fcdd2dc",
+      "date": "2026-12-28"
+    },
+    "scripts/create-vmdk-flat-testdata.sh": {
+      "sha": "ae0a6e6bc42d1b25ebfb811ed37e51c0666999fb",
+      "date": "2026-12-28"
+    },
+    "scripts/create-vmdk-split-testdata.sh": {
+      "sha": "74bd1ed0489b7b3d7ad977e73ad72d825b0af5d8",
+      "date": "2026-12-28"
+    },
+    "scripts/create-vmdk-testdata.sh": {
+      "sha": "714b8e6257df7e9f2245a5ce5366118aa0126369",
+      "date": "2026-12-28"
+    },
+    "scripts/differential-fuzz.py": {
+      "sha": "e4746d12ac9b940161cd28fa46f47e23edbfb8fc",
+      "date": "2026-12-28"
+    },
+    "scripts/extract-fuzz-corpus.py": {
+      "sha": "6553ee1faff3116e803c067a533ce7a46de9aeda",
+      "date": "2026-12-28"
+    },
+    "scripts/migration-proof.py": {
+      "sha": "0c8c3bbdf300384b170fe819ce6949ebb509b848",
+      "date": "2026-12-28"
+    },
+    "tools/audit/audit-scope.sh": {
+      "sha": "6ca4a5e1040f5b26e5237a956408772a60355e9f",
+      "date": "2026-12-28"
+    },
+    "tools/audit/scope-patch.sh": {
+      "sha": "bb1189d6e8f22349c57766d66e44388921e4085a",
+      "date": "2026-12-28"
     },
     "tools/ci/bump-rust-nightly.sh": {
       "sha": "d496c6f85061964e978699421460452845ed177f",
@@ -103,10 +251,6 @@
     },
     "tools/ci/check-doc-phrases.sh": {
       "sha": "4cd8f8bdd40f7a3d8da18de069b9dc933c7cc9e0",
-      "date": "2026-12-27"
-    },
-    "tools/ci/check-function-length-lint.py": {
-      "sha": "a26ab0040f51df2237f3c52738897f9b71826b61",
       "date": "2026-12-27"
     },
     "tools/ci/check-fuzz-targets.sh": {
@@ -393,10 +537,6 @@
       "sha": "5b2265c4d476b8bb05b9203532709fddc14526c0",
       "date": "2026-12-27"
     },
-    "tools/ci/test_check_function_length_lint.py": {
-      "sha": "b4a4ce80042479a4df3b9bb2a5b1d3a0e115b66c",
-      "date": "2026-12-27"
-    },
     "tools/ci/test_check_install_versions.py": {
       "sha": "089e2b1ad1b2a8c12394afafd69a9e02f833017c",
       "date": "2026-12-27"
@@ -427,10 +567,6 @@
     },
     "tools/ci/test_extract_fuzz_corpus.py": {
       "sha": "ebfba235425ec146a66ccc223aba516dde883642",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test_package_readme.py": {
-      "sha": "331f6f19562fac1281c9d5f9e8fffdf3345976bc",
       "date": "2026-12-27"
     },
     "tools/ci/verify-corpus-push-token.sh": {

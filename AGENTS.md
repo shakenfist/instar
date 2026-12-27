@@ -51,13 +51,10 @@ is. See [docs/security.md](docs/security.md#what-a-path-may-name).
 ## Repository structure
 
 The annotated directory tree is "Directory structure" in
-[docs/development/building.md](docs/development/building.md). Two
-things it does not make obvious: the test images live in the separate
+[docs/development/building.md](docs/development/building.md). One
+thing it does not make obvious: the test images live in the separate
 `instar-testdata` repository, cloned beside this one (see
-[docs/testing/test-images.md](docs/testing/test-images.md)), and
-`prototypes/` is reference material, not shipped code -- only the
-`info` prototype was promoted into `src/`. To add a prototype, see
-"Adding a prototype" on the same page.
+[docs/testing/test-images.md](docs/testing/test-images.md)).
 
 ## Supported formats
 
@@ -271,7 +268,7 @@ Per-format feature detail is in
   `#[allow]`: the compiler drops the expectation once the function is
   short enough, where an allow would stay for ever.
   `tools/ci/check-function-length-lint.py` refuses an allow, and an
-  expect with no reason, and keeps the thirteen `clippy.toml` copies of
+  expect with no reason, and keeps the two `clippy.toml` copies of
   the threshold equal. See "Function length" in
   [docs/development/conventions.md](docs/development/conventions.md).
 
@@ -279,8 +276,7 @@ Per-format feature detail is in
   and they fail at render time rather than at commit time, so run
   `tools/mermaid-lint.sh` before pushing. Character art whose meaning is
   its column alignment -- file trees, memory maps, register layouts, byte
-  layouts, terminal output -- stays in a plain fence. `prototypes/*/README.md`
-  is out of scope and keeps its original ASCII as a historical record.
+  layouts, terminal output -- stays in a plain fence.
   See "Diagrams" in [docs/development/conventions.md](docs/development/conventions.md).
 
 - **There is no `CHANGELOG.md`; do not recreate it**, even where an

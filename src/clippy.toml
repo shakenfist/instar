@@ -6,9 +6,9 @@ allow-unwrap-in-tests = true
 # The function length lint, measured on 2026-12-02 rather than guessed.
 # Counting the code lines of every function body the way clippy counts
 # them -- blank and comment-only lines excluded -- over everything the
-# clippy run reaches (src/vmm, src/fetch, src/shared and src/crates/*,
-# plus each prototype's VMM crate, outside #[cfg(test)] modules) gives
-# 2,197 functions distributed like this:
+# clippy run then reached (src/vmm, src/fetch, src/shared, src/crates/*
+# and eleven since-deleted prototypes, outside #[cfg(test)] modules)
+# gave 2,197 functions distributed like this:
 #
 #     over 100 lines: 68      over 300 lines: 13
 #     over 150 lines: 46      over 320 lines: 11
@@ -17,12 +17,11 @@ allow-unwrap-in-tests = true
 #
 # Around 300 is where the distribution has its knee, and the eleven
 # functions above 320 are ones somebody can look at and say why they
-# are long. They are the eleven exemptions the lint opened with: nine
-# in the crates linted here -- eight in the VMM and the qcow2 chain
-# reader -- and two in the frozen prototypes, which carry their own
-# copies of this file, as does crates/guest-protocol: thirteen files
-# hold the number, and tools/ci/check-function-length-lint.py is what
-# keeps them equal. Clippy's default of 100 would have asked for
+# are long. They were the exemptions the lint opened with; the nine
+# outside the prototypes -- eight in the VMM and the qcow2 chain
+# reader -- remain. crates/guest-protocol carries its own copy of the
+# number, and tools/ci/check-function-length-lint.py is what keeps the
+# two equal. Clippy's default of 100 would have asked for
 # sixty-eight exemptions on day one, and a lint that opens with
 # sixty-eight exemptions gets switched off.
 #

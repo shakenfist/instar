@@ -249,14 +249,11 @@ shorter comment. A header block that doubles as `--help` text
 extending that help text is a legitimate raised entry.
 
 `tools/comment-block-exclude` is the comment pass's own exclude file,
-in the same format as `tools/source-size-exclude` below. It holds
-`prototypes/`, for the same reason the length pass skips it, and the
-byte-identical copies of shakenfist/development templates, whose
-comments can only change in the template. A path belongs there only
-when a change reviewed here cannot alter its comments (a template
-copy) or its comments are not reviewed here at all (`prototypes/`). A
-merely long comment belongs in the baseline, where its length is
-visible. Files only partly synced from a template (`release.yml`,
+one glob per line. It holds the byte-identical copies of
+shakenfist/development templates, whose comments can only change in the
+template. A path belongs there only when a change reviewed here cannot
+alter its comments. A merely long comment belongs in the baseline, where
+its length is visible. Files only partly synced from a template (`release.yml`,
 `propose-release.sh`, `release-version.sh`) stay baselined, and a
 re-sync that lengthens their shared comments is a hand edit naming the
 re-sync as the reason.
@@ -296,9 +293,9 @@ Four things follow that are easy to get wrong:
   `tools/audit/source-size.sh`; the "In this project" note under
   `source-file-size` in `PUSH-AUDIT.md` is the full division of labour.
 
-`tools/source-size-exclude` holds the trees the count skips: one glob
-per line, each with a comment saying why. Only `prototypes/` is there,
-as reference material rather than shipped code. Generated and vendored
+The count skips nothing today. To leave a tree out, create
+`tools/source-size-exclude`, which the ratchet reads if it exists: one
+glob per line, each with a comment saying why. Generated and vendored
 code belongs there; a hand-written file that is merely long belongs in
 the baseline, where its length is visible.
 
@@ -313,12 +310,12 @@ is enabled as a warning in `src/Cargo.toml`'s
 The threshold is 320 lines, set in `src/clippy.toml` beside the
 measurement it came from. Counting the code lines of every function
 body the way clippy counts them -- blank and comment-only lines
-excluded -- over everything the clippy run reaches, which is the src
-crates it lints plus each prototype's VMM crate, gives 2,197
-functions, of which 68 are over 100 lines, 37 over 200, 13 over 300
-and 11 over 320. Those eleven are the eleven exemptions the lint
-opened with, nine of them in the src crates -- eight in the VMM and
-the qcow2 chain reader -- and two in the prototypes.
+excluded -- over everything the clippy run reached on 2026-12-02 gave 2,197
+functions, of which 68 were over 100 lines, 37 over 200, 13 over 300
+and 11 over 320. Those eleven were the exemptions the lint
+opened with: eight in the VMM, the qcow2 chain reader, and two in the
+[prototypes](../commentary/prototypes.md), which were still in the tree
+and linted then.
 Clippy's default of 100 would have opened with
 sixty-eight exemptions, and a lint that opens with sixty-eight
 exemptions is switched off in practice. The knee of the distribution
@@ -380,12 +377,11 @@ directory looking for one -- so the threshold is not what is missing.)
 **The threshold is copied.** Clippy reads the configuration of the
 directory it runs in, walking up to the filesystem root, so a
 workspace that is not under `src/` cannot share `src/clippy.toml`.
-Each of the eleven prototype workspaces carries its own copy of
-`too-many-lines-threshold`, and so does `crates/guest-protocol`, which
-is standalone until the micropb TODO in `scripts/check-rust.sh` is
-resolved: thirteen files hold the number. Clippy cannot compare them,
-since each run reads exactly one and is content with whatever it says,
-so `tools/ci/check-function-length-lint.py` compares them instead and
+`crates/guest-protocol`, which is standalone until the micropb TODO in
+`scripts/check-rust.sh` is resolved, therefore carries its own copy of
+`too-many-lines-threshold`. Clippy cannot compare the two, since each
+run reads exactly one and is content with whatever it says, so
+`tools/ci/check-function-length-lint.py` compares them instead and
 refuses a commit where one has drifted. It also runs clippy's own
 lookup over every manifest that declares the lint rather than
 inheriting it, so the next standalone crate added the way
@@ -398,12 +394,6 @@ does not read `expect` at all, so an exemption with an empty reason is
 this repository's to catch. It runs from the pre-commit hooks and from
 the `ci-tooling` job, and its own tests are in
 `tools/ci/test_check_function_length_lint.py`.
-
-The prototypes are frozen experiments, so the two exemptions in them
-record what the experiment was rather than a decision about shipping
-code. `scripts/check-rust.sh` says beside the prototype clippy
-invocations why function length gates them where `unwrap_used`,
-suppressed there with `-A`, does not.
 
 ## Diagrams
 
@@ -566,10 +556,8 @@ Python, awk and protobuf sources, the linker scripts that fix the
 guest's memory layout, the workflow and `order.yml` YAML, the TOML,
 JSON and `.conf` configuration that decides what gets built and what is
 allowed into it, the Dockerfiles and requirements manifests, and the
-Markdown. Out of scope: `prototypes/`, which `scripts/check-rust.sh`
-calls archived proofs-of-concept and whose faults nobody will fix;
-`docs/plans/`; the recorded output under `tests/golden/` and the
-measured `tests/stestr-timing.txt`; the two ratchet baselines, which
+Markdown. Out of scope: `docs/plans/`; the recorded output under
+`tests/golden/` and the measured `tests/stestr-timing.txt`; the two ratchet baselines, which
 the tool rewrites wholesale; `.github/exported-config/`, a snapshot of
 settings configured in the GitHub UI; and `LICENSE`. Every tracked file
 must be in one list or the other -- a file that is out of scope only
@@ -630,7 +618,7 @@ review through `import`.
 - `tools/ci/test-check-no-changelog.sh` - Tests for that guard: the root file, a nested one, no extension, another case, and names that only contain the word; the `ci-tooling` CI job runs it
 - `tools/ci/check-no-named-temporary-file.sh` - Fails if a Python file under `tests/` names `NamedTemporaryFile`: a failed `convert`, `dd` or `copy` removes the empty output it created (#849), and on Python 3.10 and 3.11 the stdlib's cleanup then raises, which only the merge queue's older-Python legs see (#959). Tests use `ScratchFile` from `tests/helpers/scratch.py`, the one exempt file. Runs as the `no-named-temporary-file` pre-commit hook and in the `ci-tooling` CI job
 - `tools/ci/test-check-no-named-temporary-file.sh` - Tests for that guard: the refused-convert shape #959 was about, an import by name, a helper module, every hit counted, the exemption holding only for its named file, code outside `tests/` not read, and a git failure exiting 2 rather than reading as clean; the `ci-tooling` CI job runs it
-- `tools/source-size-ratchet.py` - Fails when a tracked source file over 1,500 lines has grown more than 5% past its entry in `tools/source-size-baseline`, or has crossed 1,500 with no entry. Copied verbatim from shakenfist/development's `templates/source-size-ratchet/` and not to be edited here; `tools/source-size-exclude` is this repository's own, and holds `prototypes/`. Its comment-block pass fails when a comment block over fifteen lines has grown past its file's entry in `tools/comment-block-baseline`, or a file gains one with no entry; `tools/comment-block-exclude` holds `prototypes/` and the byte-identical template copies for that pass. Runs as the `source-size-ratchet` pre-commit hook and, because instar does not run `pre-commit run --all-files` in CI, also as a step of `functional-tests.yml`'s `Check paths` job, which every pull request and merge group runs. See "Source file size" above
+- `tools/source-size-ratchet.py` - Fails when a tracked source file over 1,500 lines has grown more than 5% past its entry in `tools/source-size-baseline`, or has crossed 1,500 with no entry. Copied verbatim from shakenfist/development's `templates/source-size-ratchet/` and not to be edited here; `tools/source-size-exclude`, which this repository does not have, would leave a tree out of the count. Its comment-block pass fails when a comment block over fifteen lines has grown past its file's entry in `tools/comment-block-baseline`, or a file gains one with no entry; `tools/comment-block-exclude` holds the byte-identical template copies for that pass. Runs as the `source-size-ratchet` pre-commit hook and, because instar does not run `pre-commit run --all-files` in CI, also as a step of `functional-tests.yml`'s `Check paths` job, which every pull request and merge group runs. See "Source file size" above
 - `tools/check-no-capability-claims.py` - Fails, naming the line, if anything in the tree claims instar cannot read or compose a differencing image; five operations compose one, so the claim is false wherever it is made. It reads flattened paragraphs across `src/**/*.rs`, `tests/**/*.py`, `docs/**/*.md`, `tools/**/*.py` and `scripts/**/*.py`, so a sentence wrapped mid-phrase and one inside an assertion message are both caught. `docs/plans/` is exempt: it records what was true when each phase was planned. `--self-test` checks the pattern against the nine forms it must and must not catch, plus that the globs still read the tree from any working directory; the `ci-tooling` CI job runs both
 - `tools/ci/check-stestr-run.sh` - Decides whether a stestr run is a result at all: a worker lost to the subunit >4MB packet-size limit, a worker reported with `N/A` elapsed, a test left at `inprogress` with no elapsed time (a failing `subTest`, which stestr reports in the subunit stream but not in its totals -- named here so the diagnosis does not cost a second run), a missing totals block, a run shorter than its own discovery count, and a selection in which every test skipped all exit 0 with a totals block that reads like a pass. Takes the output file and the discovery count, the count either as a number or as `in-output` to read the `selection contains N tests` line the run printed; the count is mandatory, because the one caller that could omit it did, and a count of zero is refused in either spelling, because a selection that matched nothing clears every floor there is. It expects one run per file and refuses a file holding two totals blocks, because every number it reads is the last one in the file. The `integration-core` and two `integration-convert-*` CI jobs and `tools/test-package-functional.sh` all call it, so every job that runs a stestr selection shares one implementation
 - `tools/ci/test-check-stestr-run.sh` - Tests for that guard against totals blocks in the shape stestr really prints, including that a legitimate run with many skips still passes; the `ci-tooling` CI job runs it

@@ -101,6 +101,7 @@ The commentary is a Lions-style annotated walkthrough of the codebase:
 | [Commentary index](commentary/index.md) | What the commentary is and how to use it |
 | [Reading order](commentary/reading-order.md) | Which files to read, in what sequence, and what to look for |
 | [Architectural decisions](commentary/architectural-decisions.md) | The *why* behind every major design choice, including the choice of Rust |
+| [How the design was reached](commentary/prototypes.md) | The prototypes instar grew out of, what each settled, and where to find them |
 
 ### Crates
 
@@ -177,7 +178,3 @@ documentation.
 
 [Image notes](image_notes/README.md) records test images and the quirks
 they exposed.
-
-The prototypes that led to this design are in the repository's
-[prototypes/](https://github.com/shakenfist/instar/tree/develop/prototypes)
-directory.

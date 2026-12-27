@@ -173,10 +173,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/check-function-length-lint.py",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/check-fuzz-targets.sh",
       "author": "mikal"
     },
@@ -341,10 +337,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/test_check_function_length_lint.py",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/test_check_install_versions.py",
       "author": "mikal"
     },
@@ -374,10 +366,6 @@
     },
     {
       "path": "tools/ci/test_extract_fuzz_corpus.py",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test_package_readme.py",
       "author": "mikal"
     },
     {
@@ -502,6 +490,190 @@
     },
     {
       "path": "tools/ci/verify-corpus-push-token.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/audit-scope.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/scope-patch.sh",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/actions/install-gh-cli/action.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/actions/install-gh-cli",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/nightly-matrix.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/actionlint.yaml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/fork-exposure.json",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/fork-posture.json",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/coverage-fuzz.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/differential-fuzz.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/rust-nightly-bump.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/supply-chain.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/actions/install-docker/action.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/actions/install-docker",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/actions",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/pr-re-review.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/functional-tests.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/lint.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/src/lib.rs",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/src",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/clippy.toml",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/Cargo.toml",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/proto/guest.proto",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/proto",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/build.rs",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol",
+      "author": "mikal"
+    },
+    {
+      "path": "crates",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/check-binary-sizes.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/check-rust.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-external-data-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-luks-headers.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-luks-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-native-luks-testdata.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-qcow2-encrypted-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-qcow2-luks-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-qcow2-snapshot-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-vhd-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-vmdk-flat-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-vmdk-split-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-vmdk-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/differential-fuzz.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/extract-fuzz-corpus.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/migration-proof.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts",
       "author": "mikal"
     }
   ],

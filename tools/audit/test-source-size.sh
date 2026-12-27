@@ -23,7 +23,7 @@
 #     whose lines were rewritten into fewer -- lines added, but a net
 #     loss;
 #   * a grown file under 800 lines, which is not a finding;
-#   * excluded trees and formats (prototypes/, *.md) that grew;
+#   * an excluded format (*.md) that grew;
 #   * workflow YAML, which is source here and must be counted;
 #   * a path with a space, a path with a tab, and an added line whose
 #     content is "++";
@@ -93,13 +93,12 @@ build_fixture() {
         git config user.name 'Source Size Test'
         git config commit.gpgsign false
         git config diff.renames false
-        mkdir -p prototypes docs .github/workflows
+        mkdir -p docs .github/workflows
         lines big.rs 1600
         lines mid.rs 900
         lines small.rs 100
         lines shrinks.rs 2000
         lines moves.rs 3000
-        lines prototypes/huge.rs 2000
         lines docs/huge.md 2000
         lines .github/workflows/ci.yml 1000
         lines gone.rs 900
@@ -130,7 +129,6 @@ build_fixture() {
         git mv moves.rs moved.rs
         head -n 1000 shrinks.rs > t && mv t shrinks.rs
         { printf 'a\nb\nc\n'; tail -n +11 churn.rs; } > t && mv t churn.rs
-        printf 'x\n' >> prototypes/huge.rs
         printf 'x\n' >> docs/huge.md
         printf 'x\n' >> .github/workflows/ci.yml
         lines 'new spaced.rs' 1700
@@ -175,7 +173,6 @@ expect_no_line "grown file deleted since is not opened" 'gone\.rs|No such file' 
 expect_no_line "oversize file that shrank" 'shrinks\.rs' "$out"
 expect_no_line "rewritten into fewer lines is a net loss" 'churn\.rs' "$out"
 expect_no_line "pure rename is not growth" 'move[sd]\.rs' "$out"
-expect_no_line "prototypes/ is excluded" 'prototypes/' "$out"
 expect_no_line "markdown is excluded" '\.md' "$out"
 
 start "--range measures everything in the range"
@@ -250,7 +247,6 @@ expect_line "file over 1,500 listed" '^ *1700 new spaced\.rs$' "$out"
 expect_line "renamed file listed under its new name" '^ *3000 moved\.rs$' "$out"
 expect_line "a name starting with total is listed" '^ *1600 total counts\.rs$' "$out"
 expect_no_line "file under 1,500 not listed" 'mid\.rs' "$out"
-expect_no_line "prototypes/ excluded from a subdirectory" 'prototypes/' "$out"
 expect_no_line "markdown excluded from a subdirectory" '\.md' "$out"
 expect_no_line "no wc total line" ' total$' "$out"
 out="$("$TOOL" --baseline 800 2>&1)"

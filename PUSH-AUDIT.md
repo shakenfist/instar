@@ -401,10 +401,8 @@ copy lives in shakenfist/development at
     instar has adopted the ratchet. `tools/source-size-ratchet.py` is
     the template's script, copied verbatim; `tools/source-size-baseline`
     lists every file over 1,500 lines against a floor at or under its
-    own length, and `tools/source-size-exclude` holds the one tree left
-    out, `prototypes/`, which AGENTS.md calls reference material rather
-    than shipped code. The `source-size-ratchet` pre-commit hook runs
-    it on every commit, and the `Check paths` job runs it on every pull
+    own length, and nothing is excluded from the count.
+    The `source-size-ratchet` pre-commit hook runs it on every commit, and the `Check paths` job runs it on every pull
     request and merge group -- this repository does not run
     `pre-commit run --all-files` in CI, so the hook alone would gate
     nothing a contributor had not installed. "Baselined" below means

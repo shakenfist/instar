@@ -60,15 +60,6 @@
 #
 # Excluded, and why:
 #
-# - prototypes/ is archived reference material rather than shipped code
-#   (AGENTS.md: "only the `info` prototype was promoted into src/").
-#   scripts/check-rust.sh calls the directory "archived
-#   proofs-of-concept" and allows clippy::unwrap_used there on the
-#   grounds that "an unwrap in a prototype is a fault nobody will fix" --
-#   which is the whole argument against reviewing it. A review of frozen
-#   code produces findings no one will act on, and at 197 files it would
-#   be a fifth of the queue. The READMEs go with it: a README describing
-#   a finished experiment is as frozen as the experiment.
 # - docs/plans/ is a point-in-time archive of intended work, not living
 #   artifacts, and would swamp the queue. That covers
 #   docs/plans/order.yml too.
@@ -94,11 +85,10 @@
 #   configured in the GitHub UI; it is not an input to anything.
 # - LICENSE is verbatim upstream licence text.
 #
-# tools/source-size-exclude and tools/comment-block-exclude are the
-# opposite case: hand-written, one reason per line, and so reviewed.
-# They have no extension, so nothing above would match them and the
-# review-scope-completeness audit would report them as orphans; they are
-# included by name.
+# tools/comment-block-exclude is the opposite case: hand-written, with
+# a reason for each group, and so reviewed. It has no extension, so
+# nothing above would match it and the review-scope-completeness audit
+# would report it as an orphan; it is included by name.
 #
 # tools/source-size-ratchet.py stays in scope through *.py even though
 # it is vendored byte-for-byte from shakenfist/development's
@@ -125,11 +115,9 @@ include = [
     '*.gitignore', '*.gitleaksignore',
     '*requirements*.txt', 'bindep.txt',
     '*Makefile', '*Dockerfile',
-    'tools/source-size-exclude',
     'tools/comment-block-exclude',
 ]
 exclude = [
-    'prototypes/*',
     'docs/plans/*',
     'tests/golden/*.json',
     'tests/stestr-timing.txt',

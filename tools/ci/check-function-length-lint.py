@@ -6,12 +6,11 @@
 `clippy.toml`. Clippy reads the `clippy.toml` of the directory it runs
 in, walking up to the filesystem root from `CARGO_MANIFEST_DIR`, so a
 workspace that is not under `src/` cannot share `src/clippy.toml` and
-has to carry its own copy of the number. Thirteen files hold it today:
-`src/clippy.toml`, the eleven prototype workspaces and
-`crates/guest-protocol`. Nothing in clippy notices when one of those
+has to carry its own copy of the number. Two files hold it today:
+`src/clippy.toml` and `crates/guest-protocol/clippy.toml`. Nothing in clippy notices when one of those
 copies drifts -- each run reads exactly one of them and is perfectly
 happy with whatever it says -- so a hand-edit that lowers one
-prototype's threshold, or a copy made from a stale original, lands
+of them, or a copy made from a stale original, lands
 green and the lint quietly means something different in that tree.
 This is what notices.
 
@@ -31,7 +30,7 @@ Both halves of the stricter rule were prose in AGENTS.md until this
 guard; see "Function length" in docs/development/conventions.md.
 
 Attributes are found by matching brackets rather than line by line,
-because rustfmt wraps a long one: every one of the eleven
+because rustfmt wraps a long one: every one of the
 `#[expect(clippy::too_many_lines, ...)]` attributes in this repository
 is spread over four lines, so a line search for
 `expect(clippy::too_many_lines` finds none of them, and a line search
@@ -184,7 +183,7 @@ def check_thresholds(problems):
 
     Returns the files read, so the summary can say how many agreed:
     a guard that read one file would otherwise look exactly like a
-    guard that found thirteen in agreement.
+    guard that found them all in agreement.
     """
     files = tracked('*clippy.toml')
     if not files:
