@@ -206,7 +206,7 @@ jobs:
 
       - name: Install Python
         if: steps.python.outputs.missing == 'true'
-        timeout-minutes: 15
+        timeout-minutes: 5
         uses: shakenfist/actions/apt-install@main
         with:
           packages: python3
@@ -317,7 +317,7 @@ jobs:
       # Every guard step below runs only if this one succeeded.
       - name: Install what the guards need
         id: setup
-        timeout-minutes: 15
+        timeout-minutes: 5
         uses: shakenfist/actions/apt-install@main
         with:
           packages: python3 python3-venv python3-pip python3-yaml jq
@@ -455,6 +455,10 @@ jobs:
       - name: Check that every apt-get goes through the shared wrapper
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-direct-apt.sh
+
+      - name: Test the apt wrapper shim
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/ci/test-apt-wrapper.sh
 
       - name: Test the dnf metadata retry wrapper
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}

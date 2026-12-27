@@ -33,7 +33,7 @@
   },
   "functional-tests.yml:package-smoke": {
     "exposure": "RUNS_PR_CODE",
-    "reason": "Runs tools/ci/install-docker.sh from the checkout, builds instar and its .deb and .rpm with make instar and make package, and runs the branch's tools/test-package-install.sh to install them in ubuntu:22.04 and rockylinux:9 containers. Unguarded; a fork's run waits for approval."
+    "reason": "Runs tools/ci/install-docker.sh from the checkout through its local install-docker composite action (which pulls shakenfist/actions/apt-install@main), builds instar and its .deb and .rpm with make instar and make package, and runs the branch's tools/test-package-install.sh to install them in ubuntu:22.04 and rockylinux:9 containers. Unguarded; a fork's run waits for approval."
   },
   "functional-tests.yml:integration-core": {
     "exposure": "RUNS_PR_CODE",
@@ -49,7 +49,7 @@
   },
   "functional-tests.yml:snapshot-harnesses": {
     "exposure": "RUNS_PR_CODE",
-    "reason": "Runs tools/ci/install-docker.sh from the checkout, then make instar builds the instar-release image from the branch's src/.devcontainer/build Dockerfile and compiles the branch's workspace in it, so the branch chooses the crates and its build scripts and proc-macros execute, then make snapshot-harnesses builds the branch's instar-build devcontainer and runs the branch's tools/snapshot-*.sh in it under /dev/kvm. Unguarded; a fork's run waits for approval."
+    "reason": "Runs tools/ci/install-docker.sh from the checkout through its local install-docker composite action (which pulls shakenfist/actions/apt-install@main), then make instar builds the instar-release image from the branch's src/.devcontainer/build Dockerfile and compiles the branch's workspace in it, so the branch chooses the crates and its build scripts and proc-macros execute, then make snapshot-harnesses builds the branch's instar-build devcontainer and runs the branch's tools/snapshot-*.sh in it under /dev/kvm. Unguarded; a fork's run waits for approval."
   },
   "functional-tests.yml:oslo-crossval-master": {
     "exposure": "RUNS_PR_CODE",
@@ -61,7 +61,7 @@
   },
   "lint.yml:lint": {
     "exposure": "RUNS_PR_CODE",
-    "reason": "Runs tools/ci/install-docker.sh from the checkout, then make lint builds the branch's .devcontainer/rust-lint image and runs rustfmt and clippy in it over the branch's workspace, so the branch chooses the crates and its build scripts and proc-macros execute. Unguarded; a fork's run waits for approval."
+    "reason": "Runs tools/ci/install-docker.sh from the checkout through its local install-docker composite action (which pulls shakenfist/actions/apt-install@main), then make lint builds the branch's .devcontainer/rust-lint image and runs rustfmt and clippy in it over the branch's workspace, so the branch chooses the crates and its build scripts and proc-macros execute. Unguarded; a fork's run waits for approval."
   },
   "mermaid-lint.yml:mermaid-lint": {
     "exposure": "READS_PR_CODE",

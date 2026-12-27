@@ -77,9 +77,9 @@ if [ "$PKG_TYPE" = "deb" ]; then
     ASSET="instar_${REL_VERSION}-1_amd64.deb"
     curl -fsSL -o "$ASSET" "${BASE_URL}/${ASSET}"
     # A mirror caught part way through publishing reads here as a broken
-    # release artifact, so say so. APT_GET_SH can name a copy of
-    # tools/apt-get.sh from shakenfist/actions, which retries that.
-    apt=(sudo apt-get)
+    # release artifact, so say so. APT_GET_SH can name the wrapper
+    # from shakenfist/actions/apt-install, which retries that.
+    apt=(sudo apt-get)  # direct apt-get: by hand, no wrapper to use
     if [ -n "${APT_GET_SH:-}" ]; then
         apt=("$APT_GET_SH")
     else

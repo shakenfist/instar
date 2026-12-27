@@ -602,6 +602,7 @@ review through `import`.
 - `scripts/differential-fuzz.py` - Differential fuzzing script (instar vs qemu-img + libyal)
 - `scripts/extract-fuzz-corpus.py` - Seeds + restores the coverage-fuzz corpus from instar-testdata
 - `tools/ci/apt-wrapper.sh` - Sourced by the scripts that need `apt-get`: finds the shared wrapper from `shakenfist/actions/apt-install` through `APT_GET_SH`, and falls back to plain `apt-get` outside CI (see [apt and its locks](ci.md#apt-and-its-locks))
+- `tools/ci/test-apt-wrapper.sh` - Tests that shim's three branches, including the hard failure under Actions without `APT_GET_SH`; the `ci-tooling` CI job runs it
 - `tools/ci/check-direct-apt.sh` - Fails on an `apt-get` in `tools/`, the workflows or `.github/actions/` that does not go through that wrapper; the `ci-tooling` CI job runs it
 - `tools/ci/dnf.sh` - Runs `dnf`, retrying a repository-metadata failure rather than failing the job on it; every dnf that resolves against a distro repository goes through it (see [Distro mirrors, apt and dnf](ci.md#distro-mirrors-apt-and-dnf))
 - `tools/ci/test-dnf.sh` - Tests for that wrapper against a fake `dnf`, and that nothing in `tools/` or the workflows calls dnf around it; the `ci-tooling` CI job runs it

@@ -7,7 +7,9 @@
 # (#955). tools/ci/test-dnf.sh checks the same thing for dnf.
 #
 # A line that has to call apt-get directly says why, with a trailing
-# "# direct apt-get: <reason>". Comments are skipped.
+# "# direct apt-get: <reason>". Comments are skipped. A call built into an
+# array, such as apt=(sudo apt-get), is out of scope for the pattern, so
+# carries the same marker for a reader.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

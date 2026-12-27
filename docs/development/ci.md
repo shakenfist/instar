@@ -204,7 +204,9 @@ after the checkout step that puts it on disk:
 Anything else the job needs from the same apt run goes in the action's
 `packages` input, which saves a second `apt-get update`. A job that
 checks out into `instar/` uses `./instar/.github/actions/install-docker`.
-The action runs `tools/ci/install-docker.sh`, which also works by hand.
+The action runs `tools/ci/install-docker.sh`. Off a runner the script
+works by hand; inside a workflow it must be reached through the action,
+because it exits 1 without the `APT_GET_SH` the action sets.
 
 Omitting the step does not fail at job start -- it fails part way through
 with `docker: command not found`, whenever the first container command is
@@ -338,7 +340,7 @@ all live there. A step that only installs packages uses the action:
           packages: gitleaks
 ```
 
-A script that needs apt sources `tools/ci/apt-wrapper.sh`, which reads
+A script that needs apt sources the shim at `tools/ci/apt-wrapper.sh`, which reads
 the wrapper's path from `APT_GET_SH`. The step running it passes that on
 from the action's `apt-get` output, which `./.github/actions/install-docker`
 publishes too:
@@ -428,7 +430,8 @@ names -- so the shared apt wrapper retries those wordings too, on the
 same five-minute deadline it uses for locks. The deb arms of the
 container legs (`tools/test-package-functional.sh`,
 `tools/test-package-install.sh` and `tools/probe-qemu-versions.sh`) mount
-it into the container at `/apt-get.sh`. The deb branch of
+it into the container at `/apt-get.sh` when `APT_GET_SH` names one; it runs as
+root there with no sudo, which a distro image does not carry. The deb branch of
 `tools/validate-published-release.sh` is run by hand, so it uses the
 wrapper only if `APT_GET_SH` names a copy, and otherwise says that a
 mirror mid-push will look like a broken artifact (#955).
