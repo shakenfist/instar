@@ -4007,93 +4007,14 @@ unsafe fn validate_chain_qcow2_header(
     0
 }
 
-/// Read `len` bytes from input device `dev` at `byte_offset` into the
-/// buffer at `dst_ptr`. Sub-sector or unaligned reads go through the
-/// RMW bounce buffer. Mirrors snapshot's `read_input_byte_range`.
-///
-/// # Safety
-///
-/// `call_table` must be the validated CallTable; `dst_ptr` must be
-/// valid for `len` writable bytes; the repair scratch RMW bounce must
-/// be free for the duration of the call.
-unsafe fn read_input_byte_range(
-    call_table: &CallTable,
-    dev: u32,
-    sector_size: usize,
-    byte_offset: u64,
-    dst_ptr: *mut u8,
-    len: usize,
-) -> bool {
-    if len == 0 {
-        return true;
-    }
-    let bounce_ptr = REPAIR_RMW_BOUNCE as *mut u8;
-    let mut done: usize = 0;
-    let mut cur = byte_offset;
-    while done < len {
-        let sector = cur / sector_size as u64;
-        let in_off = (cur % sector_size as u64) as usize;
-        let take = (sector_size - in_off).min(len - done);
-        if in_off == 0 && take == sector_size {
-            if !(call_table.read_input_sector)(dev, sector, dst_ptr.add(done), sector_size) {
-                return false;
-            }
-        } else {
-            if !(call_table.read_input_sector)(dev, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(bounce_ptr.add(in_off), dst_ptr.add(done), take);
-        }
-        done += take;
-        cur += take as u64;
-    }
-    true
+shared::sector_byte_range! {
+    input_read = read_input_byte_range,
+    bounce = REPAIR_RMW_BOUNCE as *mut u8,
 }
 
-/// Write `bytes` to input device `dev` at `byte_offset`. Sub-sector or
-/// unaligned writes go through read-modify-write via the RMW bounce
-/// buffer. Mirrors snapshot's `write_input_byte_range`.
-///
-/// # Safety
-///
-/// `call_table` must be the validated CallTable; the input device must
-/// be open read-write; the repair scratch RMW bounce must be free for
-/// the duration of the call.
-unsafe fn write_input_byte_range(
-    call_table: &CallTable,
-    dev: u32,
-    sector_size: usize,
-    byte_offset: u64,
-    bytes: &[u8],
-) -> bool {
-    if bytes.is_empty() {
-        return true;
-    }
-    let bounce_ptr = REPAIR_RMW_BOUNCE as *mut u8;
-    let mut done: usize = 0;
-    let mut cur = byte_offset;
-    while done < bytes.len() {
-        let sector = cur / sector_size as u64;
-        let in_off = (cur % sector_size as u64) as usize;
-        let take = (sector_size - in_off).min(bytes.len() - done);
-        if in_off == 0 && take == sector_size {
-            if !(call_table.write_input_sector)(dev, sector, bytes.as_ptr().add(done), sector_size)
-            {
-                return false;
-            }
-        } else {
-            if !(call_table.read_input_sector)(dev, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(bytes.as_ptr().add(done), bounce_ptr.add(in_off), take);
-            if !(call_table.write_input_sector)(dev, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-        }
-        done += take;
-        cur += take as u64;
-    }
-    true
+shared::sector_byte_range! {
+    input_write = write_input_byte_range,
+    bounce = REPAIR_RMW_BOUNCE as *mut u8,
 }
 
 /// Reclaim leaked clusters in a qcow2 image (the safe "leaks" tier).

@@ -569,6 +569,231 @@ macro_rules! cached_read {
     };
 }
 
+/// Generate the sector-straddling read-modify-write helpers an
+/// operation uses to move a byte range through the sector-granular
+/// call table.
+///
+/// Eighteen copies of this arithmetic preceded the macro, across eight
+/// operations. They differed only in which scratch address they
+/// bounced through, whether the buffer arrived as a slice or a raw
+/// pointer, and whether the device was addressed by index; the
+/// arithmetic was the same in all eighteen. That is the problem rather
+/// than a reason to leave it alone: this is unsafe pointer code on the
+/// guest side of the sandbox boundary, computing offsets from byte
+/// offsets an image controls, and a fix to one copy reached none of
+/// the others.
+///
+/// It is a macro rather than a generic function, so each expansion is
+/// the code that operation compiled before, nothing new crosses a
+/// crate boundary to be inlined, and the guest's own
+/// `#[inline(never)]` discipline is undisturbed (#375).
+///
+/// Four arms, named for the device and the direction. `input_*`
+/// addresses an input device by index and takes `dev` as its second
+/// parameter; `output_*` works on the single output device and takes
+/// none. `bounce` is an expression for a scratch sector the generated
+/// code may overwrite, evaluated inside the function after its
+/// empty-range early return, so it can be a constant address or
+/// derived from the function's own parameters.
+///
+/// A failed sector access returns false at once, leaving the range
+/// partly transferred: a sector-granular device offers no way to undo
+/// the sectors already written.
+#[macro_export]
+macro_rules! sector_byte_range {
+    (input_read = $name:ident, bounce = $bounce:expr $(,)?) => {
+        /// Read `len` bytes at `byte_offset` from input device `dev`
+        /// into `dst_ptr`, through whole-sector reads. A read that
+        /// starts or ends inside a sector goes through the bounce
+        /// sector.
+        ///
+        /// # Safety
+        ///
+        /// `dst_ptr` must be valid for `len` bytes and the bounce
+        /// sector for `sector_size` bytes, and they must not overlap.
+        /// `sector_size` must be nonzero.
+        #[allow(dead_code)]
+        unsafe fn $name(
+            call_table: &$crate::CallTable,
+            dev: u32,
+            sector_size: usize,
+            byte_offset: u64,
+            dst_ptr: *mut u8,
+            len: usize,
+        ) -> bool {
+            if len == 0 {
+                return true;
+            }
+            let bounce_ptr = $bounce;
+            let mut done: usize = 0;
+            let mut cur = byte_offset;
+            while done < len {
+                let sector = cur / sector_size as u64;
+                let in_off = (cur % sector_size as u64) as usize;
+                let take = (sector_size - in_off).min(len - done);
+                if in_off == 0 && take == sector_size {
+                    if !(call_table.read_input_sector)(dev, sector, dst_ptr.add(done), sector_size)
+                    {
+                        return false;
+                    }
+                } else {
+                    if !(call_table.read_input_sector)(dev, sector, bounce_ptr, sector_size) {
+                        return false;
+                    }
+                    core::ptr::copy_nonoverlapping(bounce_ptr.add(in_off), dst_ptr.add(done), take);
+                }
+                done += take;
+                cur += take as u64;
+            }
+            true
+        }
+    };
+
+    (input_write = $name:ident, bounce = $bounce:expr $(,)?) => {
+        /// Write `bytes` at `byte_offset` to input device `dev`,
+        /// through whole-sector writes. A sector the range covers only
+        /// partly is read, patched in the bounce sector and written
+        /// back, so the bytes outside the range keep their values.
+        ///
+        /// # Safety
+        ///
+        /// The bounce sector must be valid for `sector_size` bytes and
+        /// must not overlap `bytes`. `sector_size` must be nonzero.
+        #[allow(dead_code)]
+        unsafe fn $name(
+            call_table: &$crate::CallTable,
+            dev: u32,
+            sector_size: usize,
+            byte_offset: u64,
+            bytes: &[u8],
+        ) -> bool {
+            if bytes.is_empty() {
+                return true;
+            }
+            let bounce_ptr = $bounce;
+            let mut done: usize = 0;
+            let mut cur = byte_offset;
+            while done < bytes.len() {
+                let sector = cur / sector_size as u64;
+                let in_off = (cur % sector_size as u64) as usize;
+                let take = (sector_size - in_off).min(bytes.len() - done);
+                if in_off == 0 && take == sector_size {
+                    let src = bytes.as_ptr().add(done);
+                    if !(call_table.write_input_sector)(dev, sector, src, sector_size) {
+                        return false;
+                    }
+                } else {
+                    if !(call_table.read_input_sector)(dev, sector, bounce_ptr, sector_size) {
+                        return false;
+                    }
+                    core::ptr::copy_nonoverlapping(
+                        bytes.as_ptr().add(done),
+                        bounce_ptr.add(in_off),
+                        take,
+                    );
+                    if !(call_table.write_input_sector)(dev, sector, bounce_ptr, sector_size) {
+                        return false;
+                    }
+                }
+                done += take;
+                cur += take as u64;
+            }
+            true
+        }
+    };
+
+    (output_read = $name:ident, bounce = $bounce:expr $(,)?) => {
+        /// Read `len` bytes at `byte_offset` from the output device
+        /// into `dst_ptr`, through whole-sector reads.
+        ///
+        /// # Safety
+        ///
+        /// As `input_read`'s.
+        #[allow(dead_code)]
+        unsafe fn $name(
+            call_table: &$crate::CallTable,
+            sector_size: usize,
+            byte_offset: u64,
+            dst_ptr: *mut u8,
+            len: usize,
+        ) -> bool {
+            if len == 0 {
+                return true;
+            }
+            let bounce_ptr = $bounce;
+            let mut done: usize = 0;
+            let mut cur = byte_offset;
+            while done < len {
+                let sector = cur / sector_size as u64;
+                let in_off = (cur % sector_size as u64) as usize;
+                let take = (sector_size - in_off).min(len - done);
+                if in_off == 0 && take == sector_size {
+                    if !(call_table.read_output_sector)(sector, dst_ptr.add(done), sector_size) {
+                        return false;
+                    }
+                } else {
+                    if !(call_table.read_output_sector)(sector, bounce_ptr, sector_size) {
+                        return false;
+                    }
+                    core::ptr::copy_nonoverlapping(bounce_ptr.add(in_off), dst_ptr.add(done), take);
+                }
+                done += take;
+                cur += take as u64;
+            }
+            true
+        }
+    };
+
+    (output_write = $name:ident, bounce = $bounce:expr $(,)?) => {
+        /// Write `bytes` at `byte_offset` to the output device,
+        /// through whole-sector writes.
+        ///
+        /// # Safety
+        ///
+        /// As `input_write`'s.
+        #[allow(dead_code)]
+        unsafe fn $name(
+            call_table: &$crate::CallTable,
+            sector_size: usize,
+            byte_offset: u64,
+            bytes: &[u8],
+        ) -> bool {
+            if bytes.is_empty() {
+                return true;
+            }
+            let bounce_ptr = $bounce;
+            let mut done: usize = 0;
+            let mut cur = byte_offset;
+            while done < bytes.len() {
+                let sector = cur / sector_size as u64;
+                let in_off = (cur % sector_size as u64) as usize;
+                let take = (sector_size - in_off).min(bytes.len() - done);
+                if in_off == 0 && take == sector_size {
+                    let src = bytes.as_ptr().add(done);
+                    if !(call_table.write_output_sector)(sector, src, sector_size) {
+                        return false;
+                    }
+                } else {
+                    if !(call_table.read_output_sector)(sector, bounce_ptr, sector_size) {
+                        return false;
+                    }
+                    core::ptr::copy_nonoverlapping(
+                        bytes.as_ptr().add(done),
+                        bounce_ptr.add(in_off),
+                        take,
+                    );
+                    if !(call_table.write_output_sector)(sector, bounce_ptr, sector_size) {
+                        return false;
+                    }
+                }
+                done += take;
+                cur += take as u64;
+            }
+            true
+        }
+    };
+}
+
 /// Address where the call table is located (set by core)
 /// Placed just below the virtqueue region (VQ_BASE_START = 0x100000) so the
 /// guest data pages sit above the operation region without touching it.
@@ -11632,5 +11857,201 @@ mod tests {
         // More segments than the array holds.
         config.segment_count = MAX_CHAIN_SEGMENTS as u32 + 1;
         assert!(!config.segmentation_covers(2));
+    }
+}
+
+/// `sector_byte_range!`'s arithmetic, which eighteen hand-written
+/// copies carried with no unit test of their own: they were reached
+/// only through each operation's integration suite, so a sub-sector
+/// boundary bug was something a whole VM run had to notice.
+///
+/// The property that matters is the read-modify-write: a write that
+/// covers part of a sector must leave the rest of that sector alone.
+/// A device that reports success without preserving those bytes is
+/// silent data loss inside somebody else's metadata.
+#[cfg(test)]
+mod sector_byte_range_tests {
+    const SECTOR: usize = 512;
+    /// The largest sector size these tests use, which is what the
+    /// bounce has to hold: a bounce smaller than the device's sector
+    /// is the one way to misuse the generated helpers, and sizing it
+    /// from 512 while asking for 4096 is how this test module first
+    /// got it wrong.
+    const MAX_SECTOR: usize = 4096;
+    const DEVICE_BYTES: usize = MAX_SECTOR * 4;
+
+    /// Build a mock input device over a private static, plus the call
+    /// table whose input entries serve it. Each invocation declares
+    /// its own, so tests cargo runs in parallel share no state.
+    ///
+    /// `$fail_sector` is a sector the device refuses, or `usize::MAX`
+    /// for a device that refuses nothing.
+    macro_rules! mock_input_device {
+        ($fail_sector:expr) => {{
+            struct Device(core::cell::UnsafeCell<[u8; DEVICE_BYTES]>);
+            // Each test drives its own device from one thread.
+            unsafe impl Sync for Device {}
+            static DEVICE: Device = Device(core::cell::UnsafeCell::new([0u8; DEVICE_BYTES]));
+
+            unsafe extern "C" fn read(_dev: u32, sector: u64, dst: *mut u8, len: usize) -> bool {
+                if sector as usize == $fail_sector {
+                    return false;
+                }
+                // `len` is the device's sector size, which the caller
+                // passes on every whole-sector access; a mock that
+                // assumed 512 here read the wrong sector under a 4096
+                // sector size and looked like a bug in the macro.
+                let at = sector as usize * len;
+                core::ptr::copy_nonoverlapping((*DEVICE.0.get()).as_ptr().add(at), dst, len);
+                true
+            }
+            unsafe extern "C" fn write(_dev: u32, sector: u64, src: *const u8, len: usize) -> bool {
+                if sector as usize == $fail_sector {
+                    return false;
+                }
+                let at = sector as usize * len;
+                core::ptr::copy_nonoverlapping(src, (*DEVICE.0.get()).as_mut_ptr().add(at), len);
+                true
+            }
+
+            // A recognisable pattern, so a byte that moved is obvious.
+            unsafe {
+                for (i, slot) in (*DEVICE.0.get()).iter_mut().enumerate() {
+                    *slot = (i % 251) as u8;
+                }
+            }
+
+            let table = crate::CallTable {
+                read_input_sector: read,
+                write_input_sector: write,
+                ..crate::test_support::stub_call_table()
+            };
+            (table, DEVICE.0.get())
+        }};
+    }
+
+    crate::sector_byte_range! {
+        input_read = read_range,
+        bounce = BOUNCE.0.get() as *mut u8,
+    }
+
+    crate::sector_byte_range! {
+        input_write = write_range,
+        bounce = BOUNCE.0.get() as *mut u8,
+    }
+
+    struct Bounce(core::cell::UnsafeCell<[u8; MAX_SECTOR]>);
+    // One bounce sector, written only while a generated helper runs.
+    unsafe impl Sync for Bounce {}
+    static BOUNCE: Bounce = Bounce(core::cell::UnsafeCell::new([0u8; MAX_SECTOR]));
+
+    fn pattern(at: usize, len: usize) -> [u8; 2048] {
+        let mut want = [0u8; 2048];
+        for (i, slot) in want.iter_mut().take(len).enumerate() {
+            *slot = ((at + i) % 251) as u8;
+        }
+        want
+    }
+
+    #[test]
+    fn a_read_inside_one_sector() {
+        let (table, _device) = mock_input_device!(usize::MAX);
+        let mut got = [0u8; 2048];
+        assert!(unsafe { read_range(&table, 0, SECTOR, 100, got.as_mut_ptr(), 20) });
+        assert_eq!(pattern(100, 20)[..20], got[..20]);
+        assert!(got[20..].iter().all(|&b| b == 0), "wrote past the range");
+    }
+
+    #[test]
+    fn a_read_straddling_three_sectors() {
+        let (table, _device) = mock_input_device!(usize::MAX);
+        let mut got = [0u8; 2048];
+        let at = SECTOR - 3;
+        let len = SECTOR * 2 + 6;
+        assert!(unsafe { read_range(&table, 0, SECTOR, at as u64, got.as_mut_ptr(), len) });
+        assert_eq!(pattern(at, len)[..len], got[..len]);
+    }
+
+    /// The property the whole primitive exists for.
+    #[test]
+    fn a_sub_sector_write_keeps_the_rest_of_the_sector() {
+        let (table, device) = mock_input_device!(usize::MAX);
+        let at = SECTOR + 7;
+        let payload = [0xEEu8; 13];
+        assert!(unsafe { write_range(&table, 0, SECTOR, at as u64, &payload) });
+
+        let after = unsafe { *device };
+        assert_eq!(payload, after[at..at + payload.len()]);
+        for (i, &byte) in after.iter().enumerate() {
+            if i < at || i >= at + payload.len() {
+                assert_eq!((i % 251) as u8, byte, "byte {i} was disturbed");
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_straddling_three_sectors() {
+        let (table, device) = mock_input_device!(usize::MAX);
+        let at = SECTOR * 2 - 5;
+        // Every byte differs from its neighbours, because a payload of
+        // one repeated byte cannot tell a sector written from the right
+        // offset from one written from the start of the buffer.
+        let mut payload = [0u8; 1034];
+        for (i, slot) in payload.iter_mut().enumerate() {
+            *slot = (i % 97) as u8;
+        }
+        assert!(unsafe { write_range(&table, 0, SECTOR, at as u64, &payload) });
+
+        let after = unsafe { *device };
+        assert_eq!(payload[..], after[at..at + payload.len()]);
+        assert_eq!(((at - 1) % 251) as u8, after[at - 1]);
+        assert_eq!(
+            ((at + payload.len()) % 251) as u8,
+            after[at + payload.len()]
+        );
+    }
+
+    /// A whole-sector range goes straight to the device, so a device
+    /// that refuses reads still serves a whole-sector write.
+    #[test]
+    fn a_whole_sector_write_does_not_read_first() {
+        let (table, device) = mock_input_device!(usize::MAX);
+        let mut payload = [0u8; SECTOR];
+        for (i, slot) in payload.iter_mut().enumerate() {
+            *slot = (i % 89) as u8;
+        }
+        assert!(unsafe { write_range(&table, 0, SECTOR, SECTOR as u64 * 3, &payload) });
+        let after = unsafe { *device };
+        assert_eq!(payload[..], after[SECTOR * 3..SECTOR * 4]);
+    }
+
+    #[test]
+    fn an_empty_range_succeeds_without_touching_the_device() {
+        let (table, device) = mock_input_device!(0);
+        let before = unsafe { *device };
+        assert!(unsafe { read_range(&table, 0, SECTOR, 0, core::ptr::null_mut(), 0) });
+        assert!(unsafe { write_range(&table, 0, SECTOR, 0, &[]) });
+        assert_eq!(before, unsafe { *device });
+    }
+
+    #[test]
+    fn a_refused_sector_fails_the_whole_range() {
+        let (table, _device) = mock_input_device!(1);
+        let mut got = [0u8; 2048];
+        let len = SECTOR * 2;
+        assert!(!unsafe { read_range(&table, 0, SECTOR, 0, got.as_mut_ptr(), len) });
+        assert!(!unsafe { write_range(&table, 0, SECTOR, 0, &[0u8; SECTOR * 2]) });
+    }
+
+    /// A 4096-byte device sector, since the guest's sector size is the
+    /// image's rather than a constant.
+    #[test]
+    fn the_arithmetic_follows_the_sector_size() {
+        let (table, _device) = mock_input_device!(usize::MAX);
+        let mut got = [0u8; 2048];
+        let at = 4096 - 9;
+        let len = 18;
+        assert!(unsafe { read_range(&table, 0, 4096, at as u64, got.as_mut_ptr(), len) });
+        assert_eq!(pattern(at, len)[..len], got[..len]);
     }
 }

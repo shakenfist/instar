@@ -230,8 +230,10 @@ Per-format feature detail is in
   bumps `VERSION`; never reorder or reuse an index. Tests that build a
   `CallTable` spread the entries they do not drive from
   `shared::test_support::stub_call_table()`, so an append needs no edit
-  in them. The entries and their versioning discipline are in
-  [docs/guest-architecture.md](docs/guest-architecture.md).
+  in them. A byte range that straddles sectors goes through
+  `shared::sector_byte_range!` rather than a hand-written copy of the
+  read-modify-write loop. The entries and their versioning discipline
+  are in [docs/guest-architecture.md](docs/guest-architecture.md).
 
 - **Comment security-relevant decisions.** Bounds checks and checked
   arithmetic on image-derived values exist for a reason; a future reader
