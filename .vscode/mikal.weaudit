@@ -503,6 +503,18 @@
     {
       "path": "tools/ci/verify-corpus-push-token.sh",
       "author": "mikal"
+    },
+    {
+      "path": "tools/audit/audit-scope.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/scope-patch.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/source-size.sh",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
