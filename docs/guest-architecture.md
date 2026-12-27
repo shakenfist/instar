@@ -1027,7 +1027,7 @@ pull-request job starts a guest, so a loop that went back to
 `vcpu.run()` would pass every check and show up only as a hang. It also
 asserts that `run_guest` still consults the recorded failure, since a
 passthrough of the same name satisfies every call site while reporting
-nothing. `tools/ci/test-check-run-guest.sh` breaks each property in
+nothing. `tools/ci/test_check_run_guest.py` breaks each property in
 turn on a copy of the source and requires the guard to notice.
 
 Every way to reach this is an instar bug rather than anything a hostile

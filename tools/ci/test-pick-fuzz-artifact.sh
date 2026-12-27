@@ -144,13 +144,9 @@ start "a large artifacts directory does not make the picker fail"
 # to three files and so cannot see it.
 D="${WORK}/many"
 mkdir -p "${D}"
-python3 - "${D}" <<'PY'
-import sys
-d = sys.argv[1]
-for i in range(3000):
-    with open(f'{d}/crash-{i:06d}', 'w') as f:
-        f.write('x' * 40)
-PY
+for i in $(seq -f '%06g' 0 2999); do
+    printf 'x%.0s' {1..40} > "${D}/crash-${i}"
+done
 STATUS=0
 OUT="$(pick crash)" || STATUS=$?
 check "exited 0 with 3000 artifacts" "${STATUS}" "0"

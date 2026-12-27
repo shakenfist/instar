@@ -164,11 +164,7 @@ case_() {
     [ "${CHECK_PATTERNS}" = 'yes' ] || printf '=== %s\n' "${name}"
 
     local count
-    count="$(python3 - "${file}" "${search}" <<'PY'
-import sys
-print(open(sys.argv[1]).read().count(sys.argv[2]))
-PY
-)"
+    count="$(python3 -I tools/replace-once.py --count "${file}" "${search}")"
     if [ "${count}" != '1' ]; then
         printf 'ERROR: %s: %d places to land in %s, expected 1\n' \
             "${name}" "${count}" "${file}" >&2
@@ -179,12 +175,7 @@ PY
         return 0
     fi
 
-    python3 - "${file}" "${search}" "${replace}" <<'PY'
-import sys
-path, search, replace = sys.argv[1:4]
-text = open(path).read()
-open(path, 'w').write(text.replace(search, replace, 1))
-PY
+    python3 -I tools/replace-once.py "${file}" "${search}" "${replace}"
 
     # A documentation mutant changes no code, so the binary stays
     # whatever the last build left and no rebuild is owed.

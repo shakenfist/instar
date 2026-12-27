@@ -956,7 +956,7 @@ trusted.
 |---|---|---|
 | `--self-test` | does the verdict classifier classify correctly? | milliseconds |
 | `--check-patterns` | does every mutation still have exactly one place to land, and do the case, reader and survivor counts here and in the script still agree? | a few seconds |
-| `tools/ci/test-replace-once.sh` | does the literal replace helper still refuse zero and multiple matches? | milliseconds |
+| `tools/ci/test-replace-once.sh` | does the literal replace helper still refuse zero and multiple matches, and count them correctly? | milliseconds |
 
 None of them needs docker, a venv, testdata or a build.
 

@@ -21,6 +21,7 @@
 set -uo pipefail
 
 INSTAR="${INSTAR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/target/release/instar}"
+QCOW2_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/snapshot-qcow2-helper.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 PASS=0
@@ -166,13 +167,7 @@ printf '\n=== Sole-snapshot delete: header (nb=0, offset=0) ===\n'
 mk_v3_64k
 qemu-img snapshot -c only "$WORK/base.qcow2" >/dev/null 2>&1
 delete_and_compare "sole" "only" only
-if python3 - "$WORK/A.qcow2" <<'PY'
-import struct, sys
-d = open(sys.argv[1], 'rb').read()
-nb, off = struct.unpack_from('>IQ', d, 60)
-sys.exit(0 if (nb == 0 and off == 0) else 1)
-PY
-then
+if "$QCOW2_HELPER" no-snapshots "$WORK/A.qcow2"; then
     ok "sole: header bytes 60..72 are exactly nb=0, snapshots_offset=0"
 else
     bad "sole: header bytes 60..72 not (0, 0)"
@@ -304,41 +299,7 @@ if ! "$INSTAR" snapshot -d s2 "$WORK/p.qcow2" >/dev/null 2>"$WORK/p.err"; then
     bad "probe: instar -d s2 failed: $(cat "$WORK/p.err")"
 else
     ok "probe: instar -d s2 succeeded"
-    if python3 - "$WORK/p.qcow2" <<'PY'
-import struct, sys
-d = open(sys.argv[1], 'rb').read()
-cluster_bits = struct.unpack_from('>I', d, 20)[0]
-csize = 1 << cluster_bits
-l1_size, l1_off = struct.unpack_from('>IQ', d, 36)
-rt_off = struct.unpack_from('>Q', d, 48)[0]
-rb_off = struct.unpack_from('>Q', d, rt_off)[0] & 0x00fffffffffffe00
-
-
-def refcount(host_off):
-    idx = host_off // csize
-    return struct.unpack_from('>H', d, rb_off + 2 * idx)[0]
-
-
-OFLAG_COPIED = 1 << 63
-l2_off = struct.unpack_from('>Q', d, l1_off)[0] & 0x00fffffffffffe00
-fails = []
-# guest offset 0 -> L2 index 0; 1M -> index 16 (64k clusters).
-for gidx, want_rc, want_copied, label in [
-    (0, 2, False, 'offset-0 (active+s1)'),
-    (16, 1, True, 'offset-1M (active only)'),
-]:
-    e = struct.unpack_from('>Q', d, l2_off + 8 * gidx)[0]
-    host = e & 0x00fffffffffffe00
-    rc = refcount(host)
-    copied = bool(e & OFLAG_COPIED)
-    if rc != want_rc or copied != want_copied:
-        fails.append(f'{label}: rc={rc} (want {want_rc}) copied={copied} '
-                     f'(want {want_copied})')
-for f in fails:
-    print('      ' + f)
-sys.exit(1 if fails else 0)
-PY
-    then
+    if "$QCOW2_HELPER" copied-probe "$WORK/p.qcow2"; then
         ok "probe: decoded refcounts/COPIED — 1M cluster 2->1 COPIED set, 0 cluster 3->2 clear"
     else
         bad "probe: refcount/COPIED decode mismatch (see above)"
@@ -381,31 +342,7 @@ qemu-img snapshot -c alpha  "$WORK/base.qcow2" >/dev/null 2>&1
 qemu-img snapshot -c keeper "$WORK/base.qcow2" >/dev/null 2>&1
 qemu-io -c "write -P 0x58 752k 4k" -c "write -P 0xFE 2700k 64k" "$WORK/base.qcow2" >/dev/null 2>&1
 delete_and_compare "shared-l2" "delete-alpha" alpha
-if python3 - "$WORK/A.qcow2" <<'PY'
-import struct, sys
-d = open(sys.argv[1], 'rb').read()
-MASK = 0x00fffffffffffe00
-COPIED = 1 << 63
-nb, snap_off = struct.unpack_from('>IQ', d, 60)
-pos = snap_off
-copied_entries = 0
-for _ in range(nb):
-    pos = (pos + 7) & ~7
-    l1_off, l1_size = struct.unpack_from('>QI', d, pos)
-    il, nl = struct.unpack_from('>HH', d, pos + 12)
-    ex = struct.unpack_from('>I', d, pos + 36)[0]
-    for i in range(l1_size):
-        l2 = struct.unpack_from('>Q', d, l1_off + 8 * i)[0] & MASK
-        if not l2:
-            continue
-        for j in range(4096 // 8):
-            e = struct.unpack_from('>Q', d, l2 + 8 * j)[0]
-            if e & COPIED and e & MASK:
-                copied_entries += 1
-    pos += 40 + ex + il + nl
-sys.exit(0 if copied_entries > 0 else 1)
-PY
-then
+if "$QCOW2_HELPER" snapshot-l2-copied "$WORK/A.qcow2"; then
     ok "shared-l2: surviving snapshot's L2 carries COPIED entries (mechanism exercised)"
 else
     bad "shared-l2: surviving snapshot's L2 has no COPIED entries — scenario no longer covers the refresh"

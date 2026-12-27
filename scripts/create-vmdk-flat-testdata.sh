@@ -25,6 +25,8 @@
 
 set -euo pipefail
 
+WRITE_PATTERN="$(dirname "${BASH_SOURCE[0]}")/write-pattern.py"
+
 OUTDIR="${1:-../instar-testdata/custom/format-coverage}"
 mkdir -p "$OUTDIR"
 
@@ -43,12 +45,7 @@ qemu-img create -f vmdk -o subformat=monolithicFlat \
     "$OUTDIR/vmdk-flat-10m.vmdk" 10M
 # Seed the flat extent with a deterministic pattern so
 # convert/compare tests can assert byte equality.
-python3 -c '
-import sys
-pattern = bytes(range(256)) * (10 * 1024 * 1024 // 256)
-with open(sys.argv[1], "wb") as f:
-    f.write(pattern)
-' "$OUTDIR/vmdk-flat-10m-flat.vmdk"
+"$WRITE_PATTERN" "$OUTDIR/vmdk-flat-10m-flat.vmdk" $((10 * 1024 * 1024)) ramp
 
 # --- monolithicFlat parent (base of a flat-with-parent chain) ---
 # The parent is a simple monolithicFlat descriptor pointing at
@@ -72,11 +69,7 @@ RW 2048 FLAT "vmdk-flat-parent-flat.vmdk" 0
 ddb.virtualHWVersion = "4"
 ddb.adapterType = "ide"
 EOF
-python3 -c "
-import sys
-with open(sys.argv[1] + '/vmdk-flat-parent-flat.vmdk', 'wb') as f:
-    f.write(b'\xDD' * (2048 * 512))
-" "$OUTDIR"
+"$WRITE_PATTERN" "$OUTDIR/vmdk-flat-parent-flat.vmdk" $((2048 * 512)) 0xDD
 
 # --- monolithicFlat with parentFileNameHint ---
 # Hand-built: qemu-img won't emit parentFileNameHint for a
@@ -102,11 +95,7 @@ ddb.geometry.heads = "16"
 ddb.geometry.sectors = "63"
 ddb.adapterType = "ide"
 EOF
-python3 -c "
-import sys
-with open(sys.argv[1] + '/vmdk-flat-with-parent-flat.vmdk', 'wb') as f:
-    f.write(b'\xEE' * (2048 * 512))
-" "$OUTDIR"
+"$WRITE_PATTERN" "$OUTDIR/vmdk-flat-with-parent-flat.vmdk" $((2048 * 512)) 0xEE
 
 # --- twoGbMaxExtentFlat multi-extent (descriptor-only reference) ---
 # A 3 GiB input forces qemu-img to split into two extents, and
@@ -154,18 +143,9 @@ ddb.adapterType = "ide"
 EOF
 
 # 1024 sectors × 512 bytes = 512 KiB each
-python3 -c '
-import sys
-# Extent 1: fill with 0xAA
-with open(sys.argv[1] + "/vmdk-multi-flat-f001.vmdk", "wb") as f:
-    f.write(b"\xAA" * (1024 * 512))
-# Extent 2: fill with 0xBB
-with open(sys.argv[1] + "/vmdk-multi-flat-f002.vmdk", "wb") as f:
-    f.write(b"\xBB" * (1024 * 512))
-# Extent 3: fill with 0xCC
-with open(sys.argv[1] + "/vmdk-multi-flat-f003.vmdk", "wb") as f:
-    f.write(b"\xCC" * (1024 * 512))
-' "$OUTDIR"
+"$WRITE_PATTERN" "$OUTDIR/vmdk-multi-flat-f001.vmdk" $((1024 * 512)) 0xAA
+"$WRITE_PATTERN" "$OUTDIR/vmdk-multi-flat-f002.vmdk" $((1024 * 512)) 0xBB
+"$WRITE_PATTERN" "$OUTDIR/vmdk-multi-flat-f003.vmdk" $((1024 * 512)) 0xCC
 
 echo "Done."
 ls -la "$OUTDIR"/vmdk-flat-* "$OUTDIR"/vmdk-twogb-flat* "$OUTDIR"/vmdk-multi-flat*

@@ -7,6 +7,7 @@
 set -uo pipefail
 
 INSTAR="${INSTAR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/target/release/instar}"
+QCOW2_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/snapshot-qcow2-helper.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
@@ -80,13 +81,7 @@ refuse "zlib-compressed-clusters" "$WORK/zlib.qcow2" "s1"
 # image so the gate, not key handling, is what trips).
 qemu-img create -f qcow2 "$WORK/enc.qcow2" 64M >/dev/null 2>&1
 qemu-img snapshot -c s1 "$WORK/enc.qcow2" >/dev/null 2>&1
-python3 - "$WORK/enc.qcow2" <<'PY'
-import sys, struct
-p = sys.argv[1]
-d = bytearray(open(p, 'rb').read())
-struct.pack_into('>I', d, 32, 1)  # crypt_method = 1 (AES)
-open(p, 'wb').write(d)
-PY
+"$QCOW2_HELPER" set-crypt-method "$WORK/enc.qcow2"
 refuse "encryption (hand-set crypt_method)" "$WORK/enc.qcow2" "s1"
 
 # External data file (qemu refuses internal snapshots on these too,
@@ -101,14 +96,7 @@ refuse "external-data-file" "$WORK/ext.qcow2" "s1"
 qemu-img create -f qcow2 "$WORK/dirty.qcow2" 64M >/dev/null 2>&1
 qemu-io -c "write 0 64k" "$WORK/dirty.qcow2" >/dev/null 2>&1
 qemu-img snapshot -c s1 "$WORK/dirty.qcow2" >/dev/null 2>&1
-python3 - "$WORK/dirty.qcow2" <<'PY'
-import sys, struct
-p = sys.argv[1]
-d = bytearray(open(p, 'rb').read())
-incompat = struct.unpack_from('>Q', d, 72)[0]
-struct.pack_into('>Q', d, 72, incompat | 0x1)  # INCOMPAT_DIRTY
-open(p, 'wb').write(d)
-PY
+"$QCOW2_HELPER" set-dirty "$WORK/dirty.qcow2"
 refuse "dirty-image" "$WORK/dirty.qcow2" "s1"
 
 # Non-qcow2 input (raw).

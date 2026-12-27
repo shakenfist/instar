@@ -14,7 +14,6 @@
 # say in the pull request description why the file should grow rather than
 # split. Comments here are not preserved when the tool rewrites this file.
 
-2006 scripts/create-vhd-testdata.sh
 6577 scripts/differential-fuzz.py
 3203 src/crates/create/src/lib.rs
 3305 src/crates/create/tests/round_trip.rs
@@ -62,4 +61,4 @@
 1721 tests/test_measure.py
 1760 tests/test_rebase.py
 2904 tests/test_resize.py
-4153 tools/mutate-differencing.sh
+4145 tools/mutate-differencing.sh

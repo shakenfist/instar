@@ -33,6 +33,8 @@
 
 set -euo pipefail
 
+WRITE_PATTERN="$(dirname "${BASH_SOURCE[0]}")/write-pattern.py"
+
 OUTDIR="${1:-../instar-testdata/custom/format-coverage}"
 TESTDATA="${INSTAR_TESTDATA_PATH:-../instar-testdata}"
 QEMU_IMG="${QEMU_IMG:-$TESTDATA/qemu-img-binaries/x86_64/10.2.0/qemu-img}"
@@ -94,13 +96,8 @@ remove_image vmdk-split-sparse-33g 17
 # Note that convert does not write the same descriptor create does: it pads
 # to a 512-byte sector with NULs, where create writes exactly the bytes it
 # needs. That difference is part of what this fixture records.
-python3 -c '
-import sys
-with open(sys.argv[1], "wb") as f:
-    f.truncate(5 * 1024 * 1024 * 1024)
-    f.seek(2 * 1024 * 1024 * 1024 - 64 * 1024)
-    f.write(b"\xAB" * (128 * 1024))
-' "$WORKDIR/boundary.raw"
+"$WRITE_PATTERN" "$WORKDIR/boundary.raw" $((128 * 1024)) 0xAB \
+    --offset $((2 * 1024 * 1024 * 1024 - 64 * 1024)) --file-size $((5 * 1024 * 1024 * 1024))
 "$QEMU_IMG" convert -f raw -O vmdk -o subformat=twoGbMaxExtentSparse \
     "$WORKDIR/boundary.raw" "$OUTDIR/vmdk-split-sparse-5g-boundary.vmdk"
 rm -f "$WORKDIR/boundary.raw"

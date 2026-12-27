@@ -45,7 +45,7 @@ dev="$(losetup --show "${loop}" img.qcow2)"
 trap 'losetup -d "${dev}"' EXIT
 
 normalise_json() {
-    python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])), indent=1, sort_keys=True))' "$1"
+    python3 -m json.tool --indent 1 --sort-keys "$1"
 }
 
 failed=0
