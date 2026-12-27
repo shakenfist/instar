@@ -391,14 +391,14 @@ backs two self-hosted installers, `tools/ci/install-docker.sh` and
   one they need at `/apt-get.sh` or `/dnf.sh`. The mounted wrapper runs as
   root there with no sudo, which a distro image does not carry, and needs
   bash, `mktemp`, `tee` and `grep` in the image, which every image in the
-  matrix has. Check before adding a distro that does not. In the functional leg the
-  best-effort installs ending in `|| true` go through it too: losing the
-  newer interpreters to a 404 fails the leg later at the Python check,
-  with a message that hides the mirror, and losing `qemu-storage-daemon`
-  skips the bitmap oracle tests without a word.
+  matrix has. Check before adding a distro that does not. In the
+  functional leg the best-effort installs ending in `|| true` go through
+  it too: losing the newer interpreters to a 404 fails the leg later at
+  the Python check, with a message that hides the mirror, and losing
+  `qemu-storage-daemon` skips the bitmap oracle tests without a word.
 - `tools/validate-published-release.sh` is run by hand on a clean VM, so
-  it uses a wrapper (under `sudo`, as the wrappers run the package
-  manager as the caller) only if `APT_GET_SH` or `DNF_SH` names a copy, and
+  it uses a wrapper (run with `bash`; the wrappers elevate themselves
+  when not root) only if `APT_GET_SH` or `DNF_SH` names a copy, and
   otherwise says that a mirror mid-push will look like a broken artifact
   (#955). It does not search for one: this runs with `sudo` already
   primed, and a path it guessed could be one another local user planted.

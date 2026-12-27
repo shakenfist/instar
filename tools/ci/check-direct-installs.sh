@@ -15,7 +15,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 VERBS='install|update|upgrade|dist-upgrade|full-upgrade|distro-sync|downgrade|makecache|reinstall|remove|purge'
 # The second half is a command kept in an array, such as apt=(sudo apt-get).
-DIRECT="(^|[^-./[:alnum:]_])(apt-get|dnf) +(-[^ ]+ +)*(${VERBS})( |\$)|=\\( *(sudo +)?(apt-get|dnf)[ )]"
+DIRECT="(^|[^-./[:alnum:]_])(apt|apt-get|dnf|dnf5|microdnf|yum) +(-[^ ]+ +)*(${VERBS})( |\$)|=\\( *(sudo +)?(apt|apt-get|dnf|dnf5|microdnf|yum)[ )]"
 
 direct_calls() {
     grep -nHE "${DIRECT}" "$@" \
@@ -24,7 +24,7 @@ direct_calls() {
 }
 
 # A pattern that had stopped matching would pass everything, so it is
-# tried on a file where it must find the first five lines and no others.
+# tried on a file where it must find the first nine lines and no others.
 CONTROL="$(mktemp)"
 trap 'rm -f -- "${CONTROL}"' EXIT
 cat >"${CONTROL}" <<'EOT'
@@ -33,6 +33,10 @@ sudo apt-get update
 sudo dnf install -y qemu-img
 apt=(sudo apt-get)
 dnf=(dnf --quiet)
+sudo microdnf install -y jq
+sudo dnf5 install -y jq
+sudo yum install -y jq
+sudo apt install -y jq
 # sudo apt-get update
 "${APT_HOST[@]}" update
 /apt-get.sh install -y jq
@@ -42,8 +46,8 @@ sudo apt-get update  # direct apt-get: a reason
 sudo dnf install jq  # direct dnf: a reason
 EOT
 found="$(direct_calls "${CONTROL}" | cut -d: -f2 | tr '\n' ' ')"
-if [ "${found}" != '1 2 3 4 5 ' ]; then
-    echo "FAIL: control: matched lines '${found}', wanted '1 2 3 4 5 '" >&2
+if [ "${found}" != '1 2 3 4 5 6 7 8 9 ' ]; then
+    echo "FAIL: control: matched lines '${found}', wanted '1 2 3 4 5 6 7 8 9 '" >&2
     exit 1
 fi
 
