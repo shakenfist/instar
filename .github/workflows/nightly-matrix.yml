@@ -257,6 +257,10 @@ jobs:
       DOCKER_BUILDKIT: 1
 
     steps:
+      - name: Clear the previous run's matrix log
+        if: always()
+        run: rm -f "${GITHUB_WORKSPACE}/matrix.log"
+
       - name: Checkout instar
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -415,6 +419,10 @@ jobs:
       DOCKER_BUILDKIT: 1
 
     steps:
+      - name: Clear the previous run's matrix log
+        if: always()
+        run: rm -f "${GITHUB_WORKSPACE}/matrix.log"
+
       - name: Checkout instar
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
