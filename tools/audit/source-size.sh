@@ -47,12 +47,10 @@
 # lands: a generated artefact or a binary fixture belongs here, under
 # the block's exemption for generated files and data tables. Workflow
 # YAML stays in: it carries real logic and is reviewed as such.
-# prototypes/ is out because AGENTS.md calls it reference material
-# rather than shipped code. Build output under target/, the vendored crates under
-# .cargo-cache/ and Cargo.lock are gitignored, so they are never
-# tracked and need no entry.
+# Build output under target/, the vendored crates under .cargo-cache/
+# and Cargo.lock are gitignored, so they are never tracked and need no
+# entry.
 SOURCE_SIZE_PATHSPECS=(
-    ':(top,exclude)prototypes/'
     ':(top,exclude)*.md'
     ':(top,exclude)*.toml'
     ':(top,exclude)*.json'

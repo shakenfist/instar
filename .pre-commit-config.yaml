@@ -82,8 +82,7 @@ repos:
         files: ^(tests/.*\.py|tools/ci/check-tests-relocatable\.sh)$
 
       # Clippy reads the clippy.toml of the directory it runs in, so
-      # thirteen trees -- src/, the eleven prototype workspaces and
-      # crates/guest-protocol -- each carry their own copy of
+      # src/ and crates/guest-protocol each carry their own copy of
       # too-many-lines-threshold. Nothing in clippy notices when one
       # drifts: each run reads exactly one of them and is happy with
       # whatever it says. The same check runs clippy's own lookup over

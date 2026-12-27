@@ -6,7 +6,7 @@ discovered by the ci-tooling job's "Test the tools/ci Python helpers"
 step.
 
 The guard passes on the tree as committed, so a guard that read nothing
-would look exactly like thirteen agreeing thresholds and eleven
+would look exactly like agreeing thresholds and
 well-formed exemptions. Every case here breaks a fixture in one way and
 demands the exit status and the message that names it.
 
@@ -137,45 +137,45 @@ class TestThresholdAgreement(GuardTestCase):
         self.assertClean(self.check(thresholds={
             'src/clippy.toml': 'allow-unwrap-in-tests = true\n'
                                'too-many-lines-threshold = 320\n',
-            'prototypes/info/clippy.toml': 'too-many-lines-threshold = 320\n',
+            'crates/standalone/clippy.toml': 'too-many-lines-threshold = 320\n',
             'crates/guest-protocol/clippy.toml': 'too-many-lines-threshold = 320\n',
         }))
 
     def test_one_drifted_copy_is_refused_naming_both_values(self):
         result = self.check(thresholds={
             'src/clippy.toml': 'too-many-lines-threshold = 320\n',
-            'prototypes/info/clippy.toml': 'too-many-lines-threshold = 300\n',
+            'crates/standalone/clippy.toml': 'too-many-lines-threshold = 300\n',
         })
         self.assertRefused(result, 'disagrees across 2 files',
-                           'prototypes/info/clippy.toml:1:', '300',
+                           'crates/standalone/clippy.toml:1:', '300',
                            'src/clippy.toml:1:', '320')
 
     def test_a_copy_missing_the_setting_is_refused(self):
         self.assertRefused(
             self.check(thresholds={
                 'src/clippy.toml': 'too-many-lines-threshold = 320\n',
-                'prototypes/info/clippy.toml': 'allow-unwrap-in-tests = true\n'}),
-            'prototypes/info/clippy.toml: no too-many-lines-threshold')
+                'crates/standalone/clippy.toml': 'allow-unwrap-in-tests = true\n'}),
+            'crates/standalone/clippy.toml: no too-many-lines-threshold')
 
     def test_a_commented_out_setting_does_not_count(self):
         self.assertRefused(
             self.check(thresholds={
                 'src/clippy.toml': 'too-many-lines-threshold = 320\n',
-                'prototypes/info/clippy.toml': '# too-many-lines-threshold = 320\n'}),
-            'prototypes/info/clippy.toml: no too-many-lines-threshold')
+                'crates/standalone/clippy.toml': '# too-many-lines-threshold = 320\n'}),
+            'crates/standalone/clippy.toml: no too-many-lines-threshold')
 
     def test_a_comment_after_the_setting_does_not_change_the_value(self):
         self.assertClean(self.check(thresholds={
             'src/clippy.toml': 'too-many-lines-threshold = 320\n',
-            'prototypes/info/clippy.toml': 'too-many-lines-threshold = 320  # from src\n'}))
+            'crates/standalone/clippy.toml': 'too-many-lines-threshold = 320  # from src\n'}))
 
     def test_a_value_that_is_not_a_number_is_refused(self):
-        """Nothing runs clippy in eleven of these trees, so nothing else would error."""
+        """Nothing runs clippy in crates/guest-protocol, so nothing else would error."""
         self.assertRefused(
             self.check(thresholds={
                 'src/clippy.toml': 'too-many-lines-threshold = 320\n',
-                'prototypes/info/clippy.toml': 'too-many-lines-threshold = "320"\n'}),
-            'prototypes/info/clippy.toml:1: too-many-lines-threshold is not a number')
+                'crates/standalone/clippy.toml': 'too-many-lines-threshold = "320"\n'}),
+            'crates/standalone/clippy.toml:1: too-many-lines-threshold is not a number')
 
     def test_an_untracked_copy_is_not_read(self):
         """git ls-files is the input, so a vendored clippy.toml cannot fail the build."""
@@ -212,12 +212,12 @@ class TestReachability(GuardTestCase):
                      'crates/guest-protocol/src/lib.rs': 'fn a() {}\n'}))
 
     def test_a_clippy_toml_above_it_satisfies_it(self):
-        """Clippy walks up, so a prototype member crate is covered by its root."""
+        """Clippy walks up, so a member crate is covered by its workspace root."""
         self.assertClean(self.check(
-            thresholds={'prototypes/info/clippy.toml': 'too-many-lines-threshold = 320\n'},
-            sources={'prototypes/info/vmm/Cargo.toml':
+            thresholds={'crates/standalone/clippy.toml': 'too-many-lines-threshold = 320\n'},
+            sources={'crates/standalone/vmm/Cargo.toml':
                          '[lints.clippy]\ntoo_many_lines = "warn"\n',
-                     'prototypes/info/vmm/src/main.rs': 'fn main() {}\n'}))
+                     'crates/standalone/vmm/src/main.rs': 'fn main() {}\n'}))
 
     def test_a_manifest_that_inherits_is_not_asked(self):
         self.assertClean(self.check(
@@ -307,7 +307,7 @@ class TestExemptions(GuardTestCase):
         """A threshold problem must not hide an exemption problem, or vice versa."""
         result = self.check(
             thresholds={'src/clippy.toml': 'too-many-lines-threshold = 320\n',
-                        'prototypes/info/clippy.toml': 'too-many-lines-threshold = 300\n'},
+                        'crates/standalone/clippy.toml': 'too-many-lines-threshold = 300\n'},
             sources={'src/vmm/src/main.rs': '#[allow(clippy::too_many_lines)]\nfn a() {}\n'})
         self.assertRefused(result, 'disagrees across 2 files',
                            '#[allow] of too_many_lines')

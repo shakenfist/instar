@@ -1,9 +1,3 @@
-# Reference material rather than shipped code, excluded from the
-# length pass in tools/source-size-exclude for the same reason:
-# prototypes/ is kept for the record and not maintained, so a comment
-# there is never lengthened by a change anyone reviews.
-prototypes/
-
 # Byte-identical copies of shakenfist/development templates. Their
 # comments are measured by development's own ratchet and can only be
 # changed there and re-synced, so an entry here would fail every

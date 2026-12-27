@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run rustfmt and clippy on all Rust prototypes
+# Run rustfmt and clippy on the src/ workspace
 # Used by pre-commit hooks
 
 set -e
@@ -44,8 +44,7 @@ fix_ownership() {
     done
 }
 fix_ownership "$PROJECT_ROOT/.cargo-cache/registry" "$PROJECT_ROOT/.cargo-cache/git" \
-    "$PROJECT_ROOT/src/Cargo.lock" "$PROJECT_ROOT/src/target" \
-    "$PROJECT_ROOT"/prototypes/*/Cargo.lock "$PROJECT_ROOT"/prototypes/*/target
+    "$PROJECT_ROOT/src/Cargo.lock" "$PROJECT_ROOT/src/target"
 
 run_in_docker() {
     local dir="$1"
@@ -143,67 +142,6 @@ if [ -d "$PROJECT_ROOT/src" ]; then
 
     echo ""
 fi
-
-# Check prototypes
-for prototype in prototypes/helloworld prototypes/helloworld2 \
-                 prototypes/virtio-block prototypes/virtio-block2 \
-                 prototypes/virtio-block3 prototypes/virtio-block4 \
-                 prototypes/virtio-block5 prototypes/virtio-block6 \
-                 prototypes/pluggable prototypes/pluggable2 \
-                 prototypes/info; do
-    # Skip if directory doesn't exist yet
-    if [ ! -d "$PROJECT_ROOT/$prototype" ]; then
-        continue
-    fi
-
-    echo "=== Checking $prototype ==="
-
-    # Run rustfmt on all crates
-    echo "Running rustfmt..."
-    if [ "$MODE" = "fix" ]; then
-        run_in_docker "$prototype" cargo fmt --all || FAILED=1
-    else
-        run_in_docker "$prototype" cargo fmt --all -- --check || FAILED=1
-    fi
-
-    # Run clippy only on VMM crate (guest crates are no_std and don't support clippy)
-    # Note: info uses "instar" as the package name, others use "vmm"
-    # Prototypes declare clippy::unwrap_used at warn (rust-unwrap-lint
-    # audit) but are archived proofs-of-concept: surface the warning
-    # locally, do not gate CI on it (-A overrides the blanket -D).
-    #
-    # clippy::too_many_lines is deliberately not given the same
-    # treatment, and does gate here. The two lints want different
-    # things of frozen code. An unwrap in a prototype is a fault
-    # nobody will fix, so flagging it in CI is noise with no action
-    # behind it. A long function is not a fault, and its exemption
-    # carries a reason that says what the experiment was -- which is
-    # what a reader of archived source wants -- so the two prototypes
-    # over the line say so in an #[expect] instead. An #[expect] also
-    # cannot go stale: rustc reports it the moment the function is
-    # short enough. The cost is that each prototype workspace carries
-    # its own copy of too-many-lines-threshold, since clippy reads the
-    # configuration of the directory it runs in;
-    # tools/ci/check-function-length-lint.py keeps those copies equal.
-    echo "Running clippy on vmm..."
-    if [ "$MODE" = "fix" ]; then
-        if [ "$prototype" = "prototypes/info" ]; then
-            run_in_docker "$prototype" cargo clippy --fix --allow-dirty --allow-staged --allow-no-vcs \
-                -p instar -- -D warnings -A clippy::unwrap-used || FAILED=1
-        else
-            run_in_docker "$prototype" cargo clippy --fix --allow-dirty --allow-staged --allow-no-vcs \
-                -p vmm -- -D warnings -A clippy::unwrap-used || FAILED=1
-        fi
-    else
-        if [ "$prototype" = "prototypes/info" ]; then
-            run_in_docker "$prototype" cargo clippy -p instar -- -D warnings -A clippy::unwrap-used || FAILED=1
-        else
-            run_in_docker "$prototype" cargo clippy -p vmm -- -D warnings -A clippy::unwrap-used || FAILED=1
-        fi
-    fi
-
-    echo ""
-done
 
 if [ $FAILED -ne 0 ]; then
     echo "Some checks failed!"

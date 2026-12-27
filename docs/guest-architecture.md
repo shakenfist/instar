@@ -7,7 +7,7 @@ inside that guest where a malicious image cannot reach the host.
 This page covers why the guest is bare metal, the guest's structure, its
 call table, and its memory map. See
 [Architecture](https://github.com/shakenfist/instar/blob/develop/ARCHITECTURE.md) for how it fits the rest of the tool,
-and [prototypes/](https://github.com/shakenfist/instar/tree/develop/prototypes) for the experiments that led here.
+and [How the design was reached](commentary/prototypes.md) for the experiments that led here.
 
 ## Why a bare-metal guest
 
@@ -16,14 +16,12 @@ a unikernel, and a custom bare-metal program with no operating system.
 instar uses the third. The reasoning, and why the other two were
 rejected, is
 [Decision 1](commentary/architectural-decisions.md#decision-1-bare-metal-guest-not-a-unikernel-or-linux-vm)
-of the architectural decisions. The experiments that led to it are in the
-repository's [prototypes/](https://github.com/shakenfist/instar/tree/develop/prototypes)
-directory, each with a README.
+of the architectural decisions. The experiments that led to it are
+summarised in [How the design was reached](commentary/prototypes.md).
 
 ## Current implementation
 
-The `info` prototype has been promoted to the main implementation in `src/`. This
-provides a modular architecture with:
+The implementation in `src/` is a modular architecture with:
 - **vmm/** - Host-side virtual machine monitor
 - **core/** - Guest initialization (device init, call table). Also installs
  a minimal IDT (`core/src/idt.rs`) covering the CPU exception vectors

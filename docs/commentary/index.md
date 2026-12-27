@@ -20,6 +20,7 @@ than line numbers.
 |----------|---------|
 | [Reading Order](reading-order.md) | Which files to read, in what sequence, and what to look for in each |
 | [Architectural Decisions](architectural-decisions.md) | The *why* behind every major design choice |
+| [How the Design Was Reached](prototypes.md) | The prototypes instar grew out of, what each settled, and where to find them |
 
 ## How to keep this up to date
 
@@ -37,10 +38,9 @@ accurately describe the code.
 
 ## Scope
 
-The commentary covers the production code in `src/`. The `prototypes/`
-directory is historical scaffolding -- it tells the story of how the
-architecture was discovered, but the commentary focuses on where the code
-ended up, not how it got there. The technology primer
-(`docs/technology-primer.md`) provides the background knowledge assumed
-by the commentary; read it first if you are not familiar with KVM, virtio,
-or bare-metal programming.
+The commentary covers the production code in `src/`. It focuses on where
+the code ended up, not how it got there; the prototypes that came first are
+summarised in [How the design was reached](prototypes.md). The technology
+primer (`docs/technology-primer.md`) provides the background knowledge
+assumed by the commentary; read it first if you are not familiar with KVM,
+virtio, or bare-metal programming.

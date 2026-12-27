@@ -38,9 +38,9 @@ class RewriteTest(unittest.TestCase):
         self.assertEqual(f'[a]({TAG}/docs/a.md) [c]({TAG}/LICENSE)\n', out)
 
     def test_directory_is_a_tree_link(self):
-        os.makedirs(os.path.join(self.root, 'prototypes', 'x'))
-        out = self.rewrite('[b](prototypes/x/) [r](./) [g](gone/)\n')
-        self.assertEqual(f'[b]({TREE}/prototypes/x) [r]({TREE}/) '
+        os.makedirs(os.path.join(self.root, 'scripts', 'x'))
+        out = self.rewrite('[b](scripts/x/) [r](./) [g](gone/)\n')
+        self.assertEqual(f'[b]({TREE}/scripts/x) [r]({TREE}/) '
                          f'[g]({TAG}/gone)\n', out)
 
     def test_query_string_is_kept(self):

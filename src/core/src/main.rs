@@ -1,4 +1,4 @@
-//! Core guest binary for pluggable2 prototype.
+//! Core guest binary.
 //!
 //! This binary handles:
 //! - Device initialization (virtio-block input/output)

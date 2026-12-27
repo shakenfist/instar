@@ -1,17 +1,15 @@
 # Instar Project Makefile
 #
-# Usage: make <target> [PROTOTYPE=<name>]
+# Usage: make <target>
 #
 # Examples:
 #   make instar                            # Build the main instar project
-#   make build-prototype PROTOTYPE=info   # Build a specific prototype
-#   make clean-all
+#   make clean-instar
 #   make lint
 #
 
-.PHONY: help list-prototypes build-prototype build-all clean-prototype clean-all \
-        clean-devcontainers lint lint-fix build-lint-container \
-        install-hooks run-prototype guest-protocol \
+.PHONY: help clean-devcontainers lint lint-fix build-lint-container \
+        install-hooks guest-protocol \
         instar instar-devcontainer build-devcontainer clean-instar run-instar check-binary-sizes \
         metadata audit deb rpm package \
         test-venv test test-rust test-rust-one test-integration test-ci test-malicious test-report clean-tests \
@@ -24,11 +22,10 @@
 help:
 	@echo "Instar Project Makefile"
 	@echo ""
-	@echo "Usage: make <target> [PROTOTYPE=<name>]"
+	@echo "Usage: make <target>"
 	@echo ""
 	@echo "Targets:"
 	@echo "  help                 Show this help message"
-	@echo "  list-prototypes      List all available prototypes"
 	@echo ""
 	@echo "Main Project (src/):"
 	@echo "  instar                Build the main instar project"
@@ -43,18 +40,11 @@ help:
 	@echo "  rpm                  Build an RPM (.rpm) package (requires 'make instar' first)"
 	@echo "  package              Build both .deb and .rpm packages"
 	@echo ""
-	@echo "Prototypes:"
-	@echo "  build-prototype              Build a prototype (requires PROTOTYPE=<name>)"
-	@echo "  build-all                    Build all prototypes"
-	@echo "  clean-prototype              Clean a prototype's build (requires PROTOTYPE=<name>)"
-	@echo "  run-prototype                Run a prototype (requires PROTOTYPE=<name>)"
-	@echo ""
 	@echo "Shared:"
 	@echo "  guest-protocol       Build the shared guest-protocol crate"
 	@echo "  build-lint-container Build the rust-lint Docker container"
 	@echo ""
 	@echo "Cleaning:"
-	@echo "  clean-all            Clean all build directories (main + prototypes)"
 	@echo "  clean-devcontainers  Remove all devcontainer images"
 	@echo "  clean-lint-container Remove the rust-lint Docker image"
 	@echo "  clean-cargo-cache    Remove cached cargo registry directory"
@@ -91,24 +81,7 @@ help:
 	@echo ""
 	@echo "Examples:"
 	@echo "  make instar"
-	@echo "  make build-prototype PROTOTYPE=virtio-block5"
-	@echo "  make run-prototype PROTOTYPE=virtio-block5"
-	@echo "  make clean-prototype PROTOTYPE=helloworld"
 	@echo "  make lint"
-
-# List of all prototypes
-PROTOTYPES := \
-	helloworld \
-	helloworld2 \
-	virtio-block \
-	virtio-block2 \
-	virtio-block3 \
-	virtio-block4 \
-	virtio-block5 \
-	virtio-block6 \
-	pluggable \
-	pluggable2 \
-	info
 
 # Docker image names
 LINT_IMAGE := instar-rust-lint
@@ -169,7 +142,6 @@ CONTAINER_LIMITS := --memory=$(CONTAINER_MEMORY) --memory-swap=$(CONTAINER_MEMOR
 
 # Paths
 SRC_DIR := src
-PROTO_DIR := prototypes
 SCRIPTS_DIR := scripts
 DEVCONTAINER_DIR := .devcontainer
 CARGO_CACHE_DIR := .cargo-cache
@@ -352,61 +324,6 @@ run-instar:
 check-binary-sizes:
 	@./scripts/check-binary-sizes.sh
 
-# =============================================================================
-# Prototype Targets
-# =============================================================================
-
-# List all available prototypes
-list-prototypes:
-	@echo "Available prototypes:"
-	@for p in $(PROTOTYPES); do \
-		if [ -d "$(PROTO_DIR)/$$p" ]; then \
-			echo "  $$p"; \
-		fi; \
-	done
-
-# Validate PROTOTYPE variable is set
-.PHONY: check-prototype
-check-prototype:
-ifndef PROTOTYPE
-	$(error PROTOTYPE is not set. Use: make <target> PROTOTYPE=<name>)
-endif
-ifeq ($(filter $(PROTOTYPE),$(PROTOTYPES)),)
-	$(error Invalid PROTOTYPE '$(PROTOTYPE)'. Run 'make list-prototypes' to see available options)
-endif
-
-# Build a specific prototype (uses shared devcontainer)
-build-prototype: check-prototype instar-devcontainer
-	@echo "Building prototype: $(PROTOTYPE)"
-	@if [ ! -f "$(PROTO_DIR)/$(PROTOTYPE)/build.sh" ]; then \
-		echo "Error: build.sh not found for $(PROTOTYPE)"; \
-		exit 1; \
-	fi
-	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
-	docker run --rm \
-		-u "$(shell id -u):$(shell id -g)" \
-		-e HOME=/build \
-		-e CARGO_HOME=/build/.cargo \
-		-v "$(CURDIR):/workspace" \
-		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/registry:/build/.cargo/registry" \
-		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/git:/build/.cargo/git" \
-		-w "/workspace/$(PROTO_DIR)/$(PROTOTYPE)" \
-		"$(INSTAR_DEV_IMAGE)" \
-		bash build.sh
-
-# Build all prototypes (uses shared devcontainer)
-build-all:
-	@echo "Building all prototypes..."
-	@for p in $(PROTOTYPES); do \
-		if [ -d "$(PROTO_DIR)/$$p" ] && [ -f "$(PROTO_DIR)/$$p/build.sh" ]; then \
-			echo ""; \
-			echo "=== Building $$p ==="; \
-			$(MAKE) build-prototype PROTOTYPE=$$p || exit 1; \
-		fi; \
-	done
-	@echo ""
-	@echo "All prototypes built successfully."
-
 # Build the shared guest-protocol crate
 guest-protocol: instar-devcontainer
 	@echo "Building guest-protocol crate..."
@@ -426,54 +343,6 @@ guest-protocol: instar-devcontainer
 build-lint-container:
 	@echo "Building rust-lint container..."
 	docker build -t $(LINT_IMAGE) $(DEVCONTAINER_DIR)/rust-lint
-
-# Clean target directory for a specific prototype
-# Uses shared devcontainer to handle root-owned files from builds
-clean-prototype: check-prototype
-	@echo "Cleaning target directory for: $(PROTOTYPE)"
-	@if docker image inspect "$(INSTAR_DEV_IMAGE)" >/dev/null 2>&1; then \
-		echo "Using container to clean (handles root-owned files)..."; \
-		docker run --rm \
-			-v "$(CURDIR):/workspace" \
-			-w "/workspace/$(PROTO_DIR)/$(PROTOTYPE)" \
-			"$(INSTAR_DEV_IMAGE)" \
-			sh -c "rm -rf target *.bin"; \
-		echo "Cleaned $(PROTO_DIR)/$(PROTOTYPE)"; \
-	else \
-		if [ -d "$(PROTO_DIR)/$(PROTOTYPE)/target" ]; then \
-			rm -rf "$(PROTO_DIR)/$(PROTOTYPE)/target"; \
-			echo "Removed $(PROTO_DIR)/$(PROTOTYPE)/target"; \
-		else \
-			echo "No target directory found for $(PROTOTYPE)"; \
-		fi; \
-		find "$(PROTO_DIR)/$(PROTOTYPE)" -maxdepth 1 -name "*.bin" -delete 2>/dev/null || true; \
-	fi
-
-# Clean all build directories (main instar + prototypes)
-# Uses shared devcontainer to handle root-owned files
-clean-all: clean-instar
-	@echo "Cleaning all prototype target directories..."
-	@if docker image inspect "$(INSTAR_DEV_IMAGE)" >/dev/null 2>&1; then \
-		for p in $(PROTOTYPES); do \
-			if [ -d "$(PROTO_DIR)/$$p" ]; then \
-				echo "Cleaning $$p (via container)..."; \
-				docker run --rm \
-					-v "$(CURDIR):/workspace" \
-					-w "/workspace/$(PROTO_DIR)/$$p" \
-					"$(INSTAR_DEV_IMAGE)" \
-					sh -c "rm -rf target *.bin" 2>/dev/null || true; \
-			fi; \
-		done; \
-	else \
-		for p in $(PROTOTYPES); do \
-			if [ -d "$(PROTO_DIR)/$$p/target" ]; then \
-				rm -rf "$(PROTO_DIR)/$$p/target" 2>/dev/null || \
-					echo "Warning: Could not remove $(PROTO_DIR)/$$p/target (try: sudo rm -rf)"; \
-			fi; \
-			find "$(PROTO_DIR)/$$p" -maxdepth 1 -name "*.bin" -delete 2>/dev/null || true; \
-		done; \
-	fi
-	@echo "Clean complete."
 
 # Remove devcontainer images (both the dev/test image and the release
 # build image)
@@ -505,7 +374,7 @@ clean-cargo-cache:
 	@echo "Removed $(CARGO_CACHE_DIR)"
 
 # Remove everything
-distclean: clean-all clean-devcontainers clean-lint-container clean-cargo-cache
+distclean: clean-instar clean-devcontainers clean-lint-container clean-cargo-cache
 	@echo "Distclean complete."
 
 # Run rustfmt and clippy checks
@@ -528,23 +397,6 @@ install-hooks:
 		echo "Error: pre-commit not found. Install with: pip install pre-commit"; \
 		exit 1; \
 	fi
-
-# Run a prototype (requires KVM access)
-run-prototype: check-prototype
-	@echo "Running prototype: $(PROTOTYPE)"
-	@if [ ! -f "$(PROTO_DIR)/$(PROTOTYPE)/target/release/vmm" ]; then \
-		echo "Error: VMM not built. Run 'make build-prototype PROTOTYPE=$(PROTOTYPE)' first."; \
-		exit 1; \
-	fi
-	@if [ ! -f "$(PROTO_DIR)/$(PROTOTYPE)/guest.bin" ]; then \
-		echo "Error: guest.bin not found. Run 'make build-prototype PROTOTYPE=$(PROTOTYPE)' first."; \
-		exit 1; \
-	fi
-	@echo "Note: Running requires KVM access (sudo or kvm group membership)"
-	@echo "Command: sudo $(PROTO_DIR)/$(PROTOTYPE)/target/release/vmm $(PROTO_DIR)/$(PROTOTYPE)/guest.bin"
-	@echo ""
-	@echo "For virtio-block prototypes, additional arguments may be needed."
-	@echo "See $(PROTO_DIR)/$(PROTOTYPE)/README.md for usage details."
 
 # =============================================================================
 # Integration Test Targets
