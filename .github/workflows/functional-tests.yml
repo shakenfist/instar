@@ -206,6 +206,7 @@ jobs:
 
       - name: Install Python
         if: steps.python.outputs.missing == 'true'
+        # The wrapper's retry deadline is five minutes; the rest is the install.
         timeout-minutes: 8
         uses: shakenfist/actions/apt-install@main
         with:

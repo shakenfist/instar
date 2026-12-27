@@ -62,8 +62,8 @@ case "$PKG_FILE" in
         # reason the rpm arm has one: a Debian or Ubuntu mirror caught part
         # way through publishing answers with a hash sum mismatch or a 404
         # for a payload its own index still names, and fails this leg for
-        # reasons that have nothing to do with the package. See "Distro mirrors, apt and dnf" in
-        # docs/development/ci.md.
+        # reasons that have nothing to do with the package. See "Distro
+        # mirrors, apt and dnf" in docs/development/ci.md.
         # shellcheck source=tools/ci/apt-wrapper.sh
         . "$REPO_ROOT/tools/ci/apt-wrapper.sh"
         INSTALL_CMD="$APT_CONTAINER update -qq && $APT_CONTAINER install -y -q /pkg/${PKG_FILE}"

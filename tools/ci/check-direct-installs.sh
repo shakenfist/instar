@@ -8,7 +8,8 @@
 #
 # A line that has to call one directly says why, with a trailing
 # "# direct apt-get: <reason>" or "# direct dnf: <reason>". Comments are
-# skipped.
+# skipped. A bare assignment such as DNF_CONTAINER=dnf is out of the pattern's
+# reach and carries the marker only for a human reader.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
