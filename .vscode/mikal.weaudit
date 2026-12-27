@@ -607,6 +607,74 @@
     {
       "path": "crates",
       "author": "mikal"
+    },
+    {
+      "path": "scripts/check-binary-sizes.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/check-rust.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-external-data-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-luks-headers.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-luks-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-native-luks-testdata.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-qcow2-encrypted-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-qcow2-luks-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-qcow2-snapshot-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-vhd-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-vmdk-flat-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-vmdk-split-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/create-vmdk-testdata.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/differential-fuzz.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/extract-fuzz-corpus.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts/migration-proof.py",
+      "author": "mikal"
+    },
+    {
+      "path": "scripts",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],

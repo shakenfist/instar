@@ -153,6 +153,70 @@
       "sha": "a544fabee3907549120bc350290b6d931d8ada98",
       "date": "2026-12-28"
     },
+    "scripts/check-binary-sizes.sh": {
+      "sha": "a9e45f6853e50859a99ed1e699e6abb719451f0a",
+      "date": "2026-12-28"
+    },
+    "scripts/check-rust.sh": {
+      "sha": "3151c3658bb52a9e14ccc05c8a9f1b5d46f07bd6",
+      "date": "2026-12-28"
+    },
+    "scripts/create-external-data-testdata.sh": {
+      "sha": "cd78cd283fe2c1f4ebb344b1e12ed7bd675d6f6b",
+      "date": "2026-12-28"
+    },
+    "scripts/create-luks-headers.py": {
+      "sha": "232f34944d1b3fd7bdcf4f1b0154458db2d9c7d0",
+      "date": "2026-12-28"
+    },
+    "scripts/create-luks-testdata.sh": {
+      "sha": "49f16535d1cbec22830e32597f4d5a7317cf7149",
+      "date": "2026-12-28"
+    },
+    "scripts/create-native-luks-testdata.py": {
+      "sha": "2a7b3f703baafe3b1c131452156c21c677b7c675",
+      "date": "2026-12-28"
+    },
+    "scripts/create-qcow2-encrypted-testdata.sh": {
+      "sha": "0a2615f61009023e0783e7c1c06bdcfc6939d81f",
+      "date": "2026-12-28"
+    },
+    "scripts/create-qcow2-luks-testdata.sh": {
+      "sha": "f2845879360f120407b95f968e97902a88a5baa2",
+      "date": "2026-12-28"
+    },
+    "scripts/create-qcow2-snapshot-testdata.sh": {
+      "sha": "6ff0af58c11ce0f9ff179ce762c35d8c88171986",
+      "date": "2026-12-28"
+    },
+    "scripts/create-vhd-testdata.sh": {
+      "sha": "0c9baa548f51b519a2ace04480d223eb0fcdd2dc",
+      "date": "2026-12-28"
+    },
+    "scripts/create-vmdk-flat-testdata.sh": {
+      "sha": "ae0a6e6bc42d1b25ebfb811ed37e51c0666999fb",
+      "date": "2026-12-28"
+    },
+    "scripts/create-vmdk-split-testdata.sh": {
+      "sha": "74bd1ed0489b7b3d7ad977e73ad72d825b0af5d8",
+      "date": "2026-12-28"
+    },
+    "scripts/create-vmdk-testdata.sh": {
+      "sha": "714b8e6257df7e9f2245a5ce5366118aa0126369",
+      "date": "2026-12-28"
+    },
+    "scripts/differential-fuzz.py": {
+      "sha": "e4746d12ac9b940161cd28fa46f47e23edbfb8fc",
+      "date": "2026-12-28"
+    },
+    "scripts/extract-fuzz-corpus.py": {
+      "sha": "6553ee1faff3116e803c067a533ce7a46de9aeda",
+      "date": "2026-12-28"
+    },
+    "scripts/migration-proof.py": {
+      "sha": "0c8c3bbdf300384b170fe819ce6949ebb509b848",
+      "date": "2026-12-28"
+    },
     "tools/audit/audit-scope.sh": {
       "sha": "6ca4a5e1040f5b26e5237a956408772a60355e9f",
       "date": "2026-12-28"
