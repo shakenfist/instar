@@ -8,6 +8,8 @@
 pub mod bitmap;
 pub mod format_detection;
 pub mod l2_staging;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub mod virtio;
 
 /// Define a bump allocator backed by a fixed address in guest memory.

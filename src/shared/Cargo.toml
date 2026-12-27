@@ -6,6 +6,11 @@ description = "Shared types between core and operations (call table, constants)"
 license = "Apache-2.0"
 publish = false
 
+[features]
+# An inert CallTable for the parser crates' tests; see
+# src/test_support.rs. Off by default, so no guest binary carries it.
+test-support = []
+
 [lib]
 # No std, this is used by bare-metal code
 

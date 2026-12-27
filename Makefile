@@ -641,6 +641,7 @@ test-rust: instar-devcontainer
 		cargo test --release -p luks --features "decrypt,encrypt" && \
 		cargo test --release -p qcow2 --features create && \
 		cargo test --release -p qcow2 --features "create,vdi-input,parallels-input,qcow1-input,dmg-input,vhd-input,vhdx-input,vmdk-decompress" && \
+		cargo test --release -p shared --features test-support && \
 		cargo test --release -p create'
 
 # Run one Rust crate's unit tests, optionally filtered to one module.
@@ -656,21 +657,27 @@ test-rust: instar-devcontainer
 # RUST_TEST_FILTER is a cargo test name filter, so it can name a module
 # or a single test. Empty runs the crate's whole suite.
 #
-# Unlike `test-rust` this passes no `--features`, deliberately: the
-# `instar` crate's own unit tests need none, and the feature sets
-# `test-rust` passes belong to the crates it names explicitly (luks,
-# qcow2, create). A caller pointing RUST_TEST_CRATE at one of those gets
-# that crate's default features, which is a different configuration
-# from the one CI tests -- so this target is for reaching a module
-# quickly, not for standing in for `test-rust`.
+# RUST_TEST_FEATURES names a crate's features, and is empty by
+# default: the `instar` crate's own unit tests need none, and the
+# feature sets `test-rust` passes belong to the crates it names
+# explicitly (luks, qcow2, shared, create). A caller pointing
+# RUST_TEST_CRATE at one of those and naming no features gets that
+# crate's default features, which is a different configuration from the
+# one CI tests -- so this target is for reaching a module quickly, not
+# for standing in for `test-rust`. The variable exists because a
+# feature-gated test is otherwise reachable only through the whole
+# workspace run, where the first crate to fail stops cargo before the
+# crate under test is reached, and the mutation harness then reads
+# someone else's failure as the kill.
 RUST_TEST_CRATE ?= instar
 RUST_TEST_FILTER ?=
+RUST_TEST_FEATURES ?=
 # The three INSTAR_REQUIRE_* variables are passed through for the reason
 # test-rust passes them: without them a confinement test on a kernel that
 # cannot enforce the mechanism asserts the weaker substitute and passes,
 # and a targeted run is exactly where somebody checks one of those tests.
 test-rust-one: instar-devcontainer
-	@echo "Running $(RUST_TEST_CRATE) unit tests $(if $(RUST_TEST_FILTER),matching '$(RUST_TEST_FILTER)',)..."
+	@echo "Running $(RUST_TEST_CRATE) unit tests $(if $(RUST_TEST_FEATURES),with features '$(RUST_TEST_FEATURES)' ,)$(if $(RUST_TEST_FILTER),matching '$(RUST_TEST_FILTER)',)..."
 	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
 	docker run --rm --init \
 		$(CONTAINER_LIMITS) \
@@ -685,7 +692,7 @@ test-rust-one: instar-devcontainer
 		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/git:/build/.cargo/git" \
 		-w "/workspace/src" \
 		"$(INSTAR_DEV_IMAGE)" \
-		cargo test --release -p "$(RUST_TEST_CRATE)" -- $(if $(RUST_TEST_FILTER),"$(RUST_TEST_FILTER)",)
+		cargo test --release -p "$(RUST_TEST_CRATE)" $(if $(RUST_TEST_FEATURES),--features "$(RUST_TEST_FEATURES)",) -- $(if $(RUST_TEST_FILTER),"$(RUST_TEST_FILTER)",)
 
 # Build all coverage-guided fuzz targets via cargo-fuzz inside the
 # devcontainer (matches the .github/workflows/coverage-fuzz.yml build

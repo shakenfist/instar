@@ -18,6 +18,11 @@ decompress = ["miniz_oxide"]
 shared = { path = "../../shared" }
 miniz_oxide = { version = "0.9", default-features = false, optional = true }
 
+[dev-dependencies]
+# For shared::test_support::stub_call_table; a dev-dependency so the
+# feature cannot reach a guest binary.
+shared = { path = "../../shared", features = ["test-support"] }
+
 [lib]
 # No std, this is used by bare-metal code
 

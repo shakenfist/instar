@@ -98,8 +98,6 @@ pub fn extract_fuzz_offset(data: &[u8]) -> Option<u64> {
 /// thread-local fuzz input.
 pub fn build_call_table() -> shared::CallTable {
     shared::CallTable {
-        magic: shared::CallTable::MAGIC,
-        version: shared::CallTable::VERSION,
         get_input_device_count: mock_get_input_device_count,
         read_input_sector: mock_read_input_sector,
         get_input_capacity: mock_get_input_capacity,
@@ -108,19 +106,12 @@ pub fn build_call_table() -> shared::CallTable {
         get_output_capacity: mock_get_output_capacity,
         get_output_sector_size: mock_get_output_sector_size,
         get_progress_interval: mock_get_progress_interval,
-        send_progress: mock_send_progress,
-        send_error: mock_send_error,
         send_complete: mock_send_complete,
         debug_print: mock_debug_print,
         verbose_print: mock_verbose_print,
         get_operation_config: mock_get_operation_config,
         get_chain_config: mock_get_chain_config,
         get_output_config: mock_get_output_config,
-        send_info_result: mock_send_info_result,
-        send_info_result_qcow2: mock_send_info_result_qcow2,
-        send_info_result_vmdk: mock_send_info_result_vmdk,
-        send_info_result_vdi: mock_send_info_result_vdi,
-        send_info_result_luks: mock_send_info_result_luks,
         send_check_result: mock_send_check_result,
         send_compare_result: mock_send_compare_result,
         send_measure_result: mock_send_measure_result,
@@ -139,8 +130,10 @@ pub fn build_call_table() -> shared::CallTable {
         send_bitmap_result: mock_send_bitmap_result,
         send_bench_start: mock_send_bench_start,
         send_bench_result: mock_send_bench_result,
+        ..shared::test_support::stub_call_table()
     }
 }
+
 
 // ---------------------------------------------------------------------------
 // Mock function pointer implementations
@@ -260,21 +253,7 @@ unsafe extern "C" fn mock_get_progress_interval() -> u32 {
     100 // suppress progress
 }
 
-unsafe extern "C" fn mock_send_progress(
-    _op: *const u8,
-    _current: u64,
-    _total: u64,
-    _percent: u32,
-) {
-}
 
-unsafe extern "C" fn mock_send_error(
-    _op: *const u8,
-    _device: *const u8,
-    _sector: u64,
-    _status: u32,
-) {
-}
 
 unsafe extern "C" fn mock_send_complete(_op: *const u8, _bytes: u64, _success: bool) {}
 
@@ -302,69 +281,10 @@ unsafe extern "C" fn mock_get_output_config() -> shared::ConfigResult {
     }
 }
 
-unsafe extern "C" fn mock_send_info_result(
-    _format: *const u8,
-    _version: u32,
-    _virtual_size: u64,
-    _actual_size: u64,
-    _cluster_size: u32,
-    _flags: u32,
-    _backing_file: *const u8,
-    _external_data_file: *const u8,
-) {
-}
 
-unsafe extern "C" fn mock_send_info_result_qcow2(
-    _format: *const u8,
-    _version: u32,
-    _virtual_size: u64,
-    _actual_size: u64,
-    _cluster_size: u32,
-    _flags: u32,
-    _backing_file: *const u8,
-    _external_data_file: *const u8,
-    _qcow2_info: *const shared::Qcow2Info,
-) {
-}
 
-unsafe extern "C" fn mock_send_info_result_vmdk(
-    _format: *const u8,
-    _version: u32,
-    _virtual_size: u64,
-    _actual_size: u64,
-    _cluster_size: u32,
-    _flags: u32,
-    _backing_file: *const u8,
-    _external_data_file: *const u8,
-    _vmdk_info: *const shared::VmdkInfo,
-) {
-}
 
-unsafe extern "C" fn mock_send_info_result_vdi(
-    _format: *const u8,
-    _version: u32,
-    _virtual_size: u64,
-    _actual_size: u64,
-    _cluster_size: u32,
-    _flags: u32,
-    _backing_file: *const u8,
-    _external_data_file: *const u8,
-    _vdi_info: *const shared::VdiInfo,
-) {
-}
 
-unsafe extern "C" fn mock_send_info_result_luks(
-    _format: *const u8,
-    _version: u32,
-    _virtual_size: u64,
-    _actual_size: u64,
-    _cluster_size: u32,
-    _flags: u32,
-    _backing_file: *const u8,
-    _external_data_file: *const u8,
-    _luks_info: *const shared::LuksInfo,
-) {
-}
 
 unsafe extern "C" fn mock_send_check_result(_result: *const shared::CheckResult) {}
 

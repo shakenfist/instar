@@ -227,8 +227,10 @@ Per-format feature detail is in
   [docs/testing/test-images.md](docs/testing/test-images.md).
 
 - **The call table is append-at-end and versioned.** Adding an entry
-  bumps `VERSION`; never reorder or reuse an index. The entries and
-  their versioning discipline are in
+  bumps `VERSION`; never reorder or reuse an index. Tests that build a
+  `CallTable` spread the entries they do not drive from
+  `shared::test_support::stub_call_table()`, so an append needs no edit
+  in them. The entries and their versioning discipline are in
   [docs/guest-architecture.md](docs/guest-architecture.md).
 
 - **Comment security-relevant decisions.** Bounds checks and checked

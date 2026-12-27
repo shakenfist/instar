@@ -14,6 +14,11 @@ publish = false
 [dependencies]
 shared = { path = "../../shared" }
 
+[dev-dependencies]
+# For shared::test_support::stub_call_table; a dev-dependency so the
+# feature cannot reach a guest binary.
+shared = { path = "../../shared", features = ["test-support"] }
+
 [lib]
 # No std, this is used by bare-metal code
 
