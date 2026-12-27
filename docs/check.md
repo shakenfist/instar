@@ -117,6 +117,17 @@ Exit 1 is the ordinary failure code and is distinct from 2: a refused
 image is not a corrupt one. The differencing refusal below is the case
 where that distinction is easiest to trip over.
 
+A read that failed is exit 1 as well, and it outranks the verdict rather
+than being folded into it. The guest carries on past a failed read of
+anything but sector zero -- a dynamic VHD's end-of-file footer is read
+conditionally, so a failure there skips the comparison against the copy at
+the file's start -- and sends a result regardless. That result is not
+printed: a verdict missing the comparison the failed read was for is not
+one to act on, so the read is named and nothing else is reported. Under
+`--repair` the message says the repair may be incomplete, because a repair
+that stopped partway has already written. `info` answers a failed read the
+same way; see [remote input](remote-input.md).
+
 ## The report
 
 A clean qcow2 check ends with qemu-img's allocation line and image end

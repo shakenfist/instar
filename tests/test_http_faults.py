@@ -216,6 +216,34 @@ class TestRemoteFailuresPartwayThrough(InstarTestBase):
             'the image was not described', stderr,
             f'the message does not say what did not happen: {stderr!r}')
 
+    def test_a_check_whose_footer_copy_read_fails_names_the_read(self):
+        """A read `check`'s guest carried on past still fails the command.
+
+        A dynamic VHD's footer is written twice, at the file's start and at
+        its end, and the guest reads the copy at the end through a
+        conditional read: a failure there skips the comparison between the
+        two and the result is sent as though the pair agreed. `check` used
+        to map that result to an exit code -- 0, for an image whose
+        end-of-file footer was never read -- and say nothing about the
+        failure, against what docs/remote-input.md says it does (issue
+        #1176).
+
+        The fixture is a plain dynamic VHD of six megabytes. Its footer
+        copy, dynamic header and BAT are all inside the first megabyte and
+        are served honestly; the read of its final sector is the one
+        `BEHAVIOUR_SHORT_BODY_PAST_METADATA` truncates. The guest reads no
+        data block, so nothing else in the walk is past the cut.
+        """
+        path = self._fixture('vhd-diff-parent')
+        server = range_server.RangeServer(
+            path, behaviour=range_server.BEHAVIOUR_SHORT_BODY_PAST_METADATA)
+        self.addCleanup(server.close)
+        stdout, stderr, rc, _ = self._run(['check', f'{server.url}?{SIGNED_QUERY}'])
+        self._assert_failed_read(stdout, stderr, rc, 'a failed footer copy read')
+        self.assertIn(
+            'the image was not checked', stderr,
+            f'the message does not say what did not happen: {stderr!r}')
+
     def test_a_stall_partway_through_a_body_ends_inside_the_deadline(self):
         """Half a body and then silence is bounded by the request's deadline.
 
