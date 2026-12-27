@@ -424,7 +424,7 @@ class TestRebaseSuccessPaths(TestRebaseSmoke):
 
             r = subprocess.run(
                 ['qemu-img', 'create', '-f', 'vmdk',
-                 '-o', f'backing_file=base.vmdk,backing_fmt=vmdk',
+                 '-o', 'backing_file=base.vmdk,backing_fmt=vmdk',
                  str(overlay), '1M'],
                 capture_output=True, text=True, timeout=30,
                 cwd=str(td))

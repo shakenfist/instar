@@ -271,7 +271,7 @@ def create_luks_v1_image(output_path):
     print(f'  Slot iterations: {SLOT_ITERATIONS}')
     print(f'  MK digest iterations: {MK_DIGEST_ITERATIONS}')
     print(f'  Master key (hex): {master_key.hex()}')
-    print(f'  Self-test: PASSED')
+    print('  Self-test: PASSED')
 
     # Write the expected raw inner content for comparison
     raw_path = output_path.replace('.img', '-inner.raw')
@@ -470,7 +470,7 @@ def create_luks_v2_image(output_path):
         f.write(bytes(image))
 
     print(f'Created {output_path} ({os.path.getsize(output_path)} bytes)')
-    print(f'  LUKS version: 2')
+    print('  LUKS version: 2')
     print(f'  Cipher: aes-xts-plain64, key_bytes: {KEY_BYTES}')
     print(f'  KDF: argon2id (memory={ARGON2_MEMORY}, time={ARGON2_TIME}, cpus={ARGON2_PARALLELISM})')
     print(f'  Payload offset: {PAYLOAD_OFFSET_BYTES} bytes ({PAYLOAD_OFFSET_SECTORS} sectors)')
@@ -478,7 +478,7 @@ def create_luks_v2_image(output_path):
     print(f'  Passphrase: {PASSPHRASE.decode()}')
     print(f'  MK digest iterations: {MK_DIGEST_ITERATIONS}')
     print(f'  Master key (hex): {master_key.hex()}')
-    print(f'  Self-test: PASSED')
+    print('  Self-test: PASSED')
 
     # Write the expected raw inner content for comparison
     raw_path = output_path.replace('.img', '-inner.raw')
@@ -665,7 +665,7 @@ def create_luks_v1_wrapping_qcow2(output_path):
     decrypted_s0 = aes_xts_decrypt(master_key, encrypted_payload[:SECTOR_SIZE], SECTOR_SIZE, 0)
     qcow2_magic = struct.unpack('>I', decrypted_s0[:4])[0]
     assert qcow2_magic == 0x514649FB, f'Inner QCOW2 magic check failed: {qcow2_magic:#x}'
-    print(f'  Self-test: PASSED (inner QCOW2 magic verified)')
+    print('  Self-test: PASSED (inner QCOW2 magic verified)')
 
     # Write the expected raw inner content for comparison
     raw_path = output_path.replace('.img', '-inner.raw')
@@ -675,7 +675,7 @@ def create_luks_v1_wrapping_qcow2(output_path):
 
     total_bytes = len(header) + len(encrypted_payload)
     print(f'Created {output_path} ({total_bytes} bytes)')
-    print(f'  LUKS version: 1')
+    print('  LUKS version: 1')
     print(f'  Inner format: QCOW2 ({len(qcow2_data)} bytes, padded to {qcow2_padded_size})')
     print(f'  Inner virtual size: {raw_size} bytes')
     print(f'  Cipher: aes-xts-plain64, key_bytes: {KEY_BYTES}')

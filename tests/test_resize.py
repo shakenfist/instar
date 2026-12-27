@@ -1032,12 +1032,12 @@ RESIZE_CROSS_VALIDATION_CASES = [
     # qcow2 (qemu supports resize)
     ('qcow2', ('1M-to-4M-default',     '1M',  '4M',   [],     None)),
     ('qcow2', ('1M-to-64M-default',    '1M',  '64M',  [],     None)),
-    ('qcow2', ('1M-to-4M-prealloc-full','1M', '4M',   [],     'full')),
+    ('qcow2', ('1M-to-4M-prealloc-full', '1M', '4M',   [],     'full')),
     ('qcow2', ('64M-minus-32M-shrink', '64M', '-32M', [],     None)),
     # raw paths
     ('raw',   ('1M-to-64M-default',    '1M',  '64M',  [],     None)),
     ('raw',   ('64M-to-1M-shrink',     '64M', '1M',   [],     None)),
-    ('raw',   ('1M-to-4M-prealloc-full','1M', '4M',   [],     'full')),
+    ('raw',   ('1M-to-4M-prealloc-full', '1M', '4M',   [],     'full')),
 ]
 
 

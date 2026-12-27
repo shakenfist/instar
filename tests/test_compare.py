@@ -288,7 +288,6 @@ class TestCompareRawSizeMismatch(InstarTestBase):
             self.assertEqual(instar_rc, qemu_rc)
 
 
-
 class TestCompareShortRawSourceLength(InstarTestBase):
     """compare sees a raw source's own length, not the device capacity.
 
@@ -456,7 +455,7 @@ class TestCompareQcow2VsRaw(InstarTestBase):
             )
 
     def _convert_to_qcow2(self, raw_path, qcow2_path,
-                           compressed=False):
+                          compressed=False):
         """Convert a raw image to QCOW2."""
         cmd = ['qemu-img', 'convert', '-f', 'raw',
                '-O', 'qcow2']
@@ -567,7 +566,7 @@ class TestCompareQcow2VsQcow2(InstarTestBase):
             )
 
     def _convert_to_qcow2(self, raw_path, qcow2_path,
-                           compressed=False):
+                          compressed=False):
         """Convert a raw image to QCOW2."""
         cmd = ['qemu-img', 'convert', '-f', 'raw',
                '-O', 'qcow2']
@@ -718,7 +717,7 @@ class TestCompareQcow2Compressed(InstarTestBase):
             )
 
     def _convert_to_qcow2(self, raw_path, qcow2_path,
-                           compressed=False):
+                          compressed=False):
         """Convert a raw image to QCOW2."""
         cmd = ['qemu-img', 'convert', '-f', 'raw',
                '-O', 'qcow2']
@@ -827,7 +826,7 @@ class TestCompareBackingChain(InstarTestBase):
         )
 
     def _write_to_qcow2(self, path, pattern=0xBB,
-                         offset=65536, length=65536):
+                        offset=65536, length=65536):
         """Write data to a QCOW2 image."""
         subprocess.run(
             ['qemu-io', '-f', 'qcow2', '-c',

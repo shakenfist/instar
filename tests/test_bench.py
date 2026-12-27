@@ -276,8 +276,8 @@ class BenchTestBase(InstarTestBase):
         self._qemu_io(path, f'write -P 0xbb 0 {fill_size}')
 
     def make_overlay(self, td, size='16M', fill_size='8M',
-                      backing_name='backing.qcow2',
-                      overlay_name='overlay.qcow2'):
+                     backing_name='backing.qcow2',
+                     overlay_name='overlay.qcow2'):
         """A qcow2 overlay over a populated (0xbb) backing image.
 
         `td` is the directory both files are created in -- instar's
@@ -542,7 +542,7 @@ class TestBenchValidation(BenchTestBase):
     """
 
     def _assert_failure_and_parity(self, flag, value, expected_core,
-                                    extra_args=()):
+                                   extra_args=()):
         """`args = ['-c', '100', flag, value, *extra_args, '-f', 'raw',
         <fixture>]` must fail on BOTH tools with rc == 1 and stderr
         containing `expected_core`. clap refuses a repeated single-value

@@ -60,7 +60,6 @@ def assert_compare_refused(test, stdout, stderr, rc, image_id):
 class TestAdversarialCompressionBomb(InstarTestBase):
     """Verify compression bomb images are handled safely."""
 
-
     def test_info_compression_bomb_zlib(self):
         image = self.get_adversarial_image('qcow2-compression-bomb-zlib')
         self.run_adversarial(
@@ -117,7 +116,6 @@ class TestAdversarialCompressionBomb(InstarTestBase):
 
 class TestAdversarialCircularChain(InstarTestBase):
     """Verify circular backing chain images are detected and rejected."""
-
 
     def test_info_circular_2(self):
         image = self.get_adversarial_image('qcow2-circular-2')
@@ -188,7 +186,6 @@ class TestAdversarialCircularChain(InstarTestBase):
 
 class TestAdversarialDeepChain(InstarTestBase):
     """Verify deep backing chains are handled correctly at the depth limit."""
-
 
     def test_convert_chain_depth_16(self):
         """Chain at 16 levels exceeds device limit for convert.
@@ -277,7 +274,7 @@ class TestAdversarialChainDeviceCount(InstarTestBase):
     """
 
     def _build_chain_with_data_file(self, tmp_dir, backing_levels,
-                                     size='16M'):
+                                    size='16M'):
         """Build a qcow2 chain of `backing_levels` images topped by one
         more image that also carries an external data file.
 
@@ -409,7 +406,6 @@ class TestAdversarialChainDeviceCount(InstarTestBase):
 class TestAdversarialIntegerOverflow(InstarTestBase):
     """Verify integer overflow triggers in header fields are handled safely."""
 
-
     def test_info_l1_overflow(self):
         image = self.get_adversarial_image('qcow2-l1-overflow')
         _, _, _ = self.run_adversarial(
@@ -477,7 +473,6 @@ class TestAdversarialIntegerOverflow(InstarTestBase):
 class TestAdversarialRefcountOrder(InstarTestBase):
     """Verify refcount_order edge cases are handled safely."""
 
-
     def test_info_refcount_order_7(self):
         image = self.get_adversarial_image('qcow2-refcount-order-7')
         self.run_adversarial(
@@ -509,7 +504,6 @@ class TestAdversarialRefcountOrder(InstarTestBase):
 
 class TestAdversarialOversizedVsize(InstarTestBase):
     """Verify oversized virtual size values are handled safely."""
-
 
     def test_info_vsize_petabyte(self):
         """Info should report the petabyte size without crashing."""
@@ -551,7 +545,6 @@ class TestAdversarialOversizedVsize(InstarTestBase):
 class TestAdversarialVmdkGrainSize(InstarTestBase):
     """Verify VMDK grain size boundary values are handled safely."""
 
-
     def test_info_grain_size_zero(self):
         image = self.get_adversarial_image('vmdk-grain-size-zero')
         self.run_adversarial(
@@ -584,7 +577,6 @@ class TestAdversarialVmdkGrainSize(InstarTestBase):
 class TestAdversarialVhdxConflictingHeaders(InstarTestBase):
     """Verify VHDX with conflicting dual headers is handled correctly."""
 
-
     def test_info_conflicting_headers(self):
         image = self.get_adversarial_image('vhdx-conflicting-headers')
         self.run_adversarial(
@@ -602,7 +594,6 @@ class TestAdversarialVhdxConflictingHeaders(InstarTestBase):
 
 class TestAdversarialBatBeyondEof(InstarTestBase):
     """Verify BAT entries beyond EOF are handled safely."""
-
 
     def test_info_vhd_bat_beyond_eof(self):
         image = self.get_adversarial_image('vhd-bat-beyond-eof')
@@ -658,7 +649,6 @@ class TestAdversarialPolyglot(InstarTestBase):
     from another format. Format detection should work (magic wins),
     but structural validation should catch the inconsistency.
     """
-
 
     def test_info_polyglot_qcow2_vmdk(self):
         """QCOW2 magic with VMDK descriptor body — info should detect as QCOW2."""
@@ -716,7 +706,6 @@ class TestAdversarialTruncatedHeader(InstarTestBase):
     so the parser cannot read the complete header. All operations
     should fail with a clear error, not crash.
     """
-
 
     def test_info_truncated_qcow2(self):
         image = self.get_adversarial_image('qcow2-truncated-header-v2')
@@ -794,7 +783,6 @@ class TestAdversarialVmdkDescriptor(InstarTestBase):
     These test the VMDK descriptor parser with adversarial input:
     null bytes, multiple extent declarations, and inflated size claims.
     """
-
 
     def test_info_descriptor_null_bytes(self):
         image = self.get_adversarial_image('vmdk-descriptor-null-bytes')

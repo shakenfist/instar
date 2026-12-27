@@ -1689,7 +1689,6 @@ class TestCreateOOptions(InstarTestBase):
             self.assertIn('not implemented', stderr)
 
 
-
 class TestCreateBackingChain(InstarTestBase):
     """Backing-file tests.
 
@@ -2504,9 +2503,11 @@ def skip_unless_the_filesystem_refuses(case, directory, length):
     finally:
         probe.unlink(missing_ok=True)
 
+
 # How instar refuses a fixed VHDX whose file the filesystem cannot store, up to the OS error that follows it.
 VHDX_FIXED_FILE_TOO_LARGE_MESSAGE = ("create: a fixed VHDX of {size} bytes needs a {length}-byte file, which the "
                                      "filesystem holding '{path}' cannot store: ")
+
 
 class TestCreateVhdxFixedLarge(InstarTestBase):
     """Fixed VHDX at sizes the pin does not hold: compared with the host qemu-img, and against the filesystem.
@@ -3211,7 +3212,6 @@ class TestCreateKeepsAFileItDidNotMake(InstarTestBase):
             self.assertEqual(rc, 1, stderr)
             self.assertIn('cannot store: ' + os.strerror(errno.EFBIG), stderr)
             self.assertFalse(path.exists(), f'create left the file it made: {stderr}')
-
 
 
 # ----------------------------------------------------------------------

@@ -459,3 +459,10 @@ repos:
         files: ^(scripts|tools)/
         types_or: [sh, bash, shell]
         args: ['-x']
+
+  # Configured by .flake8. The ci-tooling job runs this hook too, because
+  # this repository does not run pre-commit as a whole in CI.
+  - repo: https://github.com/pycqa/flake8
+    rev: 7.5.0
+    hooks:
+      - id: flake8

@@ -14,7 +14,6 @@ import tempfile
 import time
 from pathlib import Path
 
-import testtools
 
 from base import InstarTestBase
 from helpers.scratch import ScratchFile

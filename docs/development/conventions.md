@@ -34,6 +34,9 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   the `Agent context` check.
 - `actionlint` over `.github/workflows/`, and `shellcheck` over
   `scripts/` and `tools/`.
+- `flake8` over every tracked Python file, wrapped at 120 columns by
+  `.flake8`. The hook is pinned by `rev` in `.pre-commit-config.yaml`,
+  and the `ci-tooling` CI job runs the same hook.
 - `workflow-shell-lint`, which runs `tools/ci/check-workflow-shell.sh`
   and fails when the shell inside a workflow's `run:` blocks is not
   really being linted: when `.github/actionlint.yaml` suppresses a

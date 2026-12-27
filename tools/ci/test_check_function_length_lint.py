@@ -216,7 +216,7 @@ class TestReachability(GuardTestCase):
         self.assertClean(self.check(
             thresholds={'crates/standalone/clippy.toml': 'too-many-lines-threshold = 320\n'},
             sources={'crates/standalone/vmm/Cargo.toml':
-                         '[lints.clippy]\ntoo_many_lines = "warn"\n',
+                     '[lints.clippy]\ntoo_many_lines = "warn"\n',
                      'crates/standalone/vmm/src/main.rs': 'fn main() {}\n'}))
 
     def test_a_manifest_that_inherits_is_not_asked(self):

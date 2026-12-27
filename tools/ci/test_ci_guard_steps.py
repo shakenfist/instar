@@ -66,6 +66,7 @@ def workflow(*steps, job='ci-tooling', setup_id='setup', before=()):
         '    runs-on: ubuntu-latest',
         '    steps:',
     ]
+
     def emit(name, body):
         if name is None:
             lines.append(f'      - {body[0]}')

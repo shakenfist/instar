@@ -717,6 +717,7 @@ FILE_URL_FIXTURES = (
 # the suite look up a public name.
 REFUSED_SCHEMES = ('s3', 'nbd', 'ftp')
 
+
 class TestInfoZeroLengthSource(InstarTestBase):
     """`instar info` answers for a source with no bytes.
 

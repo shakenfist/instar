@@ -29,7 +29,6 @@ reading either image alone:
 The last of those is the one that would survive a naive implementation.
 """
 
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path

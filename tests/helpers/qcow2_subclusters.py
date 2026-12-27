@@ -615,6 +615,7 @@ _S64 = _K64 // SUBCLUSTERS_PER_CLUSTER
 # exists and cluster 0 can be patched without qemu ever having seen it.
 _L2_ANCHOR = ('write', 0x77, _K64, _K64)
 
+
 def _data_file_mid_chain(target_dir: Path) -> SubclusterFixture:
     """A classic qcow2 over a data-file qcow2 over a raw file: a data device sits between two layers.
 

@@ -3708,7 +3708,7 @@ class TestDifferencingAdversarialLocators(DifferencingTestBase):
                 )
 
     def test_info_joins_no_actual_path_onto_a_windows_absolute_locator(self):
-        """A UNC parent is reported as recorded, never resolved into a path.
+        r"""A UNC parent is reported as recorded, never resolved into a path.
 
         `info` shows where a relative reference resolves, as qemu-img
         does. A Windows drive-letter or UNC reference is not

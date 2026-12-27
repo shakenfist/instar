@@ -330,6 +330,17 @@ jobs:
       # any of them does. They are skipped as a group when the setup
       # above did not succeed, where a guard could only fail for want of
       # python3 or jq.
+      # The pre-commit hook rather than flake8 itself, so the version is
+      # written down only in .pre-commit-config.yaml.
+      - name: Lint Python
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/venv-flake8"
+          "${RUNNER_TEMP}/venv-flake8/bin/pip" install --quiet \
+              --disable-pip-version-check \
+              -r tools/ci/pre-commit-requirements.txt
+          "${RUNNER_TEMP}/venv-flake8/bin/pre-commit" run flake8 --all-files
+
       - name: Check CI test partition
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/check-test-partition.sh

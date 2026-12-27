@@ -306,7 +306,7 @@ def _job_text_running(workflows, target):
 
 
 def check_env_follows_claim(makefile_text, workflows, jobs, test_ids,
-                           required=None):
+                            required=None):
     """Report every (test, variable) pair the claiming job does not set.
 
     Both halves, because either one missing loses the teeth: the
@@ -984,7 +984,7 @@ def main(argv=None):
     # same reason.
     drift = check_list_matches_run(
         makefile_text, sorted(re.findall(r'^(test-container-[a-z0-9-]+):',
-                                        makefile_text, re.MULTILINE)))
+                                         makefile_text, re.MULTILINE)))
     print()
     if drift:
         print('FAIL: %d target(s) list a different selection from the one '
@@ -1028,7 +1028,7 @@ def main(argv=None):
     # was, so one run reports every gap rather than the first one.
     print()
     matrix_rc, lines = check_matrix_partition(makefile_text, workflows, entry_runner_text,
-                                             functional_runner_text, test_ids)
+                                              functional_runner_text, test_ids)
     for line in lines:
         print(line)
     return max(rc, matrix_rc)

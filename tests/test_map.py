@@ -800,7 +800,6 @@ class TestMapErrorPaths(TestMapSmoke):
                          f'a refusal maps nothing; stdout={stdout!r}')
 
 
-
 class TestMapRawVirtualSize(InstarTestBase):
     """map sizes a short raw source from the file, not the capacity.
 
@@ -1011,7 +1010,7 @@ def _make_divergence_regression_test(image_id, output_type, reason):
             meta = json.load(f)
         if meta.get('return_code', 0) != 0:
             self.skipTest(
-                f'baseline has non-zero exit; nothing to regress from'
+                'baseline has non-zero exit; nothing to regress from'
             )
 
         stdout, _stderr, rc = self.run_instar_map(

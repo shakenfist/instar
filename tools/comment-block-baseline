@@ -111,7 +111,7 @@
 161 138 tools/ci/publish-stestr-timing.sh
 61 61 tools/ci/push-fuzz-corpus.sh
 84 64 tools/ci/report-fuzz-crash.sh
-111 91 tools/ci/report-nightly-matrix-failure.sh
+110 90 tools/ci/report-nightly-matrix-failure.sh
 19 19 tools/ci/resolve-package.sh
 49 49 tools/ci/resparsify-prepared-testdata.sh
 128 102 tools/ci/resparsify-testdata.sh

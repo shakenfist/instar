@@ -837,7 +837,6 @@ for _img in _safe_tier_images():
             )
 
 
-
 class TestMeasureRawVirtualSize(InstarTestBase):
     """measure sizes a short raw source from the file, not the capacity.
 
