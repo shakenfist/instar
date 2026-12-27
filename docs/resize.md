@@ -109,6 +109,14 @@ beyond the new EOF.
 | vpc    | ✓    | reject         | off, falloc, full                | dynamic + fixed grow               |
 | vhdx   | ✓    | reject         | off, falloc, full                | dynamic only; two-header dance     |
 
+A VMDK grow records the size asked for, rounded up to a whole 512-byte
+sector and no further, in both the header and the descriptor's extent
+line. Until issue #904 it rounded on to the next grain, so a grow to a
+size that is not a whole grain declared more address space than was
+requested; the grain directory is still sized to cover whole grains,
+because a final grain that is only partly addressed still needs its
+entry.
+
 For raw and qcow2, the post-resize `qemu-img info --output=json`
 matches `qemu-img resize` byte-for-byte across every shipped
 qemu-img version (verified by the cross-version baseline matrix in

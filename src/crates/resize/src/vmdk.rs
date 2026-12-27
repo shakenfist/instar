@@ -101,10 +101,14 @@ pub(crate) fn plan_grow<'a>(
     }
     let (filename, _current_extent_sectors) = parse_existing_extent_line(opts.existing_descriptor)?;
 
-    // Compute new capacity, rounded up to a grain boundary.
+    // The capacity the resized image declares, in sectors: the size asked
+    // for, rounded up to a whole 512-byte sector and no further, which is
+    // what qemu-img records. Rounding on to the next grain recorded up to
+    // a grain less a sector more address space than the caller asked for
+    // (issue #904); the grain directory below is still sized to cover
+    // whole grains.
     let grain_bytes = opts.grain_size as u64;
-    let new_capacity_bytes = opts.new_virtual_size.div_ceil(grain_bytes) * grain_bytes;
-    let new_capacity_sectors = new_capacity_bytes / SECTOR;
+    let new_capacity_sectors = opts.new_virtual_size.div_ceil(SECTOR);
 
     // Compute new num_gd_entries.  Each GT covers
     // (num_gtes_per_gt * grain_size_sectors) sectors of virtual
