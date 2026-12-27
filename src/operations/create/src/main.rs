@@ -544,7 +544,7 @@ fn vmdk_opts_from<'a>(
 /// new image's `parentCID=` line. Returns `None` if the backing
 /// isn't a vmdk binary header, the descriptor can't be read, or
 /// parsing fails. In every `None` case the caller falls back to
-/// the `0xdeadbeef` sentinel in `build_vmdk_descriptor_with_backing`.
+/// the `0xdeadbeef` sentinel in `vmdk::build_descriptor_with_backing`.
 ///
 /// The vmdk crate's `read_and_parse_descriptor` does the heavy
 /// lifting; this helper only reads the binary header to recover the
