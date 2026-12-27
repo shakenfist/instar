@@ -240,6 +240,21 @@ What counts as a recorded parent is `vmdk::parent_hint_from_line`, which
 the host's descriptor walk and the guest's `info` both apply, so the two
 cannot disagree about whether an image has one.
 
+**Divergences from qemu in how the hint is found.** qemu locates
+`parentFileNameHint` with `strstr` over the whole descriptor: the *first*
+occurrence wins, and it matches anywhere on a line, including as the tail
+of another field's value. instar takes the *last* line whose first
+non-whitespace text is the field, so a descriptor carrying the line twice
+can name a different parent under each tool. qemu also fails the open on
+an unquoted or unterminated value, where instar reads the image as having
+no parent; likewise for a value over 1024 bytes (qemu's bound is
+`PATH_MAX`) or a hint past the single input sector the guest reads. For
+`commit` that is the safe direction, since it then refuses without `-b`;
+for `convert`, `dd`, `compare` and `bench` it means unallocated grains
+read as zeros where qemu-img would read the parent. Closing this would
+need a flag carried across the sandbox boundary so discovery can refuse
+such a descriptor; it is not done.
+
 ## Supported Formats
 
 Chain discovery works with any format that supports backing files:

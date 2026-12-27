@@ -1797,9 +1797,10 @@ shared::cached_read!(read_u32_le_cached, u32, le, 4);
 /// every descriptor qemu-img writes but not of every descriptor: VMware
 /// tooling writes long `ddb.*` blocks, so a `parentFileNameHint` can
 /// begin past that sector or have its closing quote fall across the
-/// boundary. Either is reported as no parent -- the wrong answer, but
-/// the safe direction, since `commit` then refuses without `-b` rather
-/// than merging into a file named by half a path. The host's own
+/// boundary. Either is reported as no parent: `commit` then refuses
+/// without `-b` rather than merging into a file named by half a path,
+/// but the reading ops see a parentless image, which qemu-img does not
+/// (docs/chain-discovery.md records the divergence). The host's own
 /// descriptor read is bounded at `chain::MAX_DESCRIPTOR_BYTES` (64 KiB)
 /// instead, because it reads a descriptor file rather than a block
 /// inside an image.

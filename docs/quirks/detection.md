@@ -521,10 +521,13 @@ and `check`; reading one in `map` and `measure` is tracked as #1002)
 
 #### instar Behavior
 
-**The in-place operations refuse a DMG, naming it.** `resize`, `map`,
-`measure` and `check` each ask
+**The in-place operations refuse a DMG, naming it.** `check`, `map` and
+`measure` ask
 [`chain::peek_is_dmg`](https://github.com/shakenfist/instar/blob/develop/src/vmm/src/chain.rs)
-before any guest launches: `resize` routes `Dmg` to its
+of the path before any guest launches. `resize` instead asks
+`chain::holds_dmg_trailer` of the descriptor its header probe already
+holds, so the refusal rests on the bytes the rest of the probe read (two
+resolutions of one name are two files). `resize` routes `Dmg` to its
 unsupported-format arm, `map` and `measure` raise a refusal naming
 `qemu-img` as the way forward, and `check` refuses with exit 63 as it
 always did but now names `dmg` rather than the raw container.

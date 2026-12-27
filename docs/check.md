@@ -375,6 +375,13 @@ with exit 63; an image whose probe cannot parse it, which is the very damage
 `--repair` exists for; a path that does not resolve, which is a missing image
 — so each is left to the guest, or to the open, to report in its own words.
 
+## DMG images
+
+A DMG (identified by its koly trailer, not its name) is refused with exit 63
+and a report naming the format `dmg`, as `qemu-img check` also refuses it. The
+probe runs host-side for a local path only; an `http(s)://` source is still
+answered as raw. See [quirks/detection.md#dmg-in-the-in-place-ops-refused-on-content-1001](quirks/detection.md#dmg-in-the-in-place-ops-refused-on-content-1001).
+
 ## Chain validation
 
 The `--chain` flag discovers the full backing chain (using the same chain

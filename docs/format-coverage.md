@@ -220,7 +220,8 @@ This matches qemu-img.
  names the format, qemu's does not. Recorded in
  [quirks/dmg.md](quirks/dmg.md).
 6. **DMG `map` / `measure` / `resize`** — instar refuses all three, by asking
- `chain::peek_is_dmg` before the guest launches. `map` and `measure` name
+ the host before the guest launches (`peek_is_dmg` of the path for `map` and `measure`,
+ `holds_dmg_trailer` of the open descriptor for `resize`). `map` and `measure` name
  `qemu-img` as the way forward, because neither instar's allocation walk nor
  its source scanner has a DMG arm (tracked as #1002) while qemu-img reads
  the image and answers about it: that pair is a divergent refusal. `resize`
