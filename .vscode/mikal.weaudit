@@ -173,10 +173,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/check-function-length-lint.py",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/check-fuzz-targets.sh",
       "author": "mikal"
     },
@@ -341,10 +337,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/test_check_function_length_lint.py",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/test_check_install_versions.py",
       "author": "mikal"
     },
@@ -374,10 +366,6 @@
     },
     {
       "path": "tools/ci/test_extract_fuzz_corpus.py",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test_package_readme.py",
       "author": "mikal"
     },
     {
@@ -510,10 +498,6 @@
     },
     {
       "path": "tools/audit/scope-patch.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/audit/source-size.sh",
       "author": "mikal"
     },
     {

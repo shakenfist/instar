@@ -161,10 +161,6 @@
       "sha": "bb1189d6e8f22349c57766d66e44388921e4085a",
       "date": "2026-12-28"
     },
-    "tools/audit/source-size.sh": {
-      "sha": "982e7b3ed590d21c49361063b72af8157e8b1631",
-      "date": "2026-12-28"
-    },
     "tools/ci/bump-rust-nightly.sh": {
       "sha": "d496c6f85061964e978699421460452845ed177f",
       "date": "2026-12-27"
@@ -191,10 +187,6 @@
     },
     "tools/ci/check-doc-phrases.sh": {
       "sha": "4cd8f8bdd40f7a3d8da18de069b9dc933c7cc9e0",
-      "date": "2026-12-27"
-    },
-    "tools/ci/check-function-length-lint.py": {
-      "sha": "a26ab0040f51df2237f3c52738897f9b71826b61",
       "date": "2026-12-27"
     },
     "tools/ci/check-fuzz-targets.sh": {
@@ -481,10 +473,6 @@
       "sha": "5b2265c4d476b8bb05b9203532709fddc14526c0",
       "date": "2026-12-27"
     },
-    "tools/ci/test_check_function_length_lint.py": {
-      "sha": "b4a4ce80042479a4df3b9bb2a5b1d3a0e115b66c",
-      "date": "2026-12-27"
-    },
     "tools/ci/test_check_install_versions.py": {
       "sha": "089e2b1ad1b2a8c12394afafd69a9e02f833017c",
       "date": "2026-12-27"
@@ -515,10 +503,6 @@
     },
     "tools/ci/test_extract_fuzz_corpus.py": {
       "sha": "ebfba235425ec146a66ccc223aba516dde883642",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test_package_readme.py": {
-      "sha": "331f6f19562fac1281c9d5f9e8fffdf3345976bc",
       "date": "2026-12-27"
     },
     "tools/ci/verify-corpus-push-token.sh": {
