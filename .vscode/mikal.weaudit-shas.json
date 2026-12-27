@@ -77,24 +77,12 @@
       "sha": "d199e4e868917440bb6f783e6c7036d94897c662",
       "date": "2026-12-26"
     },
-    ".github/workflows/functional-tests.yml": {
-      "sha": "3f5936b6ff8909d2bc474bf8c1dacf1e63766c88",
-      "date": "2026-12-26"
-    },
     ".github/workflows/lint.yml": {
       "sha": "600756570be64705b54b3cf16512acc0b55352d5",
       "date": "2026-12-26"
     },
     ".github/workflows/mermaid-lint.yml": {
       "sha": "b03b52d15c5486cd099dd93c8e75876a03e4fb1f",
-      "date": "2026-12-26"
-    },
-    ".github/workflows/nightly-matrix.yml": {
-      "sha": "d1bfae96ff0cfa127a25b5c9e107305f40a5c248",
-      "date": "2026-12-26"
-    },
-    ".github/workflows/pr-re-review.yml": {
-      "sha": "5d5e2b03ecd52e2d0f1aa30fca95cd0fcd03c8f9",
       "date": "2026-12-26"
     },
     ".github/workflows/prune-reviews.yml": {
@@ -115,10 +103,6 @@
     },
     "tools/ci/bump-rust-nightly.sh": {
       "sha": "d496c6f85061964e978699421460452845ed177f",
-      "date": "2026-12-27"
-    },
-    "tools/ci/check-artifact-cleanup.py": {
-      "sha": "580e1d17324cfbbbcf029a5eb8371180e69a706e",
       "date": "2026-12-27"
     },
     "tools/ci/check-ci-guard-steps.py": {
@@ -233,14 +217,6 @@
       "sha": "52dbde31c40394350f75c9c99d5ba98c30a4a98b",
       "date": "2026-12-27"
     },
-    "tools/ci/claude-result.sh": {
-      "sha": "71527e2b96290aeb6ef569ad31b9bd055421f17c",
-      "date": "2026-12-27"
-    },
-    "tools/ci/collect-prior-ci-failures.sh": {
-      "sha": "8865c38d24896962464734a632e45c862f8ea2a9",
-      "date": "2026-12-27"
-    },
     "tools/ci/compare-stestr-timing.py": {
       "sha": "2ab4b9bd6fdacac7714a7a115492851d77b8a3a3",
       "date": "2026-12-27"
@@ -291,10 +267,6 @@
     },
     "tools/ci/report-fuzz-crash.sh": {
       "sha": "f6cf49aa88db6372083f53ef46ac76e125d6c567",
-      "date": "2026-12-27"
-    },
-    "tools/ci/report-nightly-matrix-failure.sh": {
-      "sha": "db8b62a20062cd0e55276ffb33be7dcc919f933f",
       "date": "2026-12-27"
     },
     "tools/ci/resolve-package.sh": {
@@ -389,14 +361,6 @@
       "sha": "12490700f1e43d1abcaf38daf82477edef3b703e",
       "date": "2026-12-27"
     },
-    "tools/ci/test-claude-result.sh": {
-      "sha": "d756c9f607cdea35b6f9b14f0a0ee52a276ffae5",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test-collect-prior-ci-failures.sh": {
-      "sha": "1c922f6312c4cab30c6ea694c3c82a9bdeba623d",
-      "date": "2026-12-27"
-    },
     "tools/ci/test-fetch-previous-stestr-timing.sh": {
       "sha": "8b2dab96553c88d5fdf82c61a055eacb4b35f4e6",
       "date": "2026-12-27"
@@ -453,10 +417,6 @@
       "sha": "51b7d74281e1c0fe76225515a61f6a3cc759abc3",
       "date": "2026-12-27"
     },
-    "tools/ci/test_check_artifact_cleanup.py": {
-      "sha": "d748a7ac6791fa9c0480ccbf849252d3a3e22e36",
-      "date": "2026-12-27"
-    },
     "tools/ci/test_check_doc_links.py": {
       "sha": "325d17bc139b7bc4ffd0fde9d700c95366738c95",
       "date": "2026-12-27"
@@ -471,10 +431,6 @@
     },
     "tools/ci/test_check_install_versions.py": {
       "sha": "089e2b1ad1b2a8c12394afafd69a9e02f833017c",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test_check_runner_labels.py": {
-      "sha": "b4a1e04e601811f51ced5128a90c1e9bfb4f781c",
       "date": "2026-12-27"
     },
     "tools/ci/test_check_test_modules.py": {

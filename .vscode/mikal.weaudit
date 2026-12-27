@@ -145,23 +145,11 @@
       "author": "mikal"
     },
     {
-      "path": ".github/workflows/functional-tests.yml",
-      "author": "mikal"
-    },
-    {
       "path": ".github/workflows/lint.yml",
       "author": "mikal"
     },
     {
       "path": ".github/workflows/mermaid-lint.yml",
-      "author": "mikal"
-    },
-    {
-      "path": ".github/workflows/nightly-matrix.yml",
-      "author": "mikal"
-    },
-    {
-      "path": ".github/workflows/pr-re-review.yml",
       "author": "mikal"
     },
     {
@@ -182,10 +170,6 @@
     },
     {
       "path": "tools/ci/bump-rust-nightly.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/check-artifact-cleanup.py",
       "author": "mikal"
     },
     {
@@ -301,14 +285,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/claude-result.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/collect-prior-ci-failures.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/compare-stestr-timing.py",
       "author": "mikal"
     },
@@ -361,10 +337,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/report-nightly-matrix-failure.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/resolve-package.sh",
       "author": "mikal"
     },
@@ -393,10 +365,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/test_check_artifact_cleanup.py",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/test_check_doc_links.py",
       "author": "mikal"
     },
@@ -410,10 +378,6 @@
     },
     {
       "path": "tools/ci/test_check_install_versions.py",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test_check_runner_labels.py",
       "author": "mikal"
     },
     {
@@ -510,14 +474,6 @@
     },
     {
       "path": "tools/ci/test-check-workflow-shell.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test-claude-result.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test-collect-prior-ci-failures.sh",
       "author": "mikal"
     },
     {
