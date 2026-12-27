@@ -1794,7 +1794,15 @@ shared::cached_read!(read_u32_le_cached, u32, le, 4);
 /// `parent_hint` is given, `parentFileNameHint`.
 ///
 /// One input sector of the descriptor is read, which is the whole of
-/// every descriptor qemu-img writes.
+/// every descriptor qemu-img writes but not of every descriptor: VMware
+/// tooling writes long `ddb.*` blocks, so a `parentFileNameHint` can
+/// begin past that sector or have its closing quote fall across the
+/// boundary. Either is reported as no parent -- the wrong answer, but
+/// the safe direction, since `commit` then refuses without `-b` rather
+/// than merging into a file named by half a path. The host's own
+/// descriptor read is bounded at `chain::MAX_DESCRIPTOR_BYTES` (64 KiB)
+/// instead, because it reads a descriptor file rather than a block
+/// inside an image.
 ///
 /// # Safety
 ///
@@ -1831,16 +1839,84 @@ pub unsafe fn read_and_parse_descriptor(
     }
 }
 
+/// The longest `parentFileNameHint` value instar will carry.
+///
+/// The cap on the backing path `create` writes into a descriptor is also
+/// the cap on the one read back out of it, or `create` could write a name
+/// `info` then refuses to report, so this is that constant rather than a
+/// copy of its value.
+pub const MAX_PARENT_HINT_LEN: usize = shared::CREATE_CONFIG_MAX_BACKING_FILE;
+
+/// Whether a descriptor line names `parentFileNameHint` at all, whatever
+/// it goes on to carry.
+///
+/// Locating the line and reading its value are two rules and both sides
+/// of the sandbox need both, or the host follows a parent `info` never
+/// looked for. Leading whitespace is skipped because qemu finds the
+/// field with `strstr` and so tolerates it.
+pub fn line_is_parent_hint(line: &[u8]) -> bool {
+    hint_line_value(line).is_some()
+}
+
+/// The text after `parentFileNameHint=` on a line that carries the
+/// field, quotes and all, or `None` for any other line.
+fn hint_line_value(line: &[u8]) -> Option<&[u8]> {
+    const PREFIX: &[u8] = b"parentFileNameHint=";
+
+    let start = line
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(line.len());
+    line[start..].strip_prefix(PREFIX)
+}
+
+/// Read a descriptor line's `parentFileNameHint` value, or `None` if the
+/// line does not carry one instar will act on.
+///
+/// This is the one rule for that field, and both sides of the sandbox
+/// apply it: the guest's [`parse_descriptor`] and the host's
+/// `chain::resolve_vmdk_flat_descriptor_from`. They answered differently
+/// before -- the host accepted an unquoted value, stripped quotes from
+/// either end and applied no cap -- so one descriptor could make `info`
+/// report no parent while chain discovery followed one, which is the
+/// disagreement reporting the field at all was meant to end.
+///
+/// The rule is qemu's: the value is the text between a `"` immediately
+/// after the `=` and the next `"`. An unquoted or unterminated value is
+/// not a hint, because the end of a path has to be marked by something
+/// other than the end of the line -- a descriptor is attacker-controlled
+/// text and a line may be truncated. An empty value is how a detached
+/// vmdk spells "no parent", and `rebase` writes exactly that.
+///
+/// A value longer than [`MAX_PARENT_HINT_LEN`] is no hint either, rather
+/// than a truncated one: a truncated path names a different file, and
+/// every consumer of this field either opens that file or writes into it.
+pub fn parent_hint_from_line(line: &[u8]) -> Option<&[u8]> {
+    let rest = hint_line_value(line)?;
+    let quoted = rest.strip_prefix(b"\"")?;
+    let end = quoted.iter().position(|&b| b == b'"')?;
+    let value = &quoted[..end];
+    if value.is_empty() || value.len() > MAX_PARENT_HINT_LEN {
+        return None;
+    }
+    Some(value)
+}
+
 /// Parse VMDK descriptor text to extract CID, parentCID, createType
 /// and, when `parent_hint` is given, `parentFileNameHint`.
 ///
 /// `parent_hint` is the one descriptor field that is a path rather than
 /// a number or a keyword, so it travels in a caller-owned buffer rather
 /// than in [`VmdkInfo`], whose layout crosses the call table. The buffer
-/// is left NUL-terminated. A hint too long for it is reported as no hint
-/// at all rather than truncated: a truncated path names a different file,
-/// and every caller of this field either opens that file or writes into
-/// it.
+/// is emptied on entry and left NUL-terminated, so "no hint" does not
+/// depend on the caller having zeroed it, and the last
+/// `parentFileNameHint` line in the descriptor is the one reported --
+/// including when that line is the malformed or overlong one, which
+/// would otherwise leave an earlier line's value standing as a hint the
+/// descriptor went on to override.
+///
+/// Which values count is [`parent_hint_from_line`]'s to say, and the
+/// host asks it the same question of the same text.
 pub fn parse_descriptor(
     buffer: &[u8],
     len: usize,
@@ -1849,6 +1925,12 @@ pub fn parse_descriptor(
 ) {
     let end = buffer[..len].iter().position(|&b| b == 0).unwrap_or(len);
     let text = &buffer[..end];
+
+    if let Some(out) = parent_hint.as_deref_mut() {
+        if let Some(first) = out.first_mut() {
+            *first = 0;
+        }
+    }
 
     let mut pos = 0;
     while pos < text.len() {
@@ -1875,19 +1957,18 @@ pub fn parse_descriptor(
                     vmdk_info.set_create_type(&line[value_start..value_start + quote_end]);
                 }
             }
-        } else if line.starts_with(b"parentFileNameHint=") {
-            let value_start = 20; // After 'parentFileNameHint="'
-            if line.len() > value_start && line[19] == b'"' {
-                if let Some(quote_end) = line[value_start..].iter().position(|&b| b == b'"') {
-                    let value = &line[value_start..value_start + quote_end];
-                    if let Some(out) = parent_hint.as_deref_mut() {
-                        // An empty hint is how a detached vmdk spells
-                        // "no parent", which is already what an
-                        // untouched buffer says.
-                        if !value.is_empty() && value.len() < out.len() {
-                            out[..value.len()].copy_from_slice(value);
-                            out[value.len()] = 0;
-                        }
+        } else if line_is_parent_hint(line) {
+            if let Some(out) = parent_hint.as_deref_mut() {
+                // This line's verdict replaces any earlier line's, so a
+                // descriptor cannot have a hint read off one line and
+                // overridden on another.
+                if let Some(first) = out.first_mut() {
+                    *first = 0;
+                }
+                if let Some(value) = parent_hint_from_line(line) {
+                    if value.len() < out.len() {
+                        out[..value.len()].copy_from_slice(value);
+                        out[value.len()] = 0;
                     }
                 }
             }
@@ -2703,6 +2784,85 @@ mod tests {
         let mut hint = [0u8; 64];
         parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
         assert_eq!(hint_text(&hint), "");
+    }
+
+    #[test]
+    fn the_last_hint_line_in_a_descriptor_is_the_one_reported() {
+        // A descriptor may carry the line twice. Whichever line comes
+        // last is the descriptor's answer, so the second has to replace
+        // the first rather than be dropped because the buffer is
+        // already full.
+        let desc = b"parentFileNameHint=\"first.vmdk\"\nparentFileNameHint=\"second.vmdk\"\n";
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 64];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "second.vmdk");
+    }
+
+    #[test]
+    fn a_later_unusable_hint_line_overrides_an_earlier_usable_one() {
+        // The dangerous direction: a short, well-formed hint followed by
+        // one that does not fit. Leaving the first standing would report
+        // a parent the descriptor went on to override -- and the second
+        // line is the one an attacker adds.
+        let mut desc = [0u8; 192];
+        let head = b"parentFileNameHint=\"ok.vmdk\"\nparentFileNameHint=\"";
+        desc[..head.len()].copy_from_slice(head);
+        let mut pos = head.len();
+        for _ in 0..80 {
+            desc[pos] = b'a';
+            pos += 1;
+        }
+        desc[pos] = b'"';
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; 16];
+        parse_descriptor(&desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "");
+    }
+
+    #[test]
+    fn a_hintless_descriptor_empties_a_buffer_it_was_handed_dirty() {
+        // The doc comment promises a NUL-terminated buffer; before the
+        // clear on entry that promise rested on every caller passing a
+        // zeroed array, which is a property of the callers rather than
+        // of this function.
+        let desc = b"CID=1\nparentCID=ffffffff\n";
+        let mut info = VmdkInfo::new();
+        let mut hint = [b'x'; 64];
+        parse_descriptor(desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "");
+    }
+
+    #[test]
+    fn a_hint_value_over_the_shared_cap_is_no_hint_however_big_the_buffer() {
+        // The cap is the field's, not the buffer's: `create` will not
+        // write a longer backing path than this, so `info` reporting one
+        // read back out would be reporting a name instar cannot act on.
+        let mut desc = alloc_descriptor_with_hint(MAX_PARENT_HINT_LEN + 1);
+        let mut info = VmdkInfo::new();
+        let mut hint = [0u8; MAX_PARENT_HINT_LEN + 1];
+        parse_descriptor(&desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint), "");
+
+        desc = alloc_descriptor_with_hint(MAX_PARENT_HINT_LEN);
+        parse_descriptor(&desc, desc.len(), &mut info, Some(&mut hint));
+        assert_eq!(hint_text(&hint).len(), MAX_PARENT_HINT_LEN);
+    }
+
+    /// A descriptor whose only line is a `parentFileNameHint` of
+    /// `value_len` repeated `a`s, NUL-padded to a fixed length so the
+    /// caller can hand the whole array to `parse_descriptor`.
+    fn alloc_descriptor_with_hint(value_len: usize) -> [u8; MAX_PARENT_HINT_LEN + 32] {
+        let mut desc = [0u8; MAX_PARENT_HINT_LEN + 32];
+        let head = b"parentFileNameHint=\"";
+        desc[..head.len()].copy_from_slice(head);
+        let mut pos = head.len();
+        for _ in 0..value_len {
+            desc[pos] = b'a';
+            pos += 1;
+        }
+        desc[pos] = b'"';
+        desc
     }
 
     // ====================================================================

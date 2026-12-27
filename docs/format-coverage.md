@@ -386,7 +386,7 @@ The `instar convert` operation supports writing output in the following formats:
 |--------------|--------|-------|
 | raw | Supported | With MBR/GPT partition validation (unless `--unsafe-quirks`) |
 | qcow2 (v2/v3) | Supported | Including compressed clusters (zlib and ZSTD), extended L2 entries, backing chain flattening |
-| vmdk (monolithicSparse) | Supported | Grain directory/table two-level lookup, sector-cached reads |
+| vmdk (monolithicSparse) | Supported | Grain directory/table two-level lookup, sector-cached reads. An overlay's `parentFileNameHint` is followed as a backing chain, so an unallocated grain resolves through the parent rather than reading as zeros, as `qemu-img` reads one; pinned against `qemu-img convert`, `dd` and `compare` by `tests/test_vmdk_parent_read.py`. |
 | vmdk (streamOptimized) | Supported | DEFLATE decompression, footer-based GD offset resolution |
 | vmdk (monolithicFlat) | Supported | Two-file descriptor + raw flat extent; descriptor is parsed host-side for extent discovery and allowlist validation, and the descriptor and its flat extent are attached as one virtio-block device whose extent table tells the guest where the extent begins. Descriptors with `parentFileNameHint` are followed as a backing chain. |
 | vmdk (twoGbMaxExtentFlat) | Supported | Multi-extent flat descriptors with multiple flat extent files. The descriptor and all its extents are attached as one virtio-block device, with the extent boundaries carried in the chain config's extent table; reads are dispatched to the extent covering the offset. A descriptor may name at most 64 extents (`MAX_CHAIN_EXTENTS`); that bound is instar's own, qemu-img has none, and a larger descriptor is refused with a message naming it. A descriptor file may be at most 64 KiB (`MAX_DESCRIPTOR_BYTES`); that bound is instar's own too, and qemu-img converts one up to 1 MiB. `check` validates the descriptor and finds no grain metadata to walk, so it reports a sound descriptor clean at exit 0 as `qemu-img check` does, and refuses an absent extent file at exit 1. `measure` predicts this subformat as an output target (`-O vmdk -o subformat=twoGbMaxExtentFlat`) but refuses a descriptor as a source (#1110), and `map` refuses it as a source too. See [chain-config.md](chain-config.md). |
@@ -503,7 +503,7 @@ overlay's metadata. Per-format support:
 | Format | Implicit `-b` | Explicit `-b` | qemu-img parity |
 |--------|---------------|---------------|------------------|
 | qcow2 v2 / v3 | Yes | Yes | Byte-equivalent across qemu-img 6.0.0–10.2.0 (modulo `KNOWN_COMMIT_DIVERGENCES`) |
-| vmdk monolithicSparse | Reject (info-side gap) | Yes | Cross-version baselines recorded; implicit-`-b` blocked by info-vmdk-backing-file follow-up |
+| vmdk monolithicSparse | Yes | Yes | Cross-version baselines recorded; the implicit form resolves the parent from `parentFileNameHint`, as qemu-img does |
 | Other formats | Reject | Reject | n/a (both refuse; exception: qemu-img commits QED — instar refuses by policy, see the qemu-img parity axis Note 7) |
 
 For qcow2, post-commit `qemu-img info --output=json` for

@@ -539,6 +539,17 @@ worth reading). `metadata().len()` answers it outright. The guest's
 `detect_format_from_header` is unchanged and still answers `Raw` for a
 DMG; these four operations no longer reach it with one.
 
+**Only a source with a local path is asked.** `check`, `map` and
+`measure` accept an `http(s)://` source, and one of those still reaches
+the guest and is still answered as raw. The adjacent VMDK-descriptor
+refusal has a fallback for this -- it asks the same question of the
+fetched bytes once the fetcher serving them is running -- and DMG has no
+counterpart, because nothing in these three reads a byte of a remote
+source before the guest does, and probing the request target instead
+would be a guess about somebody else's naming. Growing the refusal to a
+fetched source is tracked with
+[#1002](https://github.com/shakenfist/instar/issues/1002).
+
 #### What it used to do
 
 **Pass-through as raw** (#1001). `measure` answered the container's own

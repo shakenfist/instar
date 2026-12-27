@@ -5378,7 +5378,8 @@ fn discover_backing_chain(
         // depth in the chain, not only at its top: the device table
         // places each one directly after its owner and writes that
         // slot's index into the owner's `data_device_idx`, which is the
-        // arrangement the top image has always had (issue #806).
+        // arrangement the top image has always had (issue #806). Each
+        // path comes out of a header parsed inside the sandbox.
         //
         // A reporting caller still attaches only the top image's. It
         // reads no member's content, so a backing's data file would
@@ -5387,9 +5388,6 @@ fn discover_backing_chain(
         // error -- `info --chain` is how an operator diagnoses a chain
         // they cannot otherwise open, so it keeps describing one it
         // would refuse to read.
-        //
-        // The data file path is untrusted (parsed from the QCOW2 header
-        // inside the sandbox), so we validate it against the allowlist.
         let mut data_files = Vec::new();
         if chain.images.is_empty() || chain_use == ChainUse::Compose {
             if let Some(ref data_path) = info_result.external_data_file {
@@ -14371,15 +14369,21 @@ fn probe_resize_target(
                         == shared::ImageFormat::Vhd
                 {
                     shared::ImageFormat::Vhd
-                } else if chain::peek_is_dmg(path).unwrap_or(false) {
+                } else if chain::holds_dmg_trailer(&mut file, current_file_size)? {
                     // A DMG's identity is a trailer too, and resizing the
                     // container is destruction rather than a resize: the
                     // koly must be the file's final 512 bytes, so a grow
                     // appends zeros behind it and a shrink cuts it off.
-                    // Measured before this probe existed: `instar resize`
-                    // took an 11,747-byte DMG to 16 MiB and `instar info`
-                    // then called the result `unknown`. Dmg reaches the
-                    // unsupported-format arm below.
+                    // Dmg reaches the unsupported-format arm below; what
+                    // the resize did before this probe existed is in
+                    // docs/quirks/detection.md.
+                    //
+                    // Asked of the descriptor the header came from, and
+                    // the error propagated rather than read as "not a
+                    // DMG": a tail instar cannot read is not a tail it
+                    // may assume holds nothing, because that assumption
+                    // routes the image to the raw arm -- the container
+                    // rewrite this probe exists to prevent.
                     shared::ImageFormat::Dmg
                 } else {
                     by_header
@@ -18973,37 +18977,6 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         );
     }
 
-    // A DMG is identified by its trailer, which the guest's header
-    // probe cannot see: before this, `check` refused the image -- the
-    // right answer, since instar has no DMG check -- but named the
-    // format "raw", so its refusal was about a file it had
-    // misidentified. instar's charter is to say what a file actually
-    // is, so the refusal is raised here, where the file's real length
-    // makes the trailer findable, and names the format it found.
-    //
-    // The rendering matches what the guest produces for every other
-    // unsupported format, line for line and exit for exit, because a
-    // caller cannot tell which side of the boundary answered and
-    // should not have to. `--repair` is not consulted: a format with
-    // no check has no repair either.
-    if chain::peek_is_dmg(Path::new(&args.input)).unwrap_or(false) {
-        let abs = std::fs::canonicalize(&args.input)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| args.input.clone());
-        let msg = guest_::GuestMessage {
-            payload: Some(guest_::GuestMessage_::Payload::CheckResult(
-                guest_::CheckResultMessage {
-                    format: "dmg".parse().expect("\"dmg\" fits the format field"),
-                    flags: CHECK_RESULT_FLAG_NOT_SUPPORTED,
-                    ..Default::default()
-                },
-            )),
-            ..Default::default()
-        };
-        print_check_result(&msg, &abs, &args.output, args.unsafe_quirks);
-        return Err(ExitCodeError(63).into());
-    }
-
     // Auto-discover binaries in same directory as executable
     let core_path = get_binary_path("core.bin");
     let operation_path = get_binary_path("check.bin");
@@ -19044,6 +19017,36 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // JSON report's `filename` member names the image that was checked, so
     // it has to be the one the user asked about.
     let result_name = fetch::input_display_unredacted(&input_source);
+
+    // A DMG is identified by its trailer, which the guest's header probe
+    // cannot see, so the question is put here, where the file's real
+    // length makes the trailer findable. The refusal is rendered as the
+    // guest renders every other unsupported format, line for line and
+    // exit for exit, because a caller cannot tell which side of the
+    // boundary answered. `--repair` is not consulted: a format with no
+    // check has no repair either.
+    //
+    // Only a source with a path is asked; an `http(s)://` source keeps
+    // the raw answer, for the reason docs/quirks/detection.md gives.
+    if let Ok(input_path) = input_source.local_path() {
+        if chain::peek_is_dmg(input_path).unwrap_or(false) {
+            let abs = std::fs::canonicalize(input_path)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| args.input.clone());
+            let msg = guest_::GuestMessage {
+                payload: Some(guest_::GuestMessage_::Payload::CheckResult(
+                    guest_::CheckResultMessage {
+                        format: "dmg".parse().expect("\"dmg\" fits the format field"),
+                        flags: CHECK_RESULT_FLAG_NOT_SUPPORTED,
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            };
+            print_check_result(&msg, &abs, &args.output, args.unsafe_quirks);
+            return Err(ExitCodeError(63).into());
+        }
+    }
 
     // An input with no path has no chain, and `--chain` is refused for one
     // rather than answered about the top image alone. A backing reference is
@@ -23752,12 +23755,10 @@ const MEASURE_VMDK_DESCRIPTOR_REFUSAL: &str =
 
 /// What `measure` says when its source is a DMG.
 ///
-/// `measure` has no DMG allocation scanner, so before this it read the
-/// container as raw and answered the container's own length -- 11,776
-/// bytes for a `dmg-simple.dmg` whose virtual size is 4 MiB, which
-/// `qemu-img measure` reports instead. Answering the wrong number is
-/// worse than refusing, because the number is what a caller sizes a
-/// conversion from.
+/// `measure` has no DMG allocation scanner, and answering the wrong
+/// number is worse than refusing, because the number is what a caller
+/// sizes a conversion from. The container length it used to answer is
+/// recorded in docs/quirks/detection.md.
 const MEASURE_DMG_REFUSAL: &str =
     "measure: DMG source images are not supported (use qemu-img measure instead)";
 
@@ -24008,7 +24009,10 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
         }
         // A DMG is identified by a trailer, which the guest's header
         // probe cannot see, so the question is put here where the file's
-        // real length is known. See `chain::peek_is_dmg`.
+        // real length is known. See `chain::peek_is_dmg`. Unlike the
+        // descriptor refusal above, a source with no path has no DMG
+        // counterpart and is still read as raw: see
+        // docs/quirks/detection.md, tracked on #1002.
         if chain::peek_is_dmg(input_path).unwrap_or(false) {
             return Err(MEASURE_DMG_REFUSAL.into());
         }
@@ -24569,7 +24573,8 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
             return Err(MAP_VMDK_DESCRIPTOR_REFUSAL.into());
         }
         // As in `measure`: a trailer-identified format is asked about
-        // here, not in the guest. See `chain::peek_is_dmg`.
+        // here, not in the guest, and an input with no path keeps the
+        // raw answer. See `chain::peek_is_dmg`.
         if chain::peek_is_dmg(input_path).unwrap_or(false) {
             return Err(MAP_DMG_REFUSAL.into());
         }
