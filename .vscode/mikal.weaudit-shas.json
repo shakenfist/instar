@@ -57,6 +57,26 @@
       "sha": "40be83d3e7c6d3d77f86fd1d7459846da1c9c43a",
       "date": "2026-12-26"
     },
+    ".github/actionlint.yaml": {
+      "sha": "610b7168fc6dddaa024480362a4121c873d2cc3c",
+      "date": "2026-12-28"
+    },
+    ".github/actions/install-docker/action.yml": {
+      "sha": "419ece6fec83bd14a8f5a07006ca00195485956c",
+      "date": "2026-12-28"
+    },
+    ".github/actions/install-gh-cli/action.yml": {
+      "sha": "5ba0ab2b312e22228efeebb244f978e455d96b0a",
+      "date": "2026-12-28"
+    },
+    ".github/fork-exposure.json": {
+      "sha": "583be8cefdf19040c237c54897011b10a9f4bc20",
+      "date": "2026-12-28"
+    },
+    ".github/fork-posture.json": {
+      "sha": "549c9187513a0892764a3b121a148b168bdc4a08",
+      "date": "2026-12-28"
+    },
     ".github/workflows/agent-context.yml": {
       "sha": "057f6290e388db93518e13bc16276200bc5d9977",
       "date": "2026-12-26"
@@ -65,17 +85,65 @@
       "sha": "6c425ae622e1b3d52a0f1fa29715fcdb8455466e",
       "date": "2026-12-26"
     },
+    ".github/workflows/coverage-fuzz.yml": {
+      "sha": "a5223408b02c99c1e0a29a9f54408acce6763a37",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/differential-fuzz.yml": {
+      "sha": "1d0100656f98cc8770e641e7014dc18f7f645781",
+      "date": "2026-12-28"
+    },
     ".github/workflows/export-repo-config.yml": {
       "sha": "d199e4e868917440bb6f783e6c7036d94897c662",
       "date": "2026-12-26"
+    },
+    ".github/workflows/functional-tests.yml": {
+      "sha": "b8e78af6e962c23e9b740a13d6e8839eea337012",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/lint.yml": {
+      "sha": "9046cfcfa2d6585e9e0e155179063875dc51d015",
+      "date": "2026-12-28"
     },
     ".github/workflows/mermaid-lint.yml": {
       "sha": "b03b52d15c5486cd099dd93c8e75876a03e4fb1f",
       "date": "2026-12-26"
     },
+    ".github/workflows/nightly-matrix.yml": {
+      "sha": "2f1fba7543b7d265c37401a9066c46c6de49ec2a",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/pr-re-review.yml": {
+      "sha": "589499959b707143a2bc7eae3a4e37abb60cc59e",
+      "date": "2026-12-28"
+    },
     ".github/workflows/prune-reviews.yml": {
       "sha": "e26503ce741b47a1e1fa6edceae8ab710619ac54",
       "date": "2026-12-26"
+    },
+    ".github/workflows/release.yml": {
+      "sha": "484096a7aa4756dc903861bcb3a52c85d1a04eae",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/rust-nightly-bump.yml": {
+      "sha": "81e5431686cd9c58c78dd83f27da567c1c10fb60",
+      "date": "2026-12-28"
+    },
+    ".github/workflows/supply-chain.yml": {
+      "sha": "db57cfb9b0d8ebeb55b8202368c044584767ca64",
+      "date": "2026-12-28"
+    },
+    "tools/audit/audit-scope.sh": {
+      "sha": "6ca4a5e1040f5b26e5237a956408772a60355e9f",
+      "date": "2026-12-28"
+    },
+    "tools/audit/scope-patch.sh": {
+      "sha": "bb1189d6e8f22349c57766d66e44388921e4085a",
+      "date": "2026-12-28"
+    },
+    "tools/audit/source-size.sh": {
+      "sha": "982e7b3ed590d21c49361063b72af8157e8b1631",
+      "date": "2026-12-28"
     },
     "tools/ci/bump-rust-nightly.sh": {
       "sha": "d496c6f85061964e978699421460452845ed177f",
