@@ -35,6 +35,9 @@
 # passed as arguments, which saves a second `apt-get update`:
 #
 #   tools/ci/install-docker.sh qemu-utils
+#
+# In a workflow use .github/actions/install-docker: without its APT_GET_SH
+# this exits 1. By hand it uses sudo apt-get.
 
 set -e
 

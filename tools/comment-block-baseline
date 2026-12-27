@@ -108,7 +108,7 @@
 79 79 tools/ci/fetch-previous-stestr-timing.sh
 62 37 tools/ci/fuzz-tier.sh
 33 33 tools/ci/gitlab-credential.sh
-36 36 tools/ci/install-docker.sh
+39 39 tools/ci/install-docker.sh
 49 28 tools/ci/pick-fuzz-artifact.sh
 127 70 tools/ci/prepare-testdata.sh
 161 138 tools/ci/publish-stestr-timing.sh

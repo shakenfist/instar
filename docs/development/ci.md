@@ -340,10 +340,10 @@ all live there. A step that only installs packages uses the action:
           packages: gitleaks
 ```
 
-A script that needs apt sources the shim at `tools/ci/apt-wrapper.sh`, which reads
-the wrapper's path from `APT_GET_SH`. The step running it passes that on
-from the action's `apt-get` output, which `./.github/actions/install-docker`
-publishes too:
+A script that needs apt sources the shim at `tools/ci/apt-wrapper.sh`,
+which reads the wrapper's path from `APT_GET_SH`. The step running it
+passes that on from the action's `apt-get` output, which
+`./.github/actions/install-docker` publishes too:
 
 ```yaml
       - name: Run install smoke test on ubuntu:22.04
@@ -430,11 +430,11 @@ names -- so the shared apt wrapper retries those wordings too, on the
 same five-minute deadline it uses for locks. The deb arms of the
 container legs (`tools/test-package-functional.sh`,
 `tools/test-package-install.sh` and `tools/probe-qemu-versions.sh`) mount
-it into the container at `/apt-get.sh` when `APT_GET_SH` names one; it runs as
-root there with no sudo, which a distro image does not carry. The deb branch of
-`tools/validate-published-release.sh` is run by hand, so it uses the
-wrapper only if `APT_GET_SH` names a copy, and otherwise says that a
-mirror mid-push will look like a broken artifact (#955).
+it into the container at `/apt-get.sh` when `APT_GET_SH` names one; it
+runs as root there with no sudo, which a distro image does not carry. The
+deb branch of `tools/validate-published-release.sh` is run by hand, so it
+uses the wrapper only if `APT_GET_SH` names a copy, and otherwise says
+that a mirror mid-push will look like a broken artifact (#955).
 
 `tools/ci/dnf.sh` has four callers:
 

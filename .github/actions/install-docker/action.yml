@@ -2,8 +2,9 @@ name: 'Install Docker'
 description: >-
   Install Docker on a self-hosted runner through tools/ci/install-docker.sh,
   with the shared apt wrapper that waits for apt's locks and retries a
-  mirror. A composite action cannot carry a timeout, so put timeout-minutes
-  on the step that uses this.
+  mirror. A composite action cannot carry a timeout, and the runner may not
+  apply a timeout-minutes on the step that uses this (actions/runner#1979),
+  so rely on the job's own.
 
 inputs:
   packages:

@@ -31,8 +31,12 @@ DEB_DISTROS="${DEB_DISTROS:-debian:12 debian:13 ubuntu:22.04 ubuntu:24.04}"
 RPM_DISTROS="${RPM_DISTROS:-fedora:latest rockylinux:9 rockylinux/rockylinux:10}"
 
 REPO_ROOT=$(realpath "$(dirname "$0")/..")
-# shellcheck source=tools/ci/apt-wrapper.sh
-. "${REPO_ROOT}/tools/ci/apt-wrapper.sh"
+APT_MOUNT=()
+APT_CONTAINER=''
+if [ -n "$DEB_DISTROS" ]; then
+    # shellcheck source=tools/ci/apt-wrapper.sh
+    . "${REPO_ROOT}/tools/ci/apt-wrapper.sh"
+fi
 
 RESULTS=""
 FAILED=""

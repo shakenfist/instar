@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 #
-# Install the GitHub CLI on a self-hosted runner, if it is not there
-# already.
+# Install the GitHub CLI on a self-hosted runner, if it is not there already.
 #
 # The [self-hosted, debian-13] runners do not ship `gh`, so any workflow
 # that files an issue or opens a PR from those runners has to install it
@@ -13,7 +12,8 @@
 # each grown their own copy of this install block; rust-nightly-bump had
 # none. This script is the single copy all three now call.
 #
-# Safe to call unconditionally: it is a no-op when gh is already present.
+# A no-op when gh is already present. In a workflow use
+# .github/actions/install-gh-cli: without its APT_GET_SH this exits 1.
 
 set -e
 
@@ -22,6 +22,11 @@ if command -v gh >/dev/null 2>&1; then
     exit 0
 fi
 
+# Sourced before anything touches /etc/apt, because under Actions it exits 1
+# without APT_GET_SH.
+# shellcheck source=tools/ci/apt-wrapper.sh
+. "$(dirname "$0")/apt-wrapper.sh"
+
 sudo mkdir -p -m 755 /etc/apt/keyrings
 wget -qO- https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
@@ -29,9 +34,6 @@ sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
 
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
     | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
-
-# shellcheck source=tools/ci/apt-wrapper.sh
-. "$(dirname "$0")/apt-wrapper.sh"
 
 "${APT_HOST[@]}" update
 "${APT_HOST[@]}" install -y gh

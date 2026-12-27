@@ -33,9 +33,9 @@ sudo apt-get update
 /apt-get.sh install -y jq
 sudo apt-get update  # direct apt-get: a reason
 EOF
-found="$(direct_calls "${CONTROL}" | wc -l)"
-if [ "${found}" -ne 2 ]; then
-    echo "FAIL: control: found ${found} direct calls, wanted 2" >&2
+found="$(direct_calls "${CONTROL}" | cut -d: -f2 | tr '\n' ' ')"
+if [ "${found}" != '1 2 ' ]; then
+    echo "FAIL: control: matched lines '${found}', wanted '1 2 '" >&2
     exit 1
 fi
 
