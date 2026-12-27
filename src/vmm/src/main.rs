@@ -19585,14 +19585,63 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
             confirm_backing_opens(path, args.sector_size)?;
         }
     }
-    if let Some(msg) = pending_report {
-        print_check_result(&msg, &result_name, &args.output, args.unsafe_quirks);
+    // A result arriving says nothing about whether the reads behind it
+    // worked: the guest carries on past a failed read of anything but
+    // sector zero -- a VMDK extent header, a VMDK descriptor sector and a
+    // VHD's trailing footer copy are each read through an `if read ... {}`
+    // -- so a verdict can be missing exactly the comparison the failed
+    // read was for and say nothing about it. The failure is recorded on
+    // the device before that read returns to the guest, so it is already
+    // here, and it is asked before the result is printed because a verdict
+    // derived partly from a failed read is not one to print. `run_info`
+    // asks the same question for the same reason (issues #1164 and #1176).
+    //
+    // Only once the VM is known to have run: a device poisoned by a
+    // panicking I/O thread panics in `io_error_for`, and a crashed VM is
+    // reported as the crash.
+    let read_failure = if vm_error.is_none() {
+        device_set.io_error_for(true)
+    } else {
+        None
+    };
+    if read_failure.is_none() {
+        if let Some(msg) = pending_report {
+            print_check_result(&msg, &result_name, &args.output, args.unsafe_quirks);
+        }
     }
 
     // Return error if VM crashed or failed (genuine VM/I-O failures keep
     // returning Err, i.e. exit 1, regardless of any check counts).
     if let Some(error) = vm_error {
         return Err(error.into());
+    }
+
+    // Which file the reason came from is not recorded: a chain is attached
+    // as one input device per member, the first with a recorded failure is
+    // the one reported, and `input_name` is always the top of the chain. So
+    // a chain is named as a chain rather than having a backing member's
+    // failure blamed on the overlay. A single input is one device and the
+    // name is exact.
+    if let Some(reason) = read_failure {
+        return Err(input_read_failure_error(
+            "check",
+            if chain.is_some() {
+                "the input image or its backing chain"
+            } else {
+                "the input image"
+            },
+            &input_name,
+            &reason,
+            // A repair rewrites metadata in place, so what a failed read
+            // leaves behind is an unfinished repair rather than an image
+            // that was simply not checked.
+            if args.repair.is_some() {
+                "the repair may be incomplete"
+            } else {
+                "the image was not checked"
+            },
+        )
+        .into());
     }
 
     // A differencing source is refused rather than checked: check
@@ -19619,28 +19668,10 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // qemu-img check exit codes: 0 = clean, 2 = corruptions/errors,
     // 3 = leaks only. We compute these from the post-repair counts.
     match check_exit {
-        // No result was received from the guest: treat as a failure.
-        None => Err(match device_set.io_error_for(true) {
-            // Which file the reason came from is not recorded: a chain is
-            // attached as one input device per member, the first with a
-            // recorded failure is the one reported, and `input_name` is
-            // always the top of the chain. So a chain is named as a chain
-            // rather than having a backing member's failure blamed on the
-            // overlay. A single input is one device and the name is exact.
-            Some(reason) => input_read_failure_error(
-                "check",
-                if chain.is_some() {
-                    "the input image or its backing chain"
-                } else {
-                    "the input image"
-                },
-                &input_name,
-                &reason,
-                "the image was not checked",
-            ),
-            None => "image check failed: no result received".to_string(),
-        }
-        .into()),
+        // No result was received from the guest, and no read failed on the
+        // way: a failed read is reported above, whether or not a result
+        // arrived behind it.
+        None => Err("image check failed: no result received".into()),
         Some(exit) => {
             // Unsupported format: mirror `qemu-img check`, which exits 63
             // (EXIT_NOT_SUPPORTED) with a "does not support checks"
