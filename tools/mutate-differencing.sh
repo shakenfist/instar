@@ -3142,18 +3142,19 @@ integration_case 'oracle-vhdx-has-parent-bit' "${CREATE_LIB}" \
 # every one still parses as a descriptor.
 
 VMDK_LIB='src/crates/vmdk/src/lib.rs'
+VMDK_DESCRIPTOR='src/crates/vmdk/src/descriptor.rs'
 
-rust_case 'vmdk-split-descriptor-drops-tools-version' "${VMDK_LIB}" \
+rust_case 'vmdk-split-descriptor-drops-tools-version' "${VMDK_DESCRIPTOR}" \
     '    cursor.put(b"ddb.toolsVersion = \"2147483647\"\n");' \
     '    // MUTATED' \
     vmdk 'split_descriptor_sparse_5g_text'
 
-rust_case 'vmdk-split-descriptor-sparse-named-flat' "${VMDK_LIB}" \
+rust_case 'vmdk-split-descriptor-sparse-named-flat' "${VMDK_DESCRIPTOR}" \
     'SplitKind::Sparse => (b"twoGbMaxExtentSparse", b" SPARSE \"", b"-s", b"\"\n"),' \
     'SplitKind::Sparse => (b"twoGbMaxExtentSparse", b" SPARSE \"", b"-f", b"\"\n"), // MUTATED' \
     vmdk 'split_descriptor_sparse_5g_text'
 
-rust_case 'vmdk-split-descriptor-index-width-two' "${VMDK_LIB}" \
+rust_case 'vmdk-split-descriptor-index-width-two' "${VMDK_DESCRIPTOR}" \
     '        cursor.put(format_u64_padded(index + 1, 3, &mut num_buf));' \
     '        cursor.put(format_u64_padded(index + 1, 2, &mut num_buf)); // MUTATED' \
     vmdk 'split_descriptor_index_padding_is_a_floor'
@@ -3165,17 +3166,17 @@ rust_case 'vmdk-split-descriptor-last-extent-not-clamped' "${VMDK_LIB}" \
         } else {' \
     vmdk 'split_layout_sectors_of_extent'
 
-rust_case 'vmdk-split-descriptor-blank-line-after-ddb-removed' "${VMDK_LIB}" \
+rust_case 'vmdk-split-descriptor-blank-line-after-ddb-removed' "${VMDK_DESCRIPTOR}" \
     '    cursor.put(b"#DDB\n\n");' \
     '    cursor.put(b"#DDB\n"); // MUTATED' \
     vmdk 'split_descriptor_sparse_5g_text'
 
-rust_case 'vmdk-split-descriptor-flat-drops-start-offset' "${VMDK_LIB}" \
+rust_case 'vmdk-split-descriptor-flat-drops-start-offset' "${VMDK_DESCRIPTOR}" \
     'SplitKind::Flat => (b"twoGbMaxExtentFlat", b" FLAT \"", b"-f", b"\" 0\n"),' \
     'SplitKind::Flat => (b"twoGbMaxExtentFlat", b" FLAT \"", b"-f", b"\"\n"), // MUTATED' \
     vmdk 'split_descriptor_flat_5g_text'
 
-rust_case 'vmdk-split-descriptor-put-truncates-a-line' "${VMDK_LIB}" \
+rust_case 'vmdk-split-descriptor-put-truncates-a-line' "${VMDK_DESCRIPTOR}" \
     '        if let Some(dst) = self.buf.get_mut(self.pos..end) {
             dst.copy_from_slice(bytes);
         }' \
