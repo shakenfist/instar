@@ -133,6 +133,26 @@
       "sha": "db57cfb9b0d8ebeb55b8202368c044584767ca64",
       "date": "2026-12-28"
     },
+    "crates/guest-protocol/Cargo.toml": {
+      "sha": "3fe6042667ad83e47a226295938a59d630e01dd4",
+      "date": "2026-12-28"
+    },
+    "crates/guest-protocol/build.rs": {
+      "sha": "08fd7693c0154aa890cce4e8c148b0aa1d0cc3db",
+      "date": "2026-12-28"
+    },
+    "crates/guest-protocol/clippy.toml": {
+      "sha": "4c677364a1ed27ba6ea935550641f06401f5fd1a",
+      "date": "2026-12-28"
+    },
+    "crates/guest-protocol/proto/guest.proto": {
+      "sha": "7787dc20674be71205be582e962feb21a1ba4c5f",
+      "date": "2026-12-28"
+    },
+    "crates/guest-protocol/src/lib.rs": {
+      "sha": "a544fabee3907549120bc350290b6d931d8ada98",
+      "date": "2026-12-28"
+    },
     "tools/audit/audit-scope.sh": {
       "sha": "6ca4a5e1040f5b26e5237a956408772a60355e9f",
       "date": "2026-12-28"

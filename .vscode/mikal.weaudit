@@ -587,6 +587,42 @@
     {
       "path": ".github/workflows",
       "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/src/lib.rs",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/src",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/clippy.toml",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/Cargo.toml",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/proto/guest.proto",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/proto",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol/build.rs",
+      "author": "mikal"
+    },
+    {
+      "path": "crates/guest-protocol",
+      "author": "mikal"
+    },
+    {
+      "path": "crates",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
