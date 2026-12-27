@@ -315,9 +315,15 @@ jobs:
           name: instar-packages
           path: ${{ github.workspace }}/packages
 
+      - name: Find the dnf wrapper
+        id: dnf
+        timeout-minutes: 5
+        uses: shakenfist/actions/dnf-wrapper@main
+
       - name: Run the nightly selection on ${{ matrix.distro.image }}
         env:
           APT_GET_SH: ${{ steps.docker.outputs.apt-get }}
+          DNF_SH: ${{ steps.dnf.outputs.dnf }}
           PACKAGE_DIR: ${{ github.workspace }}/packages
           MATRIX_LOG: ${{ github.workspace }}/matrix.log
           # The six tests, read out of the Makefile target that defines

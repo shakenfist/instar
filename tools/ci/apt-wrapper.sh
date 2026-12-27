@@ -23,7 +23,7 @@ elif [ -n "${GITHUB_ACTIONS:-}" ]; then
         "shakenfist/actions/apt-install; see docs/development/ci.md." >&2
     exit 1
 else
-    APT_HOST=(sudo apt-get)
+    APT_HOST=(sudo apt-get)  # direct apt-get: by hand, with no wrapper
     APT_MOUNT=()
     APT_CONTAINER=apt-get
 fi

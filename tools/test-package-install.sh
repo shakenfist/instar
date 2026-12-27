@@ -52,13 +52,14 @@ PKG_FILE=$(basename "$PKG_PATH")
 REPO_ROOT=$(realpath "$(dirname "$0")/..")
 
 APT_MOUNT=()
+DNF_MOUNT=()
 case "$PKG_FILE" in
     *.deb)
         # apt-get install <abs-path> requires the leading ./ or absolute
         # path to disambiguate from a package name lookup.
         #
         # Through the shared apt wrapper, when there is one, for the same
-        # reason the rpm arm goes through /dnf.sh: a Debian or Ubuntu
+        # reason the rpm arm has one: a Debian or Ubuntu
         # mirror caught part way through publishing answers with a hash
         # sum mismatch or a 404 for a payload its own index still names,
         # and fails this leg for reasons that have nothing to do with
@@ -73,13 +74,15 @@ case "$PKG_FILE" in
         # confirmation, --setopt=install_weak_deps=False to avoid
         # pulling unnecessary recommends.
         #
-        # Through /dnf.sh, the wrapper mounted below, because even a
+        # Through the shared dnf wrapper, when there is one, because even a
         # local .rpm has its Requires resolved against the distro's
         # repositories: a mirror serving metadata that names repodata it
         # has already rotated away fails this leg for reasons that have
         # nothing to do with the package. See "Distro mirrors, apt and dnf"
         # in docs/development/ci.md.
-        INSTALL_CMD="/dnf.sh install -y --setopt=install_weak_deps=False /pkg/${PKG_FILE}"
+        # shellcheck source=tools/ci/dnf-wrapper.sh
+        . "$REPO_ROOT/tools/ci/dnf-wrapper.sh"
+        INSTALL_CMD="$DNF_CONTAINER install -y --setopt=install_weak_deps=False /pkg/${PKG_FILE}"
         ;;
     *)
         echo "Error: unsupported package extension: $PKG_FILE" >&2
@@ -180,8 +183,8 @@ docker run --rm \
     --device /dev/kvm \
     -v "$PKG_DIR:/pkg:ro" \
     -v "$WORKDIR:/work:ro" \
-    -v "$REPO_ROOT/tools/ci/dnf.sh:/dnf.sh:ro" \
     "${APT_MOUNT[@]}" \
+    "${DNF_MOUNT[@]}" \
     "$DISTRO_IMAGE" \
     bash -c "
         set -euo pipefail

@@ -311,9 +311,10 @@ passes that on from the action's `apt-get` output, which
 
 Without `APT_GET_SH` such a script uses plain `apt-get` when run by hand,
 and fails under Actions, where a silent loss of the retries would only
-show at the next held lock. `tools/ci/check-direct-apt.sh` fails on any
-direct `apt-get` in `tools/`, the workflows or `.github/actions/`, unless
-its line ends in `# direct apt-get: <reason>`.
+show at the next held lock. `tools/ci/check-direct-installs.sh` fails on
+any direct `apt-get` or `dnf` in `tools/`, the workflows or
+`.github/actions/`, unless its line ends in `# direct apt-get: <reason>`
+or `# direct dnf: <reason>`.
 
 `apt-get` run inside a fresh container needs none of *this*: nothing
 else in the container is running apt, so no lock is contended. It needs
@@ -344,34 +345,28 @@ expensive to be told so: the matrix legs are the last to run, so a 404
 in one of them can cost most of a day of queue wait before the ejected
 pull request can go back.
 
-So every dnf that resolves against a distro repository goes through
-`tools/ci/dnf.sh`, which retries that failure with a `clean metadata` in
-between -- so the retry cannot be answered from the copy that just
-failed -- inside one five-minute deadline. The deadline is checked
-between attempts, so it bounds when the last retry starts rather than
-when the wrapper returns: an attempt against wedged mirrors is not cut
-short, and can run past it. Any other failure, an unknown package or an
-unsatisfied dependency, is returned at once: that is an answer about the
-package, and retrying it would only make a clear failure slow.
-`tools/ci/test-dnf.sh` checks all of that against a fake dnf, including
-that the wrapper adds nothing to the arguments it is given -- and fails
-on any dnf in `tools/` or the workflows that does not go through the
-wrapper, unless its line ends in `# direct dnf: <reason>`.
+So every dnf that resolves against a distro repository goes through the
+wrapper in
+[`shakenfist/actions/dnf-wrapper`](https://github.com/shakenfist/actions/blob/main/docs/actions.md),
+which discards the metadata and retries, inside one five-minute deadline.
+What it matches, what it returns at once and its tests are all there. It
+reaches a script as the apt wrapper does: the workflow passes the action's
+`dnf` output as `DNF_SH`, and the script sources
+`tools/ci/dnf-wrapper.sh`:
 
-A rotation deletes packages as well as repodata, and a deleted package
-is retried too -- but not on the mirror line. librepo reports running
-out of mirrors as "all mirrors were already tried", which is how a
-metadata failure ends, while a payload that has spent its allowance of
-mirror failures ends in the bare transfer error (`Status code: 404 for
-...`), naming no mirrors. So the wrapper also matches the wordings dnf
-wraps a failed payload in: `Error downloading packages:` from dnf4 and
-`Failed to download packages` from dnf5. That is deliberately broad --
-a repository with `skip_if_unavailable` turns an unreachable mirror into
-a warning and carries on, so an unrelated failure in the same run can
-carry a matching line and be retried for the whole deadline. One wasted
-deadline on a failure that would have failed anyway is the cheaper
-mistake; `tools/ci/test-dnf.sh` pins that trade rather than leaving it
-to a comment.
+```yaml
+      - name: Find the dnf wrapper
+        id: dnf
+        timeout-minutes: 5
+        uses: shakenfist/actions/dnf-wrapper@main
+
+      - name: Run install smoke test on rockylinux:9
+        env:
+          DNF_SH: ${{ steps.dnf.outputs.dnf }}
+```
+
+Without `DNF_SH` such a script uses plain `dnf` when run by hand, and
+fails under Actions.
 
 Two things follow for callers. The wrapper merges dnf's stderr into its
 stdout, because that is what it matches on, so a caller that captures
@@ -385,45 +380,23 @@ apt fails the same way and for the same reason -- a mirror part way
 through publishing answers `Hash Sum mismatch` while its indices
 disagree with what `InRelease` signs, or 404s a payload that index still
 names -- so the shared apt wrapper retries those wordings too, on the
-same five-minute deadline it uses for locks. The deb arms of the
-container legs (`tools/test-package-functional.sh`,
-`tools/test-package-install.sh` and `tools/probe-qemu-versions.sh`) mount
-it into the container at `/apt-get.sh` when `APT_GET_SH` names one; it
-runs as root there with no sudo, which a distro image does not carry. The
-deb branch of `tools/validate-published-release.sh` is run by hand, so it
-uses the wrapper only if `APT_GET_SH` names a copy, and otherwise says
-that a mirror mid-push will look like a broken artifact (#955).
+same five-minute deadline it uses for locks.
 
-`tools/ci/dnf.sh` has four callers:
+The wrappers have the same four callers:
 
-- `tools/test-package-install.sh` and `tools/probe-qemu-versions.sh` run
-  dnf inside a container, where the wrapper has to be mounted to be
-  callable; that is what `-v "$REPO_ROOT/tools/ci/dnf.sh:/dnf.sh:ro"`
-  is for.
-- `tools/test-package-functional.sh` already mounts the repository at
-  `/workspace` and calls it from there. dnf loads every enabled
-  repository's metadata on its first transaction, so later calls reuse
-  that, but they still download packages from the mirrors, which a
-  rotation deletes too. So every dnf in the leg goes through the
-  wrapper, the best-effort installs ending in `|| true` included: losing
-  the newer interpreters to a 404 fails the leg later at the Python
-  check, with a message that hides the mirror, and losing
-  `qemu-storage-daemon` skips the bitmap oracle tests without a word.
-- `tools/validate-published-release.sh`, the manual release check, finds
-  the wrapper relative to itself, so it only has it when run from a
-  clone. "From a clone" means the script's own resolved directory is
-  the enclosing tree's `tools/`, not merely that something exists at
-  `tools/ci/dnf.sh`: a lone copy run from `/tmp/foo/` would otherwise
-  resolve the probe to `/tmp/tools/ci/dnf.sh` and run whatever a local
-  user had left there with `sudo` already primed. The check compares
-  `realpath`-derived names rather than inodes, because `test -ef`
-  follows a symlink planted at `/tmp/tools/validate-published-release.sh`
-  back to the real file and passes. A lone copy falls back to plain dnf
-  and prints a note saying so, because there a mirror mid-rotation looks
-  like a broken artifact.
-
-The wrapper needs bash, `mktemp`, `tee` and `grep` wherever it runs,
-which every image in the matrix has.
+- `tools/test-package-functional.sh`, `tools/test-package-install.sh` and
+  `tools/probe-qemu-versions.sh` install inside a container, and mount the
+  one they need at `/apt-get.sh` or `/dnf.sh`. It runs as root there with
+  no sudo, which a distro image does not carry. In the functional leg the
+  best-effort installs ending in `|| true` go through it too: losing the
+  newer interpreters to a 404 fails the leg later at the Python check,
+  with a message that hides the mirror, and losing `qemu-storage-daemon`
+  skips the bitmap oracle tests without a word.
+- `tools/validate-published-release.sh` is run by hand on a clean VM, so
+  it uses a wrapper only if `APT_GET_SH` or `DNF_SH` names a copy, and
+  otherwise says that a mirror mid-push will look like a broken artifact
+  (#955). It does not search for one: this runs with `sudo` already
+  primed, and a path it guessed could be one another local user planted.
 
 ### Self-hosted runners and the GitHub CLI
 

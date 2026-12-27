@@ -208,9 +208,14 @@ fi
 
 APT_MOUNT=()
 APT_CONTAINER=''
+DNF_MOUNT=()
+DNF_CONTAINER=''
 if [ "$PKG_KIND" = deb ]; then
     # shellcheck source=tools/ci/apt-wrapper.sh
     . "$REPO_ROOT/tools/ci/apt-wrapper.sh"
+else
+    # shellcheck source=tools/ci/dnf-wrapper.sh
+    . "$REPO_ROOT/tools/ci/dnf-wrapper.sh"
 fi
 
 echo "=== Functional-testing $PKG_FILE on $DISTRO_IMAGE ==="
@@ -251,7 +256,7 @@ if [ "$PKG_KIND" = deb ]; then
     "$APT_CONTAINER" install -y -q python3 python3-venv python3-pip \
         qemu-utils qemu-system-common
 else
-    # Through the dnf wrapper from the mounted repository, because
+    # DNF_CONTAINER is the shared dnf wrapper in CI, because
     # even a local .rpm has its Requires resolved against the
     # repositories of the distro, and a mirror serving metadata that
     # names repodata it has already rotated away failed a Rocky leg of
@@ -267,23 +272,23 @@ else
     # of its own, so that a mirror that stays broken costs one wait per
     # install rather than one per arm. See "Distro mirrors, apt and dnf" in
     # docs/development/ci.md.
-    /workspace/tools/ci/dnf.sh install -y --setopt=install_weak_deps=False "/pkg/$PKG_FILE"
+    "$DNF_CONTAINER" install -y --setopt=install_weak_deps=False "/pkg/$PKG_FILE"
     # The test deps (testtools >= 2.9.1) require Python >= 3.10, but some
     # EL streams (Rocky/RHEL 9) default python3 to 3.9. Install a newer
     # interpreter explicitly; the interpreter is selected below.
-    /workspace/tools/ci/dnf.sh install -y python3.12 python3.12-pip || \
-        DNF_RETRY_TIMEOUT=60 /workspace/tools/ci/dnf.sh install -y python3.11 python3.11-pip || \
+    "$DNF_CONTAINER" install -y python3.12 python3.12-pip || \
+        DNF_RETRY_TIMEOUT=60 "$DNF_CONTAINER" install -y python3.11 python3.11-pip || \
         true
-    /workspace/tools/ci/dnf.sh install -y python3 python3-pip || true
+    "$DNF_CONTAINER" install -y python3 python3-pip || true
     # The package that *provides* qemu-img differs across EL streams.
-    /workspace/tools/ci/dnf.sh install -y qemu-img || \
-        DNF_RETRY_TIMEOUT=60 /workspace/tools/ci/dnf.sh install -y /usr/bin/qemu-img
+    "$DNF_CONTAINER" install -y qemu-img || \
+        DNF_RETRY_TIMEOUT=60 "$DNF_CONTAINER" install -y /usr/bin/qemu-img
     # qemu-storage-daemon is the oracle for the bitmap differential
     # tests. Fedora ships it as its own package; some EL streams do not
     # package it at all, so this is best-effort -- the tests skip
     # cleanly when it is missing rather than erroring.
-    /workspace/tools/ci/dnf.sh install -y qemu-storage-daemon || \
-        DNF_RETRY_TIMEOUT=60 /workspace/tools/ci/dnf.sh install -y /usr/bin/qemu-storage-daemon || \
+    "$DNF_CONTAINER" install -y qemu-storage-daemon || \
+        DNF_RETRY_TIMEOUT=60 "$DNF_CONTAINER" install -y /usr/bin/qemu-storage-daemon || \
         echo "note: qemu-storage-daemon unavailable; bitmap oracle tests will skip"
 fi
 
@@ -473,6 +478,8 @@ docker run --rm \
     -v "$PKG_DIR:/pkg:ro" \
     "${APT_MOUNT[@]}" \
     -e APT_CONTAINER="$APT_CONTAINER" \
+    "${DNF_MOUNT[@]}" \
+    -e DNF_CONTAINER="$DNF_CONTAINER" \
     -e INSTAR_TESTDATA_PATH=/testdata \
     -e INSTAR_BINARY_PATH=/usr/bin/instar \
     -e PKG_KIND="$PKG_KIND" \
