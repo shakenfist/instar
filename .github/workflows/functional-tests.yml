@@ -206,7 +206,8 @@ jobs:
 
       - name: Install Python
         if: steps.python.outputs.missing == 'true'
-        timeout-minutes: 5
+        # The wrapper's retry deadline is five minutes; the rest is the install.
+        timeout-minutes: 8
         uses: shakenfist/actions/apt-install@main
         with:
           packages: python3
@@ -317,7 +318,7 @@ jobs:
       # Every guard step below runs only if this one succeeded.
       - name: Install what the guards need
         id: setup
-        timeout-minutes: 5
+        timeout-minutes: 8
         uses: shakenfist/actions/apt-install@main
         with:
           packages: python3 python3-venv python3-pip python3-yaml jq
@@ -448,17 +449,17 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-replace-once.sh
 
-      - name: Check that every apt-get goes through the shared wrapper
+      - name: Check that every apt-get and dnf goes through a shared wrapper
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: tools/ci/check-direct-apt.sh
+        run: tools/ci/check-direct-installs.sh
 
       - name: Test the apt wrapper shim
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-apt-wrapper.sh
 
-      - name: Test the dnf metadata retry wrapper
+      - name: Test the dnf wrapper shim
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: tools/ci/test-dnf.sh
+        run: tools/ci/test-dnf-wrapper.sh
 
       # The resparsify script runs ahead of every testdata job here, and
       # is also fetched over HTTPS and run against its own clone by
@@ -1131,7 +1132,14 @@ jobs:
             src/target/debian/instar_*.deb \
             ubuntu:22.04
 
+      - name: Find the dnf wrapper
+        id: dnf
+        timeout-minutes: 5
+        uses: shakenfist/actions/dnf-wrapper@main
+
       - name: Run install smoke test on rockylinux:9
+        env:
+          DNF_SH: ${{ steps.dnf.outputs.dnf }}
         run: |
           tools/test-package-install.sh \
             src/target/generate-rpm/instar-*.rpm \
@@ -1352,9 +1360,15 @@ jobs:
           name: instar-packages
           path: ${{ github.workspace }}/packages
 
+      - name: Find the dnf wrapper
+        id: dnf
+        timeout-minutes: 5
+        uses: shakenfist/actions/dnf-wrapper@main
+
       - name: Run the suite on ${{ matrix.distro.image }}
         env:
           APT_GET_SH: ${{ steps.docker.outputs.apt-get }}
+          DNF_SH: ${{ steps.dnf.outputs.dnf }}
           PACKAGE_DIR: ${{ github.workspace }}/packages
           MATRIX_LOG: ${{ github.workspace }}/matrix.log
         run: |

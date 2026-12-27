@@ -101,7 +101,6 @@
 31 31 tools/ci/check-tests-relocatable.sh
 30 30 tools/ci/check-workflow-shell.sh
 26 26 tools/ci/compare-stestr-timing.py
-58 58 tools/ci/dnf.sh
 79 79 tools/ci/fetch-previous-stestr-timing.sh
 62 37 tools/ci/fuzz-tier.sh
 33 33 tools/ci/gitlab-credential.sh
@@ -125,7 +124,6 @@
 20 20 tools/ci/test-check-stestr-run.sh
 17 17 tools/ci/test-check-testdata-fixtures.sh
 18 18 tools/ci/test-check-workflow-shell.sh
-16 16 tools/ci/test-dnf.sh
 16 16 tools/ci/test-generate-stestr-timing.sh
 27 27 tools/ci/test-prepare-testdata.sh
 35 35 tools/ci/test-publish-stestr-timing.sh
@@ -151,7 +149,7 @@
 19 19 tools/snapshot-delete-matrix.sh
 115 80 tools/test-package-functional.sh
 30 30 tools/test-package-install.sh
-56 40 tools/validate-published-release.sh
+38 38 tools/validate-published-release.sh
 19 19 tools/verify-block-device-parity.sh
 30 30 tools/verify-glibc-floor.sh
 52 52 tools/verify-info-output-parity.sh

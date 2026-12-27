@@ -77,8 +77,14 @@ jobs:
         timeout-minutes: 15
         uses: ./.github/actions/install-gh-cli
 
+      - name: Find the dnf wrapper
+        id: dnf
+        timeout-minutes: 5
+        uses: shakenfist/actions/dnf-wrapper@main
+
       - name: Bump the nightly pin if a newer one validates
         env:
           APT_GET_SH: ${{ steps.docker.outputs.apt-get }}
+          DNF_SH: ${{ steps.dnf.outputs.dnf }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: tools/ci/bump-rust-nightly.sh
