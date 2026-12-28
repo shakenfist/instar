@@ -355,7 +355,8 @@ copy lives in shakenfist/development at
 - These are not findings:
   - Shell in a workflow `run:` step, a Makefile recipe or a
     Dockerfile, where the format requires it. More than about five
-    lines still belongs in a script.
+    lines is a candidate to move into a script, not a finding that
+    needs a marker.
   - A short filter in awk, sed or jq, a regular expression or a
     database query: languages made to be written inside another.
   - Inline assembly through a language's own facility for it.
@@ -363,7 +364,7 @@ copy lives in shakenfist/development at
     test, or a template for a file being generated. A program the
     container writes out only in order to run it is not data.
 - Anything else needs an exception at the site, in a comment reading
-  `audit-ok: embedded-language -- <reason>`. The reason says why a
+  `audit-ok: embedded-languages -- <reason>`. The reason says why a
   separate file cannot work, such as a script that must reach a host
   as one self-contained file. An embedded program with no marker, or
   a marker whose reason is only brevity or convenience, is a finding.
