@@ -225,10 +225,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/check-test-partition.py",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/check-test-partition.sh",
       "author": "mikal"
     },
@@ -258,10 +254,6 @@
     },
     {
       "path": "tools/ci/compare-stestr-timing.py",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/fetch-previous-stestr-timing.sh",
       "author": "mikal"
     },
     {
@@ -321,10 +313,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/seed-stestr-timing.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/summarise-matrix-entry.sh",
       "author": "mikal"
     },
@@ -349,10 +337,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/test_ci_guard_steps.py",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/test_compare_stestr_timing.py",
       "author": "mikal"
     },
@@ -370,10 +354,6 @@
     },
     {
       "path": "tools/ci/test-check-container-limits.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test-check-devcontainer-pins.sh",
       "author": "mikal"
     },
     {
@@ -401,10 +381,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/test-check-run-guest.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/test-check-stestr-run.sh",
       "author": "mikal"
     },
@@ -414,10 +390,6 @@
     },
     {
       "path": "tools/ci/test-check-tests-relocatable.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test-check-vcpu-cpuid.sh",
       "author": "mikal"
     },
     {
@@ -441,14 +413,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/test-generate-stestr-timing.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test-pick-fuzz-artifact.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/test-prepare-testdata.sh",
       "author": "mikal"
     },
@@ -461,15 +425,7 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/test-replace-once.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/test-report-fuzz-crash.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test-report-nightly-matrix-failure.sh",
       "author": "mikal"
     },
     {
@@ -478,14 +434,6 @@
     },
     {
       "path": "tools/ci/test-resparsify-testdata.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test-seed-stestr-timing.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test-testdata-changed-files.sh",
       "author": "mikal"
     },
     {
@@ -609,10 +557,6 @@
       "author": "mikal"
     },
     {
-      "path": "scripts/create-native-luks-testdata.py",
-      "author": "mikal"
-    },
-    {
       "path": "scripts/create-qcow2-encrypted-testdata.sh",
       "author": "mikal"
     },
@@ -625,35 +569,11 @@
       "author": "mikal"
     },
     {
-      "path": "scripts/create-vhd-testdata.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "scripts/create-vmdk-flat-testdata.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "scripts/create-vmdk-split-testdata.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "scripts/create-vmdk-testdata.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "scripts/differential-fuzz.py",
-      "author": "mikal"
-    },
-    {
       "path": "scripts/extract-fuzz-corpus.py",
       "author": "mikal"
     },
     {
       "path": "scripts/migration-proof.py",
-      "author": "mikal"
-    },
-    {
-      "path": "scripts",
       "author": "mikal"
     }
   ],

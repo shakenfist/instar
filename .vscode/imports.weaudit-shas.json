@@ -1,6 +1,17 @@
 {
   "version": 1,
   "files": {
+    ".flake8": {
+      "sha": "cf7c807de18a9170b83aa2a57d719f8fc3b3935e",
+      "date": "2026-09-04",
+      "imported": {
+        "repo": "shakenfist/development",
+        "reviewer": "mikal",
+        "path": ".flake8",
+        "commit": "727a7dc8d7549850cad210f352164d13ce72ac54",
+        "verified": true
+      }
+    },
     "tools/ci-prune-reviews.sh": {
       "sha": "3c00a9489c0b571bfdd0d1f1170344cfc33b44ff",
       "date": "2026-11-01",

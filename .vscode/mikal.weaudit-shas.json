@@ -157,10 +157,6 @@
       "sha": "49f16535d1cbec22830e32597f4d5a7317cf7149",
       "date": "2026-12-28"
     },
-    "scripts/create-native-luks-testdata.py": {
-      "sha": "2a7b3f703baafe3b1c131452156c21c677b7c675",
-      "date": "2026-12-28"
-    },
     "scripts/create-qcow2-encrypted-testdata.sh": {
       "sha": "0a2615f61009023e0783e7c1c06bdcfc6939d81f",
       "date": "2026-12-28"
@@ -171,26 +167,6 @@
     },
     "scripts/create-qcow2-snapshot-testdata.sh": {
       "sha": "6ff0af58c11ce0f9ff179ce762c35d8c88171986",
-      "date": "2026-12-28"
-    },
-    "scripts/create-vhd-testdata.sh": {
-      "sha": "0c9baa548f51b519a2ace04480d223eb0fcdd2dc",
-      "date": "2026-12-28"
-    },
-    "scripts/create-vmdk-flat-testdata.sh": {
-      "sha": "ae0a6e6bc42d1b25ebfb811ed37e51c0666999fb",
-      "date": "2026-12-28"
-    },
-    "scripts/create-vmdk-split-testdata.sh": {
-      "sha": "74bd1ed0489b7b3d7ad977e73ad72d825b0af5d8",
-      "date": "2026-12-28"
-    },
-    "scripts/create-vmdk-testdata.sh": {
-      "sha": "714b8e6257df7e9f2245a5ce5366118aa0126369",
-      "date": "2026-12-28"
-    },
-    "scripts/differential-fuzz.py": {
-      "sha": "e4746d12ac9b940161cd28fa46f47e23edbfb8fc",
       "date": "2026-12-28"
     },
     "scripts/extract-fuzz-corpus.py": {
@@ -289,10 +265,6 @@
       "sha": "bedf700de25371b583cc2349f75ace77631c7021",
       "date": "2026-12-27"
     },
-    "tools/ci/check-test-partition.py": {
-      "sha": "379589ef3430f890d4f2ce5f2877b96d541df92c",
-      "date": "2026-12-27"
-    },
     "tools/ci/check-test-partition.sh": {
       "sha": "073f0cc1b0bb3361044ac871207cad968d375150",
       "date": "2026-12-27"
@@ -323,10 +295,6 @@
     },
     "tools/ci/compare-stestr-timing.py": {
       "sha": "2ab4b9bd6fdacac7714a7a115492851d77b8a3a3",
-      "date": "2026-12-27"
-    },
-    "tools/ci/fetch-previous-stestr-timing.sh": {
-      "sha": "6860375ee7522dbb8ff85d18ee33210aff4ecaa2",
       "date": "2026-12-27"
     },
     "tools/ci/fuzz-tier.sh": {
@@ -385,20 +353,12 @@
       "sha": "e58725aa00e6c1409b78b20d26e82a78a1146ad8",
       "date": "2026-12-27"
     },
-    "tools/ci/seed-stestr-timing.sh": {
-      "sha": "68f281f7b7df9d3469c426e25a801be7611539d9",
-      "date": "2026-12-27"
-    },
     "tools/ci/summarise-matrix-entry.sh": {
       "sha": "746430ce836672e9b95913fee89cabfda9f10767",
       "date": "2026-12-27"
     },
     "tools/ci/test-check-container-limits.sh": {
       "sha": "bfc8b540ad23de91e6cf2f3df6826e66017c5c59",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test-check-devcontainer-pins.sh": {
-      "sha": "fb0df96001430e681edd0a3caddcf54bfd545833",
       "date": "2026-12-27"
     },
     "tools/ci/test-check-doc-phrases.sh": {
@@ -425,10 +385,6 @@
       "sha": "9d0a3a974c4ca93ee121fffb6756d64b37fe24c6",
       "date": "2026-12-27"
     },
-    "tools/ci/test-check-run-guest.sh": {
-      "sha": "b2ad4d916b67e0b73ab03cb60bc9933a8b0d5237",
-      "date": "2026-12-27"
-    },
     "tools/ci/test-check-stestr-run.sh": {
       "sha": "e53d1b392a01490be0b39271c6c9ea2ed87f09a0",
       "date": "2026-12-27"
@@ -439,10 +395,6 @@
     },
     "tools/ci/test-check-tests-relocatable.sh": {
       "sha": "191522c09df475fcbd8f8c643fe9b5e19b7684d6",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test-check-vcpu-cpuid.sh": {
-      "sha": "c0eb922df49fb9c49d08732073ab6f3d73ea0006",
       "date": "2026-12-27"
     },
     "tools/ci/test-check-vmdk-sparse-geometry.sh": {
@@ -465,14 +417,6 @@
       "sha": "cc172ef321d516123f7c0e6eda22a3b343e20b4e",
       "date": "2026-12-27"
     },
-    "tools/ci/test-generate-stestr-timing.sh": {
-      "sha": "205bafc1832038e444ef3abe06bb6f0cdbc01c3c",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test-pick-fuzz-artifact.sh": {
-      "sha": "a604ebe6d032c56343564743673089a50e95bbed",
-      "date": "2026-12-27"
-    },
     "tools/ci/test-prepare-testdata.sh": {
       "sha": "000cbd3ce7c10b301cb461d0e3d86b478105b47f",
       "date": "2026-12-27"
@@ -485,16 +429,8 @@
       "sha": "fcac00c98aaeb897c51ec28c9fdf4d1a7956f257",
       "date": "2026-12-27"
     },
-    "tools/ci/test-replace-once.sh": {
-      "sha": "b89cfdef235e62d249a4595d7398149c019b65e6",
-      "date": "2026-12-27"
-    },
     "tools/ci/test-report-fuzz-crash.sh": {
       "sha": "4c80fa0b5181a0e33649f750a4fbdddfab3845c2",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test-report-nightly-matrix-failure.sh": {
-      "sha": "8cfe30a1d9efa95e16443a53cf2ab18183dd2331",
       "date": "2026-12-27"
     },
     "tools/ci/test-resparsify-prepared-testdata.sh": {
@@ -503,14 +439,6 @@
     },
     "tools/ci/test-resparsify-testdata.sh": {
       "sha": "90f7448607ce0bc66a0340aa1f7759fbe71a7478",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test-seed-stestr-timing.sh": {
-      "sha": "71fd94eb5a00e582b8439fb97ec705910cc509b4",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test-testdata-changed-files.sh": {
-      "sha": "51b7d74281e1c0fe76225515a61f6a3cc759abc3",
       "date": "2026-12-27"
     },
     "tools/ci/test_check_doc_links.py": {
@@ -531,10 +459,6 @@
     },
     "tools/ci/test_check_test_partition.py": {
       "sha": "ce37037ae5aa6e024bda472be0c18ac6b316a49e",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test_ci_guard_steps.py": {
-      "sha": "415cc1495cf6943066ec0aefc1433ea824dc53aa",
       "date": "2026-12-27"
     },
     "tools/ci/test_compare_stestr_timing.py": {
