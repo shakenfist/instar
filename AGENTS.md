@@ -155,19 +155,19 @@ subformat, so any summary of it is wrong more often than not.
   subdirectory needs an `order.yml` of its own.
 
 - **A new vCPU must be given a guest CPUID.** A fresh KVM vCPU
-  advertises no long mode, so since Linux 6.12.112 every operation fails
-  with `Error: Error(22)` unless `setup_cpuid` is called straight after
-  `create_vcpu`. `tools/ci/check-vcpu-cpuid.py` fails the build
-  otherwise, because no pull-request job starts a guest. See
+  advertises no long mode, so since Linux 6.12.112 an operation fails
+  with `Error: Error(22)` unless the function calling `create_vcpu` also
+  calls `setup_cpuid`, before `set_sregs`.
+  `tools/ci/check-vcpu-cpuid.py` fails the build otherwise. See
   [docs/guest-architecture.md](docs/guest-architecture.md).
 
 - **A run loop enters the guest through `run_guest`, not `vcpu.run()`.**
   An interrupted `KVM_RUN` is how the I/O thread reports a virtqueue it
-  could not read, and `run_guest` renders that recorded failure in place
-  of the bare `EINTR` a direct loop would die with.
-  `tools/ci/check-run-guest.py` fails the build otherwise, because no
-  pull-request job starts a guest. See "A request the host cannot answer"
-  in [docs/guest-architecture.md](docs/guest-architecture.md).
+  could not read, and only `run_guest` renders that failure in place of
+  a bare `EINTR`. The function calling `create_vcpu` must itself call
+  `run_guest`; `tools/ci/check-run-guest.py` fails the build otherwise.
+  See "A request the host cannot answer" in
+  [docs/guest-architecture.md](docs/guest-architecture.md).
 
 - **Editing a workflow needs shellcheck on PATH.** The
   `workflow-shell-lint` hook refuses the commit otherwise, and the
