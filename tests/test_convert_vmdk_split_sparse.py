@@ -413,7 +413,7 @@ class TestConvertVmdkSplitSparsePins(_SplitSparseConvertBase):
                 for geometry, path in zip(geometries, self.extent_paths(descriptor)):
                     with self.subTest(extent=path.name):
                         allocated = self.assert_tables_hold_the_source_grains(path, geometry, source, offset,
-                                                                             f'{case_name}: {path.name}')
+                                                                              f'{case_name}: {path.name}')
                         self.assert_extent_ends_after_its_last_grain(path, geometry, allocated,
                                                                      f'{case_name}: {path.name}')
                     offset += geometry.capacity_sectors * SECTOR
@@ -556,7 +556,7 @@ class TestConvertVmdkSplitSparseAgainstQemuImg(_SplitSparseConvertBase):
             for geometry, path in zip(geometries, self.extent_paths(mine)):
                 with self.subTest(extent=path.name):
                     allocated = self.assert_tables_hold_the_source_grains(path, geometry, source, offset,
-                                                                         path.name)
+                                                                          path.name)
                     self.assert_extent_ends_after_its_last_grain(path, geometry, allocated, path.name)
                 offset += geometry.capacity_sectors * SECTOR
             self.assertEqual(DEFAULT_GRAIN_SECTORS, geometries[-1].overhead_sectors,

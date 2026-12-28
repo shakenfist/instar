@@ -79,7 +79,8 @@ make_log() {
         if [ "${wide_line}" -eq 1 ]; then
             # One enormous line of image bytes, the shape that made the
             # fuzz reporter exceed MAX_ARG_STRLEN and kill its whole job.
-            python3 -c "print('x' * 400000)"
+            head -c 400000 /dev/zero | tr '\0' x
+            echo
         fi
         echo "=============================="
         echo "Failed ${failing_count} tests - output below:"

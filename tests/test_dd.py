@@ -263,7 +263,6 @@ def _assert_dd_parity(
         )
 
 
-
 class TestDdRawSourceLength(InstarTestBase):
     """dd copies a raw source's own length, not the device's capacity.
 

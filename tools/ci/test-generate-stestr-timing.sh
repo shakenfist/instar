@@ -20,6 +20,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GENERATE="${REPO_ROOT}/tools/ci/generate-stestr-timing.py"
+REPOSITORY="${REPO_ROOT}/tools/ci/stestr-repository.py"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
@@ -45,28 +46,13 @@ else
 fi
 
 start "produce a real stestr run to derive from"
-# Two toy unittests with deliberately different durations, discovered
-# through a throwaway .stestr.conf -- not fixtures copied from the
-# real suite, so this test has no dependency on tests/ or testdata.
+# Two toy unittests with deliberately different durations, copied from
+# tools/ci/fixtures/toytests into a scratch directory and discovered
+# through the .stestr.conf there. The pair is deliberately its own tree
+# rather than anything from tests/, so this test has no dependency on
+# tests/ or testdata.
 TOYTESTS="${WORK}/toytests"
-mkdir -p "${TOYTESTS}"
-cat >"${TOYTESTS}/.stestr.conf" <<'EOF'
-[DEFAULT]
-test_path=.
-top_dir=.
-EOF
-cat >"${TOYTESTS}/test_toy.py" <<'EOF'
-import time
-import unittest
-
-
-class TestToy(unittest.TestCase):
-    def test_long(self):
-        time.sleep(1.5)
-
-    def test_short(self):
-        time.sleep(0.1)
-EOF
+cp -R "${REPO_ROOT}/tools/ci/fixtures/toytests" "${TOYTESTS}"
 (cd "${TOYTESTS}" && "${STESTR}" run --concurrency 1 >"${WORK}/toyrun.out" 2>"${WORK}/toyrun.err")
 RC=$?
 if [ "${RC}" -ne 0 ]; then
@@ -82,19 +68,7 @@ ok "toy run completed, repository at ${TOYTESTS}/.stestr holds real durations"
 # module rather than parsing times.dbm's on-disk format directly.
 recorded_duration() {
     local test_id="$1"
-    # get_repo_open takes the directory that HOLDS .stestr/, not
-    # .stestr/ itself -- it appends that suffix internally.
-    "${VENV}/bin/python3" - "${TOYTESTS}" "${test_id}" <<'PY'
-import sys
-
-from stestr.repository import util
-
-repo_dir, test_id = sys.argv[1], sys.argv[2]
-repo = util.get_repo_open(repo_url=repo_dir)
-times = repo.get_test_times([test_id])
-known = times["known"]
-print(known[test_id] if test_id in known else "MISSING")
-PY
+    "${VENV}/bin/python3" "${REPOSITORY}" duration "${TOYTESTS}" "${test_id}"
 }
 
 LONG_RECORDED="$(recorded_duration "test_toy.TestToy.test_long")"
@@ -189,15 +163,7 @@ start "a repository whose times store exists but is empty is refused"
 # The assertion on the message is what pins which of the two branches
 # refused it.
 EMPTYREPO="${WORK}/emptyrepo"
-mkdir -p "${EMPTYREPO}/.stestr"
-"${VENV}/bin/python3" - "${EMPTYREPO}/.stestr/times.dbm" <<'PY'
-import dbm.dumb as dumbdbm
-import sys
-
-# Mode 'c' creates the store and leaves it empty, which is the state
-# stestr's own repository is in before any test has been run.
-dumbdbm.open(sys.argv[1], 'c').close()
-PY
+"${VENV}/bin/python3" "${REPOSITORY}" create-empty-times "${EMPTYREPO}"
 if [ ! -e "${EMPTYREPO}/.stestr/times.dbm.dir" ]; then
     fail "could not create an empty times.dbm to test against"
 elif "${VENV}/bin/python3" "${GENERATE}" "${EMPTYREPO}/.stestr" "${WORK}/should-not-exist.txt" \

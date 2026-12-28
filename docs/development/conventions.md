@@ -34,6 +34,11 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   the `Agent context` check.
 - `actionlint` over `.github/workflows/`, and `shellcheck` over
   `scripts/` and `tools/`.
+- `flake8` over every tracked Python file, wrapped at 120 columns by
+  `.flake8`. The hook is pinned by `rev` in `.pre-commit-config.yaml`,
+  and the `ci-tooling` CI job runs the same hook. It reads only `.py`
+  files, which is one reason for the rule in
+  [Embedded languages](#embedded-languages).
 - `workflow-shell-lint`, which runs `tools/ci/check-workflow-shell.sh`
   and fails when the shell inside a workflow's `run:` blocks is not
   really being linted: when `.github/actionlint.yaml` suppresses a
@@ -460,6 +465,27 @@ The container runs with `--network none`, so a diagram that reaches for a
 remote font or icon pack fails here rather than rendering differently
 depending on the runner.
 
+## Embedded languages
+
+A program in one language does not live inside a file of another: no
+Python in a shell heredoc or a `python3 -c` string. `flake8` reads only
+`.py` files and shellcheck sees the embedded program as a string, so
+nothing checks it. `PUSH-AUDIT.md`'s `embedded-languages` block is the
+policy, including what is not a finding (a short `awk`, `sed` or `jq`
+filter, a workflow's `run:` step, a fixture fed to the guard under test)
+and the `audit-ok: embedded-language -- <reason>` comment an exception
+needs. There are no exceptions in the tree today.
+
+Before writing a helper, check whether one of these already does the job:
+
+- `tools/replace-once.py` replaces one literal in a file, or counts it
+  with `--count`.
+- `scripts/write-pattern.py` fills a fixture file with a byte pattern.
+- `tools/snapshot-qcow2-helper.py` patches and inspects qcow2 metadata
+  for the snapshot harnesses.
+- `tools/ci/stestr-repository.py` reads a stestr repository for the
+  timing tests.
+
 ## CI tooling guards
 
 The `ci-tooling` CI job runs the cheap guards over CI's own tooling:
@@ -604,7 +630,7 @@ review through `import`.
   - `coverage-fuzz.yml`'s `FUZZ_DEADLINE` is computed from a different number of minutes than the job's `timeout-minutes`, which GitHub cannot read back at runtime
 - `tools/ci/test-check-fuzz-targets.sh` - Tests for the registration guard, against a synthetic four-target tree with the three docs pages; the `ci-tooling` CI job runs it
 - `tools/ci/check-run-guest.py` - Fails if a VMM run loop in `src/vmm/src/main.rs` enters the guest other than through `run_guest`, if `run_guest` no longer mentions the I/O thread's recorded failure, or if it finds no run loop at all (a refactor that moved them would otherwise pass). See "A request the host cannot answer" in [guest-architecture.md](../guest-architecture.md)
-- `tools/ci/test-check-run-guest.sh` - Mutation tests for that guard; the `ci-tooling` CI job runs both it and the guard
+- `tools/ci/test_check_run_guest.py`, `tools/ci/test_check_vcpu_cpuid.py` - Mutation tests for that guard and for `check-vcpu-cpuid.py`, sharing `tools/ci/vmm_source_guard.py`; they run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
 - `tools/ci/check-runner-labels.py` - Fails if a job that consumes the testdata disk lacks the `instar` runner label (unless it runs on `claude-code`), if a labelled job does not consume it or lacks `debian-13` and `TESTDATA_REQUIRE_CACHE`, or if a `claude-code` job asks for it; it exits 2 when it finds no consumer or no labelled job, since every rule is vacuous then. Runs in `ci-tooling`. See [the `instar` runner label](../testing/test-images.md#the-instar-runner-label)
 - `tools/ci/test_check_runner_labels.py` - Tests for that guard, one broken fixture per rule; they run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
 - `tools/ci/check-vcpu-cpuid.py` - The sibling source-reading guard for vCPU CPUID setup

@@ -75,13 +75,9 @@ blocks() { stat -c %b "$1"; }
 # An image with a large run of zeros, so that resparsifying it is
 # measurable.
 make_image() {
-    python3 -c "
-import os, sys
-with open(sys.argv[1], 'wb') as f:
-    f.write(os.urandom(65536))
-    f.write(b'\0' * (8 * 1024 * 1024))
-    f.write(os.urandom(65536))
-" "$1"
+    { head -c 65536 /dev/urandom
+      head -c $((8 * 1024 * 1024)) /dev/zero
+      head -c 65536 /dev/urandom; } > "$1"
 }
 
 # Git's own blob writer leaves holes, so a plain checkout of a

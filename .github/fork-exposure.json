@@ -25,7 +25,7 @@
   },
   "functional-tests.yml:ci-tooling": {
     "exposure": "RUNS_PR_CODE",
-    "reason": "Installs packages through the shared apt-install action, which runs sudo apt-get, and runs some sixty guard and self-test scripts from the checkout's tools/ci, tools/audit, tools/mutate and tools/, plus python3 -m unittest over tools/ci. Every script it runs is the branch's copy. Unguarded; a fork's run waits for approval."
+    "reason": "Installs packages through the shared apt-install action, which runs sudo apt-get, and runs some sixty guard and self-test scripts from the checkout's tools/ci, tools/audit, tools/mutate and tools/, plus python3 -m unittest over tools/ci. It also pip installs the branch's tools/ci/pre-commit-requirements.txt into a venv and runs the flake8 hook as the branch's .pre-commit-config.yaml defines it, so the branch chooses both the packages and the hook revision. Every script it runs is the branch's copy. Unguarded; a fork's run waits for approval."
   },
   "functional-tests.yml:build-and-test": {
     "exposure": "RUNS_PR_CODE",

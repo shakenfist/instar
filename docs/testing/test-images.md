@@ -363,7 +363,9 @@ structure or contents the tests need to be exactly known:
   so a regenerated parent invalidates both images above it. The
   generator re-checks both of those links on every run, including the
   runs that rebuild nothing, so a half-finished regeneration fails
-  there rather than in the test suite.
+  there rather than in the test suite. The script runs `qemu-img` and
+  calls the Python generators in `scripts/vhd_testdata/`, where
+  `content.py` holds the sector plan and the structure facts.
 - `create-vmdk-testdata.sh` — Binary VMDK4 with multi-extent descriptor
 - `create-luks-testdata.sh` — LUKS v1 containers with inner formats
 - `create-native-luks-testdata.py` — LUKS v1/v2 with known encrypted

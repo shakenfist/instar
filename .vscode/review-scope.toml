@@ -112,7 +112,7 @@ include = [
     '*.rs', '*.sh', '*.py', '*.pyi', '*.awk', '*.proto', '*.ld',
     '*.md', '*.yml', '*.yaml',
     '*.toml', '*.json', '*.conf',
-    '*.gitignore', '*.gitleaksignore',
+    '*.gitignore', '*.gitleaksignore', '.flake8',
     '*requirements*.txt', 'bindep.txt',
     '*Makefile', '*Dockerfile',
     'tools/comment-block-exclude',

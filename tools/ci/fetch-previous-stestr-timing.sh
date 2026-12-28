@@ -96,6 +96,7 @@ CURRENT="${GITHUB_RUN_ID:-}"
 
 rm -f "${OUTPUT}" "${OUTPUT}.source"
 
+RUN_FIELDS="$(dirname "${BASH_SOURCE[0]}")/gh-run-fields.py"
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "${SCRATCH}"' EXIT
 
@@ -111,19 +112,8 @@ if ! gh run list --workflow "${WORKFLOW}" --branch "${BRANCH}" --limit "${LIMIT}
     exit 0
 fi
 
-# One run per line as "id<TAB>createdAt<TAB>url". python3 rather than jq,
-# because the job that runs this installs python3 for the comparison
-# anyway and jq only on the failure path.
-if ! python3 - "${SCRATCH}/runs.json" > "${SCRATCH}/runs.tsv" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1]) as fh:
-    runs = json.load(fh)
-for run in runs:
-    print(f'{run["databaseId"]}\t{run["createdAt"]}\t{run["url"]}')
-PY
-then
+# One run per line as "id<TAB>createdAt<TAB>url".
+if ! python3 "${RUN_FIELDS}" runs "${SCRATCH}/runs.json" > "${SCRATCH}/runs.tsv"; then
     echo "warning: could not read the run list; no previous measurement to compare against" >&2
     exit 0
 fi
@@ -132,17 +122,7 @@ fi
 # jobs` output at $1, or nothing if the run has no such job. A job still
 # running has no conclusion yet, which is not `success` either.
 job_conclusion() {
-    python3 - "$1" "$2" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1]) as fh:
-    jobs = json.load(fh).get('jobs') or []
-for job in jobs:
-    if job.get('name') == sys.argv[2]:
-        print(job.get('conclusion') or 'unfinished')
-        break
-PY
+    python3 "${RUN_FIELDS}" job-conclusion "$1" "$2"
 }
 
 # The run list is read on descriptor 3 rather than stdin, which the gh

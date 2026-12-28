@@ -178,11 +178,7 @@ case_() {
     [ "${CHECK_PATTERNS}" = 'yes' ] || printf '=== %s\n' "${name}"
 
     local count
-    count="$(python3 -I - "${file}" "${search}" <<'PY'
-import sys
-print(open(sys.argv[1]).read().count(sys.argv[2]))
-PY
-)"
+    count="$(python3 -I tools/replace-once.py --count "${file}" "${search}")"
     if [ "${count}" != '1' ]; then
         printf 'ERROR: %s: %d places to land in %s, expected 1\n' \
             "${name}" "${count}" "${file}" >&2
@@ -195,12 +191,11 @@ PY
         return 0
     fi
 
-    python3 -I - "${file}" "${search}" "${replace}" <<'PY'
-import sys
-path, search, replace = sys.argv[1:4]
-text = open(path).read()
-open(path, 'w').write(text.replace(search, replace, 1))
-PY
+    python3 -I tools/replace-once.py "${file}" "${search}" "${replace}" || {
+        printf 'ERROR: %s: the mutation did not apply to %s\n' "${name}" "${file}" >&2
+        SURVIVORS+=("${name} (mutation did not apply)")
+        return 0
+    }
 
     local status=0 t crate filter
     for t in "${tests[@]}"; do

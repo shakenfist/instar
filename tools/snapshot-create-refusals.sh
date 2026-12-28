@@ -6,6 +6,7 @@
 set -uo pipefail
 
 INSTAR="${INSTAR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/target/release/instar}"
+QCOW2_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/snapshot-qcow2-helper.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
@@ -50,12 +51,7 @@ if printf 'secret123' | qemu-img create -f qcow2 -o encrypt.format=luks,encrypt.
 else
     # Fallback: hand-set crypt_method in a plain image's header.
     qemu-img create -f qcow2 "$WORK/enc.qcow2" 64M >/dev/null 2>&1
-    python3 - "$WORK/enc.qcow2" <<'PY'
-import sys, struct
-p=sys.argv[1]; d=bytearray(open(p,'rb').read())
-struct.pack_into('>I', d, 32, 1)  # crypt_method = 1 (AES)
-open(p,'wb').write(d)
-PY
+    "$QCOW2_HELPER" set-crypt-method "$WORK/enc.qcow2"
     refuse "encryption (hand-set crypt_method)" "$WORK/enc.qcow2"
 fi
 
@@ -68,13 +64,7 @@ refuse "external-data-file" "$WORK/ext.qcow2"
 # Dirty image (hand-flip incompatible_features bit 0).
 qemu-img create -f qcow2 "$WORK/dirty.qcow2" 64M >/dev/null 2>&1
 qemu-io -c "write 0 64k" "$WORK/dirty.qcow2" >/dev/null 2>&1
-python3 - "$WORK/dirty.qcow2" <<'PY'
-import sys, struct
-p=sys.argv[1]; d=bytearray(open(p,'rb').read())
-incompat=struct.unpack_from('>Q', d, 72)[0]
-struct.pack_into('>Q', d, 72, incompat | 0x1)  # INCOMPAT_DIRTY
-open(p,'wb').write(d)
-PY
+"$QCOW2_HELPER" set-dirty "$WORK/dirty.qcow2"
 refuse "dirty-image" "$WORK/dirty.qcow2"
 
 # Non-qcow2 input (raw).
@@ -84,7 +74,7 @@ refuse "non-qcow2-raw" "$WORK/plain.raw"
 # >255-char name (host-side rejection, before the guest runs).
 qemu-img create -f qcow2 "$WORK/longname.qcow2" 64M >/dev/null 2>&1
 qemu-io -c "write 0 64k" "$WORK/longname.qcow2" >/dev/null 2>&1
-LONG=$(python3 -c "print('a'*256)")
+LONG=$(printf 'a%.0s' {1..256})
 before=$(sha256sum "$WORK/longname.qcow2" | awk '{print $1}')
 "$INSTAR" snapshot -c "$LONG" "$WORK/longname.qcow2" >"$WORK/out" 2>&1
 rc=$?

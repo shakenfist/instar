@@ -198,4 +198,3 @@ class TestDifferencingParentWrongFormat(DifferencingTestBase):
                         f'{image_id}: convert of the real chain failed: '
                         f'{stderr!r}'
                     )
-

@@ -26,6 +26,9 @@ Exit status:
 * 3 -- the file could not be read or written, or was not valid UTF-8.
 
 Usage: ``replace-once.py FILE SEARCH REPLACE``
+
+``replace-once.py --count FILE SEARCH`` changes nothing and prints how many
+times SEARCH occurs, for a harness checking that its patterns still land.
 """
 
 import sys
@@ -35,6 +38,18 @@ def fail(message, status):
     """Report `message` on stderr and return `status`."""
     print(f'replace-once: {message}', file=sys.stderr)
     return status
+
+
+def count_occurrences(path, search):
+    """Print how often `search` occurs in `path`; return an exit status."""
+    if not search:
+        return fail('the search string is empty', 2)
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            print(handle.read().count(search))
+    except (OSError, UnicodeDecodeError) as err:
+        return fail(f'{path}: cannot read: {err}', 3)
+    return 0
 
 
 def replace_once(path, search, replace):
@@ -71,7 +86,9 @@ def replace_once(path, search, replace):
 def main(argv):
     """Command line entry point."""
     if len(argv) != 4:
-        return fail('usage: replace-once.py FILE SEARCH REPLACE', 2)
+        return fail('usage: replace-once.py FILE SEARCH REPLACE | --count FILE SEARCH', 2)
+    if argv[1] == '--count':
+        return count_occurrences(argv[2], argv[3])
     return replace_once(argv[1], argv[2], argv[3])
 
 

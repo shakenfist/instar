@@ -24,6 +24,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPLACE_ONCE="${REPO_ROOT}/tools/replace-once.py"
 CHECK_REL="tools/ci/check-devcontainer-pins.sh"
 MANAGER_REL="tools/ci/check-renovate-manager.py"
 DEV_REL="src/.devcontainer/Dockerfile"
@@ -225,15 +226,8 @@ append_chained_unlocked_install() {
 split_install_across_lines() {
     # The same install, rewritten so --locked and the crate spec sit on
     # different physical lines.
-    python3 - "${DEV}" <<'SPLIT'
-import sys
-path = sys.argv[1]
-text = open(path).read()
-old = 'cargo install --locked cargo-audit@'
-new = 'cargo install \\\n        --locked \\\n        cargo-audit@'
-assert text.count(old) == 1, text.count(old)
-open(path, 'w').write(text.replace(old, new))
-SPLIT
+    python3 "${REPLACE_ONCE}" "${DEV}" 'cargo install --locked cargo-audit@' \
+        $'cargo install \\\n        --locked \\\n        cargo-audit@'
 }
 
 comment_inside_continuation() {
@@ -241,17 +235,8 @@ comment_inside_continuation() {
     # inside a backslash continuation, and does not treat it as ending
     # the continuation. Annotating one crate of a multi-crate install is
     # a realistic edit in files this comment-dense, and it is valid.
-    python3 - "${DEV}" <<'INLINE'
-import sys
-path = sys.argv[1]
-text = open(path).read()
-old = 'cargo install --locked cargo-audit@'
-new = ('cargo install --locked \\\n'
-       '    # cargo-audit is the RUSTSEC advisory checker\n'
-       '        cargo-audit@')
-assert text.count(old) == 1, text.count(old)
-open(path, 'w').write(text.replace(old, new))
-INLINE
+    python3 "${REPLACE_ONCE}" "${DEV}" 'cargo install --locked cargo-audit@' \
+        $'cargo install --locked \\\n    # cargo-audit is the RUSTSEC advisory checker\n        cargo-audit@'
 }
 
 quote_pin_value() {
@@ -277,17 +262,10 @@ uncompilable_manager_regex() {
     sed -i 's/depName=(?<depName>\[^\\\\s\]+?)/depName=(?<depName>[^\\\\s]+?(/' "${RENOVATE}"
 }
 narrow_manager_file_patterns() {
-    python3 - "${RENOVATE}" <<'NARROW'
-import json
-import sys
-path = sys.argv[1]
-config = json.load(open(path))
-for manager in config['customManagers']:
-    patterns = manager.get('managerFilePatterns', [])
-    if 'src/.devcontainer/build/Dockerfile' in patterns:
-        patterns.remove('src/.devcontainer/build/Dockerfile')
-json.dump(config, open(path, 'w'), indent=2)
-NARROW
+    local narrowed
+    narrowed="$(jq '(.customManagers[] | select(.managerFilePatterns) | .managerFilePatterns)
+        -= ["src/.devcontainer/build/Dockerfile"]' "${RENOVATE}")"
+    printf '%s\n' "${narrowed}" > "${RENOVATE}"
 }
 wrong_manager_datasource() {
     sed -i 's/datasource=(?<datasource>\[a-z-\]+?)/datasource=(?<datasource>[a-z-]+?)x/' \

@@ -27,6 +27,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SEED="${REPO_ROOT}/tools/ci/seed-stestr-timing.sh"
+REPOSITORY="${REPO_ROOT}/tools/ci/stestr-repository.py"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
@@ -63,22 +64,10 @@ if [ ! -s "${FIXTURE}" ]; then
 fi
 
 # query_duration REPO_DIR TEST_ID -- print the duration stestr's own
-# repository reports for TEST_ID, or "MISSING" if it has none. Reads
-# through stestr's repository module rather than times.dbm directly, so
-# this does not depend on that file's on-disk format.
+# repository reports for TEST_ID, or "MISSING" if it has none.
 query_duration() {
     local repo_dir="$1" test_id="$2"
-    "${VENV}/bin/python3" - "${repo_dir}" "${test_id}" <<'PY'
-import sys
-
-from stestr.repository import util
-
-repo_dir, test_id = sys.argv[1], sys.argv[2]
-repo = util.get_repo_open(repo_url=repo_dir)
-times = repo.get_test_times([test_id])
-known = times["known"]
-print(known[test_id] if test_id in known else "MISSING")
-PY
+    "${VENV}/bin/python3" "${REPOSITORY}" duration "${repo_dir}" "${test_id}"
 }
 
 start "a missing timing file is not an error"
@@ -145,16 +134,8 @@ start "the scheduler actually uses the seeded durations to bin-pack"
 # with another test as a blind scheduler would with these two test ids.
 PART_OUT="$(
     cd "${RUNDIR}" &&
-        "${VENV}/bin/python3" - <<'PY'
-from stestr import scheduler
-from stestr.repository import util
-
-repo = util.get_repo_open(repo_url=".")
-ids = ["demo.TestSeed.test_long", "demo.TestSeed.test_short"]
-partitions = scheduler.partition_tests(ids, 2, repo, None)
-for i, partition in enumerate(partitions):
-    print(i, sorted(partition))
-PY
+        "${VENV}/bin/python3" "${REPOSITORY}" partition . 2 \
+            demo.TestSeed.test_long demo.TestSeed.test_short
 )"
 if echo "${PART_OUT}" | grep -q "0 \['demo.TestSeed.test_long'\]"; then
     ok "the long test was given a worker to itself"

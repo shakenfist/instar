@@ -26,12 +26,13 @@
 20 20 scripts/check-binary-sizes.sh
 19 19 scripts/check-rust.sh
 17 17 scripts/create-qcow2-luks-testdata.sh
-239 144 scripts/create-vhd-testdata.sh
+167 144 scripts/create-vhd-testdata.sh
 23 23 scripts/create-vmdk-flat-testdata.sh
 31 31 scripts/create-vmdk-split-testdata.sh
 239 42 scripts/differential-fuzz.py
 19 19 scripts/extract-fuzz-corpus.py
 86 44 scripts/migration-proof.py
+72 30 scripts/vhd_testdata/content.py
 25 25 src/build.sh
 33 33 src/clippy.toml
 26 26 src/core/src/virtio.rs
@@ -110,7 +111,7 @@
 161 138 tools/ci/publish-stestr-timing.sh
 61 61 tools/ci/push-fuzz-corpus.sh
 84 64 tools/ci/report-fuzz-crash.sh
-111 91 tools/ci/report-nightly-matrix-failure.sh
+110 90 tools/ci/report-nightly-matrix-failure.sh
 19 19 tools/ci/resolve-package.sh
 49 49 tools/ci/resparsify-prepared-testdata.sh
 128 102 tools/ci/resparsify-testdata.sh
@@ -120,7 +121,6 @@
 27 27 tools/ci/summarise-matrix-entry.sh
 21 21 tools/ci/test-check-devcontainer-pins.sh
 16 16 tools/ci/test-check-fuzz-targets.sh
-21 21 tools/ci/test-check-run-guest.sh
 20 20 tools/ci/test-check-stestr-run.sh
 17 17 tools/ci/test-check-testdata-fixtures.sh
 18 18 tools/ci/test-check-workflow-shell.sh

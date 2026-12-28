@@ -594,7 +594,6 @@ class TestConvertManifestImages(InstarTestBase):
                         f'{csize} (unsupported)'
                     )
 
-
     def _test_manifest_convert(self, image_id):
         """Convert a manifest image and cross-validate."""
         image = self.get_image(image_id)
@@ -1744,7 +1743,6 @@ class TestConvertToQcow2ManifestQcow2(InstarTestBase):
                         f'{csize} (unsupported)'
                     )
 
-
     def _test_reencode_qcow2(self, image_id):
         """Re-encode a QCOW2 image and validate."""
         image = self.get_image(image_id)
@@ -2882,7 +2880,7 @@ class TestConvertVmdkStreamOptimized(InstarTestBase):
 
         vsize = self._get_vmdk_info(image.path)
         timeout = max(120, int(120 + (vsize or 0)
-                                / (1024 ** 3) * 10))
+                               / (1024 ** 3) * 10))
 
         with ScratchFile(suffix='.raw') \
                 as instar_raw, \
@@ -2948,7 +2946,7 @@ class TestConvertVmdkStreamOptimized(InstarTestBase):
         vsize = self._get_vmdk_info(image.path)
 
         timeout = max(120, int(120 + (vsize or 0)
-                                / (1024 ** 3) * 10))
+                               / (1024 ** 3) * 10))
 
         with ScratchFile(suffix='.raw') \
                 as qemu_raw:
@@ -3328,7 +3326,7 @@ class TestConvertVmdkCheckOutput(InstarTestBase):
 
             self.assertEqual(
                 result.get('format', '').lower(), 'vmdk',
-                f'Output should be detected as vmdk'
+                'Output should be detected as vmdk'
             )
             self.assertEqual(
                 result.get('check-errors', -1), 0,
@@ -4009,7 +4007,7 @@ class TestConvertVhdxCheckOutput(InstarTestBase):
             self.assertEqual(
                 result.get('format', '').lower(),
                 'vhdx',
-                f'Output should be detected as vhdx'
+                'Output should be detected as vhdx'
             )
             self.assertEqual(
                 result.get('check-errors', -1), 0,
@@ -5373,7 +5371,7 @@ class TestConvertVhdCheckOutput(InstarTestBase):
             self.assertEqual(
                 result.get('format', '').lower(),
                 'vhd',
-                f'Output should be detected as vhd'
+                'Output should be detected as vhd'
             )
             self.assertEqual(
                 result.get('check-errors', -1), 0,
@@ -6055,7 +6053,6 @@ class TestConvertNativeLuks(InstarTestBase):
                 rc, 0,
                 'Wrong passphrase should fail (v1)'
             )
-
 
     def test_convert_native_luks_to_structured_target_is_refused(self):
         """A raw LUKS payload cannot be written as a structured target.

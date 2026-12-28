@@ -217,7 +217,7 @@ class _SplitSparseBase(InstarTestBase):
         cmd = ['qemu-img', 'create', '-f', 'vmdk', '-o', 'subformat=twoGbMaxExtentSparse', str(path), str(size)]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         self.assertEqual(0, result.returncode, f'qemu-img create of a {size} split-sparse VMDK failed: '
-                                              f'{result.stderr}')
+                         f'{result.stderr}')
 
     def files_in(self, directory):
         return sorted(one.name for one in Path(directory).iterdir())

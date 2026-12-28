@@ -512,7 +512,7 @@ def _run_vhdx_convert(qemu_img, case: dict, workdir: Path) -> dict:
         result['summary'] = _vhdx_summary(image)
         result['check_rc'] = _check_rc(qemu_img, 'vhdx', image, workdir)
         result['compare_rc'] = run_command([qemu_img, 'compare', '-f', 'raw', '-F', 'vhdx', source, image],
-                                    workdir).returncode
+                                           workdir).returncode
     return result
 
 
@@ -1060,7 +1060,7 @@ def _run_vmdk_convert(qemu_img, case: dict, workdir: Path) -> dict:
     result.update(split_image_reduction(image))
     result['check_rc'] = _check_rc(qemu_img, 'vmdk', image, workdir)
     result['compare_rc'] = run_command([qemu_img, 'compare', '-f', 'raw', '-F', 'vmdk', source, image],
-                                      workdir).returncode
+                                       workdir).returncode
     return result
 
 

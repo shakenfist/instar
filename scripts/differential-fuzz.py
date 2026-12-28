@@ -232,7 +232,7 @@ def _dmg_build_plist(mish_blocks):
 
 
 def _dmg_build_koly(data_fork_offset, data_fork_length, xml_offset, xml_length,
-                     sector_count, rsrc_fork_length=0, rsrc_fork_offset=0):
+                    sector_count, rsrc_fork_length=0, rsrc_fork_offset=0):
     """Build the 512-byte big-endian koly trailer.
 
     Ported from generate-dmg-fixtures.py's build_koly.
@@ -4236,8 +4236,7 @@ def _rebase_option_picker(rng):
     if rng.random() < 0.3:
         create_options.append('lazy_refcounts=on')
 
-    return overlay_size, new_backing_name, new_backing_size, \
-           flags, create_options
+    return overlay_size, new_backing_name, new_backing_size, flags, create_options
 
 
 def op_rebase(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
@@ -4485,8 +4484,7 @@ def _commit_option_picker(rng):
     create_options.append(f'cluster_size={cs}')
     if rng.random() < 0.3:
         create_options.append('lazy_refcounts=on')
-    return target, overlay_size, explicit_base, seed_spec, \
-           create_options
+    return target, overlay_size, explicit_base, seed_spec, create_options
 
 
 def op_commit(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
@@ -5859,7 +5857,7 @@ def op_repair(instar_bin, instar_copy, qemu_copy, fmt, timeout, rng):
 # ---------------------------------------------------------------------------
 
 def run_iteration(instar_bin, workdir, rng, iteration, timeout,
-                   libyal_tools=None, operations=None):
+                  libyal_tools=None, operations=None):
     """Run one fuzzing iteration. Returns (divergence_dict, attrs) or
     (None, attrs) on success.
 

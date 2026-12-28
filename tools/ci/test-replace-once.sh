@@ -77,6 +77,31 @@ if [ $? -ne 3 ]; then
     FAILURES=$((FAILURES + 1))
 fi
 
+# --count reports without editing, whatever the count is.
+check_count() {
+    # check_count EXPECTED_STATUS EXPECTED_OUTPUT CONTENT SEARCH
+    local want_status="$1" want_output="$2" content="$3" search="$4"
+    local file="${WORK}/counted.txt" got_status got_output
+    printf '%s' "${content}" >"${file}"
+    got_output="$(python3 "${SCRIPT}" --count "${file}" "${search}" 2>/dev/null)"
+    got_status=$?
+    if [ "${got_status}" -ne "${want_status}" ] || [ "${got_output}" != "${want_output}" ] \
+            || [ "$(cat "${file}")" != "${content}" ]; then
+        printf 'FAIL --count %q in %q: exit %s, output %q\n' \
+            "${search}" "${content}" "${got_status}" "${got_output}" >&2
+        FAILURES=$((FAILURES + 1))
+    fi
+}
+check_count 0 0 'a b c' 'MISSING'
+check_count 0 1 'a OLD c' 'OLD'
+check_count 0 2 'x OLD y OLD z' 'OLD'
+check_count 2 '' 'a b c' ''
+python3 "${SCRIPT}" --count "${WORK}/does-not-exist" 'a' >/dev/null 2>&1
+if [ $? -ne 3 ]; then
+    echo 'FAIL --count of an unreadable path: wanted exit 3' >&2
+    FAILURES=$((FAILURES + 1))
+fi
+
 # Wrong arity is a usage error, not a silent success.
 python3 "${SCRIPT}" only-one-argument >/dev/null 2>&1
 if [ $? -ne 2 ]; then
