@@ -1234,20 +1234,28 @@ class TestEnvFollowsClaim(unittest.TestCase):
                 [])
 
 
-def _real_test_ids():
+def _real_test_ids(tests_dir=os.path.join(_REPO_ROOT, 'tests')):
     """Test ids as stestr would list them, read from the test files.
 
     Discovery needs a venv; the class and method names are in the
     source, and a pairing only needs to know whether a class still
-    exists under a name some selector can match.
+    exists under a name some selector can match. A directory without an
+    __init__.py is skipped, as stestr skips it.
     """
-    ids = []
-    tests_dir = os.path.join(_REPO_ROOT, 'tests')
+    paths = []
     for name in sorted(os.listdir(tests_dir)):
-        if not name.startswith('test_') or not name.endswith('.py'):
+        path = os.path.join(tests_dir, name)
+        if os.path.isfile(os.path.join(path, '__init__.py')):
+            paths.extend('%s/%s' % (name, inner) for inner in sorted(os.listdir(path)))
+        else:
+            paths.append(name)
+
+    ids = []
+    for path in paths:
+        if not re.match(r'^(test_\w+/)?test_\w+\.py$', path):
             continue
-        with open(os.path.join(tests_dir, name), encoding='utf-8') as f:
-            module = name[:-3]
+        with open(os.path.join(tests_dir, path), encoding='utf-8') as f:
+            module = path[:-3].replace('/', '.')
             current = None
             for line in f:
                 klass = re.match(r'^class ([A-Za-z0-9_]+)\(', line)
@@ -1258,6 +1266,30 @@ def _real_test_ids():
                 if method and current:
                     ids.append('%s.%s.%s' % (module, current, method.group(1)))
     return ids
+
+
+class RealTestIdsTest(unittest.TestCase):
+    """The reader the environment-pairing tests depend on finds packaged tests."""
+
+    SOURCE = 'class TestX(Base):\n    def test_y(self):\n        pass\n'
+
+    def _ids(self, *names):
+        with tempfile.TemporaryDirectory() as tests_dir:
+            for name in names:
+                path = os.path.join(tests_dir, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write('' if name.endswith('__init__.py') else self.SOURCE)
+            return _real_test_ids(tests_dir)
+
+    def test_reads_flat_and_packaged_modules(self):
+        self.assertEqual(
+            ['test_convert.test_vhd.TestX.test_y', 'test_info.TestX.test_y'],
+            self._ids('test_info.py', 'test_convert/__init__.py', 'test_convert/test_vhd.py',
+                      'base.py', 'helpers/__init__.py', 'helpers/test_inner.py'))
+
+    def test_skips_a_package_without_an_init(self):
+        self.assertEqual([], self._ids('test_convert/test_vhd.py'))
 
 
 if __name__ == '__main__':
