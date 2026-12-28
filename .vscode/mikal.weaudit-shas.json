@@ -69,10 +69,6 @@
       "sha": "5ba0ab2b312e22228efeebb244f978e455d96b0a",
       "date": "2026-12-28"
     },
-    ".github/fork-exposure.json": {
-      "sha": "583be8cefdf19040c237c54897011b10a9f4bc20",
-      "date": "2026-12-28"
-    },
     ".github/fork-posture.json": {
       "sha": "549c9187513a0892764a3b121a148b168bdc4a08",
       "date": "2026-12-28"
@@ -97,10 +93,6 @@
       "sha": "d199e4e868917440bb6f783e6c7036d94897c662",
       "date": "2026-12-26"
     },
-    ".github/workflows/functional-tests.yml": {
-      "sha": "b8e78af6e962c23e9b740a13d6e8839eea337012",
-      "date": "2026-12-28"
-    },
     ".github/workflows/lint.yml": {
       "sha": "9046cfcfa2d6585e9e0e155179063875dc51d015",
       "date": "2026-12-28"
@@ -108,10 +100,6 @@
     ".github/workflows/mermaid-lint.yml": {
       "sha": "b03b52d15c5486cd099dd93c8e75876a03e4fb1f",
       "date": "2026-12-26"
-    },
-    ".github/workflows/nightly-matrix.yml": {
-      "sha": "2f1fba7543b7d265c37401a9066c46c6de49ec2a",
-      "date": "2026-12-28"
     },
     ".github/workflows/pr-re-review.yml": {
       "sha": "589499959b707143a2bc7eae3a4e37abb60cc59e",
@@ -123,10 +111,6 @@
     },
     ".github/workflows/release.yml": {
       "sha": "484096a7aa4756dc903861bcb3a52c85d1a04eae",
-      "date": "2026-12-28"
-    },
-    ".github/workflows/rust-nightly-bump.yml": {
-      "sha": "81e5431686cd9c58c78dd83f27da567c1c10fb60",
       "date": "2026-12-28"
     },
     ".github/workflows/supply-chain.yml": {
