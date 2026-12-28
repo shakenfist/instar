@@ -22,7 +22,9 @@
 //!
 //! An open file description lock belongs to the [`File`] it was taken
 //! on and is released when that `File` is dropped, so every caller must
-//! keep the descriptor alive for as long as it writes. Two descriptors
+//! keep the descriptor alive for as long as it writes. A child forked
+//! while the lock is held has a copy of the descriptor until it execs,
+//! and the lock outlives the drop until then. Two descriptors
 //! opened on one path by the same process conflict with each other, so
 //! only the descriptor a command writes through takes the lock; the
 //! reopen-and-`fsync` and preallocation passes that follow do not.
@@ -181,6 +183,7 @@ mod tests {
     use super::*;
     use std::fs::OpenOptions;
     use std::io::Write;
+    use std::time::{Duration, Instant};
     use tempfile::NamedTempFile;
 
     fn open_rw(path: &Path) -> File {
@@ -213,8 +216,19 @@ mod tests {
         lock_for_write(&first, tmp.path()).unwrap();
         drop(first);
 
+        // Another test may have forked while `first` was open, and its child
+        // holds the lock until it execs, so a refusal is final only once
+        // that has had ample time to happen.
         let second = open_rw(tmp.path());
-        lock_for_write(&second, tmp.path()).expect("the lock went with the descriptor");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(err) = lock_for_write(&second, tmp.path()) {
+            assert!(is_refusal(&err), "{err}");
+            assert!(
+                Instant::now() < deadline,
+                "the lock outlived its descriptor: {err}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

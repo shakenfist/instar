@@ -2611,15 +2611,18 @@ mod tests {
             );
         }
 
-        // The first store's write locks are held until it is dropped, and
-        // a fresh store on the same files is refused while they are.
-        drop(store);
-
         // And every boundary the table publishes is one the store will
         // not write across. A fresh store per boundary, because the
         // first refusal makes the store's failure stick and every
-        // later write is then refused for that instead.
+        // later write is then refused for that instead. Each has files
+        // of its own: dropping a store does not free its locks while a
+        // child another test forked still holds copies of them.
         for extent in &extents[1..] {
+            let dir = PhysicalTempDir::new();
+            let paths: Vec<PathBuf> = (0..extents.len())
+                .map(|i| dir.path().join(format!("extent{i}")))
+                .collect();
+            let members = table.members(&paths).expect("one file per extent");
             let mut fresh =
                 BackingStore::open_concatenated_rw(&members, &mut CreatedOutputFiles::default())
                     .expect("the laid-out runs open as a store");
