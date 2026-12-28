@@ -189,8 +189,44 @@
       "sha": "6ca4a5e1040f5b26e5237a956408772a60355e9f",
       "date": "2026-12-28"
     },
+    "tools/audit/diff-added-lines.awk": {
+      "sha": "e264bd4a52dd74f95cde83b19fe8000eb8f892e6",
+      "date": "2026-12-28"
+    },
+    "tools/audit/inline-script-check.awk": {
+      "sha": "397ec198ab4f6a0d08606145e877e71a4f93aab6",
+      "date": "2026-12-28"
+    },
     "tools/audit/scope-patch.sh": {
       "sha": "bb1189d6e8f22349c57766d66e44388921e4085a",
+      "date": "2026-12-28"
+    },
+    "tools/audit/source-size.sh": {
+      "sha": "df6f398c98e76a6d6cb7f6d9c79ff5c3b6340ae3",
+      "date": "2026-12-28"
+    },
+    "tools/audit/test-audit-scope.sh": {
+      "sha": "c5ad15e3fcab0f70eebf39ac64942a7b1968b317",
+      "date": "2026-12-28"
+    },
+    "tools/audit/test-diff-added-lines.sh": {
+      "sha": "ceb37d023f2080c378851b4b65e8dbceab2a8eb5",
+      "date": "2026-12-28"
+    },
+    "tools/audit/test-inline-script-check.sh": {
+      "sha": "157d829c8ad3af6c2eff6d617f18b5ca2cbb5711",
+      "date": "2026-12-28"
+    },
+    "tools/audit/test-source-size.sh": {
+      "sha": "16e628b38ec9ccc7543c997258d0158e428ee533",
+      "date": "2026-12-28"
+    },
+    "tools/audit/wave1.sh": {
+      "sha": "4a5ba994043993a1f9eabf51ca48f22bb041de5d",
+      "date": "2026-12-28"
+    },
+    "tools/audit/wave2-mechanical.sh": {
+      "sha": "561e393614c443b539248e26bc47163a2d23f022",
       "date": "2026-12-28"
     },
     "tools/ci/bump-rust-nightly.sh": {
