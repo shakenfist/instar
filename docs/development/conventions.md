@@ -115,9 +115,10 @@ Beyond the Rust hooks, `pre-commit run --all-files` also runs:
   paths` runs it in CI, and its tests are `tools/ci/test_check_doc_order.py`.
 - `test-module-list`, which runs `tools/ci/check-test-modules.py` and
   fails when the "Test modules" section of
-  [the test harness](../testing/harness.md) and the `tests/test_*.py`
-  files on disk disagree: a module with no bullet, a bullet for a module
-  that does not exist, or a module listed twice. It is `always_run`
+  [the test harness](../testing/harness.md) and the test modules on
+  disk disagree: a module with no bullet, a bullet for a module that
+  does not exist, or a module listed twice. It also fails on a badly
+  formed test package (see [Scripts](#scripts)). It is `always_run`
   because deleting a module breaks it too. `Check paths` runs it in CI,
   and its tests run in `ci-tooling`.
 - `binary-sizes`, which checks the built binaries against the guest
@@ -542,7 +543,10 @@ new integration test module or a new integration job, the guard
 validates that the new partition still covers everything; an orphan is
 a hard CI failure. Deliberate exclusions live in an allowlist in
 `tools/ci/check-test-partition.py` (currently just the malicious
-suite). See [running the tests](../testing/running.md).
+suite). The guard also fails on a job or matrix leg that selects no
+tests, a selector naming a missing test, a repeated test id, and a mutation
+harness naming a test that does not exist. See
+[running the tests](../testing/running.md).
 
 ## Review tracking
 
@@ -603,7 +607,9 @@ review through `import`.
 ## Scripts
 
 - `tools/ci/check-doc-order.py` - Holds each `docs/` directory's `order.yml` to the pages beside it (the `doc-order` hook); its tests, `tools/ci/test_check_doc_order.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
-- `tools/ci/check-test-modules.py` - Holds the "Test modules" list in `docs/testing/harness.md` to the `tests/test_*.py` files on disk (the `test-module-list` hook); its tests, `tools/ci/test_check_test_modules.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
+- `tools/ci/check-test-modules.py` - Holds the "Test modules" list in `docs/testing/harness.md` to the `tests/test_*.py` and `tests/test_*/test_*.py` modules on disk (the `test-module-list` hook). A package `tests/test_<name>/` needs an `__init__.py` holding no code, no `tests/test_<name>.py` beside it, only `test_*.py` files besides `__init__.py`, and no Python files in subdirectories; its tests, `tools/ci/test_check_test_modules.py`, run in `ci-tooling` via `python3 -m unittest discover -s tools/ci`
+- `tools/ci/check-mutation-test-ids.py` - Fails if a mutation harness names an integration test that does not exist; `tools/ci/check-test-partition.sh` runs it (see [the differencing mutation harness](../testing/differencing.md#mutation-harness-for-the-differencing-tests)); its tests, `tools/ci/test_check_mutation_test_ids.py`, run in `ci-tooling`
+- `tools/ci/check-moved-tests.sh [--base REV] [--head REV] [--expect-changed NAME] [--expect-dropped REGEX]` - Compares two committed revisions and fails unless code in `tests/` only moved between files. `--base` defaults to the merge base with `origin/develop` and `--head` to `HEAD`. Run it by hand on a pull request that moves tests, and paste the command and its output into the description. It is not a CI step, because it refuses ordinary changes to tests. `--expect-changed` names a change to allow, `--expect-dropped` matches test ids that may go missing, and each fails if it matches nothing. The docstring of `tools/ci/check-moved-tests.py` lists what it cannot see. The tests of that script, `tools/ci/test_check_moved_tests.py`, run in `ci-tooling`
 - `tools/ci/check-container-limits.sh` - Asserts `make -n` renders `--memory`, an equal `--memory-swap` and `--pids-limit` on the containerised Rust test targets (see [running the tests](../testing/running.md)); `ci-tooling` runs it
 - `tools/ci/test-check-container-limits.sh` - Tests that guard against throwaway Makefiles that lose each flag; the `ci-tooling` CI job runs it
 - `scripts/differential-fuzz.py` - Differential fuzzing script (instar vs qemu-img + libyal)
