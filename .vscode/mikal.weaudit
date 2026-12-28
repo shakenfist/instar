@@ -133,10 +133,6 @@
       "author": "mikal"
     },
     {
-      "path": ".github/workflows/export-repo-config.yml",
-      "author": "mikal"
-    },
-    {
       "path": ".github/workflows/mermaid-lint.yml",
       "author": "mikal"
     },
@@ -450,10 +446,6 @@
     },
     {
       "path": ".github/actions/install-gh-cli",
-      "author": "mikal"
-    },
-    {
-      "path": ".github/workflows/release.yml",
       "author": "mikal"
     },
     {

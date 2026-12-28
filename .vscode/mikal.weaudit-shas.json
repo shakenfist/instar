@@ -89,10 +89,6 @@
       "sha": "1d0100656f98cc8770e641e7014dc18f7f645781",
       "date": "2026-12-28"
     },
-    ".github/workflows/export-repo-config.yml": {
-      "sha": "d199e4e868917440bb6f783e6c7036d94897c662",
-      "date": "2026-12-26"
-    },
     ".github/workflows/lint.yml": {
       "sha": "9046cfcfa2d6585e9e0e155179063875dc51d015",
       "date": "2026-12-28"
@@ -108,10 +104,6 @@
     ".github/workflows/prune-reviews.yml": {
       "sha": "e26503ce741b47a1e1fa6edceae8ab710619ac54",
       "date": "2026-12-26"
-    },
-    ".github/workflows/release.yml": {
-      "sha": "484096a7aa4756dc903861bcb3a52c85d1a04eae",
-      "date": "2026-12-28"
     },
     ".github/workflows/supply-chain.yml": {
       "sha": "db57cfb9b0d8ebeb55b8202368c044584767ca64",
