@@ -15,6 +15,10 @@ nothing here, because the failure these guard against -- a test, a
 module or a distro quietly leaving the merge gate -- has no symptom of
 its own. Nothing goes red; CI just gets faster.
 
+It applies to the selectors too: one that selects nothing, or names a
+test that no longer exists, has to fail even where a catch-all job has
+absorbed the tests and every total still adds up.
+
 This file lives under tools/ci/ (outside tests/), so stestr -- whose
 test_path is the tests/ directory -- never discovers it, and it is not
 itself part of the partition it checks.
@@ -94,6 +98,10 @@ MOVED = ('test_convert\\.TestConvertVhdToRaw\\.test_convert_virtualpc_vhd'
          '|test_convert\\.TestConvertVhdCompare\\.test_compare_virtualpc_vhd_vs_raw')
 
 MAKEFILE = MAKEFILE % (MOVED, MOVED)
+
+# The same two as test ids. Any list that is meant to pass needs them: the
+# selectors above name both, and the nightly half selects nothing else.
+MOVED_IDS = [tid.replace('\\.', '.') for tid in MOVED.split('|')]
 
 # A distro list in the shape of the real ones, comments and all -- those
 # comments are the reason the two lists are copies rather than a shared
@@ -225,7 +233,8 @@ jobs:
           /build/test-venv/bin/stestr run test_oslo_crossval
   # A prose comment of the kind the real workflow carries, mentioning a
   # committed timing file loaded before "stestr run", so that the
-  # comment-stripping in discovery is exercised rather than assumed.
+  # comment-stripping in discovery is exercised rather than assumed. An
+  # unquoted stestr run guard is the form only that stripping rejects.
   package-matrix:
 %s    steps:
       # No MATRIX_SET here: the merge queue takes the entry runner's
@@ -277,8 +286,17 @@ EXCLUDE_RE='(test_info_malicious|test_bench)'
 SELECT_RE=''
 '''
 
+# The least that gives every job and every matrix leg of the fixtures a
+# test to run, so that a test adding one bad id to it can fail for that id
+# and for nothing else.
+MINIMAL_IDS = [
+    'test_info_safe.TestInfo.test_a',          # -> core
+    'test_compare.TestCompare.test_e',         # -> qcow2
+    'test_oslo_crossval.TestOslo.test_f',      # -> core + oslo (overlap)
+] + MOVED_IDS                                  # -> vhd, and the nightly half
+
 # Covers the fixture partition end to end: two tests on the nightly half,
-# one same-class sibling and three unrelated modules on the queue half,
+# one same-class sibling and four unrelated modules on the queue half,
 # and two ids the functional runner excludes from every matrix run.
 MATRIX_IDS = [
     'test_info_safe.TestInfo.test_a',
@@ -288,6 +306,7 @@ MATRIX_IDS = [
     'test_convert.TestConvertVhdCompare.test_compare_virtualpc_vhd_vs_raw',
     'test_convert.TestConvertVhdToRaw.test_convert_vhd_fixed',
     'test_compare.TestCompare.test_e',
+    'test_oslo_crossval.TestOslo.test_f',
     'test_info_malicious.TestMal.test_bomb',
     'test_bench.TestBench.test_speed',
 ]
@@ -382,7 +401,7 @@ class TestPartition(unittest.TestCase):
             'test_convert.TestConvertVhd.test_d',      # -> vhd
             'test_compare.TestCompare.test_e',         # -> qcow2
             'test_oslo_crossval.TestOslo.test_f',      # -> core + oslo (overlap)
-        ]
+        ] + MOVED_IDS                                  # -> vhd, and the nightly half
         rc, out = run_guard(ids)
         self.assertEqual(rc, 0, out)
         self.assertIn('PASS', out)
@@ -393,8 +412,7 @@ class TestPartition(unittest.TestCase):
         # for when it cannot. Here we simulate a module that core's
         # exclude wrongly swallows is not possible; instead test a module
         # excluded by every job by construction.
-        ids = [
-            'test_info_safe.TestInfo.test_a',
+        ids = MINIMAL_IDS + [
             # This one matches the core exclude (looks convert-ish) but is
             # NOT a real convert/compare test, so qcow2/vhd ignore it too:
             'test_convert.TestVhdFooter.test_parse',   # has 'Vhd' but not
@@ -407,8 +425,7 @@ class TestPartition(unittest.TestCase):
         self.assertIn('test_convert.TestVhdFooter.test_parse', out)
 
     def test_allowlisted_malicious_is_not_orphan(self):
-        ids = [
-            'test_info_safe.TestInfo.test_a',
+        ids = MINIMAL_IDS + [
             'test_info_malicious.TestMal.test_bomb',   # excluded everywhere
         ]
         rc, out = run_guard(ids)
@@ -422,8 +439,7 @@ class TestPartition(unittest.TestCase):
         broken_makefile = MAKEFILE.replace(
             '--exclude-regex "(test_convert\\.|test_compare\\.|test_info_malicious)" \\\n',
             '"(test_info_safe\\.|test_create\\.)" \\\n')
-        ids = [
-            'test_info_safe.TestInfo.test_a',          # still included
+        ids = MINIMAL_IDS + [                          # still included
             'test_dd.TestDd.test_window',              # DROPPED by refactor
         ]
         rc, out = run_guard(ids, makefile=broken_makefile)
@@ -488,7 +504,44 @@ class TestMatrixDiscovery(unittest.TestCase):
         # of the suite and would mask a real orphan.
         jobs = guard.discover_jobs(MAKEFILE, WORKFLOW)
         self.assertEqual([j.name for j in jobs if j.include_src == ['so']], [])
+        self.assertEqual([j.name for j in jobs if j.name.startswith('workflow-inline:')],
+                         ['workflow-inline:test_oslo_crossval'])
         self.assertTrue(any('oslo' in j.name for j in jobs))
+
+    def _job_names_with_step(self, step):
+        workflow = WORKFLOW.replace('  oslo-crossval-master:\n    steps:\n',
+                                    '  oslo-crossval-master:\n    steps:\n' + step)
+        self.assertNotEqual(workflow, WORKFLOW)
+        return [j.name for j in guard.discover_jobs(MAKEFILE, workflow)]
+
+    def test_a_step_title_is_not_a_job(self):
+        # Two titles, because either rule alone would pass one of them:
+        # the first is only a title, and the second would be a command if
+        # it were anywhere else.
+        expected = [j.name for j in guard.discover_jobs(MAKEFILE, WORKFLOW)]
+        self.assertIn('workflow-inline:test_oslo_crossval', expected)
+        for title in ('Test the stestr run-integrity guard', 'Repeat stestr run guard'):
+            for step in ('      - name: %s\n        run: true\n' % title,
+                         '      - run: true\n        name: %s\n' % title):
+                with self.subTest(step=step):
+                    self.assertEqual(self._job_names_with_step(step), expected)
+
+    def test_run_has_to_be_a_whole_word(self):
+        # In a command rather than a title, so that only the word boundary
+        # can reject it.
+        expected = [j.name for j in guard.discover_jobs(MAKEFILE, WORKFLOW)]
+        self.assertEqual(
+            self._job_names_with_step('      - run: echo stestr run-integrity guard\n'), expected)
+
+    def test_a_step_title_does_not_run_a_make_target(self):
+        # A target only a title mentions is run by nothing, so its tests
+        # are orphans.
+        workflow = WORKFLOW.replace('- run: make test-container-convert-vhd',
+                                    '- name: Skip make test-container-convert-vhd')
+        self.assertNotEqual(workflow, WORKFLOW)
+        rc, out = run_guard(MATRIX_IDS, workflow=workflow)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('are run by NO pull-request job', out)
 
 
 class TestMatrixPartition(unittest.TestCase):
@@ -504,9 +557,9 @@ class TestMatrixPartition(unittest.TestCase):
     def test_baseline_excludes_what_the_functional_runner_excludes(self):
         rc, out = run_guard(MATRIX_IDS)
         self.assertEqual(rc, 0, out)
-        # Nine ids, less the malicious and benchmark ones no matrix entry
-        # runs: the two halves are compared against seven, not nine.
-        self.assertIn('baseline (what an unselected matrix entry runs): 7 of 9 test ids', out)
+        # Ten ids, less the malicious and benchmark ones no matrix entry
+        # runs: the two halves are compared against eight, not ten.
+        self.assertIn('baseline (what an unselected matrix entry runs): 8 of 10 test ids', out)
 
     def test_test_claimed_by_neither_half_fails(self):
         # The realistic mistake: a seventh test is taken off the gate and
@@ -628,6 +681,159 @@ class TestMatrixPartition(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('are run by NO pull-request job', out)
         self.assertIn('claimed by NO half of it', out)
+
+
+class TestEmptySelections(unittest.TestCase):
+    '''A job or a leg that selects nothing exits 0 having run nothing,
+    and its tests are usually being run by a catch-all instead, so no
+    total is wrong anywhere.'''
+
+    def test_the_minimal_ids_pass(self):
+        # MINIMAL_IDS is what other tests rely on to fail for one reason,
+        # so it has to pass by itself.
+        rc, out = run_guard(MINIMAL_IDS)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('PASS: every pull-request job selects at least one test', out)
+
+    def test_a_make_target_that_selects_nothing_fails(self):
+        broken = MAKEFILE.replace('"test_convert\\.TestConvert.*Vhd"', '"test_convert\\.TestNope"')
+        broken = broken.replace('--exclude-regex "Vhd"', '--exclude-regex "Vhdx"')
+        self.assertNotEqual(broken, MAKEFILE)
+        rc, out = run_guard(MATRIX_IDS, makefile=broken)
+        self.assertEqual(rc, 1, out)
+        # Nothing is orphaned: the neighbouring job absorbed the tests.
+        self.assertIn('PASS: every discovered test is claimed', out)
+        self.assertIn('FAIL: 1 pull-request job(s) select no tests at all:\n'
+                      '  test-container-convert-vhd ', out)
+        self.assertIn('Fix: the tests this selector was written for', out)
+
+    def test_an_inline_job_that_selects_nothing_fails(self):
+        ids = [tid for tid in MATRIX_IDS if 'oslo' not in tid]
+        rc, out = run_guard(ids)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('FAIL: 1 pull-request job(s) select no tests at all:\n'
+                      '  workflow-inline:test_oslo_crossval ', out)
+
+    def test_a_matrix_leg_that_selects_nothing_fails(self):
+        # Both halves written with a wildcard class, so no id is spelled
+        # out for the stale-id check to report, and still complements.
+        broken = MAKEFILE.replace(MOVED, 'test_convert\\.TestGone.*')
+        self.assertNotEqual(broken, MAKEFILE)
+        rc, out = run_guard(MATRIX_IDS, makefile=broken)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('PASS: every test id written out in a selector exists', out)
+        self.assertNotIn('claimed by NO half of it', out)
+        self.assertIn('FAIL: 1 matrix leg(s) select no tests at all:\n'
+                      '  nightly-matrix.yml:nightly-legs (set=nightly) ', out)
+        self.assertIn('Fix: a leg that selects nothing', out)
+
+    def test_a_leg_with_no_selector_and_an_empty_baseline_fails(self):
+        # The functional runner excluding everything leaves the
+        # measurement leg nothing to run, though it selects nothing out.
+        broken = FUNCTIONAL_RUNNER.replace('(test_info_malicious|test_bench)', 'test_')
+        self.assertNotEqual(broken, FUNCTIONAL_RUNNER)
+        rc, out = run_guard(MATRIX_IDS, functional_runner=broken)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('FAIL: 3 matrix leg(s) select no tests at all', out)
+        self.assertIn('  nightly-matrix.yml:measure (set=all) ', out)
+
+
+class TestLiteralIds(unittest.TestCase):
+    '''An id spelled out in a selector goes stale without failing when its
+    test is renamed, and in an exclusion it lets the test back in.'''
+
+    def test_ids_are_read_out_of_the_real_shapes(self):
+        for src in ('^(?:%s)$' % MOVED, '^(?!(?:%s)$)' % MOVED, MOVED,
+                    '\\b%s\\b' % MOVED, MOVED.replace('\\.', '.')):
+            with self.subTest(src=src):
+                self.assertEqual(guard.literal_test_ids(src), MOVED_IDS)
+
+    def test_an_id_in_a_package_is_read_whole(self):
+        self.assertEqual(guard.literal_test_ids('^test_convert\\.test_vhd\\.TestA\\.test_x$'),
+                         ['test_convert.test_vhd.TestA.test_x'])
+
+    def test_patterns_are_not_ids(self):
+        for src in ('(test_convert\\.|test_compare\\.)', 'test_convert\\.TestConvert.*Vhd', 'Vhd',
+                    'test_convert\\.TestA\\.', 'test_convert\\.TestA\\.test_x.*',
+                    'test_convert\\.TestA\\.test_x(_a|_b)', 'test_convert\\.TestA\\.test_x[ab]',
+                    'test_convert\\.TestA\\.test_x?', 'test_convert\\.(?:TestA|TestB)\\.test_x'):
+            with self.subTest(src=src):
+                self.assertEqual(guard.literal_test_ids(src), [])
+
+    def test_a_stale_id_in_both_halves_fails(self):
+        # One of the two tests is renamed. Both halves still select
+        # something and still cover the baseline, with the renamed test
+        # back on the gate.
+        ids = [tid.replace('TestConvertVhdCompare', 'TestConvertVhdMatch') for tid in MATRIX_IDS]
+        rc, out = run_guard(ids)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('PASS: the matrix halves cover the baseline exactly', out)
+        self.assertIn('FAIL: 1 test id(s) written out in a selector do not exist:\n'
+                      '  test_convert.TestConvertVhdCompare.test_compare_virtualpc_vhd_vs_raw  '
+                      '(in test-container-matrix-nightly, test-container-matrix-queue)', out)
+        self.assertIn('Fix: if the test was renamed or moved', out)
+
+    def test_a_stale_id_in_a_pull_request_exclusion_fails(self):
+        broken = MAKEFILE.replace('--exclude-regex "Vhd"',
+                                  '--exclude-regex "(Vhd|test_convert\\.TestGone\\.test_slow)"')
+        self.assertNotEqual(broken, MAKEFILE)
+        rc, out = run_guard(MATRIX_IDS, makefile=broken)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('  test_convert.TestGone.test_slow  (in test-container-convert-qcow2)', out)
+
+    def test_a_matrix_chain_that_does_not_parse_does_not_stop_the_check(self):
+        broken = ENTRY_RUNNER.replace('test-container-matrix-queue', 'test-container-matrix-gate')
+        makefile = MAKEFILE.replace('--exclude-regex "Vhd"',
+                                    '--exclude-regex "(Vhd|test_convert\\.TestGone\\.test_slow)"')
+        rc, out = run_guard(MATRIX_IDS, makefile=makefile, entry_runner=broken)
+        self.assertEqual(rc, 2, out)
+        self.assertIn('  test_convert.TestGone.test_slow  (in test-container-convert-qcow2)', out)
+        self.assertIn('ERROR following the matrix selectors', out)
+
+
+class TestRepeatedIds(unittest.TestCase):
+    def test_a_repeated_id_fails(self):
+        rc, out = run_guard(MATRIX_IDS + ['test_dd.TestDd.test_window'])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('FAIL: 1 test id(s) are listed more than once', out)
+        self.assertIn('    test_dd.TestDd.test_window\n', out)
+        self.assertIn('a test class was probably imported by another module', out)
+        # A repeat is one test in one job, not a test two jobs share.
+        self.assertNotIn('test_dd.TestDd.test_window  ->', out)
+
+    def test_the_other_checks_still_report(self):
+        rc, out = run_guard(MATRIX_IDS + ['test_dd.TestDd.test_window',
+                                          'test_convert.TestVhdFooter.test_parse'])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('are listed more than once', out)
+        self.assertIn('are run by NO pull-request job', out)
+
+
+class TestRenamedModule(unittest.TestCase):
+    '''Splitting the VHD conversion classes out of test_convert, under
+    either name the new module could have, without touching a selector.'''
+
+    def _run_renamed(self, new_module):
+        ids = [re.sub(r'^test_convert\.(?=TestConvertVhd)', new_module, tid) for tid in MATRIX_IDS]
+        self.assertNotEqual(ids, MATRIX_IDS)
+        rc, out = run_guard(ids)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('  test-container-convert-vhd   [', out)
+        self.assertIn('  nightly-matrix.yml:nightly-legs (set=nightly) ', out)
+        self.assertIn('FAIL: 2 test id(s) written out in a selector do not exist', out)
+        # The arithmetic on the halves is satisfied, so it cannot be what
+        # reports this.
+        self.assertNotIn('claimed by NO half of it', out)
+        return out
+
+    def test_a_flat_module_fails(self):
+        out = self._run_renamed('test_convert_vhd.')
+        # The catch-all absorbed them, so there is no orphan to find.
+        self.assertIn('PASS: every discovered test is claimed', out)
+
+    def test_a_packaged_module_fails(self):
+        out = self._run_renamed('test_convert.test_vhd.')
+        self.assertIn('are run by NO pull-request job', out)
 
 
 class TestDistroAxisParsing(unittest.TestCase):
@@ -967,7 +1173,7 @@ class TestEnvFollowsClaim(unittest.TestCase):
              'test_convert.TestConvertQcow.test_c',
              'test_convert.TestConvertVhd.test_d',
              'test_compare.TestCompare.test_e',
-             'test_oslo_crossval.TestOslo.test_f'],
+             'test_oslo_crossval.TestOslo.test_f'] + MOVED_IDS,
             required_env=(('TestInfo', 'INSTAR_REQUIRE_SOMETHING'),))
         self.assertEqual(rc, 1, out)
         self.assertIn('do not travel together', out)
@@ -994,7 +1200,7 @@ class TestEnvFollowsClaim(unittest.TestCase):
              'test_convert.TestConvertQcow.test_c',
              'test_convert.TestConvertVhd.test_d',
              'test_compare.TestCompare.test_e',
-             'test_oslo_crossval.TestOslo.test_f'],
+             'test_oslo_crossval.TestOslo.test_f'] + MOVED_IDS,
             makefile=makefile, workflow=workflow,
             required_env=(('TestInfo', 'INSTAR_REQUIRE_SOMETHING'),))
         self.assertEqual(rc, 0, out)
