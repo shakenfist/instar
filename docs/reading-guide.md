@@ -54,8 +54,10 @@ Worth knowing before you start, rather than deducing a file at a time:
   the region its linker script gives it -- 128KB for `core`, 768KB for
   an operation. A binary that outgrows its region is a corruption bug,
   not a build failure.
-- **Every format crate is `no_std`** except `fetch-protocol`, which
-  runs on the host. They read through `cached_read!`, which generates
+- **Every format crate is `no_std`**; the host-side crates under
+  `src/crates/` (`fetch-protocol`, `confine-probe`) are not. The
+  sector-based parsers -- qcow2, qcow1, vdi, vhd, vhdx, vmdk and
+  parallels -- read through `cached_read!`, which generates
   sector-caching accessors, and allocate, where they must, from
   `bump_allocator!` -- a bump allocator that never frees, which is
   sound only because a guest runs one operation and halts.
@@ -121,8 +123,8 @@ CI machinery described in [development.md](development.md).
 
 ## What this guide cannot explain
 
-`src/vmm/src/main.rs` is 32,000 lines, some 24,000 of them not tests,
-holding around 300 top-level items: argument parsing, VM construction,
+`src/vmm/src/main.rs` is over 30,000 lines, the large majority of them
+not tests, holding several hundred top-level items: argument parsing, VM construction,
 the run loop, and the host-side half of every subcommand. There is no
 order to read it in and no summary of what it is for, because it is not
 one thing. Step 1 above says "`main.rs` for argument parsing, VM

@@ -132,7 +132,8 @@ subformat, so any summary of it is wrong more often than not.
 
 - **A new integration test module needs a CI partition and a bullet in
   the docs.** `tools/ci/check-test-partition.sh` fails if any `test_*.py`
-  test is run by no pull-request job or by two, and the
+  test is run by no pull-request job and holds the merge-queue and
+  nightly distro halves to being exact complements, and the
   `test-module-list` hook refuses the commit until the module appears in
   the "Test modules" section of `docs/testing/harness.md`. A test whose
   teeth depend on an environment variable must be claimed by a job that
