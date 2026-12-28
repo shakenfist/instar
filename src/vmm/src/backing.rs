@@ -2616,7 +2616,8 @@ mod tests {
         // first refusal makes the store's failure stick and every
         // later write is then refused for that instead. Each has files
         // of its own: dropping a store does not free its locks while a
-        // child another test forked still holds copies of them.
+        // child another test forked still holds copies of them, until it
+        // execs or exits.
         for extent in &extents[1..] {
             let dir = PhysicalTempDir::new();
             let paths: Vec<PathBuf> = (0..extents.len())

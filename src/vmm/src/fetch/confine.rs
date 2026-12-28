@@ -345,6 +345,10 @@ mod tests {
     /// sized for one machine is a false failure on a bigger one. The child of
     /// a `fork` has one thread, so nothing else in it opens anything, and
     /// the counts before and after the probes must be equal.
+    ///
+    /// The child also inherits every descriptor the other test threads hold,
+    /// image locks included, so it must stay short-lived: the lock tests in
+    /// `image_lock.rs` and `backing.rs` wait out its copies for ten seconds.
     #[test]
     fn probing_confines_nothing_and_opens_nothing() {
         let mode_before = own_seccomp_mode();
