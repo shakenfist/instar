@@ -687,9 +687,11 @@ so without that assertion the test would be measuring a successful run.
 
 ## Test modules
 
-Every `tests/test_*.py` module, one line each. The list is complete, and
+Every `tests/test_*.py` module, and every `tests/test_*/test_*.py` module
+inside a package, one line each. The list is complete, and
 `tools/ci/check-test-modules.py` fails when it and `tests/` disagree, so a
-new module is added here in the same change.
+new module is added here in the same change. It also fails on a package laid
+out so that its tests would be skipped or run twice.
 
 - `tests/test_adversarial.py` - Adversarial image tests: compression bombs, circular
   backing chains, deep chains, integer overflow triggers, refcount order edges,

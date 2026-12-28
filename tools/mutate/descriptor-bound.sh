@@ -19,7 +19,7 @@
 # other harnesses. Each test runs under `timeout`, and a timeout counts
 # as the mutant being killed.
 #
-# Usage: tools/mutate/descriptor-bound.sh [--check-patterns] [CASE_NAME...]
+# Usage: tools/mutate/descriptor-bound.sh [--list | --check-patterns] [CASE_NAME...]
 # Exits 0 when every case's test failed as it should, 1 naming the
 # mutants that survived. --check-patterns counts every case's search
 # literal without mutating, building or running anything, and is what
@@ -36,13 +36,18 @@ cd "${REPO_ROOT}" || {
 }
 
 CHECK_PATTERNS='no'
+# --list prints a line for each test a case names, in the format of
+# tools/mutate-differencing.sh --list, and changes and builds nothing.
+# tools/ci/check-mutation-test-ids.py reads it.
+LIST_ONLY='no'
 WANTED=()
 for arg in "$@"; do
     case "${arg}" in
         --check-patterns) CHECK_PATTERNS='yes' ;;
+        --list) LIST_ONLY='yes' ;;
         -*)
             printf 'ERROR: unknown option %s\n' "${arg}" >&2
-            printf 'usage: tools/mutate/descriptor-bound.sh [--check-patterns] [CASE_NAME...]\n' >&2
+            printf 'usage: tools/mutate/descriptor-bound.sh [--list | --check-patterns] [CASE_NAME...]\n' >&2
             exit 2
             ;;
         *) WANTED+=("${arg}") ;;
@@ -99,7 +104,7 @@ cleanup() {
 # changes nothing, and it is what pre-commit runs -- over the very files
 # being committed -- so it must not be able to write one of them back
 # from a copy taken a second earlier.
-if [ "${CHECK_PATTERNS}" = 'no' ]; then
+if [ "${CHECK_PATTERNS}" = 'no' ] && [ "${LIST_ONLY}" = 'no' ]; then
     # A run killed hard leaves its copies behind and its mutation in the
     # tree, and a mutation compiles and passes pre-commit. Starting on
     # top of that would back the mutant up as if it were the original.
@@ -157,6 +162,13 @@ case_() {
         return 0
     fi
     RAN=$((RAN + 1))
+    if [ "${LIST_ONLY}" = 'yes' ]; then
+        local target
+        for target in "${tests[@]}"; do
+            printf '%-48s rust %s :: %s\n' "${name}" "${target%%:*}" "${target#*:}"
+        done
+        return 0
+    fi
     [ "${CHECK_PATTERNS}" = 'yes' ] || printf '=== %s\n' "${name}"
 
     local count
@@ -280,6 +292,11 @@ if [ "${#WANTED[@]}" -gt 0 ]; then
         printf '  %s\n' "${ALL_CASES[@]}" >&2
         exit 2
     fi
+fi
+
+if [ "${LIST_ONLY}" = 'yes' ]; then
+    printf '%d cases\n' "${RAN}"
+    exit 0
 fi
 
 if [ "${CHECK_PATTERNS}" = 'yes' ]; then

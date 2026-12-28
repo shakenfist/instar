@@ -95,6 +95,27 @@ be fooled by it, only the time saving is smaller than it looks -- and
 it is recorded here so nobody has to rediscover it from a confusing
 Worker Balance block.
 
+What it asks of the selectors themselves, because a renamed module can
+leave a selector matching nothing while a catch-all job absorbs its
+tests and every total still adds up:
+
+  - Every pull-request job and every matrix leg selects at least one
+    test. There is no way to exempt one, because an empty selection is
+    never something CI was asked to run.
+  - Every test id written out in a selector exists. This covers
+    exclusions too: a stale id in the merge queue's negated list puts
+    the test it used to name back on the gate. Only a whole
+    module.Class.test id counts as written out. A wildcard such as
+    `TestConvert.*Vhd`, a prefix, or ids sharing a factored-out group
+    such as `test_convert\\.(?:TestA|TestB)\\.test_x` name no single
+    test, so those are covered only by the rule above: one that has
+    come to match fewer tests than intended, but still some, is not
+    noticed here.
+  - No test id is listed twice. unittest collects every test class in a
+    module's namespace, imported ones included, so a repeat is a class
+    that runs once for each module that imports it. It shows only in an
+    unfiltered listing, which is what this script has to be given.
+
 The only hand-maintained input is INTENTIONAL_EXCLUSIONS: tests that
 are deliberately not run by any pull-request job. Each entry needs a
 documented reason. That is the human-judgment part and is meant to be
@@ -298,7 +319,7 @@ def _job_text_running(workflows, target):
     for label, text in workflows:
         for key, job_text in split_workflow_jobs(text):
             for m in re.finditer(r'make\s+%s\b' % re.escape(target), job_text):
-                if _in_yaml_comment(job_text, m.start()):
+                if not _is_command(job_text, m.start()):
                     continue
                 out.append(('%s:%s' % (label, key), job_text))
                 break
@@ -417,6 +438,21 @@ def _in_yaml_comment(text, offset):
     return '#' in text[line_start:offset]
 
 
+def _in_step_title(text, offset):
+    '''True if `offset` falls on a `name:` line, which YAML only displays.
+
+    A title is free to describe a command, and one that reads as a job
+    claims whatever tests its words happen to match, hiding any orphan
+    among them.'''
+    line_start = text.rfind('\n', 0, offset) + 1
+    return re.match(r'[ \t]*(?:-[ \t]+)?name:', text[line_start:offset]) is not None
+
+
+def _is_command(text, offset):
+    '''True if workflow text at `offset` can be something a job runs.'''
+    return not _in_yaml_comment(text, offset) and not _in_step_title(text, offset)
+
+
 def discover_jobs(makefile_text, workflow_text):
     '''Build the list of JobSelectors actually exercised on pull requests,
     by reading the workflow for `make test-container-*` invocations and
@@ -425,7 +461,7 @@ def discover_jobs(makefile_text, workflow_text):
 
     targets = []
     for m in re.finditer(r'make\s+(test-container-[a-z0-9-]+)', workflow_text):
-        if _in_yaml_comment(workflow_text, m.start()):
+        if not _is_command(workflow_text, m.start()):
             continue
         if m.group(1) not in targets:
             targets.append(m.group(1))
@@ -435,9 +471,11 @@ def discover_jobs(makefile_text, workflow_text):
 
     # Inline `stestr run` in the workflow (e.g. the oslo-crossval job).
     # The Makefile is parsed separately above; here we only want the
-    # workflow's own direct invocations.
-    for m in re.finditer(r'(/[^\s]*/)?stestr\s+run\b[^\n]*', workflow_text):
-        if _in_yaml_comment(workflow_text, m.start()):
+    # workflow's own direct invocations. `run` has to end at whitespace
+    # because `\b` would also accept a hyphenated word such as
+    # `run-integrity` and read what follows it as a selector.
+    for m in re.finditer(r'(/[^\s]*/)?stestr\s+run(?!\S)[^\n]*', workflow_text):
+        if not _is_command(workflow_text, m.start()):
             continue
         includes, excludes = parse_inline_stestr(m.group(0))
         if includes or excludes:
@@ -597,7 +635,7 @@ def discover_matrix_jobs(makefile_text, workflows, entry_runner_text):
     for label, text in workflows:
         for key, job_text in split_workflow_jobs(text):
             invocations = [m for m in re.finditer(r'run-matrix-entry\.sh', job_text)
-                           if not _in_yaml_comment(job_text, m.start())]
+                           if _is_command(job_text, m.start())]
             if not invocations:
                 continue
             assignments = [m for m in re.finditer(r'MATRIX_SET:\s*\'?([A-Za-z0-9_]+)\'?', job_text)
@@ -665,6 +703,105 @@ def _lines_by_module(test_ids, per_module=5):
     return lines
 
 
+def check_empty_jobs(jobs, test_ids):
+    '''Check that every pull-request job selects something. Returns
+    (rc, lines).'''
+    empty = [job for job in jobs if not any(job.selects(tid) for tid in test_ids)]
+    if not empty:
+        return 0, ['PASS: every pull-request job selects at least one test.']
+    out = ['FAIL: %d pull-request job(s) select no tests at all:' % len(empty)]
+    for job in empty:
+        out.append('  %s   [%s]' % (job.name, job.describe()))
+    out.append('')
+    out.append('Fix: the tests this selector was written for were probably renamed or '
+               'moved to another module, and are now run by some other job or by none. '
+               'Update the selector in the Makefile target (or the inline `stestr run`) '
+               'to match their new ids, or delete the job if its tests are gone.')
+    return 1, out
+
+
+# A whole module.Class.test id, with any package in front of the module.
+# What may follow it is what makes it whole: a quantifier, a group or a
+# further dot there means the text is only the start of a pattern.
+_LITERAL_ID_RE = re.compile(r'(?<![\w.*+?\]}])test_\w+(?:\.\w+)+\.test_\w+(?=[$|)]|\Z)')
+
+
+def literal_test_ids(selector_src):
+    '''The test ids written out in full in a selector's regex source.'''
+    # The zero-width anchors go first: left in, the `b` of a leading `\b`
+    # reads as part of the id.
+    text = re.sub(r'\\[AbZ]', '', selector_src)
+    return _LITERAL_ID_RE.findall(text.replace('\\.', '.'))
+
+
+def matrix_selectors(makefile_text, workflows, entry_runner_text):
+    '''The selectors of the matrix legs that have one, or none at all if
+    the chain to them does not parse, which is check_matrix_partition's
+    failure to report.'''
+    try:
+        legs, _errors, _targets = discover_matrix_jobs(makefile_text, workflows, entry_runner_text)
+    except LookupError:
+        return []
+    return [leg.selector for leg in legs if leg.selector]
+
+
+def check_literal_ids(selectors, test_ids):
+    '''Check that every test id written out in a selector exists. Returns
+    (rc, lines).'''
+    known = set(test_ids)
+    stale = {}
+    for selector in selectors:
+        for src in selector.include_src + selector.exclude_src:
+            for tid in literal_test_ids(src):
+                if tid not in known:
+                    stale.setdefault(tid, set()).add(selector.name)
+    if not stale:
+        return 0, ['PASS: every test id written out in a selector exists.']
+    out = ['FAIL: %d test id(s) written out in a selector do not exist:' % len(stale)]
+    for tid in sorted(stale):
+        out.append('  %s  (in %s)' % (tid, ', '.join(sorted(stale[tid]))))
+    out.append('')
+    out.append('Fix: if the test was renamed or moved, write its new id in every selector '
+               'listed; an exclusion that names nothing lets the test back into the job it '
+               'was kept out of. If the test is gone, delete the id.')
+    return 1, out
+
+
+def check_repeated_ids(test_ids):
+    '''Check that no test id is listed twice. Returns (rc, lines).'''
+    seen, repeated = set(), set()
+    for tid in test_ids:
+        (repeated if tid in seen else seen).add(tid)
+    if not repeated:
+        return 0, ['PASS: no test id is listed more than once.']
+    out = ['FAIL: %d test id(s) are listed more than once, so they run more than once:'
+           % len(repeated)]
+    out.extend(_lines_by_module(sorted(repeated)))
+    out.append('')
+    out.append('Fix: a test class was probably imported by another module, and unittest '
+               'collects every test class it finds in a module. Move what the importing '
+               'module needs into a class or helper module that holds no tests, and import '
+               'that instead.')
+    return 1, out
+
+
+def _empty_leg_lines(legs, baseline):
+    '''Report the matrix legs that run no test, as lines; none if all do.'''
+    empty = [leg for leg in legs
+             if not any(leg.selector is None or leg.selector.selects(tid) for tid in baseline)]
+    if not empty:
+        return []
+    out = ['', 'FAIL: %d matrix leg(s) select no tests at all:' % len(empty)]
+    for leg in empty:
+        out.append('  %s (set=%s)   [%s]' % (leg.label, leg.matrix_set, leg.describe_target()))
+    out.append('')
+    out.append('Fix: a leg that selects nothing means the tests it was given were renamed or '
+               'moved, and another leg may have absorbed them. Update the selector in the '
+               'Makefile target named above; for a leg with no selector, look at EXCLUDE_RE '
+               'in tools/test-package-functional.sh, which leaves nothing to run.')
+    return out
+
+
 def check_matrix_partition(makefile_text, workflows, entry_runner_text,
                            functional_runner_text, test_ids):
     '''Check the merge-queue / nightly split of the distro matrix.
@@ -705,6 +842,11 @@ def check_matrix_partition(makefile_text, workflows, entry_runner_text,
         out.append('FAIL: a matrix leg asks for a selection that does not exist:')
         for err in set_errors:
             out.append('  %s' % err)
+        rc = 1
+
+    empty_legs = _empty_leg_lines(jobs, baseline)
+    if empty_legs:
+        out.extend(empty_legs)
         rc = 1
 
     # A leg of every selecting set must actually exist in a workflow. If
@@ -914,6 +1056,11 @@ def main(argv=None):
         print('ERROR: no test ids on input -- did `stestr list` run?', file=sys.stderr)
         return 2
 
+    # Everything after this counts distinct tests. A repeat left in would
+    # be reported as one test claimed by two jobs, which it is not.
+    repeats_verdict = check_repeated_ids(test_ids)
+    test_ids = list(dict.fromkeys(test_ids))
+
     try:
         jobs = discover_jobs(makefile_text, workflow_text)
     except LookupError as exc:
@@ -978,6 +1125,15 @@ def main(argv=None):
         print()
         print('PASS: every discovered test is claimed by at least one '
               'pull-request job.')
+
+    selectors = jobs + matrix_selectors(makefile_text, workflows, entry_runner_text)
+    for section_rc, lines in (check_empty_jobs(jobs, test_ids),
+                              check_literal_ids(selectors, test_ids),
+                              repeats_verdict):
+        print()
+        for line in lines:
+            print(line)
+        rc = max(rc, section_rc)
 
     # Every recipe that lists its own selection, checked against the run
     # it is the floor for. Also whatever the verdict above was, for the

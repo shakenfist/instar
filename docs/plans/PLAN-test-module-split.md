@@ -1,6 +1,6 @@
 # Splitting the largest test modules
 
-## Status: Not started
+## Status: In progress
 
 ## Prompt
 
@@ -131,17 +131,22 @@ has to move with its class, its case table and its factory.
 5. **The mutation harnesses name tests by id.**
    `tools/mutate-differencing.sh` and
    `tools/mutate/output-integrity.sh` hold ids from three of the five
-   modules. `--check-patterns` runs on every commit but checks only the
+   modules. `--check-patterns`, which hooks and CI run, checks only the
    source patterns, so a stale id shows up only when somebody runs the
    case.
 6. **Test modules import from each other.** `test_convert`,
-   `test_create`, `test_differencing_parent_format` and the split VMDK
-   modules import constants or base classes from other test modules.
+   `test_create`, `test_differencing_parent_format`,
+   `test_rebase_chain_formats`, `test_vmdk_descriptor_refusal` and the
+   split VMDK modules import constants or base classes from other test
+   modules.
 7. **About 35 files name these modules by path**, among them the
    documentation pages, Rust comments and the CI scripts.
 
-Nothing in `REVIEWS.md` is lost: it has no mark on any file in
-`tests/`.
+8. **A package can hide its tests.** stestr ignores a package with no
+   `__init__.py`, and says nothing.
+
+Nothing in `REVIEWS.md` is lost: it has marks on four files in
+`tests/`, and none of them is one of the five.
 
 ## Mission and problem statement
 
@@ -246,7 +251,7 @@ class may move a boundary in this table, and says why in its phase plan.
 
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
-| 1. Guards and move checker | PLAN-test-module-split-phase-01-guards.md | Not started | |
+| 1. Guards and move checker | [PLAN-test-module-split-phase-01-guards.md](PLAN-test-module-split-phase-01-guards.md) | In progress | |
 | 2. Shared constants | PLAN-test-module-split-phase-02-shared.md | Not started | |
 | 3. Convert | PLAN-test-module-split-phase-03-convert.md | Not started | |
 | 4. Differencing | PLAN-test-module-split-phase-04-differencing.md | Not started | |
@@ -271,23 +276,29 @@ rebases over the first. Neither waits for the other.
 Plan at high effort. No test moves in this phase.
 
 - `check-test-partition.py` fails when a job or matrix leg selects no
-  tests, and when an id written out in the nightly selector matches no
-  test. Its own tests gain both cases, and the flat rename above.
+  tests, when an id written out in a selector matches no test, and when
+  a test is listed twice. It also stops reading a workflow step's title
+  as a job, which today hides any orphan with `guard` in its id. Its
+  own tests gain each case, and the flat rename above.
 - `check-test-modules.py` reads packages as well as top-level modules.
   Today it lists only `tests/test_*.py`, so a module inside a package
-  could go undocumented.
+  could go undocumented. It also refuses a package that would hide its
+  tests, such as one with no `__init__.py`.
 - A new check, run in CI, that every test id named by a mutation harness
   exists.
 - `tools/ci/check-moved-tests.py` compares two revisions and fails
-  unless every class and module-level definition is present with
-  identical source text, comments included, and the test ids are the
-  same once the module part is removed. Any exception is named on its
-  command line, so that the pull request shows it. Its tests must show
-  it catching a changed literal, a dropped comment, a dropped decorator,
-  a missing test and a test collected twice.
-- Confirm that `stestr list` and `stestr run` handle a package.
-  `python3 -m unittest discover` was tried on a small example with the
-  same `-t . -s .` layout, and does.
+  unless every module-level statement and comment is present with
+  identical text, every name still refers to the same definition, the
+  test ids are the same once the module inside a package is removed,
+  and each job selects the same tests. Imports and module docstrings
+  are listed for the reviewer instead. Any exception is named on its
+  command line, so that the pull request shows it. It is run by hand on
+  each move, and the pull request that closes the plan deletes it. Its
+  tests must show it catching a changed literal, a dropped comment, a
+  dropped decorator, a missing test and a test collected twice.
+- Rehearse the convert split in a throwaway worktree, to test all of
+  the above. `stestr list` and `stestr run` have been confirmed to
+  handle a package that has an `__init__.py`.
 
 ### Phase 2: Shared constants
 
@@ -351,16 +362,17 @@ the test; this phase takes the rest.
 Runs `PUSH-AUDIT.md` over the union of the recorded ranges. The
 questions specific to this plan are whether any test stopped running,
 whether any test changed what it asserts, and whether any selector,
-script or page still names a module that has gone.
+script or page still names a module that has gone. The pull request
+that closes the plan deletes `check-moved-tests.py`, its wrapper and
+its tests.
 
 ### How a phase is verified
 
 | Check | What it shows |
 |-------|---------------|
-| `tools/ci/check-moved-tests.py` | Every test arrived, unaltered |
-| `tools/ci/check-test-partition.sh` | Each job selects as many tests as before |
+| `tools/ci/check-moved-tests.sh` | Every test arrived unaltered, and each job selects the same tests |
+| `tools/ci/check-test-partition.sh` | No test is unclaimed or repeated, no selection is empty, and every test a harness names exists |
 | `make test-integration` | The suite passes with the same number of passes and skips as before the phase |
-| Mutation harness id check | Every named test still exists |
 | `pre-commit run --all-files` | The module list, ratchets and links agree |
 
 <!-- shared-block: plan-push-audit-phase v5 -->

@@ -346,10 +346,12 @@ repos:
         always_run: true
 
       # The "Test modules" list in docs/testing/harness.md names every
-      # tests/test_*.py module. A list that looks complete is read as
-      # complete, so one that silently drifts reports modules missing
-      # from the suite (#933). always_run because deleting or renaming a
-      # module breaks it too, and a deleted file matches no filter.
+      # test module, packaged ones included. A list that looks complete
+      # is read as complete, so one that silently drifts reports modules
+      # missing from the suite (#933). It also refuses a package laid
+      # out so that its tests are skipped or run twice. always_run
+      # because deleting or renaming a module breaks it too, and a
+      # deleted file matches no filter.
       - id: test-module-list
         name: The documented test module list matches tests/
         entry: python3 -I tools/ci/check-test-modules.py
