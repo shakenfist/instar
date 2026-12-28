@@ -13,3 +13,4 @@
 - PLAN-543-merge-queue-path.md: Cutting the merge queue's critical path
 - PLAN-611-backing-path-oracle.md: Backing-path resolution oracle
 - PLAN-654-subcluster-classification.md: One subcluster classification for qcow2
+- PLAN-vmm-main-split.md: Splitting the VMM's main.rs
