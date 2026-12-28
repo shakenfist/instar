@@ -156,8 +156,8 @@ subformat, so any summary of it is wrong more often than not.
 
 - **A new vCPU must be given a guest CPUID.** A fresh KVM vCPU
   advertises no long mode, so since Linux 6.12.112 an operation fails
-  with `Error: Error(22)` unless the function calling `create_vcpu` also
-  calls `setup_cpuid`, before `set_sregs`.
+  with `Error: Error(22)` unless the function calling `create_vcpu` calls
+  `setup_cpuid` and then `set_sregs` itself.
   `tools/ci/check-vcpu-cpuid.py` fails the build otherwise. See
   [docs/guest-architecture.md](docs/guest-architecture.md).
 

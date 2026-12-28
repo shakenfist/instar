@@ -971,7 +971,7 @@ until 6.12.112 backported validation of EFER against the guest's
 advertised capabilities; since then, omitting it fails every operation
 with `Error: Error(22)` and nothing more informative.
 `tools/ci/check-vcpu-cpuid.py` asserts in CI that each function which
-calls `create_vcpu` also calls `setup_cpuid`, before its `set_sregs`. A
+calls `create_vcpu` itself calls `setup_cpuid` and then `set_sregs`. A
 call in another function does not count. The guard reads every `.rs`
 file in the VMM crate, needs no KVM and no build, and names the faulty
 line.

@@ -70,7 +70,10 @@ What it cannot see:
   - Anything outside the crate's source directory, Cargo.toml included.
 
 Exits 0 when nothing is refused, 1 when something is, and 2 when a revision
-cannot be read, which includes any construct this does not know.
+cannot be read, which includes any construct this does not know. A new
+construct anywhere in the crate can therefore fail ci-tooling, whose tests
+run this over the live source: teach moved_items_rust.py the construct. The
+tool is deleted in phase 9 of the main.rs split.
 """
 
 import argparse

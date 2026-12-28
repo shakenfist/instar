@@ -147,7 +147,7 @@ class VcpuCpuidGuardTest(GuardTestCase):
     def test_a_vcpu_in_a_function_with_no_readable_end(self):
         output = self.assert_rejected(self.with_file(
             'extra.rs', VCPU_FUNCTION.removesuffix('}\n') + ' }\n'))
-        self.assertIn('extra.rs:2: this vCPU is created outside any function', output)
+        self.assertIn('extra.rs:2: run_extra_guest has no closing brace', output)
 
     def test_a_crate_with_no_vcpu(self):
         output = self.assert_rejected(self.replace_everywhere('create_vcpu(', 'other_fn('))

@@ -648,13 +648,14 @@ mod tests {
     /// Every `.rs` file at or below `dir`. Anything unreadable fails the
     /// test, because a file left out is a key nothing classifies.
     fn rust_sources(dir: &Path) -> Vec<PathBuf> {
-        let unreadable = |e: std::io::Error| -> ! { panic!("cannot read {}: {e}", dir.display()) };
+        let unreadable =
+            |path: &Path, e: std::io::Error| -> ! { panic!("cannot read {}: {e}", path.display()) };
         let mut sources = Vec::new();
-        for entry in fs::read_dir(dir).unwrap_or_else(|e| unreadable(e)) {
-            let path = entry.unwrap_or_else(|e| unreadable(e)).path();
+        for entry in fs::read_dir(dir).unwrap_or_else(|e| unreadable(dir, e)) {
+            let path = entry.unwrap_or_else(|e| unreadable(dir, e)).path();
             // Unlike `Path::is_dir`, this reports an error rather than `false`.
             if fs::metadata(&path)
-                .unwrap_or_else(|e| unreadable(e))
+                .unwrap_or_else(|e| unreadable(&path, e))
                 .is_dir()
             {
                 sources.extend(rust_sources(&path));

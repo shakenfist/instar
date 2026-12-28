@@ -79,7 +79,8 @@ def check_vcpus(file):
 
     Assumes one run loop per vCPU. A function that legitimately retries
     create_vcpu, or runs two vCPUs from one loop, trips this and the guard
-    needs amending; adding a run_guest call to quieten it defeats it.
+    needs amending; adding a run_guest call to quieten it defeats it. So
+    does a test that drives a vCPU directly: the guard reads tests too.
     """
     created = {}
     for call in file.calls:
@@ -88,11 +89,17 @@ def check_vcpus(file):
 
     problems = []
     for function, vcpus in created.items():
-        if function is None or function.last is None:
+        if function is None:
             problems.extend(
                 f'{file.path}:{vcpu.line}: this vCPU is created outside any '
                 f'function this guard can read, so it cannot tell how the '
                 f'guest is entered' for vcpu in vcpus)
+            continue
+        if function.last is None:
+            problems.extend(
+                f'{file.path}:{vcpu.line}: {function.name} has no closing '
+                f'brace at the indentation of its `fn`, so this guard cannot '
+                f'tell how it enters the guest' for vcpu in vcpus)
             continue
         loops = sum(1 for call in file.calls
                     if call.kind == 'run_guest' and call.function == function)

@@ -54,10 +54,18 @@ REQUIRED = {
 
 
 def check_vcpu(file, vcpu):
-    """Return what is wrong with one create_vcpu call, or None."""
-    if vcpu.function is None or vcpu.function.last is None:
+    """Return what is wrong with one create_vcpu call, or None.
+
+    A test that legitimately creates a vCPU without a CPUID means amending
+    this guard, not adding a setup_cpuid call to quieten it.
+    """
+    if vcpu.function is None:
         return ('this vCPU is created outside any function this guard can '
                 'read, so it cannot tell whether it is given a CPUID')
+    if vcpu.function.last is None:
+        return (f'{vcpu.function.name} has no closing brace at the '
+                f'indentation of its `fn`, so this guard cannot tell whether '
+                f'it gives this vCPU a CPUID')
 
     following = []
     for call in file.calls:
