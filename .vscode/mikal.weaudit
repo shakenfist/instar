@@ -217,14 +217,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/check-test-modules.py",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/check-test-partition.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/check-testdata-fixtures.sh",
       "author": "mikal"
     },
@@ -318,14 +310,6 @@
     },
     {
       "path": "tools/ci/test_check_install_versions.py",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test_check_test_modules.py",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/test_check_test_partition.py",
       "author": "mikal"
     },
     {

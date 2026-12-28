@@ -305,14 +305,6 @@
       "sha": "18629005abbe5c975f0b7a48e1d55208c82e886e",
       "date": "2026-12-27"
     },
-    "tools/ci/check-test-modules.py": {
-      "sha": "bedf700de25371b583cc2349f75ace77631c7021",
-      "date": "2026-12-27"
-    },
-    "tools/ci/check-test-partition.sh": {
-      "sha": "073f0cc1b0bb3361044ac871207cad968d375150",
-      "date": "2026-12-27"
-    },
     "tools/ci/check-testdata-fixtures.sh": {
       "sha": "239746e826c53579f45669e029af9e92a2ee21dc",
       "date": "2026-12-27"
@@ -491,14 +483,6 @@
     },
     "tools/ci/test_check_install_versions.py": {
       "sha": "089e2b1ad1b2a8c12394afafd69a9e02f833017c",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test_check_test_modules.py": {
-      "sha": "f082eb3e53591ca79cc95ece19c4bdb7ad40eda8",
-      "date": "2026-12-27"
-    },
-    "tools/ci/test_check_test_partition.py": {
-      "sha": "ce37037ae5aa6e024bda472be0c18ac6b316a49e",
       "date": "2026-12-27"
     },
     "tools/ci/test_compare_stestr_timing.py": {
