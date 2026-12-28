@@ -839,7 +839,9 @@ provides a modular architecture with:
  hand: nothing new crosses a crate boundary to be inlined, and the
  `#[inline(never)]` discipline the guest needs is undisturbed. The
  bounce must be at least `sector_size` bytes and must not overlap the
- buffer being read into or written from; those are the two ways to
+ buffer being read into or written from, and `sector_size` must be
+ nonzero (the operations get that from `verify_sector_sizes`); a zero
+ divides by zero, the other two corrupt. Those are the three ways to
  misuse it.
 
 **Chain validation in check (`--chain`):**

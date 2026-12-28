@@ -7367,12 +7367,9 @@ mod tests {
         core::ptr::addr_of_mut!(STAGE_FIXTURE.reads_before_failure).write(reads_before_failure);
     }
 
-    /// A `CallTable` with every function pointer set to a
-    /// trivially-correct stub, so a test can override the one entry it
-    /// cares about.
-    ///
     /// `shared::test_support::stub_call_table()` with
-    /// `get_input_capacity` overridden to report 8 sectors.
+    /// `get_input_capacity` overridden to report 8 sectors; callers
+    /// override further entries as needed.
     fn stub_call_table() -> shared::CallTable {
         unsafe extern "C" fn s_in_cap(_: u32) -> u64 {
             8
