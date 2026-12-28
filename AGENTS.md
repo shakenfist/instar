@@ -178,8 +178,8 @@ subformat, so any summary of it is wrong more often than not.
   [docs/development/ci.md](docs/development/ci.md) give the three
   deliberate exclusions from that list and what an entry has to say.
 
-- **A job that consumes testdata carries three things:** `instar`,
-  `debian-13` and `TESTDATA_REQUIRE_CACHE: '1'` go together on any job
+- **A job that consumes testdata carries three things, unless it runs
+  on the `claude-code` fleet:** `instar`, `debian-13` and `TESTDATA_REQUIRE_CACHE: '1'` go together on any job
   whose own `run:` invokes `prepare-testdata.sh`, and
   `tools/ci/check-runner-labels.py` fails `ci-tooling` otherwise. See
   "The `instar` runner label" in

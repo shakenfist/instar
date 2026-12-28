@@ -38,8 +38,9 @@ Worth knowing before you start, rather than deducing a file at a time:
 
 - **Three binaries, no linking between them.** `instar` is the host
   VMM (`src/vmm/`), `core.bin` is the guest's runtime
-  (`src/core/`), and each subcommand is its own guest binary under
-  `src/operations/`. They are compiled separately and loaded at fixed
+  (`src/core/`), and each sandboxed subcommand is its own guest binary
+  under `src/operations/` (`dd` rides the convert binary and `config`
+  is host-only). They are compiled separately and loaded at fixed
   guest addresses, so their only connection is the byte layout of the
   `#[repr(C)]` types in `src/shared/`.
 - **The call table is the guest's syscall table.** `CallTable` is a
@@ -124,8 +125,8 @@ CI machinery described in [development.md](development.md).
 ## What this guide cannot explain
 
 `src/vmm/src/main.rs` is over 30,000 lines, the large majority of them
-not tests, holding several hundred top-level items: argument parsing, VM construction,
-the run loop, and the host-side half of every subcommand. There is no
+not tests, holding several hundred top-level items: argument parsing,
+VM construction, the run loop, and the host-side half of every subcommand. There is no
 order to read it in and no summary of what it is for, because it is not
 one thing. Step 1 above says "`main.rs` for argument parsing, VM
 construction and the run loop" and that is a third of the truth at
