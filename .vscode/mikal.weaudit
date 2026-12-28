@@ -571,6 +571,14 @@
     {
       "path": "tests/test_amend.py",
       "author": "mikal"
+    },
+    {
+      "path": "tests/test_adversarial.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tests/test_bench.py",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],

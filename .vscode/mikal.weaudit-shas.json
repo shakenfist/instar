@@ -173,8 +173,16 @@
       "sha": "025d7236d7a0cbd9a3a4d6a7c8ca654fb71dd11a",
       "date": "2026-12-28"
     },
+    "tests/test_adversarial.py": {
+      "sha": "9c5b6cd1813f4e285fceeda27f164cb47c963bb7",
+      "date": "2026-12-28"
+    },
     "tests/test_amend.py": {
       "sha": "766e06d33ed9027f3c68889f12f08c074afa712e",
+      "date": "2026-12-28"
+    },
+    "tests/test_bench.py": {
+      "sha": "fcf37a5d2553f4cc1ec933623822d04f11b32c1c",
       "date": "2026-12-28"
     },
     "tools/audit/audit-scope.sh": {
