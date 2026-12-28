@@ -30,7 +30,7 @@
 # test, so a case is a crate rebuild and one test module rather than a
 # full `make instar` and a Python suite.
 #
-# Usage: tools/mutate/address-policy.sh [--check-patterns] [CASE_NAME...]
+# Usage: tools/mutate/address-policy.sh [--list | --check-patterns] [CASE_NAME...]
 # Exits 0 when every case's test failed as it should, 1 naming the
 # mutants that survived.
 #
@@ -50,13 +50,18 @@ cd "${REPO_ROOT}" || {
 }
 
 CHECK_PATTERNS='no'
+# --list prints a line for each test a case names, in the format of
+# tools/mutate-differencing.sh --list, and changes and builds nothing.
+# tools/ci/check-mutation-test-ids.py reads it.
+LIST_ONLY='no'
 WANTED=()
 for arg in "$@"; do
     case "${arg}" in
         --check-patterns) CHECK_PATTERNS='yes' ;;
+        --list) LIST_ONLY='yes' ;;
         -*)
             printf 'ERROR: unknown option %s\n' "${arg}" >&2
-            printf 'usage: tools/mutate/address-policy.sh [--check-patterns] [CASE_NAME...]\n' >&2
+            printf 'usage: tools/mutate/address-policy.sh [--list | --check-patterns] [CASE_NAME...]\n' >&2
             exit 2
             ;;
         *) WANTED+=("${arg}") ;;
@@ -128,7 +133,7 @@ cleanup() {
 # changes nothing, and it is what pre-commit runs -- over the very files
 # being committed -- so it must not be able to write one of them back
 # from a copy taken a second earlier.
-if [ "${CHECK_PATTERNS}" = 'no' ]; then
+if [ "${CHECK_PATTERNS}" = 'no' ] && [ "${LIST_ONLY}" = 'no' ]; then
     # A run killed hard leaves its copies behind and its mutation in the
     # tree, and a mutation compiles and passes pre-commit. Starting on
     # top of that would back the mutant up as if it were the original.
@@ -175,6 +180,13 @@ case_() {
         return 0
     fi
     RAN=$((RAN + 1))
+    if [ "${LIST_ONLY}" = 'yes' ]; then
+        local target
+        for target in "${tests[@]}"; do
+            printf '%-48s rust %s :: %s\n' "${name}" "${target%%:*}" "${target#*:}"
+        done
+        return 0
+    fi
     [ "${CHECK_PATTERNS}" = 'yes' ] || printf '=== %s\n' "${name}"
 
     local count
@@ -396,6 +408,16 @@ case_ 'a-refused-init-datagram-goes-unanswered' "${REMOTE}" \
     };' \
     '    let init_len = socket.recv(&mut init)?; // MUTATED' \
     "${OPENING}::an_init_datagram_the_socket_refuses_is_answered_rather_than_dropped"
+
+if [ "${LIST_ONLY}" = 'yes' ]; then
+    rm -rf -- "${SCRATCH}"
+    if [ "${RAN}" -lt "${#WANTED[@]}" ]; then
+        printf 'ERROR: %d case(s) named on the command line, %d found.\n' "${#WANTED[@]}" "${RAN}" >&2
+        exit 2
+    fi
+    printf '%d cases\n' "${RAN}"
+    exit 0
+fi
 
 if [ "${CHECK_PATTERNS}" = 'yes' ]; then
     printf 'every one of the %d mutation search literals has exactly one place to land\n' \
