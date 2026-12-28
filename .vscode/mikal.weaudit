@@ -309,10 +309,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/rust-feature-tests.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/summarise-matrix-entry.sh",
       "author": "mikal"
     },

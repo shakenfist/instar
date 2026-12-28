@@ -349,10 +349,6 @@
       "sha": "0d276ebeb74caf4fa60d852b654416184c55a3f5",
       "date": "2026-12-27"
     },
-    "tools/ci/rust-feature-tests.sh": {
-      "sha": "e58725aa00e6c1409b78b20d26e82a78a1146ad8",
-      "date": "2026-12-27"
-    },
     "tools/ci/summarise-matrix-entry.sh": {
       "sha": "746430ce836672e9b95913fee89cabfda9f10767",
       "date": "2026-12-27"
