@@ -762,7 +762,7 @@ check_pattern() {
     # full docker-and-testdata run -- and a harness that has rotted
     # quietly is worse than no harness, because its green is trusted.
     local name="$1" relative="$2" search="$3" count
-    count="$(python3 "${HELPER}" --count "${REPO_ROOT}/${relative}" "${search}")" || count='unreadable'
+    count="$(python3 "${HELPER}" --count "${REPO_ROOT}/${relative}" "${search}" 2>&1)" || count="unreadable (${count})"
     # PASS and BROKEN are defined as facts about a mutation that was
     # applied and a test that ran, and neither happens here. A script
     # whose central argument is that a verdict word means exactly one

@@ -204,7 +204,11 @@ case_() {
         return 0
     fi
 
-    python3 -I tools/replace-once.py "${file}" "${search}" "${replace}"
+    python3 -I tools/replace-once.py "${file}" "${search}" "${replace}" || {
+        printf 'ERROR: %s: the mutation did not apply to %s\n' "${name}" "${file}" >&2
+        SURVIVORS+=("${name} (mutation did not apply)")
+        return 0
+    }
 
     BINARY_DIRTY='yes'
     if ! timeout 1800 make instar > "${SCRATCH}/build.log" 2>&1; then

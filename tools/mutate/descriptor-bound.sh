@@ -173,7 +173,11 @@ case_() {
         return 0
     fi
 
-    python3 -I tools/replace-once.py "${file}" "${search}" "${replace}"
+    python3 -I tools/replace-once.py "${file}" "${search}" "${replace}" || {
+        printf 'ERROR: %s: the mutation did not apply to %s\n' "${name}" "${file}" >&2
+        SURVIVORS+=("${name} (mutation did not apply)")
+        return 0
+    }
 
     local status=0 t crate filter
     for t in "${tests[@]}"; do

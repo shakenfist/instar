@@ -46,9 +46,11 @@ else
 fi
 
 start "produce a real stestr run to derive from"
-# Two toy unittests with deliberately different durations, discovered
-# through a throwaway .stestr.conf -- not fixtures copied from the
-# real suite, so this test has no dependency on tests/ or testdata.
+# Two toy unittests with deliberately different durations, copied from
+# tools/ci/fixtures/toytests into a scratch directory and discovered
+# through the .stestr.conf there. The pair is deliberately its own tree
+# rather than anything from tests/, so this test has no dependency on
+# tests/ or testdata.
 TOYTESTS="${WORK}/toytests"
 cp -R "${REPO_ROOT}/tools/ci/fixtures/toytests" "${TOYTESTS}"
 (cd "${TOYTESTS}" && "${STESTR}" run --concurrency 1 >"${WORK}/toyrun.out" 2>"${WORK}/toyrun.err")

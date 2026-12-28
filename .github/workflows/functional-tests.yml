@@ -330,8 +330,9 @@ jobs:
       # any of them does. They are skipped as a group when the setup
       # above did not succeed, where a guard could only fail for want of
       # python3 or jq.
-      # The pre-commit hook rather than flake8 itself, so the version is
-      # written down only in .pre-commit-config.yaml.
+      #
+      # This runs the pre-commit hook rather than flake8 directly, so the
+      # version is pinned in one place: .pre-commit-config.yaml.
       - name: Lint Python
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: |
@@ -638,12 +639,16 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/ci/test-check-doc-phrases.sh
 
-      # Every test_*.py in tools/ci, which is two unattended things: the
-      # fuzz corpus seed builders, which run over adversarial fixtures
-      # chosen to be hostile (one that makes a builder raise seeds
-      # nothing for any target, not just its own), and the stestr timing
-      # comparison, which decides whether the nightly opens a pull
-      # request.
+      # Every test_*.py in tools/ci: the fuzz corpus seed builders, which
+      # run over adversarial fixtures chosen to be hostile (one that makes
+      # a builder raise seeds nothing for any target, not just its own);
+      # the stestr timing comparison, which decides whether the nightly
+      # opens a pull request; and the two VMM source guard mutation
+      # suites (test_check_run_guest.py and test_check_vcpu_cpuid.py,
+      # sharing vmm_source_guard.py), which are the only proof those
+      # guards can fail. They live in this discovery run rather than in
+      # steps of their own so a new suite is picked up without editing
+      # the workflow.
       - name: Test the tools/ci Python helpers
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 -m unittest discover -s tools/ci -t tools/ci -v
