@@ -14,3 +14,4 @@
 - PLAN-611-backing-path-oracle.md: Backing-path resolution oracle
 - PLAN-654-subcluster-classification.md: One subcluster classification for qcow2
 - PLAN-vmm-main-split.md: Splitting the VMM's main.rs
+- PLAN-test-module-split.md: Splitting the largest test modules
