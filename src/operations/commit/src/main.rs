@@ -336,6 +336,10 @@ fn map_growth_error(e: growth::GrowthExecError) -> u32 {
 // Sector-level I/O helpers
 // ---------------------------------------------------------------------------
 
+// Output accesses bounce through `OUTPUT_BOUNCE`, a sector-sized region
+// of its own. Input accesses bounce through the last sector of
+// `DATA_BUF`, which is free between reads because v1's cluster sweep
+// only ever fills the data buffer with sector-sized transfers.
 shared::sector_byte_range! {
     output_read = read_output_byte_range,
     bounce = OUTPUT_BOUNCE as *mut u8,

@@ -1,4 +1,8 @@
-//! Text descriptor builders, and the exact-text tests that pin them.
+//! Text descriptor builders, and the exact-text tests for the
+//! single-extent shapes.
+//!
+//! The split-descriptor exact-text literals stay in `lib.rs`, because
+//! `tools/ci/check-vmdk-split-pins.py` reads that path to extract them.
 
 use crate::{format_u64, format_u64_padded, SplitKind, SplitLayout};
 
@@ -341,11 +345,9 @@ pub fn build_split_descriptor(
 
 /// The exact bytes each single-extent descriptor shape must carry.
 ///
-/// Four builders and five shapes were written out longhand before they
-/// shared a core, so these expectations are transcribed from the text
-/// those four emitted rather than from what the shared core produces.
-/// That is what makes them an oracle: a core that agreed with itself
-/// but not with the descriptors already in the wild would fail here.
+/// These expectations are written out independently of the shared core
+/// rather than derived from it, so a core that agreed with itself but
+/// not with the descriptors already in the wild would fail here.
 #[cfg(test)]
 mod descriptor_text {
     use super::*;

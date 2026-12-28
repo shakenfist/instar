@@ -7371,11 +7371,8 @@ mod tests {
     /// trivially-correct stub, so a test can override the one entry it
     /// cares about.
     ///
-    /// Duplicated from `crates/qcow2`'s test module rather than shared,
-    /// because the type is 40-odd `extern "C"` pointers with distinct
-    /// signatures and `shared` has no test-support surface to put it
-    /// behind. If a third crate needs one, that is the point to factor
-    /// it out.
+    /// `shared::test_support::stub_call_table()` with
+    /// `get_input_capacity` overridden to report 8 sectors.
     fn stub_call_table() -> shared::CallTable {
         unsafe extern "C" fn s_in_cap(_: u32) -> u64 {
             8

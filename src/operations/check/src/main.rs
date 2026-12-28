@@ -4007,6 +4007,9 @@ unsafe fn validate_chain_qcow2_header(
     0
 }
 
+// Repair write-back bounces through `REPAIR_RMW_BOUNCE`, a region used
+// for nothing else; it clobbers only the previous partial-sector
+// transfer.
 shared::sector_byte_range! {
     input_read = read_input_byte_range,
     bounce = REPAIR_RMW_BOUNCE as *mut u8,

@@ -1,11 +1,8 @@
 //! An inert call table for the parser crates' own tests.
 //!
-//! A `CallTable` literal must name all of its entries, and nine sites
-//! each carried a copy that named all of them inertly, so appending one
-//! entry meant nine identical edits elsewhere -- which
-//! `get_output_config` duly needed (#1027). A test now builds on this
-//! base with Rust's functional update syntax, naming only the entries it
-//! drives:
+//! A `CallTable` literal must name all of its entries, so a test builds
+//! on this base with Rust's functional update syntax, naming only the
+//! entries it drives, and a new entry reaches every test from here:
 //!
 //! ```ignore
 //! shared::CallTable {
@@ -13,8 +10,6 @@
 //!     ..shared::test_support::stub_call_table()
 //! }
 //! ```
-//!
-//! so a new entry reaches every one of them from here.
 //!
 //! Gated behind the `test-support` feature, which the crates enable as a
 //! dev-dependency, so none of this reaches a guest binary.

@@ -7212,9 +7212,9 @@ mod tests {
         (raw_end + 7) & !7
     }
 
-    /// Build a CallTable with every function pointer set to a
-    /// trivially-correct stub. Only `read_input_sector` is
-    /// overwritten by callers as needed.
+    /// `shared::test_support::stub_call_table()` with
+    /// `get_input_capacity` overridden to report 8 sectors; callers
+    /// override further entries as needed.
     fn stub_call_table() -> shared::CallTable {
         unsafe extern "C" fn s_in_cap(_: u32) -> u64 {
             8

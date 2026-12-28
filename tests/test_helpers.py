@@ -1038,6 +1038,7 @@ class TestScratchFile(unittest.TestCase):
             self.assertEqual(out.read(), 'trace\n')
         os.unlink(out.name)
 
+
 class TestTestdataRoot(unittest.TestCase):
     """`testdata_root` resolves the checkout the way every caller needs it."""
 

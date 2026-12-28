@@ -175,6 +175,8 @@ fn make_result(config: &BitmapConfig, action: u32, error: u32) -> BitmapResult {
 // Sector-bounce RMW helpers for input slot 0 (copied from snapshot)
 // ---------------------------------------------------------------------------
 
+// `RMW_BOUNCE` is a sector-sized region above `ZERO_BUF` that nothing
+// else uses, so a partial-sector transfer clobbers only the previous one.
 shared::sector_byte_range! {
     input_read = read_input_byte_range,
     bounce = RMW_BOUNCE as *mut u8,
