@@ -1,6 +1,6 @@
 # Splitting the largest test modules
 
-## Status: Not started
+## Status: In progress
 
 ## Prompt
 
@@ -251,7 +251,7 @@ class may move a boundary in this table, and says why in its phase plan.
 
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
-| 1. Guards and move checker | [PLAN-test-module-split-phase-01-guards.md](PLAN-test-module-split-phase-01-guards.md) | Not started | |
+| 1. Guards and move checker | [PLAN-test-module-split-phase-01-guards.md](PLAN-test-module-split-phase-01-guards.md) | In progress | |
 | 2. Shared constants | PLAN-test-module-split-phase-02-shared.md | Not started | |
 | 3. Convert | PLAN-test-module-split-phase-03-convert.md | Not started | |
 | 4. Differencing | PLAN-test-module-split-phase-04-differencing.md | Not started | |

@@ -1,6 +1,6 @@
 # Splitting the largest test modules phase 1: guards and move checker
 
-## Status: Not started
+## Status: In progress
 
 ## Prompt
 
@@ -155,8 +155,8 @@ there in the commit that adds this file:
    | Class | Examples | Result |
    |-------|----------|--------|
    | Allowed | An identical statement in another file | Counted |
-   | Listed | Imports, module docstrings, new or removed files | Printed for the reviewer, exit 0 |
-   | Refused | Any other added, missing or altered statement or comment block | Printed as a diff, exit 1 |
+   | Listed | Imports, module docstrings, new or removed Python files, stale timing rows | Printed for the reviewer, exit 0 |
+   | Refused | Any other added, missing or altered statement or comment block, or any other file | Printed as a diff, exit 1 |
 
    A statement is compared as whole lines, from its first decorator to
    its last line. A comment block between statements is an entry of its
@@ -190,10 +190,11 @@ there in the commit that adds this file:
     being run by hand.
 
 Decision 10 was put to the operator on 2026-12-28, who chose to include
-it. It is the largest part of the checker, and only one name is known to be ambiguous today. The case for
-it is that this is the one way a move can go wrong with every other
-check green: the text matches, the test exists, it runs in the right
-job, and it may still pass while asserting something else.
+it. It is the largest part of the checker, and only one name is known to
+be ambiguous today. The case for it is that this is the one way a move
+can go wrong with every other check green: the text matches, the test
+exists, it runs in the right job, and it may still pass while asserting
+something else.
 
 ## Steps
 
@@ -243,21 +244,21 @@ the branch is pushed.
 
 ## Definition of done
 
-- [ ] `tools/ci/check-test-partition.sh` passes, lists no
+- [x] `tools/ci/check-test-partition.sh` passes, lists no
       `workflow-inline:guard`, and reports 50 tests for `convert-vhd`,
       327 for `convert-qcow2` and 6 for the nightly.
-- [ ] Both renames in the master plan's Situation table fail the guard.
-- [ ] Every partition guard test that existed before still exists.
-- [ ] Deleting a package's `__init__.py` fails `check-test-modules.py`.
-- [ ] Changing any one integration id in a harness fails
+- [x] Both renames in the master plan's Situation table fail the guard.
+- [x] Every partition guard test that existed before still exists.
+- [x] Deleting a package's `__init__.py` fails `check-test-modules.py`.
+- [x] Changing any one integration id in a harness fails
       `check-test-partition.sh`.
-- [ ] `tools/ci/check-moved-tests.sh` over this branch passes with no
+- [x] `tools/ci/check-moved-tests.sh` over this branch passes with no
       `--expect-` option, because this phase changes nothing in
       `tests/`: `git diff --stat origin/develop...HEAD -- tests/` is
       empty.
-- [ ] The rehearsal's eight edits were each refused, and its result is
+- [x] The rehearsal's eight edits were each refused, and its result is
       recorded below.
-- [ ] `python3 -m unittest discover -s tools/ci -t tools/ci` and
+- [x] `python3 -m unittest discover -s tools/ci -t tools/ci` and
       `pre-commit run --all-files` pass.
 
 ## Back brief
@@ -271,4 +272,78 @@ every later pull request will offer in place of a line-by-line review.
 
 ## Rehearsal result
 
-Not yet run.
+Run on 2026-12-29 (AEDT). `test_convert.py` became `test_vhd.py`, 15
+classes in 1,376 lines, and `test_rest.py`, 49 classes in 7,109 lines.
+The commits were made in a throwaway worktree, which has been removed.
+
+Before any selector changed, all three tools failed. The partition guard
+reported 50 orphans, an empty `convert-vhd` job, an empty nightly and 19
+problems with harness ids. Once the selectors, ids and documentation
+were updated, all three passed and the move checker needed no
+`--expect-` option.
+
+All eight edits were refused:
+
+| Edit | Refused by |
+|------|------------|
+| Change a digit in an assertion | Move checker |
+| Delete a comment inside a class | Move checker |
+| Delete a comment between classes | Move checker |
+| Drop a decorator | Move checker |
+| Delete a test | Move checker |
+| Import a test class into the other module | Move checker, partition guard |
+| Delete `__init__.py` | All three |
+| Point an import at a different constant | Move checker |
+
+Five more edits were tried, looking for a way through:
+
+| Edit | Outcome |
+|------|---------|
+| Change a digit in a golden file | Was only listed by file name. The checker now refuses it |
+| Leave the timing rows with their old ids | Was not reported. The checker now lists them |
+| Move a comment above another class | Listed for the reviewer |
+| Point a harness case at a different test that exists | Not reported |
+| Drop the `$$` that ends the queue selector | Not reported, because it selects the same tests today |
+
+The last two are outside `tests/`, so a reviewer reads them in the
+ordinary diff, which is short: the rehearsal changed four Makefile lines
+and four harness lines.
+
+What phase 3 should know:
+
+- `test_convert\.test_vhd\.TestConvert.*Vhd` selects the same 50 tests,
+  and has to go in both the `stestr list` and `stestr run` lines. If VHDX
+  has its own module, the selector has to name both.
+- The harness ids to change are `FIXED_CONVERT` and one literal in
+  `mutate-differencing.sh`, and `NO_CREATE` and `DEVICE` in
+  `output-integrity.sh`.
+- 302 rows of `tests/stestr-timing.txt` change, and the file is sorted.
+- Two class docstrings in `test_adversarial.py` name
+  `tests/test_convert.py`. Correcting them needs `--expect-changed`, once
+  for each class.
+- Nothing checks the mentions in `docs/commentary/reading-order.md`,
+  `output_finish.rs`, `vmdk_create.rs` and `check-testdata-fixtures.sh`.
+- `make clean-tests` does not remove a package's `__pycache__`.
+
+## Execution notes
+
+- 2026-12-29 (AEDT): the operator approved pushing and opening the pull
+  request in advance, provided every item above passes, with the
+  rehearsal output in its description. That replaces the gate after step
+  1e.
+- Step 1a found that `test_prose_about_stestr_run_is_not_a_job` could not
+  fail, and fixed its fixture.
+- Step 1c lists a third kind of target, `check`, for one case in
+  `image-lock.sh` that runs a script. A package is refused as a target:
+  `python3 -m unittest` runs nothing for one and exits non-zero, which a
+  harness counts as a caught mutant.
+- Step 1d does not use `tokenize`. Whatever lies between two statements
+  has to be blank or a comment, and anything else is an error. It goes
+  further than decision 10 by refusing `__file__` used from a different
+  directory, and by telling apart identical functions that call
+  different helpers.
+- Both test lists are made with no testdata visible. The four
+  `test_map.TestMapCrossProfile` tests and the scenario expansions are
+  therefore compared as source only.
+- 52 mutants of the move checker were all caught by its tests, as were
+  five more of the code added after the rehearsal.
