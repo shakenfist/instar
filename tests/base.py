@@ -20,6 +20,7 @@ from helpers.comparators import (
     substitute_testdata_root,
 )
 from helpers.scratch import ScratchFile
+from helpers.testdata import testdata_root
 from helpers.types import TestImage
 
 
@@ -103,19 +104,7 @@ class InstarTestBase(testtools.TestCase):
         with open(manifest_path) as f:
             cls._manifest = json.load(f)
 
-        # Resolve testdata root - can be overridden by environment variable
-        testdata_env = os.environ.get('INSTAR_TESTDATA_PATH')
-        if testdata_env:
-            cls._testdata_root = Path(testdata_env)
-        else:
-            cls._testdata_root = tests_dir.parent.parent / 'instar-testdata'
-
-        if not cls._testdata_root.exists():
-            raise RuntimeError(
-                f'Test data directory not found: {cls._testdata_root}\n'
-                f'Set INSTAR_TESTDATA_PATH environment variable or ensure '
-                f'instar-testdata is a sibling directory.'
-            )
+        cls._testdata_root = testdata_root(require=True)
 
         # Build lookup by image id
         cls._images_by_id = {}

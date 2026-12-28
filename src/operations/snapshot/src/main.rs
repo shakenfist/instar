@@ -252,81 +252,17 @@ unsafe fn finish_with_id(
 // Sector-bounce RMW helpers for input slot 0
 // ---------------------------------------------------------------------------
 
-/// Read `len` bytes from input device `dev` at `byte_offset` into
-/// `dst_ptr`. Sub-sector reads go through the bounce buffer at
-/// `RMW_BOUNCE`. Mirrors commit's `read_input_byte_range`.
-unsafe fn read_input_byte_range(
-    call_table: &CallTable,
-    dev: u32,
-    sector_size: usize,
-    byte_offset: u64,
-    dst_ptr: *mut u8,
-    len: usize,
-) -> bool {
-    if len == 0 {
-        return true;
-    }
-    let bounce_ptr = RMW_BOUNCE as *mut u8;
-    let mut done: usize = 0;
-    let mut cur = byte_offset;
-    while done < len {
-        let sector = cur / sector_size as u64;
-        let in_off = (cur % sector_size as u64) as usize;
-        let take = (sector_size - in_off).min(len - done);
-        if in_off == 0 && take == sector_size {
-            if !(call_table.read_input_sector)(dev, sector, dst_ptr.add(done), sector_size) {
-                return false;
-            }
-        } else {
-            if !(call_table.read_input_sector)(dev, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(bounce_ptr.add(in_off), dst_ptr.add(done), take);
-        }
-        done += take;
-        cur += take as u64;
-    }
-    true
+// Both helpers bounce through `RMW_BOUNCE`, a sector of its own in the
+// memory map that nothing else reads, so a partial-sector transfer
+// clobbers only the one before it.
+shared::sector_byte_range! {
+    input_read = read_input_byte_range,
+    bounce = RMW_BOUNCE as *mut u8,
 }
 
-/// Write `bytes` to input device `dev` at `byte_offset`. Sub-sector
-/// writes go through read-modify-write via the bounce buffer at
-/// `RMW_BOUNCE`. Mirrors commit's `write_input_byte_range`.
-unsafe fn write_input_byte_range(
-    call_table: &CallTable,
-    dev: u32,
-    sector_size: usize,
-    byte_offset: u64,
-    bytes: &[u8],
-) -> bool {
-    if bytes.is_empty() {
-        return true;
-    }
-    let bounce_ptr = RMW_BOUNCE as *mut u8;
-    let mut done: usize = 0;
-    let mut cur = byte_offset;
-    while done < bytes.len() {
-        let sector = cur / sector_size as u64;
-        let in_off = (cur % sector_size as u64) as usize;
-        let take = (sector_size - in_off).min(bytes.len() - done);
-        if in_off == 0 && take == sector_size {
-            if !(call_table.write_input_sector)(dev, sector, bytes.as_ptr().add(done), sector_size)
-            {
-                return false;
-            }
-        } else {
-            if !(call_table.read_input_sector)(dev, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(bytes.as_ptr().add(done), bounce_ptr.add(in_off), take);
-            if !(call_table.write_input_sector)(dev, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-        }
-        done += take;
-        cur += take as u64;
-    }
-    true
+shared::sector_byte_range! {
+    input_write = write_input_byte_range,
+    bounce = RMW_BOUNCE as *mut u8,
 }
 
 fn read_u64_be(buf: &[u8], off: usize) -> u64 {

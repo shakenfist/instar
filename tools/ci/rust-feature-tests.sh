@@ -41,4 +41,5 @@ docker run --rm \
   bash -c 'cargo test --release -p luks --features "decrypt,encrypt" && \
     cargo test --release -p qcow2 --features create && \
     cargo test --release -p qcow2 --features "create,vdi-input,parallels-input,qcow1-input,dmg-input,vhd-input,vhdx-input,vmdk-decompress" && \
+    cargo test --release -p shared --features test-support && \
     cargo test --release -p create'

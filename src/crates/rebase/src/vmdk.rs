@@ -539,7 +539,7 @@ fn rewrite_descriptor(
 
         // Insert missing parent lines right after the first
         // `CID=` line, matching the descriptor layout
-        // create::build_vmdk_descriptor_with_backing emits.
+        // vmdk::build_descriptor_with_backing emits.
         if line.starts_with(b"CID=") && !saw_parent_cid {
             pos = write_parent_cid_line(dest, pos, cid_value)?;
             pos = put_byte(dest, pos, b'\n')?;
@@ -588,7 +588,7 @@ fn write_parent_cid_line(
 ) -> Result<usize, RebaseError> {
     let mut pos = copy_line(dest, pos, b"parentCID=")?;
     let mut buf = [0u8; 8];
-    let hex = format_u32_hex8(parent_cid, &mut buf);
+    let hex = ::vmdk::format_u32_hex8(parent_cid, &mut buf);
     pos = copy_line(dest, pos, hex)?;
     Ok(pos)
 }
@@ -605,17 +605,6 @@ fn write_parent_hint_line(
     }
     pos = copy_line(dest, pos, b"\"")?;
     Ok(pos)
-}
-
-/// Format a u32 as a fixed-width 8-character lowercase hex
-/// string (matches qemu-img's parentCID format).
-fn format_u32_hex8(val: u32, buf: &mut [u8; 8]) -> &[u8] {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for (i, slot) in buf.iter_mut().enumerate() {
-        let nibble = (val >> ((7 - i) * 4)) & 0xf;
-        *slot = HEX[nibble as usize];
-    }
-    &buf[..]
 }
 
 #[cfg(test)]

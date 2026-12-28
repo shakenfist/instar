@@ -322,64 +322,12 @@ unsafe fn fail(
     bytes_read
 }
 
-/// Write `len` bytes from `src_ptr` into read-write input device 0 at
-/// an arbitrary `byte_offset`. A sector-aligned window (offset and
-/// length both on a sector boundary) writes straight through; any
-/// sub-sector window is a read-modify-write — read the covering sector
-/// into `bounce_ptr`, patch the byte window, write it back.
-///
-/// This is the input-device analog of commit's
-/// `write_output_byte_range`, and shares its structure exactly (only
-/// the call-table slot differs: `write_input_sector(0, ..)` /
-/// `read_input_sector(0, ..)` instead of the output-device pair). It
-/// is the raw write primitive: a raw image is a flat file, so a bench
-/// write just patches `[offset, offset + bufsize)` in place.
-///
-/// # Safety
-///
-/// `call_table` must be the validated `CallTable`; input slot 0 must
-/// be attached read-write. `src_ptr` must point at `len` readable
-/// bytes and `bounce_ptr` at `sector_size` writable bytes;
-/// `sector_size` must be nonzero (guaranteed by `verify_sector_sizes`).
-unsafe fn write_input_byte_range(
-    call_table: &CallTable,
-    sector_size: usize,
-    byte_offset: u64,
-    src_ptr: *const u8,
-    len: usize,
-    bounce_ptr: *mut u8,
-) -> bool {
-    if len == 0 {
-        return true;
-    }
-    let mut written: usize = 0;
-    let mut cur_offset = byte_offset;
-    while written < len {
-        let sector = cur_offset / sector_size as u64;
-        let in_sector_off = (cur_offset % sector_size as u64) as usize;
-        let take = (sector_size - in_sector_off).min(len - written);
-
-        if in_sector_off == 0 && take == sector_size {
-            if !(call_table.write_input_sector)(0, sector, src_ptr.add(written), sector_size) {
-                return false;
-            }
-        } else {
-            if !(call_table.read_input_sector)(0, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(
-                src_ptr.add(written),
-                bounce_ptr.add(in_sector_off),
-                take,
-            );
-            if !(call_table.write_input_sector)(0, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-        }
-        written += take;
-        cur_offset += take as u64;
-    }
-    true
+// Bounces through BUF_COMPRESSED, which the write path does not use.
+// Input slot 0 must be attached read-write and `sector_size` nonzero
+// (`verify_sector_sizes` checks both before any write runs).
+shared::sector_byte_range! {
+    input_write = write_input_byte_range,
+    bounce = BUF_COMPRESSED as *mut u8,
 }
 
 // ================================================================
@@ -1468,11 +1416,11 @@ pub unsafe extern "C" fn _start() -> u64 {
         // bytes of the pattern's low byte — qemu fills its write buffer
         // with the pattern byte identically, so after equal-arg runs the
         // two images are byte-comparable. BUF_DEST is the pattern
-        // source; BUF_COMPRESSED (unused on the write path — nothing
-        // decompresses) doubles as the sub-sector RMW bounce.
+        // source; BUF_COMPRESSED (unused on the write path -- nothing
+        // decompresses) doubles as the sub-sector RMW bounce, which
+        // write_input_byte_range's own declaration names.
         core::ptr::write_bytes(BUF_DEST as *mut u8, params.pattern, bufsize as usize);
         let src_ptr = BUF_DEST as *const u8;
-        let bounce_ptr = BUF_COMPRESSED as *mut u8;
 
         let mut completed: u64 = 0;
         let mut flushes_issued: u64 = 0;
@@ -1489,11 +1437,10 @@ pub unsafe extern "C" fn _start() -> u64 {
             let ok = !overruns
                 && write_input_byte_range(
                     call_table,
+                    0,
                     sector_size,
                     offset,
-                    src_ptr,
-                    bufsize as usize,
-                    bounce_ptr,
+                    core::slice::from_raw_parts(src_ptr, bufsize as usize),
                 );
             if !ok {
                 (call_table.send_error)(

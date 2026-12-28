@@ -336,181 +336,28 @@ fn map_growth_error(e: growth::GrowthExecError) -> u32 {
 // Sector-level I/O helpers
 // ---------------------------------------------------------------------------
 
-/// Read `len` bytes from the output device. Handles sub-sector
-/// reads via a single-sector bounce buffer at `OUTPUT_BOUNCE`.
-/// Used for staging the backing's metadata.
-unsafe fn read_output_byte_range(
-    call_table: &CallTable,
-    sector_size: usize,
-    byte_offset: u64,
-    dst_ptr: *mut u8,
-    len: usize,
-) -> bool {
-    if len == 0 {
-        return true;
-    }
-    let bounce_ptr = OUTPUT_BOUNCE as *mut u8;
-    let mut written: usize = 0;
-    let mut cur_offset = byte_offset;
-    while written < len {
-        let sector = cur_offset / sector_size as u64;
-        let in_sector_off = (cur_offset % sector_size as u64) as usize;
-        let take = (sector_size - in_sector_off).min(len - written);
-
-        if in_sector_off == 0 && take == sector_size {
-            let dst = dst_ptr.add(written);
-            if !(call_table.read_output_sector)(sector, dst, sector_size) {
-                return false;
-            }
-        } else {
-            if !(call_table.read_output_sector)(sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(
-                bounce_ptr.add(in_sector_off),
-                dst_ptr.add(written),
-                take,
-            );
-        }
-        written += take;
-        cur_offset += take as u64;
-    }
-    true
+// Output accesses bounce through `OUTPUT_BOUNCE`, a sector-sized region
+// of its own. Input accesses bounce through the last sector of
+// `DATA_BUF`, which is free between reads because v1's cluster sweep
+// only ever fills the data buffer with sector-sized transfers.
+shared::sector_byte_range! {
+    output_read = read_output_byte_range,
+    bounce = OUTPUT_BOUNCE as *mut u8,
 }
 
-/// Write `bytes` to the output device at `byte_offset`.
-/// Handles sub-sector writes via read-modify-write through the
-/// bounce buffer at `OUTPUT_BOUNCE`. Used for the backing's
-/// cluster data and metadata writes.
-unsafe fn write_output_byte_range(
-    call_table: &CallTable,
-    sector_size: usize,
-    byte_offset: u64,
-    bytes: &[u8],
-) -> bool {
-    if bytes.is_empty() {
-        return true;
-    }
-    let bounce_ptr = OUTPUT_BOUNCE as *mut u8;
-    let mut written: usize = 0;
-    let mut cur_offset = byte_offset;
-    while written < bytes.len() {
-        let sector = cur_offset / sector_size as u64;
-        let in_sector_off = (cur_offset % sector_size as u64) as usize;
-        let take = (sector_size - in_sector_off).min(bytes.len() - written);
-
-        if in_sector_off == 0 && take == sector_size {
-            let src = bytes.as_ptr().add(written);
-            if !(call_table.write_output_sector)(sector, src, sector_size) {
-                return false;
-            }
-        } else {
-            if !(call_table.read_output_sector)(sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr().add(written),
-                bounce_ptr.add(in_sector_off),
-                take,
-            );
-            if !(call_table.write_output_sector)(sector, bounce_ptr, sector_size) {
-                return false;
-            }
-        }
-        written += take;
-        cur_offset += take as u64;
-    }
-    true
+shared::sector_byte_range! {
+    output_write = write_output_byte_range,
+    bounce = OUTPUT_BOUNCE as *mut u8,
 }
 
-/// Read `len` bytes from an input device. Bounce buffer is the
-/// tail of `DATA_BUF` (the data buffer is sector-sized in v1's
-/// cluster sweep so the tail is always free between reads).
-unsafe fn read_input_byte_range(
-    call_table: &CallTable,
-    device_idx: u32,
-    sector_size: usize,
-    byte_offset: u64,
-    dst_ptr: *mut u8,
-    len: usize,
-) -> bool {
-    if len == 0 {
-        return true;
-    }
-    let bounce_ptr = (DATA_BUF + DATA_BUF_LIMIT - MAX_SECTOR_SIZE) as *mut u8;
-    let mut written: usize = 0;
-    let mut cur_offset = byte_offset;
-    while written < len {
-        let sector = cur_offset / sector_size as u64;
-        let in_sector_off = (cur_offset % sector_size as u64) as usize;
-        let take = (sector_size - in_sector_off).min(len - written);
-
-        if in_sector_off == 0 && take == sector_size {
-            let dst = dst_ptr.add(written);
-            if !(call_table.read_input_sector)(device_idx, sector, dst, sector_size) {
-                return false;
-            }
-        } else {
-            if !(call_table.read_input_sector)(device_idx, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(
-                bounce_ptr.add(in_sector_off),
-                dst_ptr.add(written),
-                take,
-            );
-        }
-        written += take;
-        cur_offset += take as u64;
-    }
-    true
+shared::sector_byte_range! {
+    input_read = read_input_byte_range,
+    bounce = (DATA_BUF + DATA_BUF_LIMIT - MAX_SECTOR_SIZE) as *mut u8,
 }
 
-/// Write `bytes` to an input device at `byte_offset` (used for
-/// the overlay-clear pass; requires the host to have opened
-/// `device_idx` RW). Sub-sector writes go through
-/// read-modify-write via the bounce buffer at the tail of
-/// `DATA_BUF`.
-unsafe fn write_input_byte_range(
-    call_table: &CallTable,
-    device_idx: u32,
-    sector_size: usize,
-    byte_offset: u64,
-    bytes: &[u8],
-) -> bool {
-    if bytes.is_empty() {
-        return true;
-    }
-    let bounce_ptr = (DATA_BUF + DATA_BUF_LIMIT - MAX_SECTOR_SIZE) as *mut u8;
-    let mut written: usize = 0;
-    let mut cur_offset = byte_offset;
-    while written < bytes.len() {
-        let sector = cur_offset / sector_size as u64;
-        let in_sector_off = (cur_offset % sector_size as u64) as usize;
-        let take = (sector_size - in_sector_off).min(bytes.len() - written);
-
-        if in_sector_off == 0 && take == sector_size {
-            let src = bytes.as_ptr().add(written);
-            if !(call_table.write_input_sector)(device_idx, sector, src, sector_size) {
-                return false;
-            }
-        } else {
-            if !(call_table.read_input_sector)(device_idx, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr().add(written),
-                bounce_ptr.add(in_sector_off),
-                take,
-            );
-            if !(call_table.write_input_sector)(device_idx, sector, bounce_ptr, sector_size) {
-                return false;
-            }
-        }
-        written += take;
-        cur_offset += take as u64;
-    }
-    true
+shared::sector_byte_range! {
+    input_write = write_input_byte_range,
+    bounce = (DATA_BUF + DATA_BUF_LIMIT - MAX_SECTOR_SIZE) as *mut u8,
 }
 
 // ---------------------------------------------------------------------------

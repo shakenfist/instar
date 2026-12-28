@@ -139,96 +139,17 @@ fn map_prealloc(flags: u32) -> Preallocation {
 // Sector-level I/O helpers
 // ---------------------------------------------------------------------------
 
-/// Read `len` bytes starting at `byte_offset` into the buffer at
-/// `dst_ptr`.  Handles non-sector-aligned starts/ends via a small
-/// bounce buffer in `HEADER_BUF` (clobbered on every call —
-/// caller must not depend on previous header contents).
-#[allow(clippy::too_many_arguments)]
-unsafe fn read_byte_range(
-    call_table: &CallTable,
-    sector_size: usize,
-    byte_offset: u64,
-    dst_ptr: *mut u8,
-    len: usize,
-) -> bool {
-    if len == 0 {
-        return true;
-    }
-    let bounce_ptr = HEADER_BUF as *mut u8;
-    let mut written: usize = 0;
-    let mut cur_offset = byte_offset;
-    while written < len {
-        let sector = cur_offset / sector_size as u64;
-        let in_sector_off = (cur_offset % sector_size as u64) as usize;
-        let take = (sector_size - in_sector_off).min(len - written);
-
-        if in_sector_off == 0 && take == sector_size {
-            // Aligned full-sector read straight into dst.
-            let dst = dst_ptr.add(written);
-            if !(call_table.read_output_sector)(sector, dst, sector_size) {
-                return false;
-            }
-        } else {
-            // Partial-sector read: read via bounce buffer.
-            if !(call_table.read_output_sector)(sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(
-                bounce_ptr.add(in_sector_off),
-                dst_ptr.add(written),
-                take,
-            );
-        }
-        written += take;
-        cur_offset += take as u64;
-    }
-    true
+// Both helpers bounce through HEADER_BUF, which is clobbered on every
+// call: callers must not depend on its previous contents, and anything
+// still needed from the header must be captured before a helper runs.
+shared::sector_byte_range! {
+    output_read = read_byte_range,
+    bounce = HEADER_BUF as *mut u8,
 }
 
-/// Write `bytes` starting at `byte_offset`.  Handles partial
-/// leading/trailing sectors via read-modify-write through the
-/// bounce buffer at `HEADER_BUF` (clobbered).
-unsafe fn write_byte_range(
-    call_table: &CallTable,
-    sector_size: usize,
-    byte_offset: u64,
-    bytes: &[u8],
-) -> bool {
-    if bytes.is_empty() {
-        return true;
-    }
-    let bounce_ptr = HEADER_BUF as *mut u8;
-    let mut written: usize = 0;
-    let mut cur_offset = byte_offset;
-    while written < bytes.len() {
-        let sector = cur_offset / sector_size as u64;
-        let in_sector_off = (cur_offset % sector_size as u64) as usize;
-        let take = (sector_size - in_sector_off).min(bytes.len() - written);
-
-        if in_sector_off == 0 && take == sector_size {
-            // Aligned full-sector write.
-            let src = bytes.as_ptr().add(written);
-            if !(call_table.write_output_sector)(sector, src, sector_size) {
-                return false;
-            }
-        } else {
-            // Read-modify-write.
-            if !(call_table.read_output_sector)(sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr().add(written),
-                bounce_ptr.add(in_sector_off),
-                take,
-            );
-            if !(call_table.write_output_sector)(sector, bounce_ptr, sector_size) {
-                return false;
-            }
-        }
-        written += take;
-        cur_offset += take as u64;
-    }
-    true
+shared::sector_byte_range! {
+    output_write = write_byte_range,
+    bounce = HEADER_BUF as *mut u8,
 }
 
 /// Zero `len` bytes at `byte_offset`.

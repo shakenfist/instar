@@ -118,87 +118,17 @@ fn map_error(e: AmendError) -> u32 {
 // Sector-level I/O helpers
 // ---------------------------------------------------------------------------
 
-/// Read `len` bytes starting at `byte_offset` into the buffer at
-/// `dst_ptr`. Handles non-sector-aligned starts/ends via the
-/// bounce buffer at `BOUNCE_BUF` (clobbered on every partial read).
-unsafe fn read_byte_range(
-    call_table: &CallTable,
-    sector_size: usize,
-    byte_offset: u64,
-    dst_ptr: *mut u8,
-    len: usize,
-) -> bool {
-    if len == 0 {
-        return true;
-    }
-    let bounce_ptr = BOUNCE_BUF as *mut u8;
-    let mut done: usize = 0;
-    let mut cur_offset = byte_offset;
-    while done < len {
-        let sector = cur_offset / sector_size as u64;
-        let in_sector_off = (cur_offset % sector_size as u64) as usize;
-        let take = (sector_size - in_sector_off).min(len - done);
-
-        if in_sector_off == 0 && take == sector_size {
-            let dst = dst_ptr.add(done);
-            if !(call_table.read_output_sector)(sector, dst, sector_size) {
-                return false;
-            }
-        } else {
-            if !(call_table.read_output_sector)(sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(bounce_ptr.add(in_sector_off), dst_ptr.add(done), take);
-        }
-        done += take;
-        cur_offset += take as u64;
-    }
-    true
+// Both helpers bounce through BOUNCE_BUF, the region the memory map
+// reserves for read-modify-write staging; nothing else reads it, so
+// clobbering it on every call is free.
+shared::sector_byte_range! {
+    output_read = read_byte_range,
+    bounce = BOUNCE_BUF as *mut u8,
 }
 
-/// Write `bytes` starting at `byte_offset`. Handles partial
-/// leading/trailing sectors via read-modify-write through the
-/// bounce buffer at `BOUNCE_BUF` (clobbered).
-unsafe fn write_byte_range(
-    call_table: &CallTable,
-    sector_size: usize,
-    byte_offset: u64,
-    bytes: &[u8],
-) -> bool {
-    if bytes.is_empty() {
-        return true;
-    }
-    let bounce_ptr = BOUNCE_BUF as *mut u8;
-    let mut done: usize = 0;
-    let mut cur_offset = byte_offset;
-    while done < bytes.len() {
-        let sector = cur_offset / sector_size as u64;
-        let in_sector_off = (cur_offset % sector_size as u64) as usize;
-        let take = (sector_size - in_sector_off).min(bytes.len() - done);
-
-        if in_sector_off == 0 && take == sector_size {
-            let src = bytes.as_ptr().add(done);
-            if !(call_table.write_output_sector)(sector, src, sector_size) {
-                return false;
-            }
-        } else {
-            // Read-modify-write.
-            if !(call_table.read_output_sector)(sector, bounce_ptr, sector_size) {
-                return false;
-            }
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr().add(done),
-                bounce_ptr.add(in_sector_off),
-                take,
-            );
-            if !(call_table.write_output_sector)(sector, bounce_ptr, sector_size) {
-                return false;
-            }
-        }
-        done += take;
-        cur_offset += take as u64;
-    }
-    true
+shared::sector_byte_range! {
+    output_write = write_byte_range,
+    bounce = BOUNCE_BUF as *mut u8,
 }
 
 // ---------------------------------------------------------------------------

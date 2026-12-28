@@ -6,6 +6,17 @@ description = "Shared types between core and operations (call table, constants)"
 license = "Apache-2.0"
 publish = false
 
+[features]
+# An inert CallTable for the parser crates' tests; see
+# src/test_support.rs. Off by default, so no guest binary carries it.
+test-support = []
+
+[dev-dependencies]
+# Convenience so a plain `cargo test -p shared` runs the sector_byte_range!
+# tests, which are gated on the feature. The Makefile and CI pass the feature
+# explicitly, and that is what guarantees they run.
+shared = { path = ".", features = ["test-support"] }
+
 [lib]
 # No std, this is used by bare-metal code
 

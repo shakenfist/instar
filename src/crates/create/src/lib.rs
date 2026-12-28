@@ -1000,14 +1000,14 @@ pub fn plan_vmdk<'a>(
         );
     }
 
-    // Descriptor: vmdk::build_descriptor for no-backing case, or a
-    // locally-built variant for the backing case (the stock builder
-    // hardcodes parentCID=ffffffff and has no slot for
-    // parentFileNameHint).
+    // A backing file needs the builder that writes parentCID and
+    // parentFileNameHint; without one those lines are absent rather
+    // than empty, which is a different descriptor and not a flag.
     desc_region.fill(0);
     let _desc_len = if let Some(path) = backing_path {
-        build_vmdk_descriptor_with_backing(
+        vmdk::build_descriptor_with_backing(
             desc_region,
+            0,
             capacity_sectors,
             stream_optimized,
             path,
@@ -1047,93 +1047,6 @@ pub fn plan_vmdk<'a>(
     }
 
     Ok(plan)
-}
-
-/// Build a monolithicSparse or streamOptimized descriptor with a
-/// `parentFileNameHint` line populated. Returns the byte length
-/// written. We re-implement rather than call `vmdk::build_descriptor`
-/// because the stock builder hardcodes parentCID=FFFFFFFF and has no
-/// hook for the parent filename.
-///
-/// `parent_cid` carries the parent's `CID` value when the caller
-/// could extract it (vmdk-from-vmdk path, via
-/// `vmdk::read_and_parse_descriptor`). `None` falls back to the
-/// fixed sentinel `0xdeadbeef` — used when the backing is non-vmdk
-/// (no CID concept) or descriptor extraction fails.
-fn build_vmdk_descriptor_with_backing(
-    buf: &mut [u8],
-    capacity_sectors: u64,
-    stream_optimized: bool,
-    parent_path: &[u8],
-    parent_cid: Option<u32>,
-) -> usize {
-    let mut pos: usize = 0;
-    let mut put = |bytes: &[u8], pos: &mut usize| {
-        let end = *pos + bytes.len();
-        if end <= buf.len() {
-            buf[*pos..end].copy_from_slice(bytes);
-        }
-        *pos = end;
-    };
-
-    put(b"# Disk DescriptorFile\n", &mut pos);
-    put(b"version=1\n", &mut pos);
-    put(b"CID=fffffffe\n", &mut pos);
-    // parentCID line: use the real value when supplied, fall back
-    // to a fixed sentinel otherwise.
-    let parent_cid_val = parent_cid.unwrap_or(0xdead_beef);
-    let mut cid_buf = [0u8; 16];
-    let cid_hex = format_u32_hex8(parent_cid_val, &mut cid_buf);
-    put(b"parentCID=", &mut pos);
-    put(cid_hex, &mut pos);
-    put(b"\n", &mut pos);
-    if stream_optimized {
-        put(b"createType=\"streamOptimized\"\n", &mut pos);
-    } else {
-        put(b"createType=\"monolithicSparse\"\n", &mut pos);
-    }
-    put(b"parentFileNameHint=\"", &mut pos);
-    put(parent_path, &mut pos);
-    put(b"\"\n\n", &mut pos);
-    put(b"# Extent description\n", &mut pos);
-    put(b"RW ", &mut pos);
-
-    // Decimal capacity_sectors.
-    let mut num_buf = [0u8; 20];
-    let num_str = format_u64_decimal(capacity_sectors, &mut num_buf);
-    put(num_str, &mut pos);
-
-    put(b" SPARSE \"output.vmdk\"\n\n", &mut pos);
-    put(b"# The Disk Data Base\n", &mut pos);
-    put(b"#DDB\n", &mut pos);
-
-    pos
-}
-
-/// Format a u32 as a fixed-width 8-character lowercase hex string
-/// (matches qemu-img's parentCID format). The output buffer must
-/// be at least 8 bytes.
-fn format_u32_hex8(val: u32, buf: &mut [u8; 16]) -> &[u8] {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for (i, slot) in buf.iter_mut().take(8).enumerate() {
-        let nibble = (val >> ((7 - i) * 4)) & 0xf;
-        *slot = HEX[nibble as usize];
-    }
-    &buf[..8]
-}
-
-fn format_u64_decimal(mut val: u64, buf: &mut [u8; 20]) -> &[u8] {
-    if val == 0 {
-        buf[19] = b'0';
-        return &buf[19..20];
-    }
-    let mut pos = 20;
-    while val > 0 {
-        pos -= 1;
-        buf[pos] = b'0' + (val % 10) as u8;
-        val /= 10;
-    }
-    &buf[pos..20]
 }
 
 /// Build a metadata plan for a VHD image (Dynamic or Fixed).

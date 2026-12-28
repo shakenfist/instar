@@ -39,6 +39,7 @@ from pathlib import Path
 
 from base import InstarTestBase
 from helpers.comparators import substitute_testdata_root
+from helpers.testdata import testdata_root as _testdata_root
 
 
 class TestMapSmoke(InstarTestBase):
@@ -1144,18 +1145,6 @@ def _make_cross_profile_test(profile_name, version, output_type):
         f'reproduces {profile_name}.'
     )
     return test
-
-
-def _testdata_root():
-    """Resolve the testdata root at import time.
-
-    Mirrors `InstarTestBase.setUpClass`; the profile enumeration
-    below runs before any test class is set up.
-    """
-    env = os.environ.get('INSTAR_TESTDATA_PATH')
-    if env:
-        return Path(env)
-    return Path(__file__).parent.parent.parent / 'instar-testdata'
 
 
 def _map_profiles_for(output_type):

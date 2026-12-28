@@ -9,7 +9,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-shared = { path = "../shared" }
+# test-support carries the inert CallTable base this crate's mock
+# table builds on; see src/shared/src/test_support.rs. A plain
+# dependency rather than a dev-dependency, unlike the parser crates,
+# because a fuzz target is a host binary: this crate builds nothing
+# the guest loads.
+shared = { path = "../shared", features = ["test-support"] }
 qcow2 = { path = "../crates/qcow2", features = ["decompress", "decompress-zstd"] }
 vmdk = { path = "../crates/vmdk", features = ["decompress"] }
 vhd = { path = "../crates/vhd" }
