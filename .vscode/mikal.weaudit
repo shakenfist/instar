@@ -563,6 +563,14 @@
     {
       "path": "scripts/migration-proof.py",
       "author": "mikal"
+    },
+    {
+      "path": "tests/strace_injection.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tests/test_amend.py",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],

@@ -169,6 +169,14 @@
       "sha": "0c8c3bbdf300384b170fe819ce6949ebb509b848",
       "date": "2026-12-28"
     },
+    "tests/strace_injection.py": {
+      "sha": "025d7236d7a0cbd9a3a4d6a7c8ca654fb71dd11a",
+      "date": "2026-12-28"
+    },
+    "tests/test_amend.py": {
+      "sha": "766e06d33ed9027f3c68889f12f08c074afa712e",
+      "date": "2026-12-28"
+    },
     "tools/audit/audit-scope.sh": {
       "sha": "6ca4a5e1040f5b26e5237a956408772a60355e9f",
       "date": "2026-12-28"
