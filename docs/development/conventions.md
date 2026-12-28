@@ -473,7 +473,7 @@ Python in a shell heredoc or a `python3 -c` string. `flake8` reads only
 nothing checks it. `PUSH-AUDIT.md`'s `embedded-languages` block is the
 policy, including what is not a finding (a short `awk`, `sed` or `jq`
 filter, a workflow's `run:` step, a fixture fed to the guard under test)
-and the `audit-ok: embedded-language -- <reason>` comment an exception
+and the `audit-ok: embedded-languages -- <reason>` comment an exception
 needs. There are no exceptions in the tree today.
 
 Before writing a helper, check whether one of these already does the job:
