@@ -35,6 +35,7 @@
 - security-audits.md: Security audits
 - platform-usage.md: How platforms use qemu-img
 - technology-primer.md: Technology primer
+- reading-guide.md: Reading guide
 - development.md: Development
 - testing.md: Testing
 - guest-architecture.md: Guest and VMM architecture

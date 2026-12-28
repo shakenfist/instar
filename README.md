@@ -113,6 +113,8 @@ directory:
   Command-line flags, config files, quirk control
 - [Format Coverage](https://github.com/shakenfist/instar/blob/develop/docs/format-coverage.md) -
   The op × format parity matrix against qemu-img
+- [Reading Guide](https://github.com/shakenfist/instar/blob/develop/docs/reading-guide.md) -
+  Where to start reading the source, and what holds everywhere
 - [Development](https://github.com/shakenfist/instar/blob/develop/docs/development.md) -
   Building, Makefile targets, tests, fuzzing, releases, and GitHub
   automation

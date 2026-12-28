@@ -701,6 +701,16 @@ its `needs:` list names this project's test jobs, which is what gates the
 review on CI passing. The runner, the timeout, the bot-commit check and the
 fork restriction all live in the shared workflow.
 
+Because that list is the gate, it has to name every job that can fail a
+pull request, `ci-tooling` included: a job left out of it lets the review
+run on a change its own CI has already rejected. Three jobs are outside
+the list deliberately, each for a reason the comment above the list
+states. `oslo-crossval-master` is `continue-on-error`, so it cannot fail
+a pull request to begin with. `agent-context.yml` and `mermaid-lint.yml`
+are separate workflow files, which `needs:` cannot reach; both are
+path-filtered and neither is a required check, so a red result on either
+is visible on the pull request and blocks nothing automatically.
+
 Reviews run on same-repository pull requests only. The reviewer runs Claude
 Code with `--dangerously-skip-permissions` while holding a token with
 `pull-requests: write` and `issues: write`, and the PR diff is untrusted
