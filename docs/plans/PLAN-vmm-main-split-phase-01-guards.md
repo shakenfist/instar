@@ -1,6 +1,6 @@
 # Splitting the VMM's main.rs phase 1: guards and move checker
 
-## Status: Not started
+## Status: In progress
 
 ## Prompt
 
@@ -144,7 +144,7 @@ place: they need no KVM or build, and they name the faulty line.
 
    | Class | Examples | Result |
    |-------|----------|--------|
-   | Allowed | `use` lines, `mod` lines, visibility, new `//!` module docs | Counted |
+   | Allowed | `use` lines, `mod` lines, visibility, new `//!` module docs | Counted, and the last two printed |
    | Listed | A path that differs only in its `crate::`, `super::`, `self::` or module prefix | Printed for the reviewer, exit 0 |
    | Refused | Anything else | Printed as a diff, exit 1 |
 
@@ -213,25 +213,25 @@ branch is pushed.
 
 ## Definition of done
 
-- [ ] `python3 -I tools/ci/check-vcpu-cpuid.py` and
+- [x] `python3 -I tools/ci/check-vcpu-cpuid.py` and
       `python3 -I tools/ci/check-run-guest.py`, with no arguments, each
       report 17.
-- [ ] Moving `run_rebase_guest` into a second file leaves both reporting
+- [x] Moving `run_rebase_guest` into a second file leaves both reporting
       17, and deleting its `setup_cpuid` call there fails.
-- [ ] Neither guard passes on a crate with no vCPU.
-- [ ] Every guard mutation test that existed before still exists.
-- [ ] No check reads `src/vmm/src/main.rs` alone, apart from the
+- [x] Neither guard passes on a crate with no vCPU.
+- [x] Every guard mutation test that existed before still exists.
+- [x] No check reads `src/vmm/src/main.rs` alone, apart from the
       mutation harnesses: `git grep -n 'main\.rs' -- tools/ci src/vmm`
       shows no other reader of it.
-- [ ] A new `"..._file"` literal outside `main.rs` fails
+- [x] A new `"..._file"` literal outside `main.rs` fails
       `every_path_shaped_key_is_classified`.
-- [ ] `check-moved-items.py` is clean between `origin/develop` and this
+- [x] `check-moved-items.py` is clean between `origin/develop` and this
       branch when given
-      `--expect-changed every_path_shaped_key_is_classified` and the
-      name of the helper step 1b adds.
-- [ ] The rehearsal's five edits were each refused, and its result is
+      `--expect-changed` for `every_path_shaped_key_is_classified`,
+      `rust_sources` and `path_shaped_literals`.
+- [x] The rehearsal's five edits were each refused, and its result is
       recorded below.
-- [ ] `make test-rust`, `make lint` and `pre-commit run --all-files`
+- [x] `make test-rust`, `make lint` and `pre-commit run --all-files`
       pass.
 
 ## Back brief
@@ -245,4 +245,56 @@ every later pull request will offer in place of a line-by-line review.
 
 ## Rehearsal result
 
-Not yet run.
+Run on 2026-12-29 (AEDT) against the checker as first written.
+
+Fourteen size items and `resize_size_parser_tests`, 825 lines, moved
+from `main.rs` to `size.rs`. It built, lint passed, and `make test-rust`
+gave 4,345 passes before and after, with the same test names apart from
+the module path. The checker refused nothing in the move.
+
+| Edit | Result |
+|------|--------|
+| One digit changed | Refused |
+| One comment line deleted | Refused |
+| Two match arms swapped | Refused |
+| An attribute dropped | Refused |
+| One test deleted | Refused |
+
+Of 34 further edits, it refused every one that altered moved code, and
+none that was legitimate. But a function in the wrong module, a section
+heading dragged along, a private helper made `pub` and a false `//!`
+line passed as a count, and callers still going through `main.rs` were
+not mentioned. The operator saw this output and asked for the report to
+name each of those. It now does, and the revised checker gives the same
+verdicts on the same move, in 54 lines.
+
+### What phase 3 should know
+
+- `size.rs` needs an entry in `tools/comment-block-baseline`, because
+  `parse_qemu_hex_size` carries a 17-line comment. Any new file that
+  receives a long comment needs one.
+- Four tests in `resize_size_parser_tests` are not about sizes:
+  `image_format_names_match_qemu`, `resize_error_codes_have_messages`
+  and the two `resize_args_*`. Two that are,
+  `snapshot_human_vm_size_spot_checks` and
+  `human_sizes_render_zero_with_its_unit`, sit in another module.
+- `make instar` after `make test-rust` or `make lint` can fail with
+  `GLIBC_2.34 not found`, since the images share `src/target`. Build
+  first, or run `make clean-instar` between them.
+- `make test-rust` in a new worktree fails unless `.cargo-cache/registry`
+  and `.cargo-cache/git` exist, because docker creates them as root.
+
+## Execution notes
+
+- The checker is larger than this plan expected, about 2,000 lines in
+  two files. Comparing text alone would accept a swapped import that
+  makes an unchanged function call something else, so it also looks up
+  what each name refers to.
+- `--expect-changed` covers added and removed items as well as edited
+  ones.
+- `vmm_source.py` has a test file of its own, which was not planned.
+- `backing::tests::test_concatenated_rw_boundaries_match_the_published_table`
+  fails intermittently, which is
+  [#1147](https://github.com/shakenfist/instar/issues/1147). Over 60
+  alternating runs of the `instar` crate's tests it failed 13 times on
+  `develop` and 12 on this branch, so this phase did not cause it.

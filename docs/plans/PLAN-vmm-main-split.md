@@ -215,7 +215,7 @@ and `bench`, whose tests are about as long as their code.
 
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
-| 1. Guards and move checker | [PLAN-vmm-main-split-phase-01-guards.md](PLAN-vmm-main-split-phase-01-guards.md) | Not started | |
+| 1. Guards and move checker | [PLAN-vmm-main-split-phase-01-guards.md](PLAN-vmm-main-split-phase-01-guards.md) | In progress | |
 | 2. Guest VM and serial | PLAN-vmm-main-split-phase-02-guest-vm.md | Not started | |
 | 3. Sizes and outputs | PLAN-vmm-main-split-phase-03-outputs.md | Not started | |
 | 4. Chain, info probe and inputs | PLAN-vmm-main-split-phase-04-chain.md | Not started | |
@@ -317,13 +317,14 @@ Runs `PUSH-AUDIT.md` over the union of the recorded ranges. The
 questions specific to this plan are whether any item's behaviour
 changed, whether visibility is wider than its callers need, and whether
 any tool still reads `main.rs` for something that has left it. The
-pull request that closes the plan deletes `check-moved-items.py`.
+pull request that closes the plan deletes `check-moved-items.py`,
+`moved_items_rust.py` and `test_check_moved_items.py`.
 
 ### How a phase is verified
 
 | Check | What it shows |
 |-------|---------------|
-| `tools/ci/check-moved-items.py` | Every item arrived, unaltered |
+| `tools/ci/check-moved-items.py` | Every item arrived, unaltered. Where each went, what became more visible and new module docs are printed for the reviewer to judge |
 | `make instar`, `make lint`, `make test-rust` | It compiles and the unit tests pass, with the same set of test names as before |
 | `instar --help` and each subcommand's `--help` | Byte-identical before and after |
 | `--check-patterns` on the mutation harnesses | Every case still lands |
