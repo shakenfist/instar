@@ -88,6 +88,7 @@ How instar's output relates to qemu-img's:
 
 | Document | Description |
 |----------|-------------|
+| [Reading guide](reading-guide.md) | Where to start reading the source, and the conventions that hold everywhere |
 | [Development](development.md) | Building, code conventions and checks, CI, and releases |
 | [Testing](testing.md) | The integration suite, test images, qemu-img baselines, and fuzzing |
 | [Guest and VMM architecture](guest-architecture.md) | The host-side VMM, the bare-metal guest, the call table and the guest memory map |
