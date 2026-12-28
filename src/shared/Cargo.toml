@@ -11,6 +11,11 @@ publish = false
 # src/test_support.rs. Off by default, so no guest binary carries it.
 test-support = []
 
+[dev-dependencies]
+# shared's own tests use test_support (the sector_byte_range! tests), so a
+# plain `cargo test -p shared` must enable the feature itself.
+shared = { path = ".", features = ["test-support"] }
+
 [lib]
 # No std, this is used by bare-metal code
 

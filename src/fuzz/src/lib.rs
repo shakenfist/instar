@@ -134,7 +134,6 @@ pub fn build_call_table() -> shared::CallTable {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Mock function pointer implementations
 // ---------------------------------------------------------------------------
@@ -253,8 +252,6 @@ unsafe extern "C" fn mock_get_progress_interval() -> u32 {
     100 // suppress progress
 }
 
-
-
 unsafe extern "C" fn mock_send_complete(_op: *const u8, _bytes: u64, _success: bool) {}
 
 unsafe extern "C" fn mock_debug_print(_msg: *const u8) {}
@@ -280,11 +277,6 @@ unsafe extern "C" fn mock_get_output_config() -> shared::ConfigResult {
         len: 0,
     }
 }
-
-
-
-
-
 
 unsafe extern "C" fn mock_send_check_result(_result: *const shared::CheckResult) {}
 

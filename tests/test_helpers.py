@@ -1038,11 +1038,6 @@ class TestScratchFile(unittest.TestCase):
             self.assertEqual(out.read(), 'trace\n')
         os.unlink(out.name)
 
-
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestTestdataRoot(unittest.TestCase):
     """`testdata_root` resolves the checkout the way every caller needs it."""
 
@@ -1086,3 +1081,7 @@ class TestTestdataRoot(unittest.TestCase):
         """
         with mock.patch.dict(os.environ, {'INSTAR_TESTDATA_PATH': '/nowhere/td'}):
             self.assertFalse(testdata_root().exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

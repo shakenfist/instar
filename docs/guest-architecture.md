@@ -816,8 +816,8 @@ provides a modular architecture with:
  the entries they do not drive from one inert base,
  `shared::test_support::stub_call_table()`, behind `shared`'s
  `test-support` feature, so an append needs no edit in any of them.
- Nine copies of that base preceded it — eight parser crates plus the
- fuzz harness — and `get_output_config` (VERSION 20 to 21) needed the
+ Nine copies of that base preceded it — seven parser crates, the
+ `create` crate's integration test and the fuzz harness — and `get_output_config` (VERSION 20 to 21) needed the
  same line added to all nine. The base refuses every read and write
  and reports an empty device, so a test that forgets to wire up the
  entry it depends on fails rather than reading someone else's buffer;

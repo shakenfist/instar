@@ -30,11 +30,7 @@ impl<'a> DescriptorCursor<'a> {
     fn put_u64(&mut self, val: u64) {
         let mut digits = [0u8; 20];
         let formatted = format_u64(val, &mut digits);
-        let end = self.pos.saturating_add(formatted.len());
-        if let Some(dst) = self.buf.get_mut(self.pos..end) {
-            dst.copy_from_slice(formatted);
-        }
-        self.pos = end;
+        self.put(formatted);
     }
 
     /// Bytes written since `offset`.
@@ -430,10 +426,10 @@ mod descriptor_text {
         );
     }
 
-    /// A parent's own CID, where the caller could read it. The hint
-    /// line follows `createType` and comes before the blank line,
-    /// which is the order `rebase`'s descriptor rewriter depends on:
-    /// it scans for `CID=` and inserts the parent lines after it.
+    /// A parent's own CID, where the caller could read it. `parentCID`
+    /// sits directly after `CID=`, which is where `rebase` inserts a
+    /// missing one, so a rebased descriptor and a freshly built one
+    /// agree on that line's position.
     #[test]
     fn backing_file_with_the_parents_cid() {
         let mut buf = [0u8; CAP];

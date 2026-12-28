@@ -18,13 +18,12 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from helpers.testdata import testdata_root as resolve_testdata_root
-
 import testscenarios
 
 from base import InstarTestBase
 from helpers import confinement, load_manifest_images
 from helpers.comparators import get_disk_size
+from helpers.testdata import testdata_root as resolve_testdata_root
 
 
 def _get_safe_images_from_manifest():

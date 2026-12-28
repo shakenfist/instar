@@ -1,8 +1,8 @@
 //! An inert call table for the parser crates' own tests.
 //!
-//! A `CallTable` literal must name all of its entries, and eight crates
+//! A `CallTable` literal must name all of its entries, and nine sites
 //! each carried a copy that named all of them inertly, so appending one
-//! entry meant eight identical edits elsewhere -- which
+//! entry meant nine identical edits elsewhere -- which
 //! `get_output_config` duly needed (#1027). A test now builds on this
 //! base with Rust's functional update syntax, naming only the entries it
 //! drives:
@@ -210,7 +210,7 @@ pub fn stub_call_table() -> crate::CallTable {
 mod tests {
     use super::stub_call_table;
 
-    /// The eight crates that build on this base inherit every entry
+    /// The crates that build on this base inherit every entry
     /// they do not name, so what the base returns is their behaviour
     /// and not an implementation detail. A test that drives an entry
     /// overrides it; one that does not must find the refusal here,
