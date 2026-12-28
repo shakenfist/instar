@@ -139,6 +139,9 @@ fn map_prealloc(flags: u32) -> Preallocation {
 // Sector-level I/O helpers
 // ---------------------------------------------------------------------------
 
+// Both helpers bounce through HEADER_BUF, which is clobbered on every
+// call: callers must not depend on its previous contents, and anything
+// still needed from the header must be captured before a helper runs.
 shared::sector_byte_range! {
     output_read = read_byte_range,
     bounce = HEADER_BUF as *mut u8,

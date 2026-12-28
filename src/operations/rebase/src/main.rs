@@ -457,6 +457,10 @@ fn map_growth_error(e: growth::GrowthExecError) -> u32 {
 // Sector-level I/O helpers (modelled on resize)
 // ---------------------------------------------------------------------------
 
+// Both helpers bounce through HEADER_BUF, clobbering it on every
+// call, so the overlay header read into HEADER_BUF by `_start` is only
+// good until the first helper call: the qcow2 path copies it to
+// STABLE_HEADER_BUF, the vmdk path parses it out into a value first.
 shared::sector_byte_range! {
     output_read = read_byte_range,
     bounce = HEADER_BUF as *mut u8,

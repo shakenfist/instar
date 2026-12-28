@@ -12,8 +12,9 @@ publish = false
 test-support = []
 
 [dev-dependencies]
-# shared's own tests use test_support (the sector_byte_range! tests), so a
-# plain `cargo test -p shared` must enable the feature itself.
+# Convenience so a plain `cargo test -p shared` runs the sector_byte_range!
+# tests, which are gated on the feature. The Makefile and CI pass the feature
+# explicitly, and that is what guarantees they run.
 shared = { path = ".", features = ["test-support"] }
 
 [lib]

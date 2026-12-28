@@ -118,6 +118,9 @@ fn map_error(e: AmendError) -> u32 {
 // Sector-level I/O helpers
 // ---------------------------------------------------------------------------
 
+// Both helpers bounce through BOUNCE_BUF, the region the memory map
+// reserves for read-modify-write staging; nothing else reads it, so
+// clobbering it on every call is free.
 shared::sector_byte_range! {
     output_read = read_byte_range,
     bounce = BOUNCE_BUF as *mut u8,

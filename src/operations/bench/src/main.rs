@@ -322,6 +322,9 @@ unsafe fn fail(
     bytes_read
 }
 
+// Bounces through BUF_COMPRESSED, which the write path does not use.
+// Input slot 0 must be attached read-write and `sector_size` nonzero
+// (`verify_sector_sizes` checks both before any write runs).
 shared::sector_byte_range! {
     input_write = write_input_byte_range,
     bounce = BUF_COMPRESSED as *mut u8,

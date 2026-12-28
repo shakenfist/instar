@@ -15,8 +15,9 @@ publish = false
 shared = { path = "../../shared" }
 
 [dev-dependencies]
-# For shared::test_support::stub_call_table; a dev-dependency so the
-# feature cannot reach a guest binary.
+# For shared::test_support::stub_call_table. Kept a dev-dependency so
+# the feature stays out of this crate's guest-facing build; nothing
+# enforces that, so a new caller has to keep it here too.
 shared = { path = "../../shared", features = ["test-support"] }
 
 [lib]

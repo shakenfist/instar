@@ -252,6 +252,9 @@ unsafe fn finish_with_id(
 // Sector-bounce RMW helpers for input slot 0
 // ---------------------------------------------------------------------------
 
+// Both helpers bounce through `RMW_BOUNCE`, a sector of its own in the
+// memory map that nothing else reads, so a partial-sector transfer
+// clobbers only the one before it.
 shared::sector_byte_range! {
     input_read = read_input_byte_range,
     bounce = RMW_BOUNCE as *mut u8,

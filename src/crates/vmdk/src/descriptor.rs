@@ -236,9 +236,9 @@ pub fn build_flat_descriptor(
 /// Format a `u32` as a fixed-width eight-character lowercase hex
 /// string, which is how qemu-img writes `CID` and `parentCID`.
 ///
-/// Shared with `create` and `rebase`, which each carried a copy: one
-/// building a descriptor, one rewriting an existing descriptor's
-/// `parentCID` line, both having to agree with what a reader parses.
+/// Used by `create` to build a descriptor and by `rebase` to rewrite an
+/// existing descriptor's `parentCID` line, which have to agree with what
+/// a reader parses.
 pub fn format_u32_hex8(val: u32, buf: &mut [u8; 8]) -> &[u8] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     for (i, slot) in buf.iter_mut().enumerate() {
@@ -314,7 +314,9 @@ pub fn build_split_descriptor(
     let mut index = 0u64;
     while index < layout.extent_count {
         cursor.put(b"RW ");
-        cursor.put_u64(layout.sectors_of_extent(index));
+        // The loop's own scratch rather than `put_u64`'s, which declares
+        // one per call: the extent count is unbounded.
+        cursor.put(format_u64(layout.sectors_of_extent(index), &mut num_buf));
         cursor.put(keyword);
         cursor.put(prefix);
         cursor.put(tag);
@@ -520,7 +522,7 @@ mod descriptor_text {
         assert_eq!(b'#', buf[512]);
     }
 
-    /// The hex formatter `create` and `rebase` both used to carry.
+    /// `CID` and `parentCID` are fixed-width lowercase hex.
     #[test]
     fn cid_hex_is_eight_lowercase_digits() {
         let mut buf = [0u8; 8];
