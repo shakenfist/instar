@@ -563,6 +563,62 @@
     {
       "path": "scripts/migration-proof.py",
       "author": "mikal"
+    },
+    {
+      "path": "tests/strace_injection.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tests/test_amend.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tests/test_adversarial.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tests/test_bench.py",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/inline-script-check.awk",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/diff-added-lines.awk",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/test-inline-script-check.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/source-size.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/test-source-size.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/wave1.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/test-diff-added-lines.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/test-audit-scope.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit/wave2-mechanical.sh",
+      "author": "mikal"
+    },
+    {
+      "path": "tools/audit",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
