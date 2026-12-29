@@ -22,6 +22,7 @@ This is not vmm_source_guard.py, which is the base class of the guards' tests.
 """
 
 import re
+import sys
 from pathlib import Path
 from typing import NamedTuple
 
@@ -62,12 +63,18 @@ class SourceFile(NamedTuple):
     calls: list
 
 
+def _unreadable(message):
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
+
+
 def read_sources(source):
     """Return (relative path, lines) for each .rs file, sorted by path.
 
     `source` is a directory, read recursively, or one file, which is named
-    by its basename. Raises SystemExit if there is nothing to read, because
-    a guard that read nothing has nothing to complain about.
+    by its basename. If there is nothing to read, says so on stderr and
+    exits 2: a guard that read nothing has nothing to complain about, and
+    1 is what a guard exits with for a broken rule.
     """
     root = Path(source)
     if root.is_dir():
@@ -75,9 +82,9 @@ def read_sources(source):
     elif root.is_file():
         found = [(root.name, root)]
     else:
-        raise SystemExit(f'{source}: no such file or directory')
+        _unreadable(f'{source}: no such file or directory')
     if not found:
-        raise SystemExit(f'{source}: no .rs files to read')
+        _unreadable(f'{source}: no .rs files to read')
     # Not splitlines(), which also breaks on form feeds and Unicode
     # separators and would report line numbers no editor agrees with.
     return [(name, path.read_text(encoding='utf-8').split('\n')) for name, path in found]

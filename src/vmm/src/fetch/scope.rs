@@ -689,6 +689,20 @@ mod tests {
         literals
     }
 
+    /// The path-shaped literals in `source` that neither list names.
+    fn unclassified_keys(source: &str) -> Vec<&str> {
+        path_shaped_literals(source)
+            .into_iter()
+            .filter(|key| !PATH_SHAPED_OPTION_KEYS.contains(key) && !NOT_IMAGE_PATHS.contains(key))
+            .collect()
+    }
+
+    #[test]
+    fn an_unknown_path_shaped_key_is_unclassified() {
+        let source = r#"match key { "backing_file" | "data_file_raw" | "journal_file" => {} }"#;
+        assert_eq!(unclassified_keys(source), ["journal_file"]);
+    }
+
     #[test]
     fn every_path_shaped_key_is_classified() {
         // A new input path must not slip past unclassified. `verdicts` is an
@@ -709,7 +723,7 @@ mod tests {
         assert_eq!(
             skipped.len(),
             1,
-            "{} was not met, so the file to skip has moved",
+            "no file matched {}, so the file to skip has moved",
             this_file.display()
         );
         assert!(
@@ -719,30 +733,33 @@ mod tests {
             root.display()
         );
 
-        let mut keys: BTreeMap<String, BTreeSet<&Path>> = BTreeMap::new();
+        let mut found: BTreeSet<String> = BTreeSet::new();
+        let mut unclassified: BTreeMap<String, BTreeSet<&Path>> = BTreeMap::new();
         for path in &scanned {
             let source = fs::read_to_string(path)
                 .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
             let file = path.strip_prefix(root).unwrap_or(path);
-            for key in path_shaped_literals(&source) {
-                keys.entry(key.to_string()).or_default().insert(file);
+            found.extend(path_shaped_literals(&source).into_iter().map(String::from));
+            for key in unclassified_keys(&source) {
+                unclassified
+                    .entry(key.to_string())
+                    .or_default()
+                    .insert(file);
             }
         }
 
         for known in PATH_SHAPED_OPTION_KEYS {
             assert!(
-                keys.contains_key(*known),
+                found.contains(*known),
                 "the scan found no {known:?} in the crate, so it is not reading literals"
             );
         }
 
-        keys.retain(|key, _| {
-            !PATH_SHAPED_OPTION_KEYS.contains(&key.as_str())
-                && !NOT_IMAGE_PATHS.contains(&key.as_str())
-        });
         assert!(
-            keys.is_empty(),
-            "path-shaped option keys the scope gate does not classify, by file: {keys:?}"
+            unclassified.is_empty(),
+            "path-shaped option keys the scope gate does not classify, by file: \
+             {unclassified:?}. Add each to PATH_SHAPED_OPTION_KEYS, or to \
+             NOT_IMAGE_PATHS with its reason."
         );
     }
 
