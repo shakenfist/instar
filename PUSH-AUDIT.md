@@ -24,6 +24,41 @@ issues, and confirms the push.
 
 ### The audit scope
 
+<!-- shared-block: audit-range-rule v1 -->
+Audit range (shared block; do not edit -- the canonical copy lives
+in shakenfist/development at
+`templates/shared-blocks/audit-range-rule.md`):
+
+- Fetch first. The default range runs from the remote-tracking
+  default branch to `HEAD`, with three dots. Never diff against a
+  local branch: a stale one silently adds other people's work to the
+  audit.
+- Write each command's range as
+  `"${AUDIT_RANGE:-origin/<default-branch>...HEAD}"`, with this
+  repository's default branch spelled out. A bare `$AUDIT_RANGE`
+  that is unset leaves `git diff` comparing the working tree with
+  the index, which is empty on a clean checkout, so every check
+  passes over nothing.
+- Work that has already landed is outside the default range. Audit
+  it from its recorded landings: `<sha>^1..<sha>` for a merge
+  commit, `<first>^..<last>` for commits that landed directly. Read
+  several landings one at a time and pool the findings, or read the
+  union of their diffs. Never use one span from the first landing to
+  the last: it also holds unrelated work.
+- A sub-agent's shell inherits nothing. Give every reviewer the
+  resolved range, or a patch file made from it, including when
+  another document sends a reviewer to a brief in this file.
+- Every review reports the insertions and deletions it read. An
+  empty diff, or totals that do not match the range, means the work
+  was not audited, not that it passed.
+<!-- shared-block-end -->
+
+The wave scripts do not read `AUDIT_RANGE` themselves. They, and
+`tools/audit/scope-patch.sh`, take `--range` or `--commits-file`,
+and with neither they audit `develop...HEAD`, against the local
+branch. Setting `AUDIT_RANGE` alone does not reach them, so the
+commands here pass it as `--range`.
+
 Every check below that reads changed files -- in both
 scripts, and in all four judgment briefs -- works over one
 resolved set of files called the *audit scope*.
@@ -32,8 +67,8 @@ print the resolved file count before running anything, and
 both take the same two options:
 
 ```
-# default scope: git diff develop...HEAD
-tools/audit/wave1.sh
+# the default range
+tools/audit/wave1.sh --range "${AUDIT_RANGE:-origin/develop...HEAD}"
 
 # an explicit range
 tools/audit/wave1.sh --range REV..REV
@@ -42,14 +77,14 @@ tools/audit/wave1.sh --range REV..REV
 tools/audit/wave1.sh --commits-file FILE
 ```
 
-**For an ordinary pre-push audit, use the default.** It is
-`git diff develop...HEAD`, which is what the branch is
-about to push.
+**For an ordinary pre-push audit, use the default range**, as
+in the first command above: it is what the branch is about to
+push.
 
 **For a push-audit phase, you must pass `--commits-file`.**
-A push audit reviews the accumulated work of every phase in
-a plan, and those phases have already merged, so
-`develop...HEAD` covers only what the audit branch itself
+A push audit reviews what every phase in a plan landed, and
+those phases have already merged, so
+the default range covers only what the audit branch itself
 adds -- a handful of files, or nothing at all for a branch
 with no commits of its own. Either reads as a clean audit.
 List the plan's phase merge commits one per line and the
@@ -69,6 +104,10 @@ once as a patch file and hand that to the judgment agents,
 rather than having each of them recompute it:
 
 ```
+# pre-push audit
+tools/audit/scope-patch.sh --range "${AUDIT_RANGE:-origin/develop...HEAD}" > scope.patch
+
+# push-audit phase
 tools/audit/scope-patch.sh --commits-file commits.txt > scope.patch
 ```
 
@@ -85,10 +124,11 @@ unresolved or empty scope.
 
 ## Wave 1: Mechanical checks
 
-Run the consolidated script (one approval):
+Run the consolidated script (one approval), passing
+`--commits-file` instead for a push-audit phase:
 
 ```
-tools/audit/wave1.sh
+tools/audit/wave1.sh --range "${AUDIT_RANGE:-origin/develop...HEAD}"
 ```
 
 It performs (and exits non-zero on any failure):
@@ -191,9 +231,9 @@ style questions need a sub-agent to read code:
 **Brief for sub-agent (only if wave 1 passes):**
 
 Check the audit scope -- the patch the management session gives
-you (`scope.patch`), **not** a `git diff develop...HEAD`
-you run yourself, which on a push-audit branch covers
-only what the audit branch adds -- for adherence to project
+you (`scope.patch`), **not** a diff you run
+yourself: on a push-audit branch the default range covers only
+what the audit branch adds -- for adherence to project
 conventions in `AGENTS.md`:
 
 - Call table boundary discipline: any new host-side
@@ -223,10 +263,10 @@ say "Style checks passed."
 Only run wave 2 after wave 1 passes.
 
 Start with the consolidated mechanical script (one
-approval):
+approval), with the same scope option as wave 1:
 
 ```
-tools/audit/wave2-mechanical.sh
+tools/audit/wave2-mechanical.sh --range "${AUDIT_RANGE:-origin/develop...HEAD}"
 ```
 
 It reports (does not block; never exits non-zero on
@@ -268,9 +308,9 @@ expect lists.  Take that report as input.
 
 Add the judgment-level review over the audit scope -- the
 patch the management session gives you (`scope.patch`),
-**not** a `git diff develop...HEAD` you run yourself, which
-on a push-audit branch covers only what the audit branch
-adds:
+**not** a diff you run
+yourself: on a push-audit branch the default range covers only
+what the audit branch adds:
 
 - **Duplicated code:** Are there significant blocks of
   duplicated logic that the mechanical scan can't see?
@@ -601,9 +641,9 @@ fix before push) or advisory (can address later).
 **Brief for sub-agent:**
 
 Review the audit scope -- the patch the management session gives
-you (`scope.patch`), **not** a `git diff develop...HEAD`
-you run yourself, which on a push-audit branch covers
-only what the audit branch adds -- for test
+you (`scope.patch`), **not** a diff you run
+yourself: on a push-audit branch the default range covers only
+what the audit branch adds -- for test
 coverage:
 
 - Does every new public function or significant code
@@ -722,9 +762,9 @@ Report findings as a bullet list grouped by file.
 
 Check that documentation matches the current code state.
 Read the audit scope -- the patch the management session gives
-you (`scope.patch`), **not** a `git diff develop...HEAD`
-you run yourself, which on a push-audit branch covers
-only what the audit branch adds -- and verify:
+you (`scope.patch`), **not** a diff you run
+yourself: on a push-audit branch the default range covers only
+what the audit branch adds -- and verify:
 
 <!-- shared-block: readme-discipline v2 -->
 README discipline (shared block; do not edit -- the canonical
@@ -918,9 +958,9 @@ gaps found" is a valid answer.
 **Brief for sub-agent:**
 
 Security review of the audit scope -- the patch the management session gives
-you (`scope.patch`), **not** a `git diff develop...HEAD`
-you run yourself, which on a push-audit branch covers
-only what the audit branch adds.
+you (`scope.patch`), **not** a diff you run
+yourself: on a push-audit branch the default range covers only
+what the audit branch adds.
 This requires careful judgment — read the actual code,
 not just the diff summary.
 
