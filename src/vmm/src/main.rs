@@ -448,15 +448,17 @@ const VQ_SIZE_PER_DEVICE: u64 = 0x10000; // 64KB per device
 // This limits: MMIO range (16 * 4KB = 64KB) and VQ range (16 * 64KB = 1MB)
 const MAX_CHAIN_DEPTH: usize = 16;
 
-/// Active MMIO base address. Set once before creating devices.
-/// Default is DEFAULT_MMIO_BASE (256MB), moved above guest memory when needed.
+/// Active MMIO base address. Only `run_info` sets it, to clear the guest
+/// memory it was asked for; every other operation uses this initial value.
 static mut ACTIVE_MMIO_BASE: u64 = DEFAULT_MMIO_BASE;
 
 /// Set the MMIO base address based on guest memory size.
-/// Must be called before any device creation.
+/// Must be called before the page tables, any device or any vCPU is created,
+/// and before the process starts a thread.
 fn set_mmio_base_for_mem_size(guest_mem_size: u64) {
-    // SAFETY: Called once from main() before any device creation or
-    // guest execution. No concurrent access is possible at this point.
+    // SAFETY: The only caller is run_info, on the main thread, before it
+    // starts its I/O thread. Nothing on the way there starts a thread, so
+    // nothing else can access the static during this write.
     unsafe {
         ACTIVE_MMIO_BASE = if guest_mem_size <= DEFAULT_MMIO_BASE {
             DEFAULT_MMIO_BASE
@@ -472,9 +474,9 @@ fn set_mmio_base_for_mem_size(guest_mem_size: u64) {
 /// For operations with output, output device uses index after all inputs.
 #[inline]
 fn device_mmio_base(device_index: usize) -> u64 {
-    // SAFETY: ACTIVE_MMIO_BASE is initialized by set_mmio_base_for_mem_size()
-    // before any call to this function. After initialization, the value is
-    // never modified, so concurrent reads are safe.
+    // SAFETY: The static always holds a valid value: its initial one, or the
+    // one run_info set. That is the only write, and it happens before the
+    // process starts a thread, so no read can race with it.
     unsafe { ACTIVE_MMIO_BASE + (device_index as u64 * MMIO_SIZE) }
 }
 
@@ -1031,10 +1033,6 @@ impl DeviceSet {
     }
 }
 
-/// Serial decoder for framed protobuf messages.
-///
-/// Uses VecDeque for O(1) removal from the front when discarding invalid bytes
-/// or draining consumed data, compared to Vec's O(n) operations.
 /// Human-readable name for an Intel exception vector (0..=31), used when
 /// the guest IDT reports a caught CPU exception (issue #375).
 fn exception_name(vector: u32) -> &'static str {
@@ -1099,6 +1097,10 @@ struct IoFailureSide<'a> {
     reason: Option<String>,
 }
 
+/// Serial decoder for framed protobuf messages.
+///
+/// Uses VecDeque for O(1) removal from the front when discarding invalid bytes
+/// or draining consumed data, compared to Vec's O(n) operations.
 struct SerialDecoder {
     buffer: VecDeque<u8>,
     /// The last guest CPU exception the IDT reported, as `(vector, rip)`.
@@ -17939,9 +17941,7 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     set_mmio_base_for_mem_size(guest_mem_size);
 
     // Write MMIO base to VMM_PARAMS_ADDR so the guest can discover it
-    // SAFETY: ACTIVE_MMIO_BASE was initialized before VM setup and is
-    // never modified after initialization. Read-only access is safe.
-    let mmio_base = unsafe { ACTIVE_MMIO_BASE };
+    let mmio_base = device_mmio_base(0);
     guest_mem.write_obj(mmio_base, GuestAddress(VMM_PARAMS_ADDR))?;
     debug!("Wrote MMIO base 0x{mmio_base:x} to VMM_PARAMS_ADDR");
 
@@ -28653,9 +28653,7 @@ fn setup_page_tables(
 
     // Coverage must include both guest memory AND the MMIO region.
     // MMIO is placed above guest memory when guest_mem_size > DEFAULT_MMIO_BASE.
-    // SAFETY: ACTIVE_MMIO_BASE was initialized before VM setup and is
-    // never modified after initialization. Read-only access is safe.
-    let mmio_base = unsafe { ACTIVE_MMIO_BASE };
+    let mmio_base = device_mmio_base(0);
     let mmio_end = mmio_base + MMIO_SIZE * MAX_CHAIN_DEPTH as u64;
     let coverage = guest_mem_size.max(mmio_end);
 
