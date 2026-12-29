@@ -1,6 +1,6 @@
 # Splitting the VMM's main.rs
 
-## Status: Not started
+## Status: In progress
 
 ## Prompt
 
@@ -215,7 +215,7 @@ and `bench`, whose tests are about as long as their code.
 
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
-| 1. Guards and move checker | [PLAN-vmm-main-split-phase-01-guards.md](PLAN-vmm-main-split-phase-01-guards.md) | In progress | |
+| 1. Guards and move checker | [PLAN-vmm-main-split-phase-01-guards.md](PLAN-vmm-main-split-phase-01-guards.md) | Complete | `1b1e8353` (#1227) |
 | 2. Guest VM and serial | PLAN-vmm-main-split-phase-02-guest-vm.md | Not started | |
 | 3. Sizes and outputs | PLAN-vmm-main-split-phase-03-outputs.md | Not started | |
 | 4. Chain, info probe and inputs | PLAN-vmm-main-split-phase-04-chain.md | Not started | |
