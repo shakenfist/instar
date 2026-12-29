@@ -251,7 +251,7 @@ class may move a boundary in this table, and says why in its phase plan.
 
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
-| 1. Guards and move checker | [PLAN-test-module-split-phase-01-guards.md](PLAN-test-module-split-phase-01-guards.md) | In progress | |
+| 1. Guards and move checker | [PLAN-test-module-split-phase-01-guards.md](PLAN-test-module-split-phase-01-guards.md) | Complete | `de4d259f` (#1226) |
 | 2. Shared constants | PLAN-test-module-split-phase-02-shared.md | Not started | |
 | 3. Convert | PLAN-test-module-split-phase-03-convert.md | Not started | |
 | 4. Differencing | PLAN-test-module-split-phase-04-differencing.md | Not started | |
