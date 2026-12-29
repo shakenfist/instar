@@ -538,7 +538,9 @@ pub fn check_input_file_type(command: &Commands) -> Result<(), String> {
 mod tests {
     use super::*;
     use clap::Parser;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
     /// The command line as clap resolves it, which is what the gate sees.
     ///
@@ -643,25 +645,36 @@ mod tests {
         "data_file_raw",
     ];
 
-    #[test]
-    fn every_path_shaped_key_is_classified() {
-        // A new input path must not slip past unclassified. `verdicts` is an
-        // exhaustive match, but `-o` keys are string literals in parsers the
-        // compiler cannot check (issue #1167), so they are read back out of
-        // the source: a key must be classified here or named as not a path.
-        //
-        // Each candidate is found by its ending and read backwards to its
-        // opening quote; pairing quotes from the top is only as correct as
-        // its phase, and one escaped quote reads everything wrong while
-        // passing. The known keys are asserted below for the same reason.
-        //
-        // Scanned is every string literal in main.rs, not the `-o` keys:
-        // nothing tells a parser's key from a clap `conflicts_with_all` name,
-        // which is why `luks_passphrase_file` turns up, and reading too much
-        // is the safe direction. `_path` and `_dir` match nothing today, and
-        // are scanned so a first key named that way arrives classified.
-        let source = include_str!("../main.rs");
-        let mut keys = Vec::new();
+    /// Every `.rs` file at or below `dir`. Anything unreadable fails the
+    /// test, because a file left out is a key nothing classifies.
+    fn rust_sources(dir: &Path) -> Vec<PathBuf> {
+        let unreadable =
+            |path: &Path, e: std::io::Error| -> ! { panic!("cannot read {}: {e}", path.display()) };
+        let mut sources = Vec::new();
+        for entry in fs::read_dir(dir).unwrap_or_else(|e| unreadable(dir, e)) {
+            let path = entry.unwrap_or_else(|e| unreadable(dir, e)).path();
+            // Unlike `Path::is_dir`, this reports an error rather than `false`.
+            if fs::metadata(&path)
+                .unwrap_or_else(|e| unreadable(&path, e))
+                .is_dir()
+            {
+                sources.extend(rust_sources(&path));
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                sources.push(path);
+            }
+        }
+        sources
+    }
+
+    /// Every string literal in `source` that is named like a key for a path.
+    ///
+    /// Each candidate is found by its ending and read backwards to its
+    /// opening quote; pairing quotes from the top is only as correct as
+    /// its phase, and one escaped quote reads everything wrong while
+    /// passing. `_path` and `_dir` are scanned so a first key named that
+    /// way arrives classified.
+    fn path_shaped_literals(source: &str) -> Vec<&str> {
+        let mut literals = Vec::new();
         for suffix in ["_file\"", "_file_raw\"", "_path\"", "_dir\""] {
             for (at, _) in source.match_indices(suffix) {
                 let close = at + suffix.len() - 1;
@@ -669,27 +682,67 @@ mod tests {
                     .rfind(|c: char| !(c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit()))
                     .map_or(0, |i| i + 1);
                 if open > 0 && source.as_bytes()[open - 1] == b'"' {
-                    keys.push(&source[open..close]);
+                    literals.push(&source[open..close]);
                 }
             }
         }
-        keys.sort_unstable();
-        keys.dedup();
+        literals
+    }
+
+    #[test]
+    fn every_path_shaped_key_is_classified() {
+        // A new input path must not slip past unclassified. `verdicts` is an
+        // exhaustive match, but `-o` keys are string literals in parsers the
+        // compiler cannot check (issue #1167), so they are read back out of
+        // the source: a key must be classified here or named as not a path.
+        //
+        // Every literal in the crate is scanned, since nothing tells a
+        // parser's key from a clap `conflicts_with_all` name and reading too
+        // much is the safe direction. This file is the exception: it spells
+        // out the classified keys, so reading it would let the "scan found"
+        // assertion pass with no parser read at all.
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let this_file = root.join("fetch/scope.rs");
+        let (skipped, scanned): (Vec<PathBuf>, Vec<PathBuf>) = rust_sources(root)
+            .into_iter()
+            .partition(|path| *path == this_file);
+        assert_eq!(
+            skipped.len(),
+            1,
+            "{} was not met, so the file to skip has moved",
+            this_file.display()
+        );
+        assert!(
+            scanned.len() > 1,
+            "only {} file(s) read under {}",
+            scanned.len(),
+            root.display()
+        );
+
+        let mut keys: BTreeMap<String, BTreeSet<&Path>> = BTreeMap::new();
+        for path in &scanned {
+            let source = fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+            let file = path.strip_prefix(root).unwrap_or(path);
+            for key in path_shaped_literals(&source) {
+                keys.entry(key.to_string()).or_default().insert(file);
+            }
+        }
 
         for known in PATH_SHAPED_OPTION_KEYS {
             assert!(
-                keys.contains(known),
-                "the scan found no {known:?} in main.rs, so it is not reading literals"
+                keys.contains_key(*known),
+                "the scan found no {known:?} in the crate, so it is not reading literals"
             );
         }
 
-        let unclassified: Vec<&&str> = keys
-            .iter()
-            .filter(|key| !PATH_SHAPED_OPTION_KEYS.contains(key) && !NOT_IMAGE_PATHS.contains(key))
-            .collect();
+        keys.retain(|key, _| {
+            !PATH_SHAPED_OPTION_KEYS.contains(&key.as_str())
+                && !NOT_IMAGE_PATHS.contains(&key.as_str())
+        });
         assert!(
-            unclassified.is_empty(),
-            "path-shaped option keys the scope gate does not classify: {unclassified:?}"
+            keys.is_empty(),
+            "path-shaped option keys the scope gate does not classify, by file: {keys:?}"
         );
     }
 

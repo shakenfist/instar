@@ -358,16 +358,17 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 -I tools/ci/check-runner-labels.py
 
-      # A guard rather than a test: nothing in the pull-request gate runs
-      # a guest, so a vCPU created without a guest CPUID would reach the
-      # merge queue before anything noticed.
+      # integration-core starts guests on pull requests too, but only
+      # after a build and on a runner with /dev/kvm, and a vCPU with no
+      # guest CPUID fails there as `Error: Error(22)`. This needs neither
+      # and names the line.
       - name: Check every vCPU is given a guest CPUID
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: python3 tools/ci/check-vcpu-cpuid.py
+        run: python3 -I tools/ci/check-vcpu-cpuid.py
 
-      # The sibling rule, for the same reason: a run loop that went back
-      # to vcpu.run() reaches the merge queue green and shows up as a
-      # hang in someone's hands.
+      # The sibling rule, for the same reason, and one a guest test can
+      # pass over: a run loop that went back to vcpu.run() works until
+      # the host cannot read a virtqueue, and then fails with a bare EINTR.
       - name: Check every run loop enters the guest through run_guest
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 -I tools/ci/check-run-guest.py

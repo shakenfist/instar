@@ -8,152 +8,130 @@ failure in place of the bare `EINTR`. A loop that calls `vcpu.run()`
 itself fails such a run with an unexplained `EINTR` instead, and the run
 that produced it is the one nobody can diagnose (issue #932).
 
-AGENTS.md has recorded the rule since the fix landed, and nothing
-enforced it. No pull-request job starts a guest, so a loop that went
-back to `vcpu.run()` would pass every check this repository runs and
-only show up as a hang in someone's hands. This guard reads the source
-instead: it needs no /dev/kvm, so it runs on a lightweight runner beside
-the other CI tooling guards, exactly as `check-vcpu-cpuid.py` does for
-the sibling rule about guest CPUID.
+A loop that went back to `vcpu.run()` works until a virtqueue cannot be
+read, so the integration tests, which do start guests, can pass over it.
+This guard reads the source instead: it needs no KVM and no build, and it
+names the line, exactly as `check-vcpu-cpuid.py` does for the sibling
+rule about guest CPUID.
 
-Three properties are checked:
+It reads every .rs file in the VMM crate, tests included, and checks:
 
   1. Every `.run()` on a vCPU -- a receiver whose name mentions one --
-     is inside `run_guest`. The run loops are the callers, so each one
-     reaching the guest any other way is reported by line.
-  2. `run_guest` itself still enters the guest and still consults the
-     I/O thread's recorded failure. Without the second it is a
-     passthrough that satisfies property 1 while reporting nothing,
-     which is the state this rule exists to prevent.
-  3. At least as many `run_guest(` calls as `create_vcpu(` calls, so a
-     loop that stopped calling run_guest is caught however it names its
-     vCPU, which property 1 cannot see.
+     is inside `run_guest`.
+  2. A function that calls `create_vcpu` itself calls `run_guest`, at
+     least once for each vCPU. This catches a loop that stopped calling
+     run_guest however it names its vCPU, which the first rule cannot
+     see. Another function's spare call does not make up for it.
+  3. `run_guest` is defined exactly once in the crate, still enters the
+     guest and still consults the I/O thread's recorded failure. Without
+     the last it is a passthrough that satisfies the other rules while
+     reporting nothing, which is the state they exist to prevent.
+  4. There is at least one vCPU and one run loop, and each vCPU is
+     created inside a function this guard can read. Otherwise the second
+     rule checks nothing.
 
-All are read from code rather than from text: a commented-out call does
-not count, and property 2 looks only inside the function's own braces,
-so a `fatal_error` mention in a neighbour cannot vouch for a helper that
-no longer makes the call.
+All are read from code rather than from text, so a commented-out call
+does not count. vmm_source.py says how a call is matched to its function.
 """
 
 import argparse
 import re
 import sys
+from pathlib import Path
 
-# A `.run()` whose receiver mentions a vCPU: `vcpu.run()`,
-# `self.vcpu_fd.run()`, `vcpus[0].run()`. A receiver that does not is
-# some other type's run method and not this rule's business.
-VCPU_RUN = re.compile(r'\b(\w*vcpu\w*)(?:\s*\[[^\]]*\])?\s*\.\s*run\s*\(\s*\)',
-                      re.IGNORECASE)
-HELPER_DEF = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?fn run_guest\b')
-HELPER_CALL = re.compile(r'\brun_guest\s*\(')
-CREATE_VCPU = re.compile(r'\bcreate_vcpu\s*\(')
-FATAL_ERROR = re.compile(r'\bfatal_error\s*\(')
-LINE_COMMENT = re.compile(r'//.*$')
+# python3 -I leaves the script's own directory off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vmm_source  # noqa: E402
 
+PATTERNS = {
+    'create_vcpu': re.compile(r'\bcreate_vcpu\s*\('),
+    'run_guest': re.compile(r'(?<!\bfn )\brun_guest\s*\('),
+    # A `.run()` whose receiver mentions a vCPU: `vcpu.run()`,
+    # `self.vcpu_fd.run()`, `vcpus[0].run()`. A receiver that does not is
+    # some other type's run method and not this rule's business.
+    'vcpu_run': re.compile(r'\b(\w*vcpu\w*)(?:\s*\[[^\]]*\])?\s*\.\s*run\s*\(\s*\)',
+                           re.IGNORECASE),
+    'fatal_error': re.compile(r'\bfatal_error\s*\('),
+}
 
-def code(line):
-    """Return the line with any trailing line comment removed.
-
-    Naive on purpose, as in check-vcpu-cpuid.py: it would also truncate
-    a string literal containing '//', which none of the lines these
-    patterns match contain. What it buys is that commenting a call out
-    -- the likeliest way the call is lost while someone is debugging --
-    stops counting as a call.
-    """
-    return LINE_COMMENT.sub('', line)
-
-
-def helper_span(lines):
-    """Return (first, last) line indices of run_guest's own body.
-
-    rustfmt closes a function with a `}` at the same indentation as the
-    `fn` that opened it, so that brace ends the body. Returns None when
-    run_guest is not defined, and (index, None) when it has no closing
-    brace at its own indentation -- source this guard cannot read.
-    """
-    for index, line in enumerate(lines):
-        if not HELPER_DEF.match(line):
-            continue
-        indent = line[:len(line) - len(line.lstrip())]
-        for offset in range(index + 1, len(lines)):
-            if lines[offset] == f'{indent}}}':
-                return (index, offset)
-        return (index, None)
-    return None
+REQUIRED = {
+    'vcpu_run': 'no longer enters the guest, so whatever the run loops call '
+                'it for, it is not this',
+    'fatal_error': 'no longer consults the I/O thread\'s recorded failure, so '
+                   'an interrupted KVM_RUN reaches the run loop as a bare '
+                   'EINTR again',
+}
 
 
-def check_helper(lines, span):
-    """Return complaints about run_guest no longer doing its job."""
-    if span is None:
-        return ['run_guest is not defined, so no run loop can be entering '
-                'the guest through it']
-    first, last = span
-    if last is None:
-        return [f'line {first + 1}: run_guest has no closing brace at its own '
-                f'indentation, so this guard cannot tell what its body does']
-
-    body = '\n'.join(code(line) for line in lines[first:last + 1])
-    problems = []
-    if not VCPU_RUN.search(body):
-        problems.append(
-            f'line {first + 1}: run_guest no longer enters the guest, so '
-            f'whatever the run loops call it for, it is not this')
-    if not FATAL_ERROR.search(body):
-        problems.append(
-            f'line {first + 1}: run_guest no longer consults the I/O '
-            f'thread\'s recorded failure, so an interrupted KVM_RUN reaches '
-            f'the run loop as a bare EINTR again')
-    return problems
-
-
-def check_call_sites(lines, span):
+def check_entries(file):
     """Return complaints about a vCPU entered outside run_guest."""
-    inside = range(span[0], span[1] + 1) if span and span[1] is not None else []
+    return [
+        f'{file.path}:{call.line}: this run loop enters the guest through '
+        f'{call.text} rather than run_guest, so a virtqueue the host cannot '
+        f'read fails the run with an unexplained EINTR'
+        for call in file.calls
+        if call.kind == 'vcpu_run'
+        and (call.function is None or call.function.name != 'run_guest')]
+
+
+def check_vcpus(file):
+    """Return complaints about functions that create a vCPU and do not run it.
+
+    Assumes one run loop per vCPU. A function that legitimately retries
+    create_vcpu, or runs two vCPUs from one loop, trips this and the guard
+    needs amending; adding a run_guest call to quieten it defeats it. So
+    does a test that drives a vCPU directly: the guard reads tests too.
+    """
+    created = {}
+    for call in file.calls:
+        if call.kind == 'create_vcpu':
+            created.setdefault(call.function, []).append(call)
+
     problems = []
-    for index, line in enumerate(lines):
-        if index in inside:
+    for function, vcpus in created.items():
+        if function is None:
+            problems.extend(
+                f'{file.path}:{vcpu.line}: this vCPU is created outside any '
+                f'function this guard can read, so it cannot tell how the '
+                f'guest is entered' for vcpu in vcpus)
             continue
-        match = VCPU_RUN.search(code(line))
-        if match is None:
+        if function.last is None:
+            problems.extend(
+                f'{file.path}:{vcpu.line}: {function.name} has no closing '
+                f'brace at the indentation of its `fn`, so this guard cannot '
+                f'tell how it enters the guest' for vcpu in vcpus)
             continue
-        problems.append(
-            f'line {index + 1}: this run loop enters the guest through '
-            f'{match.group(0)} rather than run_guest, so a virtqueue the '
-            f'host cannot read fails the run with an unexplained EINTR')
+        loops = sum(1 for call in file.calls
+                    if call.kind == 'run_guest' and call.function == function)
+        if loops < len(vcpus):
+            problems.append(
+                f'{file.path}:{vcpus[0].line}: {function.name} creates '
+                f'{len(vcpus)} vCPU(s) but makes {loops} run_guest call(s), so '
+                f'it enters the guest some other way')
     return problems
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', default='src/vmm/src/main.rs',
-                        help='the VMM source to read (default: %(default)s)')
+    parser.add_argument('--source', default='src/vmm/src',
+                        help='the VMM source to read, a directory or one file '
+                             '(default: %(default)s)')
     args = parser.parse_args()
 
-    with open(args.source, encoding='utf-8') as source:
-        lines = source.read().splitlines()
+    files = vmm_source.read_crate(args.source, PATTERNS)
+    problems = vmm_source.check_helper(files, 'run_guest', REQUIRED)
+    for file in files:
+        problems.extend(check_entries(file) + check_vcpus(file))
 
-    span = helper_span(lines)
-    problems = check_helper(lines, span) + check_call_sites(lines, span)
-    # The definition line carries the lifetime parameter between the
-    # name and the parenthesis, so it is not a call; counting it out by
-    # subtracting one would be wrong if that ever changed.
-    loops = sum(1 for line in lines
-                if HELPER_CALL.search(code(line))
-                and not HELPER_DEF.match(line))
-
+    kinds = [call.kind for file in files for call in file.calls]
+    loops = kinds.count('run_guest')
     if loops == 0:
         problems.append(
-            'no run loop calls run_guest, so either the loops have left this file '
+            'no run loop calls run_guest, so either the loops have left this source '
             'or the call pattern no longer matches them; point --source at where they went')
-
-    # Assumes one vCPU, hence one run loop, per operation. An operation that
-    # legitimately creates more, or retries create_vcpu, trips this and the
-    # guard needs amending; adding a run_guest call to quieten it defeats it.
-    vcpus = sum(1 for line in lines if CREATE_VCPU.search(code(line)))
-    if 0 < loops < vcpus:
-        problems.append(
-            f'{vcpus} vCPUs are created but only {loops} run_guest call(s) '
-            f'exist, so a run loop enters the guest some other way')
+    if 'create_vcpu' not in kinds:
+        problems.append('no vCPU is created here, so either the calls have left this '
+                        'source or the pattern no longer matches them')
 
     if problems:
         print(f'{args.source}: the guest is entered outside run_guest, or '
