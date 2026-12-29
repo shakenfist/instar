@@ -76,7 +76,7 @@ class GuardTestCase(unittest.TestCase):
         for name, text in self.source.items():
             if old in text:
                 return {**self.source, name: text.replace(old, new, 1)}
-        self.fail('the literal has drifted from the source')
+        raise self.failureException('the literal has drifted from the source')
 
     def replace_everywhere(self, old, new):
         self.assertTrue(any(old in text for text in self.source.values()),
@@ -88,14 +88,14 @@ class GuardTestCase(unittest.TestCase):
             match = pattern.search(text)
             if match:
                 return {**self.source, name: text.replace(match.group(0), new)}
-        self.fail('the pattern has drifted from the source')
+        raise self.failureException('the pattern has drifted from the source')
 
     def matched_text(self, pattern):
         for text in self.source.values():
             match = pattern.search(text)
             if match:
                 return match.group(0)
-        self.fail('the pattern has drifted from the source')
+        raise self.failureException('the pattern has drifted from the source')
 
     def with_file(self, name, text, crate=None):
         """Return the crate, or the mutated `crate`, with one more file in it."""

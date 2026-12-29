@@ -287,7 +287,6 @@ class FileReader:
     def read_items(self, at, stop, impl):
         items = []
         while at < stop:
-            lead = at
             blocks = []             # comment blocks, split where a blank line follows
             attributes = []
             attached = None         # the first token no blank line can detach
@@ -785,12 +784,16 @@ class FileReader:
 
     def defines(self, at):
         """True if the word at `at` is the name being defined, not a use of one."""
-        if at and self.is_word(at - 1, 'mut') and at > 1 and self.is_word(at - 2, 'static'):
-            return True
-        if at > 1 and self.is_punct(at - 1, '!') and self.is_word(at - 2, 'macro_rules'):
-            return True
-        return (at > 0 and self.is_word(at - 1, *DEFINES)
-                and not (self.is_word(at - 1, 'const') and at > 1 and self.is_punct(at - 2, '*')))
+        if at == 0:
+            return False
+        if at > 1:
+            if self.is_word(at - 1, 'mut') and self.is_word(at - 2, 'static'):
+                return True
+            if self.is_punct(at - 1, '!') and self.is_word(at - 2, 'macro_rules'):
+                return True
+            if self.is_word(at - 1, 'const') and self.is_punct(at - 2, '*'):
+                return False
+        return self.is_word(at - 1, *DEFINES)
 
 
 def plain(word):
