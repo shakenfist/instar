@@ -22,9 +22,12 @@
 //!
 //! An open file description lock belongs to the [`File`] it was taken
 //! on and is released when that `File` is dropped, so every caller must
-//! keep the descriptor alive for as long as it writes. Two descriptors
-//! opened on one path by the same process conflict with each other, so
-//! only the descriptor a command writes through takes the lock; the
+//! keep the descriptor alive for as long as it writes. A child forked
+//! while the lock is held has a copy of the descriptor, and the lock
+//! outlives the drop until the child closes it by execing (instar's
+//! descriptors are close-on-exec) or exiting. Two descriptors opened
+//! on one path by the same process conflict with each other, so only
+//! the descriptor a command writes through takes the lock; the
 //! reopen-and-`fsync` and preallocation passes that follow do not.
 
 // `F_OFD_SETLK` needs the 64-bit `struct flock`; a 32-bit `off_t` build would
@@ -181,6 +184,7 @@ mod tests {
     use super::*;
     use std::fs::OpenOptions;
     use std::io::Write;
+    use std::time::{Duration, Instant};
     use tempfile::NamedTempFile;
 
     fn open_rw(path: &Path) -> File {
@@ -213,8 +217,21 @@ mod tests {
         lock_for_write(&first, tmp.path()).unwrap();
         drop(first);
 
+        // Another test may have forked while `first` was open, and its child
+        // holds the lock until it execs or exits, so a refusal is final
+        // only once that has had ample time to happen.
         let second = open_rw(tmp.path());
-        lock_for_write(&second, tmp.path()).expect("the lock went with the descriptor");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(err) = lock_for_write(&second, tmp.path()) {
+            assert!(is_refusal(&err), "{err}");
+            assert!(
+                Instant::now() < deadline,
+                "the lock was still held 10s after its descriptor was dropped: either \
+drop no longer releases it, or a child forked by another test still \
+holds a copy: {err}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
