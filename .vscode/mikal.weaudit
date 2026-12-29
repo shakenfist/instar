@@ -201,10 +201,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/check-run-guest.py",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/check-runner-labels.py",
       "author": "mikal"
     },
@@ -222,10 +218,6 @@
     },
     {
       "path": "tools/ci/check-tests-relocatable.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/ci/check-vcpu-cpuid.py",
       "author": "mikal"
     },
     {

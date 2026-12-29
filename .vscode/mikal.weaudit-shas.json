@@ -289,10 +289,6 @@
       "sha": "e9ec3e42ec49a5a534992eb51fc5d982536bdbb6",
       "date": "2026-12-27"
     },
-    "tools/ci/check-run-guest.py": {
-      "sha": "7de24c5f0feb6de6130776d433c2e53b2159503d",
-      "date": "2026-12-27"
-    },
     "tools/ci/check-runner-labels.py": {
       "sha": "4d04efdef9b5ffec23188a0acca3273cc9e4271c",
       "date": "2026-12-27"
@@ -311,10 +307,6 @@
     },
     "tools/ci/check-tests-relocatable.sh": {
       "sha": "2805c9ba7888973b4b31910da3f318ce2f79f4d1",
-      "date": "2026-12-27"
-    },
-    "tools/ci/check-vcpu-cpuid.py": {
-      "sha": "ab9348cfe2d8fc8d8d2e8fd5073c084a1182658d",
       "date": "2026-12-27"
     },
     "tools/ci/check-vmdk-sparse-geometry.py": {
