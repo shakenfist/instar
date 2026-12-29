@@ -14,10 +14,8 @@ from base import QEMU_TOOL_TIMEOUT, InstarTestBase
 from helpers import qemu_pins
 from helpers import vhdx_structure
 from helpers.scratch import ScratchFile
-from test_create import (VHDX_FIXED_TOO_LARGE_FOR_EXT4,
-                         VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH)
-from test_vhdx_fixed_fixtures import (PARTIAL_PAST_FIRST_CHUNK, QEMU_CANNOT_OPEN,
-                                      RUNTIME_CREATE_IMAGES)
+from helpers.vhdx_fixed import (PARTIAL_PAST_FIRST_CHUNK, QEMU_CANNOT_OPEN, RUNTIME_CREATE_IMAGES,
+                                VHDX_FIXED_TOO_LARGE_FOR_EXT4, VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH)
 
 
 class TestConvertBasicQcow2ToRaw(InstarTestBase):

@@ -55,6 +55,7 @@ from pathlib import Path
 
 from base import QEMU_TOOL_TIMEOUT, InstarTestBase
 from helpers import qemu_pins
+from helpers.vhdx_fixed import PARTIAL_PAST_FIRST_CHUNK, QEMU_CANNOT_OPEN, RUNTIME_CREATE_IMAGES
 from helpers.vhdx_structure import (KIND_PAYLOAD, REGION_TABLE_ENTRY_SIZE, REGION_TABLE_HEADER_SIZE,
                                     REGION_TABLE_OFFSETS, REGION_TABLE_SIGNATURE, REGION_TABLE_SIZE, parse_vhdx,
                                     structural_diff, summarise)
@@ -94,31 +95,6 @@ FULLY_PRESENT = 6
 # `qemu_pins.write_convert_source`, named for the pin case whose `-o`
 # options they use.
 RUNTIME_CONVERT_IMAGES = ('vhdx-convert-fixed', 'vhdx-convert-fixed-bsz-off')
-
-# Images built at test time by `qemu-img create -f vhdx`: name to `-o`
-# options and size. 131041 one-MiB payload blocks and their 31 sector
-# bitmap slots fill a 1 MiB BAT region exactly (SPEC(VHDX) 2.5), the
-# geometry #626 miscounted. At 4608.5M with 1 MiB blocks the last payload
-# block, number 4608, holds 512 KiB and lies past the first 4096-block
-# chunk, so its BAT index (4609) is not its payload index; with
-# block_state_zero off it is FULLY_PRESENT, and qemu allocates it only as
-# far as the end of the virtual disk. The files are sparse.
-PARTIAL_PAST_FIRST_CHUNK = 'vhdx-fixed-4608.5M-block-1M-bsz-off'
-RUNTIME_CREATE_IMAGES = {
-    'vhdx-fixed-131041M-block-1M': ('subformat=fixed,block_size=1M', '131041M'),
-    'vhdx-fixed-131041M-block-1M-bsz-off': ('subformat=fixed,block_size=1M,block_state_zero=off', '131041M'),
-    PARTIAL_PAST_FIRST_CHUNK: ('subformat=fixed,block_size=1M,block_state_zero=off', '4608.5M'),
-}
-
-# Images qemu-img writes but cannot open again, and the virtual size each
-# was created with, which stands in for `qemu-img info` as the oracle. qemu
-# checks every FULLY_PRESENT block against the end of the file on open, and
-# sizes a partial last block by its BAT index rather than its payload index,
-# so past the first chunk it demands a whole block the file does not hold.
-# See "VHDX partial last block past the first chunk" in docs/quirks/image-structure.md.
-QEMU_CANNOT_OPEN = {
-    PARTIAL_PAST_FIRST_CHUNK: 4608 * MiB + 512 * KiB,
-}
 
 OP_INFO = 'info'
 OP_CHECK = 'check'
