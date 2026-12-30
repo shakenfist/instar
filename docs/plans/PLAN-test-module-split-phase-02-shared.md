@@ -190,22 +190,22 @@ itself. Its output over the whole branch goes in the pull request.
 
 ## Definition of done
 
-- [ ] `tools/ci/check-moved-tests.sh` passes over the branch with no
+- [x] `tools/ci/check-moved-tests.sh` passes over the branch with no
       `--expect-` option.
-- [ ] `git grep -lE '^(from|import) test_' -- tests/` lists seven files:
+- [x] `git grep -lE '^(from|import) test_' -- tests/` lists seven files:
       `test_rebase_chain_formats.py`, `test_vmdk_descriptor_refusal.py`,
       `test_check_vmdk_split.py`, `test_convert_vmdk_split_flat.py`,
       `test_convert_vmdk_split_sparse.py`,
       `test_create_vmdk_split_sparse.py` and
       `test_measure_vmdk_split.py`.
-- [ ] `tools/ci/check-test-partition.sh` passes, with 4,092 tests, 50 for
+- [x] `tools/ci/check-test-partition.sh` passes, with 4,092 tests, 50 for
       `convert-vhd`, 327 for `convert-qcow2` and 6 for the nightly.
-- [ ] `git diff origin/develop...HEAD -- tools/source-size-baseline
+- [x] `git diff origin/develop...HEAD -- tools/source-size-baseline
       tools/comment-block-baseline` raises no existing number, and adds
       only the entry for `tests/helpers/differencing.py`.
-- [ ] No file in `tools/` or `tests/` still says that a moved name is in
+- [x] No file in `tools/` or `tests/` still says that a moved name is in
       the module it left.
-- [ ] `pre-commit run --all-files` passes.
+- [x] `pre-commit run --all-files` passes.
 - [ ] On the pull request, each integration job passes with the same
       number of passes and skips as a recent run without this change.
 
@@ -217,4 +217,14 @@ Nothing here is expensive to undo, and the whole move has been tried.
 
 ## Execution notes
 
-None yet.
+- 2026-12-30 (AEDT): the operator approved pushing and opening the pull
+  request in advance, provided every item that can be checked locally
+  passes. The last item needs that pull request's CI, so it is not ticked
+  here.
+- The partition guard counts 4,096 tests where `instar-testdata` is
+  checked out beside the repository, because
+  `test_map.TestMapCrossProfile` gains four. The 4,092 above is the count
+  without it, which is what the move checker and `ci-tooling` see.
+- `tools/source-size-ratchet.py --update` also lowers entries for files a
+  change does not touch. Step 2b put those back, to keep the diff to the
+  move. Later phases should do the same.
