@@ -114,10 +114,10 @@ not find them again:
 
 4. **The moved names keep their spelling, and are imported by name.** No
    statement that uses one changes.
-5. **Moved comments keep their words**, even where "below" now points at
-   another file, as in the comment on `COMPOSED_CHAIN_FIXTURES`. Rewording
-   them here would need an exception on the checker's command line for
-   each.
+5. **Moved comments keep their words**, except the one on
+   `COMPOSED_CHAIN_FIXTURES`, whose "below" would point at another file:
+   it was reworded in a commit after the move, and the checker needs
+   `--expect-changed COMPOSED_CHAIN_FIXTURES` for it.
 6. **Text that this move makes false is corrected in the same commit.**
    There are three places, none inside a class: the
    `DifferencingTestBase` bullet in the docstring of
@@ -228,3 +228,12 @@ Nothing here is expensive to undo, and the whole move has been tried.
 - `tools/source-size-ratchet.py --update` also lowers entries for files a
   change does not touch. Step 2b put those back, to keep the diff to the
   move. Later phases should do the same.
+
+## Later-phase items
+
+* A single `tests/helpers/sizes.py` holding `KiB`/`MiB`/`GiB`/`TiB`, with the
+  per-module copies deleted, so a units constant does not settle in a
+  format-specific helper.
+* Reflow the 120-column block in `helpers/vhdx_fixed.py` to the file's
+  narrower width and spell `12 * 1024 * 1024` as `12 * MiB`, in a commit that
+  is not a move.

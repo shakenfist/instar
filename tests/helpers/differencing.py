@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+# This helper imports `base`, so `base.py` must never import `helpers.differencing`
+# (an import cycle). A helper holding a test base class is the one kind that may import `base`.
 from base import InstarTestBase
 
 # Every differencing fixture, with the format name that must appear in
@@ -68,7 +70,7 @@ IMAGE_VIRTUAL_SIZE = 16 * 1024 * 1024
 # composed fixture, format name).
 #
 # The composed `.raw` fixtures are the expectation for every
-# whole-file assertion below, and they are usable as one because
+# whole-file assertion in the modules that use this table, and they are usable as one because
 # nothing in instar produced them.
 # `scripts/create-vhd-testdata.sh` writes the parents and children
 # from per-sector byte patterns and writes the composition from the
