@@ -82,14 +82,13 @@ Keep those as two lines: `export` on the first would hide a
 failure. Run directly, the script exits 65 when what it was given
 is wrong (not a merge, not on `origin/develop`, out of order) and
 69 when the clone cannot name its default branch (fetch, or set
-`origin/HEAD`, first). The script prints one range for each merge, separated
-by spaces. The diff-based checks cover all of them and nothing that
-landed in between; content checks read files at the last member's head, so
-foreign work in a file the audit also touched is visible to them. It refuses a commit that is not a merge,
-one that did not land on `origin/develop`, and merges out of
-order. For a phase that landed without a merge, add
-`<first>^..<last>` in its place by hand; members must not overlap,
-or growth and added-line hits are counted twice. Mind the plan's
+`origin/HEAD`, first). The script prints one range for each merge, separated by spaces.
+The diff-based checks cover all of them and nothing that landed in
+between; content checks read files at the last member's head, so
+foreign work in a file the audit also touched is visible to them.
+For a phase that landed without a merge, add `<first>^..<last>` in
+its place by hand; members must not overlap, or growth and
+added-line hits are counted twice. Mind the plan's
 `Merged` cells: one can name several commits, or commits in
 more than one repository.
 

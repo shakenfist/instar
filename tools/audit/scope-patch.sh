@@ -45,7 +45,7 @@ fi
 PATCH="$(mktemp)" || exit 9
 trap 'rm -f "$PATCH"' EXIT
 for member in "${AUDIT_RANGE_MEMBERS[@]}"; do
-    if ! git log -1 --format="# $member %s" "${member#*..}" \
+    if ! git -c log.showSignature=false -c color.ui=never log -1 --format="# $member %s" "${member#*..}" \
         || ! audit_range_member_diff "$member" "$@"; then
         echo "refusing to write a patch: could not read all of the audited range" >&2
         exit 9

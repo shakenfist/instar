@@ -43,6 +43,10 @@ source "$SCRIPT_DIR/audit-range.sh"
 source "$SCRIPT_DIR/parity-scope.sh"
 audit_range_resolve || exit 9
 
+# Read the range now, so a lost object fails in seconds and not after the builds.
+audit_range_files >/dev/null || unreadable
+audit_range_diff --name-only >/dev/null || unreadable
+
 bold "=== wave 1a: pre-commit ==="
 if ! pre-commit run --all-files; then
     red "FAIL: pre-commit"
@@ -170,7 +174,11 @@ for file in "${files[@]}"; do
     done < <(awk 'length > 120 {print NR": "length" chars"}' <<< "$content")
 done
 if ((${#LONG_LINES[@]})); then
-    echo "ADVISORY: lines over 120 chars in changed Rust files (showing first 20 of ${#LONG_LINES[@]}):"
+    if ((${#LONG_LINES[@]} > 20)); then
+        echo "ADVISORY: lines over 120 chars in changed Rust files (showing first 20 of ${#LONG_LINES[@]}):"
+    else
+        echo "ADVISORY: lines over 120 chars in changed Rust files (${#LONG_LINES[@]} hit(s)):"
+    fi
     printf '%s\n' "${LONG_LINES[@]:0:20}"
 fi
 
