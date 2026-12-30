@@ -8,6 +8,8 @@
 .github/workflows/mermaid-lint.yml
 .github/workflows/pr-re-review.yml
 .github/workflows/prune-reviews.yml
+tools/audit/audit-range.sh
+tools/audit/test-audit-range.sh
 tools/ci-prune-reviews.sh
 tools/mermaid-lint.sh
 tools/review-tracking.sh

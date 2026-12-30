@@ -659,6 +659,13 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/audit/test-inline-script-check.sh
 
+      # Builds its own repositories, so it needs neither the network nor
+      # this checkout's history. What it checks depends on the versions of
+      # git and bash, so it runs here as well as in shakenfist/development.
+      - name: Test the audit range script
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/audit/test-audit-range.sh
+
       # The audit scripts' file scope. Before the differencing push
       # audit, every diff-scoped check in both waves computed its file
       # set from `git diff develop...HEAD`, which on a push-audit branch
