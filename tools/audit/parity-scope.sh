@@ -10,14 +10,14 @@
 
 # Deliberately narrower than the risk, because the gate costs a second full
 # build. PUSH-AUDIT.md says what is left to check by hand.
-audit_scope_parity_filter() {
+parity_scope_filter() {
     grep -E '^(src/crates/(vhd|vhdx)/|tools/verify-info-output-parity\.sh$)' || true
 }
 
 # Deleted files count: removing part of a parser can change the output too.
 # Fails if the range could not be read, which must not look like no match.
-audit_scope_parity_names() {
+parity_scope_names() {
     local names
     names=$(audit_range_diff --name-only) || return
-    sort -u <<< "$names" | audit_scope_parity_filter
+    sort -u <<< "$names" | parity_scope_filter
 }

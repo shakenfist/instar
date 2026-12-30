@@ -96,7 +96,7 @@ parity_names() {
         # shellcheck disable=SC2034  # audit_range_resolve reads it
         AUDIT_RANGE="${1:-}"
         audit_range_resolve || exit 9
-        audit_scope_parity_names
+        parity_scope_names
     ) 2>/dev/null
 }
 
@@ -153,7 +153,7 @@ tools/verify-info-output-parity.sh' \
     "$(
         # shellcheck source=tools/audit/parity-scope.sh
         . "${SCRIPT_DIR}/parity-scope.sh"
-        audit_scope_parity_filter << 'SHAPES'
+        parity_scope_filter << 'SHAPES'
 src/crates/vhd/src/lib.rs
 src/crates/vhdx/src/parse.rs
 tools/verify-info-output-parity.sh

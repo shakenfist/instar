@@ -28,7 +28,7 @@ bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 
 # A failed read leaves nothing to search, which would look like a clean result.
 unreadable() {
-    red "FAIL: could not read the audited range"
+    red "FAIL: could not read the audited range" >&2
     exit 9
 }
 
@@ -126,7 +126,7 @@ echo
 # alone. It costs a second full build, so it runs only when the audited range
 # touches what it is for. It reads AUDIT_RANGE itself, to find the tree from
 # before the work.
-PARITY_SCOPE=$(audit_scope_parity_names) || unreadable
+PARITY_SCOPE=$(parity_scope_names) || unreadable
 if [[ -n "$PARITY_SCOPE" ]]; then
     bold "=== wave 1a: tools/verify-info-output-parity.sh (vhd/vhdx scope) ==="
     while IFS= read -r scoped; do echo "  $scoped"; done <<< "$PARITY_SCOPE"
@@ -170,7 +170,7 @@ for file in "${files[@]}"; do
     done < <(awk 'length > 120 {print NR": "length" chars"}' <<< "$content")
 done
 if ((${#LONG_LINES[@]})); then
-    echo "ADVISORY: lines over 120 chars in changed Rust files:"
+    echo "ADVISORY: lines over 120 chars in changed Rust files (showing first 20 of ${#LONG_LINES[@]}):"
     printf '%s\n' "${LONG_LINES[@]:0:20}"
 fi
 
