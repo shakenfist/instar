@@ -1,6 +1,6 @@
 # Splitting the VMM's main.rs phase 2: guest VM and serial
 
-## Status: Not started
+## Status: In progress
 
 ## Prompt
 
@@ -133,8 +133,9 @@ when this was planned, and no other branch changed `main.rs`.
    `probed_input` test `reclaim_probed_input`, so they stay beside it in
    `main.rs`, in a module named `probe_reclaim_tests`. The
    `add_byte_captures_*` tests go with the rest: they check that a
-   refusal the guest sends reaches the field the failure text reads. `debug_buffer_tests` goes to
-   `serial.rs`. No test function changes its name.
+   refusal the guest sends reaches the field the failure text reads.
+   `debug_buffer_tests` goes to `serial.rs`. No test function changes its
+   name.
 7. **Phase 1's open review items are settled here, first.** Its second
    automated review was not answered. Taken: the phase number cited in
    `docs/development/conventions.md` and in `check-moved-items.py`, which
@@ -194,31 +195,31 @@ new module comments are true.
 
 ## Definition of done
 
-- [ ] `guest_vm.rs`, `serial.rs` and `serial/failure.rs` exist, each
+- [x] `guest_vm.rs`, `serial.rs` and `serial/failure.rs` exist, each
       under 1,500 lines, with no new line in either baseline under
       `tools/`.
-- [ ] `git grep -nw ACTIVE_MMIO_BASE -- src/vmm` finds it only in
+- [x] `git grep -nw ACTIVE_MMIO_BASE -- src/vmm` finds it only in
       `guest_vm.rs`, where it has no `pub`, one writer and one reader.
-- [ ] `check-moved-items.py --base <parent> --head <commit>` exits 0 for
+- [x] `check-moved-items.py --base <parent> --head <commit>` exits 0 for
       2c and for 2d with no `--expect-changed`.
-- [ ] Over the whole branch it exits 0 when given only the items 2a and
+- [x] Over the whole branch it exits 0 when given only the items 2a and
       2b changed, which the pull request lists.
-- [ ] `git grep -nE 'use (crate|super)::\{?\*' -- src/vmm/src/guest_vm.rs
+- [x] `git grep -nE 'use (crate|super)::\{?\*' -- src/vmm/src/guest_vm.rs
       src/vmm/src/serial.rs src/vmm/src/serial` finds nothing outside a
       test module, and `main.rs` has no `pub use`.
-- [ ] `serial/failure.rs` imports only `image_format_name` and
+- [x] `serial/failure.rs` imports only `image_format_name` and
       `DifferencingComposition` from the crate root outside its tests,
       and `guest_vm.rs` and `serial.rs` import nothing from it.
-- [ ] Both vCPU guards report 17.
-- [ ] The set of test function names is the same as on `develop`, apart
+- [x] Both vCPU guards report 17.
+- [x] The set of test function names is the same as on `develop`, apart
       from the test 2a adds.
-- [ ] The five repointed mutation cases are killed, and
+- [x] The five repointed mutation cases are killed, and
       `--check-patterns` passes for every harness.
-- [ ] `instar --help` and each subcommand's `--help` are byte-identical
+- [x] `instar --help` and each subcommand's `--help` are byte-identical
       to `develop`'s.
-- [ ] `git grep -n 'phase [0-9]' -- tools/ci/check-moved-items.py
+- [x] `git grep -n 'phase [0-9]' -- tools/ci/check-moved-items.py
       docs/development/conventions.md` finds nothing about this plan.
-- [ ] `make instar`, `make test-rust`, `make lint` and
+- [x] `make instar`, `make test-rust`, `make lint` and
       `pre-commit run --all-files` pass.
 
 ## Back brief
@@ -229,6 +230,31 @@ of this plan and how the work aligns with it.
 One gate follows step 2c. Show the operator the checker's report for the
 first real move before 2d starts. The rest of the plan repeats its shape,
 so a change is cheap there and expensive later.
+
+## Execution notes
+
+Run on 2026-12-30 (AEDT), in the order planned.
+
+- The operator agreed to the plan, saw the report for 2c before 2d
+  started and approved its shape. They also agreed that this session
+  would push and open the pull request if the definition of done passed.
+- Checking the safety argument for 2b found a bug that was already
+  there: `convert` writes wrong data and exits 0 when
+  `--max-guest-memory` is above 256M, because only `info` moves the MMIO
+  base. It is filed as
+  [#1230](https://github.com/shakenfist/instar/issues/1230) for 0.4.0 and
+  fixed after this phase, which only moves code. The fix adds a second
+  writer of `ACTIVE_MMIO_BASE`, so it has to revisit the safety comments
+  2b wrote.
+- `serial.rs` imports `exception_name` from its child `failure`, for
+  `format_message`. The plan did not foresee that. It is `pub(super)`.
+- No pull-request test covers what 2b changed with a guest larger than
+  256M, so `info` was run by hand at 32M, 256M, 512M and 1G. Its output
+  was the same at each.
+- `./scripts/check-rust.sh fix` exits 0 with compiler warnings
+  outstanding, so later phases should run `check` after it.
+- The harnesses are `tools/mutate-differencing.sh` and four of the five
+  scripts under `tools/mutate/`. The fifth, `backups.sh`, is a helper.
 
 ## Left for phase 8
 
@@ -243,3 +269,17 @@ fails on them.
 | `src/vmm/src/vmdk_convert.rs`, the module comment | The device set |
 | `docs/guest-architecture.md` | `setup_cpuid` |
 | `docs/security-audits.md` | `ACTIVE_MMIO_BASE`, `SerialDecoder`, `DebugBuffer`, the page tables |
+
+These are in the code that moved, and name something in another file
+now:
+
+| Where | What |
+|-------|------|
+| `src/vmm/src/serial.rs`, on `SerialDecoder` | The link to `info_without_a_result` |
+| `src/vmm/src/serial/failure.rs`, on `io_failure_error` | The link to `compare_failure_error` |
+| `src/vmm/src/serial/failure.rs`, on `differencing_refusal_error` | The link to `discover_backing_chain` |
+| `src/vmm/src/main.rs`, in `probe_reclaim_tests` | "the no-result path above" |
+
+The comment on `DeviceSet` in `guest_vm.rs` was wrong before it moved. It
+names `MMIO_BASE_START`, which does not exist, and calls `convert` and
+`compare` future work.
