@@ -116,8 +116,9 @@ not find them again:
    statement that uses one changes.
 5. **Moved comments keep their words**, except the one on
    `COMPOSED_CHAIN_FIXTURES`, whose "below" would point at another file:
-   it was reworded in a commit after the move, and the checker needs
-   `--expect-changed COMPOSED_CHAIN_FIXTURES` for it.
+   it was reworded in a commit after the move, and the checker reports it
+   as a changed comment, to be named with `--expect-changed` on the
+   comment's first line.
 6. **Text that this move makes false is corrected in the same commit.**
    There are three places, none inside a class: the
    `DifferencingTestBase` bullet in the docstring of
