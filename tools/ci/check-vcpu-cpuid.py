@@ -42,7 +42,7 @@ import vmm_source  # noqa: E402
 
 PATTERNS = {
     'create_vcpu': re.compile(r'\bcreate_vcpu\s*\('),
-    'setup_cpuid': re.compile(r'\bsetup_cpuid\s*\('),
+    'setup_cpuid': re.compile(r'(?<!\bfn )\bsetup_cpuid\s*\('),
     'set_sregs': re.compile(r'\bset_sregs\s*\('),
     'set_cpuid2': re.compile(r'\.\s*set_cpuid2\s*\('),
 }

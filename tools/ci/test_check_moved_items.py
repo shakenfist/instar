@@ -14,6 +14,7 @@ only reads.
 import contextlib
 import importlib.util
 import io
+import itertools
 import os
 import re
 import subprocess
@@ -1088,20 +1089,29 @@ class RealCrateTests(CheckerTestCase):
 
     def test_functions_end_where_the_guards_say_they_do(self):
         """vmm_source.py finds a function's end by indentation, and this by brackets."""
-        found, count = [], 0
+        count = 0
         for path, lines in vmm_source.read_sources(CRATE):
             text = '\n'.join(lines)
             reader = moved_items_rust.FileReader(text)
+            found = []
             for index in range(len(reader.tokens)):
                 if reader.is_word(index, 'fn') and reader.is_word(index + 1):
                     end = reader.find_end(index, len(reader.tokens), ';{')
                     if reader.is_punct(end, '{'):
                         first, last = reader.tokens[index].start, reader.tokens[reader.partner[end]].start
-                        found.append((path, moved_items_rust.line_of(text, first) - 1,
+                        found.append((reader.tokens[index + 1].text.removeprefix('r#'),
+                                      moved_items_rust.line_of(text, first) - 1,
                                       moved_items_rust.line_of(text, last) - 1))
-            expected = [(path, function.first, function.last) for function in vmm_source.find_functions(lines)]
-            self.assertEqual(found[count:], expected)
-            count = len(found)
+            expected = [tuple(function) for function in vmm_source.find_functions(lines)]
+            for brackets, indentation in itertools.zip_longest(found, expected):
+                if brackets != indentation:
+                    # The earlier of the two is the one the other reader lacks or misreads.
+                    name = min(filter(None, (brackets, indentation)), key=lambda function: function[1])[0]
+                    self.fail(f'{path}: the readers differ first at fn {name}. As (name, first line, last line), '
+                              f'counting from 0, moved_items_rust.py reads {brackets} and vmm_source.py reads '
+                              f'{indentation}. Teach whichever is wrong: vmm_source.py goes by indentation, '
+                              f'moved_items_rust.py by brackets.')
+            count += len(found)
         self.assertGreater(count, 1000)
 
     def test_the_crate_is_the_same_as_itself(self):

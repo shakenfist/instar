@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for tools/ci/vmm_source.py, on source small enough to read."""
 
+import contextlib
+import io
 import re
 import tempfile
 import unittest
@@ -110,10 +112,13 @@ class ReadSourcesTest(unittest.TestCase):
         self.assertEqual(vmm_source.read_sources(path), [('main.rs', ['fn main() {}'])])
 
     def test_nothing_to_read_is_an_error(self):
-        with self.assertRaisesRegex(SystemExit, 'no .rs files'):
-            vmm_source.read_sources(self.root)
-        with self.assertRaisesRegex(SystemExit, 'no such file'):
-            vmm_source.read_sources(self.root / 'missing')
+        for source, message in ((self.root, 'no .rs files'), (self.root / 'missing', 'no such file')):
+            with self.subTest(message):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+                    vmm_source.read_sources(source)
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
 
 
 if __name__ == '__main__':

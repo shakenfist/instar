@@ -1857,6 +1857,8 @@ rust_case 'chain-config-qcow2-claims-a-run' "${SHARED_LIB}" \
 # over it. Both are caught by reading the host's config back as the
 # guest's own type. The vmm crate's package is `instar`.
 VMM_MAIN_LIB='src/vmm/src/main.rs'
+VMM_SERIAL_LIB='src/vmm/src/serial.rs'
+VMM_FAILURE_LIB='src/vmm/src/serial/failure.rs'
 
 rust_case 'vmm-data-device-written-unmarked' "${VMM_MAIN_LIB}" \
     '            guest_mem.write_obj(
@@ -2133,12 +2135,12 @@ rust_case 'qcow2-data-file-map-walk-unchecked' "${QCOW2_LIB}" \
     qcow2 'metadata_walks_refuse_data_file_entries_as_qemu_does' \
     --features "${QCOW2_FEATURES}"
 
-rust_case 'vmm-data-file-refusal-not-captured' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-data-file-refusal-not-captured' "${VMM_SERIAL_LIB}" \
     '                    self.last_data_file_entry = Some((err.sector, err.status));' \
     '                    // MUTATED: the refusal not captured' \
     instar 'add_byte_captures_the_data_file_entry_refusal'
 
-rust_case 'vmm-data-file-refusal-not-rendered' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-data-file-refusal-not-rendered' "${VMM_FAILURE_LIB}" \
     '            || self.last_data_file_entry.is_some()' \
     '            // MUTATED: the data-file refusal not rendered' \
     instar 'data_file_entry_error_names_qemu_wording_for_each_rule'
@@ -2148,12 +2150,12 @@ rust_case 'vmm-data-file-refusal-not-rendered' "${VMM_MAIN_LIB}" \
 # renderer entry point. Without these, deleting either the capture or
 # the disjunct leaves the refusal raised and never shown -- which is
 # what #665 was, and what the pair above exists to stop happening again.
-rust_case 'vmm-malformed-l2-refusal-not-captured' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-malformed-l2-refusal-not-captured' "${VMM_SERIAL_LIB}" \
     '                    self.last_malformed_l2_entry = Some((err.sector, err.status));' \
     '                    // MUTATED: the refusal not captured' \
     instar 'add_byte_captures_the_malformed_l2_entry_refusal'
 
-rust_case 'vmm-malformed-l2-refusal-not-rendered' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-malformed-l2-refusal-not-rendered' "${VMM_FAILURE_LIB}" \
     '            || self.last_malformed_l2_entry.is_some()' \
     '            // MUTATED: the host-offset refusal not rendered' \
     instar 'malformed_l2_entry_error_names_qemu_wording_for_each_rule'
@@ -2219,7 +2221,7 @@ rust_case 'vhd-header-detection-gated-on-checksum' "${SHARED_DETECTION}" \
     }' \
     shared 'a_header_footer_copy_is_a_vhd_by_its_cookie_alone'
 
-rust_case 'vmm-vhd-footer-checksum-refusal-not-captured' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-vhd-footer-checksum-refusal-not-captured' "${VMM_SERIAL_LIB}" \
     '                    self.vhd_footer_checksum_refused = true;' \
     '                    // MUTATED: the refusal not captured' \
     instar 'info_names_a_vhd_footer_checksum_refusal_in_qemus_wording'
