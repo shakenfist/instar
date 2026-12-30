@@ -86,14 +86,18 @@ RS_DIFF=$(audit_range_diff -- '*.rs') || unreadable
 # this work touched is worth a reader's attention.
 bold "=== wave 2a: TODO / FIXME / HACK anywhere in touched files (not only added lines) ==="
 if scoped; then
-    mapfile -d '' -t files < <(audit_range_files)
-    wait "$!" || unreadable
+    # Through a file: the status of a process substitution cannot be waited
+    # for before bash 5.0.
+    list=$(mktemp) || unreadable
+    audit_range_files > "$list" || { rm -f "$list"; unreadable; }
+    mapfile -d '' -t files < "$list"
+    rm -f "$list"
     HITS=''
     for file in "${files[@]}"; do
         # Piped, and not held in a variable, which would drop the NULs that
         # tell grep a file is binary.
         found=$(audit_range_show "$file" \
-            | grep -nH --label="$file" -E '\b(TODO|FIXME|HACK|XXX)\b' \
+            | grep -nIH --label="$file" -E '\b(TODO|FIXME|HACK|XXX)\b' \
             | grep -v 'docs/plans/'
             exit "${PIPESTATUS[0]}") || unreadable
         HITS+="${found:+${HITS:+$'\n'}$found}"

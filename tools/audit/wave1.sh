@@ -156,8 +156,12 @@ bold "=== wave 1b: mechanical style checks ==="
 
 # 1. Long-line check: warn on lines over 120 characters in the Rust files the
 #    range changed. Non-fatal.
-mapfile -d '' -t files < <(audit_range_files '*.rs')
-wait "$!" || unreadable
+# Through a file: the status of a process substitution cannot be waited for
+# before bash 5.0.
+list=$(mktemp) || unreadable
+audit_range_files '*.rs' > "$list" || { rm -f "$list"; unreadable; }
+mapfile -d '' -t files < "$list"
+rm -f "$list"
 LONG_LINES=()
 for file in "${files[@]}"; do
     content=$(audit_range_show "$file") || unreadable

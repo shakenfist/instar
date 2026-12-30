@@ -98,11 +98,17 @@ source_size_growth() {
     local path
     local -a files
     local -A present=()
-    mapfile -d '' -t files < <(audit_range_files "${SOURCE_SIZE_PATHSPECS[@]}")
-    if ! wait "$!"; then
+    # Through a file: the status of a process substitution cannot be waited
+    # for before bash 5.0.
+    local list
+    list=$(mktemp) || return 2
+    if ! audit_range_files "${SOURCE_SIZE_PATHSPECS[@]}" > "$list"; then
+        rm -f "$list"
         echo "error: could not list the scope's files -- this is not a clean result"
         return 2
     fi
+    mapfile -d '' -t files < "$list"
+    rm -f "$list"
     for path in "${files[@]}"; do
         present[$path]=1
     done

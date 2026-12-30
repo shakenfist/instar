@@ -79,7 +79,10 @@ export AUDIT_RANGE
 ```
 
 Keep those as two lines: `export` on the first would hide a
-failure. The script prints one range for each merge, separated
+failure. Run directly, the script exits 65 when what it was given
+is wrong (not a merge, not on `origin/develop`, out of order) and
+69 when the clone cannot name its default branch (fetch, or set
+`origin/HEAD`, first). The script prints one range for each merge, separated
 by spaces, and every check covers all of them and nothing that
 landed in between. It refuses a commit that is not a merge,
 one that did not land on `origin/develop`, and merges out of

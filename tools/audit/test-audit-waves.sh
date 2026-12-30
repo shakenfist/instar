@@ -264,7 +264,9 @@ land foreign
 git_in checkout -q -b two develop
 write docs/guide.md 'Another guide.'
 write src/crates/vhd/src/lib.rs 'fn vhd() {}' '++ looks like a header' 'fn two() {}'
-printf 'TODO \0binary\n' > "${FIX}/blob.bin"
+# Larger than a pipe buffer, so that a reader which stops at the first match
+# is caught by SIGPIPE on the writer.
+{ printf 'TODO \0binary\n'; head -c 200000 /dev/zero; } > "${FIX}/blob.bin"
 git_in rm -q tests/exploit-old.bin src/gone.rs
 land two
 TWO="$LANDED"
