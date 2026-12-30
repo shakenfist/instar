@@ -70,11 +70,12 @@
 48 48 src/vmm/src/fetch/spawn.rs
 18 18 src/vmm/src/ioevent.rs
 626 81 src/vmm/src/main.rs
+35 18 tests/helpers/differencing.py
 16 16 tests/helpers/range_server.py
 35 19 tests/test_bitmap.py
 17 17 tests/test_commit.py
 17 17 tests/test_create.py
-80 23 tests/test_differencing.py
+45 23 tests/test_differencing.py
 59 27 tests/test_map.py
 24 24 tests/test_oslo_crossval.py
 36 19 tests/test_resize.py
