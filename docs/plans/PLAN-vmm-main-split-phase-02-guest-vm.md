@@ -269,6 +269,7 @@ fails on them.
 | `src/vmm/src/vmdk_convert.rs`, the module comment | The device set |
 | `docs/guest-architecture.md` | `setup_cpuid` |
 | `docs/security-audits.md` | `ACTIVE_MMIO_BASE`, `SerialDecoder`, `DebugBuffer`, the page tables |
+| `docs/reading-guide.md`, near 95 to 99 and 131 | The host-side reading order names `main.rs` for VM construction, and lists no `guest_vm.rs` or `serial.rs` |
 
 These are in the code that moved, and name something in another file
 now:
@@ -280,6 +281,6 @@ now:
 | `src/vmm/src/serial/failure.rs`, on `differencing_refusal_error` | The link to `discover_backing_chain` |
 | `src/vmm/src/main.rs`, in `probe_reclaim_tests` | "the no-result path above" |
 
-The comment on `DeviceSet` in `guest_vm.rs` was wrong before it moved. It
-names `MMIO_BASE_START`, which does not exist, and calls `convert` and
-`compare` future work.
+The comment on `DeviceSet` in `guest_vm.rs` was wrong before it moved, and
+is corrected in this phase's review round: it named `MMIO_BASE_START`, which
+does not exist, and called `convert` and `compare` future work.

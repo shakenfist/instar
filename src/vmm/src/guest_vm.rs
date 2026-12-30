@@ -137,7 +137,9 @@ struct ManagedDevice {
 ///
 /// # Device Layout
 ///
-/// Devices are assigned sequential MMIO addresses starting at MMIO_BASE_START:
+/// Devices are assigned sequential MMIO addresses starting at `device_mmio_base(0)`.
+/// The addresses below assume the default base, `DEFAULT_MMIO_BASE`;
+/// `set_mmio_base_for_mem_size` moves it for guests with more memory:
 /// - Device 0: MMIO at 0x10000000, VQ at 0x100000 (typically top image/input)
 /// - Device 1: MMIO at 0x10001000, VQ at 0x110000 (backing file or output)
 /// - Device N: MMIO at 0x10000000 + N*0x1000, VQ at 0x100000 + N*0x10000
@@ -146,8 +148,8 @@ struct ManagedDevice {
 ///
 /// - `info`: 1 input device (device 0)
 /// - `copy`: 1 input + 1 output (devices 0 and 1)
-/// - `convert` (future): N input devices for chain + 1 output
-/// - `compare` (future): Two chains of input devices
+/// - `convert`: N input devices for chain + 1 output
+/// - `compare`: Two chains of input devices
 pub(crate) struct DeviceSet {
     /// All managed devices in order of their device index
     devices: Vec<ManagedDevice>,
