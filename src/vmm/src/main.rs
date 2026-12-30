@@ -66,11 +66,10 @@ use chain::{
 };
 use escape::{json_escape, terminal_safe, terminal_safe_path};
 use guest_vm::{
-    create_guest_memory, device_mmio_base, device_vq_base, load_guest_binary, read_mmio_data,
-    run_guest, set_mmio_base_for_mem_size, setup_cpuid, setup_gdt, setup_page_tables, setup_regs,
-    setup_sregs, write_mmio_data, DeviceSet, CHAIN_CONFIG_ADDR, GDT_BASE, GUEST_CODE_BASE,
-    GUEST_MEM_SIZE, OPERATION_CONFIG_ADDR, OPERATION_LOAD_ADDR, OUTPUT_CONFIG_ADDR,
-    PAGE_TABLE_BASE, STACK_BASE, STACK_SIZE, STACK_TOP, VMM_PARAMS_ADDR,
+    create_guest_memory, device_vq_base, load_guest_binary, read_mmio_data, run_guest, setup_cpuid,
+    setup_gdt, setup_page_tables, setup_regs, setup_sregs, write_mmio_data, DeviceSet,
+    CHAIN_CONFIG_ADDR, GDT_BASE, GUEST_CODE_BASE, GUEST_MEM_SIZE, OPERATION_CONFIG_ADDR,
+    OPERATION_LOAD_ADDR, OUTPUT_CONFIG_ADDR, PAGE_TABLE_BASE, STACK_BASE, STACK_SIZE, STACK_TOP,
 };
 use info_error::{ClassifyInfoFailure, InfoOperationError};
 use ioevent::IoEvent;
@@ -797,7 +796,9 @@ mod probe_reclaim_tests {
             device.note_io_error(&err);
         }
         let input_device = std::sync::Arc::new(std::sync::Mutex::new(device));
-        let mut device_set = crate::guest_vm::DeviceSet::new();
+        let guest_mem = crate::guest_vm::create_guest_memory(crate::guest_vm::GUEST_MEM_SIZE)
+            .expect("allocate guest memory");
+        let mut device_set = crate::guest_vm::DeviceSet::new(&guest_mem);
         device_set.add_device(std::sync::Arc::clone(&input_device), true);
         (device_set, input_device, path.display().to_string())
     }
@@ -2773,10 +2774,10 @@ fn execute_info_operation_on(
         .sandbox()?;
 
     // Create device set for managing virtio-block devices
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
 
     // Create virtio-block device (input only for info operation)
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
         input_backing,
@@ -4357,7 +4358,7 @@ fn open_chain_devices(
     // that reference by name.
     for (position, image) in chain.images().iter().enumerate() {
         let (backing, file_size) = open_chain_image_backing(image, chain.origin_of(position))?;
-        let mmio = device_mmio_base(idx);
+        let mmio = device_set.device_mmio_base(idx);
         let vq = device_vq_base(idx);
         let device = VirtioBlockDevice::new(
             backing,
@@ -4394,7 +4395,7 @@ fn open_chain_devices(
             // position in the chain, the top image's included, so it is
             // opened as proved and measured from that descriptor.
             let (data_backing, data_size) = BackingStore::open_proved(&data_file.path)?;
-            let mmio = device_mmio_base(idx);
+            let mmio = device_set.device_mmio_base(idx);
             let vq = device_vq_base(idx);
             let device = VirtioBlockDevice::new(
                 data_backing,
@@ -4519,7 +4520,7 @@ fn open_chain_devices_rw(
         } else {
             on_disk_size
         };
-        let mmio = device_mmio_base(idx);
+        let mmio = device_set.device_mmio_base(idx);
         let vq = device_vq_base(idx);
         let device = VirtioBlockDevice::new(backing, file_size, sector_size, !is_rw, mmio, vq);
         debug!(
@@ -4550,7 +4551,7 @@ fn open_chain_devices_rw(
                 .into());
             }
             let (data_backing, data_size) = BackingStore::open_proved(&data_file.path)?;
-            let mmio = device_mmio_base(idx);
+            let mmio = device_set.device_mmio_base(idx);
             let vq = device_vq_base(idx);
             let device =
                 VirtioBlockDevice::new(data_backing, data_size, sector_size, !is_rw, mmio, vq);
@@ -7034,7 +7035,7 @@ mod chain_config_writer_tests {
         let descriptor_image = descriptor(tmp.path(), &[(512, 1 << 20, Flat)]);
         let expected_path = descriptor_image.path.display().to_string();
         let one = chain(vec![descriptor_image]);
-        let mut device_set = DeviceSet::new();
+        let mut device_set = DeviceSet::new(&create_guest_memory(GUEST_MEM_SIZE).unwrap());
         let mut io_events: Vec<IoEvent> = Vec::new();
 
         let err = open_chain_devices_rw(
@@ -7144,7 +7145,7 @@ mod chain_config_writer_tests {
             flags: 0,
             external_data_files: Vec::new(),
         };
-        let mut device_set = DeviceSet::new();
+        let mut device_set = DeviceSet::new(&create_guest_memory(GUEST_MEM_SIZE).unwrap());
         let mut io_events: Vec<IoEvent> = Vec::new();
 
         let err = open_chain_devices_rw(
@@ -9355,7 +9356,7 @@ fn open_standalone_device(
     idx: usize,
     label: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mmio = device_mmio_base(idx);
+    let mmio = device_set.device_mmio_base(idx);
     let vq = device_vq_base(idx);
     let capacity = image.opened.device_size;
     // Moved by value into the device, as `run_info` does: the store owns
@@ -10011,7 +10012,7 @@ fn run_bench_guest(
     );
 
     // --- Attach the input backing chain (no output device) --------------
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
     // Read before the attach moves the input: the serial config below needs
     // it, and a chain's count is the chain's own while an input with no
@@ -13330,10 +13331,10 @@ fn run_resize_guest(
     let _stub_input = ResizeStubInput(stub_path.clone());
     let input_backing = backing::BackingStore::open(&stub_path, true, None, false)?;
 
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
         input_backing,
@@ -13347,7 +13348,7 @@ fn run_resize_guest(
     device_set.add_device(Arc::clone(&input_device), true);
     io_events.push(IoEvent::new(input_mmio)?);
 
-    let output_mmio = device_mmio_base(1);
+    let output_mmio = device_set.device_mmio_base(1);
     let output_vq = device_vq_base(1);
     let output_device = VirtioBlockDevice::new(
         output_backing,
@@ -14305,10 +14306,10 @@ fn run_amend_guest(
     let _stub_input = AmendStubInput(stub_path.clone());
     let input_backing = backing::BackingStore::open(&stub_path, true, None, false)?;
 
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
         input_backing,
@@ -14322,7 +14323,7 @@ fn run_amend_guest(
     device_set.add_device(Arc::clone(&input_device), true);
     io_events.push(IoEvent::new(input_mmio)?);
 
-    let output_mmio = device_mmio_base(1);
+    let output_mmio = device_set.device_mmio_base(1);
     let output_vq = device_vq_base(1);
     let output_device = VirtioBlockDevice::new(
         output_backing,
@@ -14729,12 +14730,12 @@ fn run_bitmap_guest(
     let input_size = std::fs::metadata(filename)?.len();
     let capacity_hint = input_size.saturating_mul(2).max(1 << 30);
 
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
     let input_backing =
         backing::BackingStore::open_rw_existing(Path::new(filename), Some(capacity_hint))?;
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
         input_backing,
@@ -15048,7 +15049,7 @@ fn run_rebase_guest(
     // like resize does, and place the output at slot 1.
     let total_input_devices = old_chain_input_devices + new_chain_input_devices;
 
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
     struct RebaseStubInput(std::path::PathBuf);
@@ -15073,7 +15074,7 @@ fn run_rebase_guest(
         drop(stub_file);
         let stub = RebaseStubInput(stub_path.clone());
         let input_backing = BackingStore::open(&stub_path, true, None, false)?;
-        let input_mmio = device_mmio_base(0);
+        let input_mmio = device_set.device_mmio_base(0);
         let input_vq = device_vq_base(0);
         let input_device = VirtioBlockDevice::new(
             input_backing,
@@ -15118,7 +15119,7 @@ fn run_rebase_guest(
     } else {
         total_input_devices
     };
-    let output_mmio = device_mmio_base(output_slot);
+    let output_mmio = device_set.device_mmio_base(output_slot);
     let output_vq = device_vq_base(output_slot);
     let output_device = VirtioBlockDevice::new(
         output_backing,
@@ -15549,7 +15550,7 @@ fn run_commit_guest(
     // The combined chain is what the guest's per-side decoder
     // consumes via `write_chain_config`. open_chain_devices_rw
     // takes `rw_slots = &[0]` so only the overlay is RW.
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
     // Build the overlay's ChainImage from the probe results
@@ -15594,7 +15595,7 @@ fn run_commit_guest(
     // Output device — backing, attached at the slot
     // immediately after the combined input chain.
     let output_slot = total_input_devices;
-    let output_mmio = device_mmio_base(output_slot);
+    let output_mmio = device_set.device_mmio_base(output_slot);
     let output_vq = device_vq_base(output_slot);
     let output_device = VirtioBlockDevice::new(
         output_backing,
@@ -16034,14 +16035,6 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     }
     debug!("Configured memory region");
 
-    // Set MMIO base (must be above guest memory for KVM to trap accesses)
-    set_mmio_base_for_mem_size(guest_mem_size);
-
-    // Write MMIO base to VMM_PARAMS_ADDR so the guest can discover it
-    let mmio_base = device_mmio_base(0);
-    guest_mem.write_obj(mmio_base, GuestAddress(VMM_PARAMS_ADDR))?;
-    debug!("Wrote MMIO base 0x{mmio_base:x} to VMM_PARAMS_ADDR");
-
     // Set up GDT
     setup_gdt(&guest_mem)?;
     debug!("Set up GDT at 0x{GDT_BASE:x}");
@@ -16128,11 +16121,11 @@ fn run_info(args: InfoArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     );
 
     // Create device set for managing virtio-block devices
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
 
     // Create virtio-block device (input only for info operation)
     // Device index 0 = primary input
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
         input.backing,
@@ -16578,14 +16571,14 @@ fn run_copy(args: CopyArgs, verbose: bool) -> Result<(), Box<dyn std::error::Err
     );
 
     // Create device set for managing virtio-block devices
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
 
     // Create virtio-block devices
     // Device 0: input (read-only)
     // Device 1: output (writable)
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
-    let output_mmio = device_mmio_base(1);
+    let output_mmio = device_set.device_mmio_base(1);
     let output_vq = device_vq_base(1);
 
     let input_device = VirtioBlockDevice::new(
@@ -17375,7 +17368,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     );
 
     // Create device set for managing virtio-block devices
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
 
     // Set up devices: either multi-device chain or single input
     let mut io_events: Vec<IoEvent> = Vec::new();
@@ -17405,7 +17398,7 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         let input =
             single_input.ok_or("internal error: check discovered no chain and opened no input")?;
         let read_only = !input.repair;
-        let input_mmio = device_mmio_base(0);
+        let input_mmio = device_set.device_mmio_base(0);
         let input_vq = device_vq_base(0);
         let input_device = VirtioBlockDevice::new(
             input.backing,
@@ -18466,7 +18459,7 @@ fn compare_images(args: CompareArgs, verbose: bool) -> Result<(), Box<dyn std::e
     );
 
     // Create device set for managing virtio-block devices
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
     // Set up devices for image1 (its chain's data files included), then for
@@ -20398,7 +20391,7 @@ fn execute_convert(
     );
 
     // Create device set: input devices + output device
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
     // Set up the input devices (read-only), including a data file if
@@ -20440,7 +20433,7 @@ fn execute_convert(
         exec.sector_size
     };
     let output_idx = input_device_count;
-    let output_mmio = device_mmio_base(output_idx);
+    let output_mmio = device_set.device_mmio_base(output_idx);
     let output_vq = device_vq_base(output_idx);
     let output_device = VirtioBlockDevice::new(
         output_backing,
@@ -20537,7 +20530,7 @@ fn execute_convert(
 
     // Track VM errors and guest-reported convert success
     let mut vm_error: Option<String> = None;
-    let mut convert_success = true;
+    let mut convert_completion: Option<bool> = None;
 
     // Run the vCPU loop
     debug!("Starting guest execution");
@@ -20560,8 +20553,8 @@ fn execute_convert(
                             if let Some(guest_::GuestMessage_::Payload::Complete(comp)) =
                                 &msg.payload
                             {
-                                if comp.operation == "convert" && !comp.success {
-                                    convert_success = false;
+                                if comp.operation == "convert" {
+                                    convert_completion = Some(comp.success);
                                 }
                             }
                             debug!("{}", format_message(&msg));
@@ -20646,7 +20639,11 @@ fn execute_convert(
         return Err(error.into());
     }
 
-    if !convert_success {
+    // No completion at all is a failed run too: a guest that cannot find
+    // its devices halts before the operation starts, so the only
+    // completion it sends is the core's own, and reaching HLT says
+    // nothing about the output (issue #1230).
+    if convert_completion != Some(true) {
         // A differencing source is refused inside `init_chain_states`,
         // before a single output sector is written, and `convert` has no
         // result struct to carry the reason -- so it travels on
@@ -22331,10 +22328,10 @@ fn run_measure(args: MeasureArgs, verbose: bool) -> Result<(), Box<dyn std::erro
     // virtual_size_override != 0 and never reads the device, but core's
     // boot path still expects device 0 to be present, so the stub opened
     // above stands in for it.
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
         input_backing,
@@ -22806,13 +22803,13 @@ fn run_map(args: MapArgs, verbose: bool) -> Result<(), Box<dyn std::error::Error
     );
 
     // --- Set up source device 0 (read-only) -----------------------------
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
     // Moved by value into the device, as `run_info` does: a remote store
     // owns the fetcher, so the child is waited for when the device is
     // dropped, whichever way this function returns.
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
         input.backing,
@@ -23618,13 +23615,13 @@ fn run_snapshot_list(
     );
 
     // --- Set up source device 0 (read-only) -----------------------------
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
     // Moved by value into the device, as `run_info` does: a remote store
     // owns the fetcher, so the child is waited for when the device is
     // dropped, whichever way this function returns.
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
         input.backing,
@@ -24100,11 +24097,11 @@ fn run_snapshot_mutating_guest(
     // can write past EOF to grow the file — same pattern as rebase /
     // commit (see src/vmm/src/main.rs rebase open path).
     let capacity_hint = input_size.saturating_mul(2).max(1 << 30);
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
     let input_backing = BackingStore::open_rw_existing(input_path, Some(capacity_hint))?;
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     // Expose the capacity hint (not the current file size) as the
     // device capacity so the guest can write past EOF to grow the
@@ -25627,10 +25624,10 @@ fn run_create_guest(
     // main.rs::_start), so input device 0 is always attached — the
     // real backing image when -b is given, otherwise a tiny stub the
     // guest never reads — and the output sits at index 1.
-    let mut device_set = DeviceSet::new();
+    let mut device_set = DeviceSet::new(&guest_mem);
     let mut io_events: Vec<IoEvent> = Vec::new();
 
-    let input_mmio = device_mmio_base(0);
+    let input_mmio = device_set.device_mmio_base(0);
     let input_vq = device_vq_base(0);
     let input_device = VirtioBlockDevice::new(
         input_backing,
@@ -25644,7 +25641,7 @@ fn run_create_guest(
     device_set.add_device(Arc::clone(&input_device), true);
     io_events.push(IoEvent::new(input_mmio)?);
 
-    let output_mmio = device_mmio_base(1);
+    let output_mmio = device_set.device_mmio_base(1);
     let output_vq = device_vq_base(1);
     // The capacity and the sector size of a multi-extent output are the
     // table's own, read off the value that was published to the guest,

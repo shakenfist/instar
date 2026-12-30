@@ -44,7 +44,6 @@ KVM sandbox entirely.
 
 | Location | Category | Verdict | Notes |
 |----------|----------|---------|-------|
-| vmm/main.rs: ACTIVE_MMIO_BASE | Static mut read/write | Fragile | Should use OnceLock; safe (single-threaded) |
 | vmm/main.rs: set_user_memory_region | KVM API | Sound | Memory region lifetime managed correctly |
 | vmm/io_thread.rs: epoll syscalls | libc FFI | Sound | All FDs validated, errors checked |
 | vmm/ioevent.rs: KVM_IOEVENTFD ioctls | libc FFI | Sound | Structs fully initialized, errors checked |
@@ -543,8 +542,6 @@ correctly by breaking with appropriate error messages.
 These items are not security bugs but were noted as potential
 improvements:
 
-- `static mut ACTIVE_MMIO_BASE`: Should use `OnceLock<u64>`.
-  Safe in practice (written once before concurrent access).
 - No runtime binary size validation (build-time check exists).
 - No stack guard page in guest memory (guest-only concern).
 - Every exit of the I/O thread's `io_loop` -- a `process_queue` error,
