@@ -11,21 +11,10 @@
 # documentation alignment, security analysis) stays as a wave 2
 # sub-agent.
 #
-# Usage: tools/audit/wave1.sh [--range REV..REV | --commits-file PATH]
-# Run from the worktree root.
+# Usage: tools/audit/wave1.sh
 #
-# The mechanical style checks in wave 1b (long lines in changed Rust
-# files, adversarial fixtures added in the wrong repo) are scoped to a
-# set of files that audit-scope.sh resolves. That file is the authority
-# on what --range and --commits-file mean, on the default, and on when
-# an empty scope is an error; it is not restated here, because three
-# copies of one policy drift.
-#
-# What is specific to this script: a misused or empty explicit scope
-# exits 9 before any check runs, so a wrong invocation costs nothing.
-# An unresolved or legitimately empty default skips wave 1b's two
-# scoped checks with a warning and leaves every other wave 1 check --
-# pre-commit, the build, the test suite -- running.
+# AUDIT_RANGE says which commits to audit. PUSH-AUDIT.md describes it, and
+# lists the exit codes.
 
 set -u
 
@@ -33,20 +22,26 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT" || exit 6
 
-# Kept before audit_scope_init consumes them, so the scope this script
-# was given can be handed on verbatim to the one gate that runs as its
-# own process. Reconstructing it from AUDIT_SCOPE_DESC would be a second
-# parser of the same options.
-WAVE1_ARGV=("$@")
-
-# shellcheck source=tools/audit/audit-scope.sh
-source "$SCRIPT_DIR/audit-scope.sh"
-audit_scope_init "$@"
-audit_scope_report
-
 red() { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+
+# A failed read leaves nothing to search, which would look like a clean result.
+unreadable() {
+    red "FAIL: could not read the audited range"
+    exit 9
+}
+
+if (($#)); then
+    red "FAIL: wave1.sh takes no arguments; set AUDIT_RANGE to name the commits" >&2
+    exit 9
+fi
+
+# shellcheck source=tools/audit/audit-range.sh
+source "$SCRIPT_DIR/audit-range.sh"
+# shellcheck source=tools/audit/parity-scope.sh
+source "$SCRIPT_DIR/parity-scope.sh"
+audit_range_resolve || exit 9
 
 bold "=== wave 1a: pre-commit ==="
 if ! pre-commit run --all-files; then
@@ -127,115 +122,52 @@ fi
 green "PASS: mermaid-lint"
 echo
 
-# The info-output parity gate, for the changes it was written for. It
-# builds the base's instar as well as this tree's and requires
-# byte-identical `instar info` output over every differencing fixture,
-# so it is the only check here that can say a parser change left
-# behaviour alone. It was committed as a gate -- its own header says so
-# -- and then wired into nothing, while fourteen later phases touched
-# those crates (#663).
-#
-# Scoped, because it costs a second full build: it runs when the audit
-# scope touches the vhd or vhdx crates, or the script itself. Any
-# change that means to alter info output will fail it, which is the
-# point: say so, by not claiming parity. The base is the merge-base with
-# origin/develop, or the one the scope option names when one is given.
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    # The pattern is audit-scope.sh's, so tools/audit/test-audit-scope.sh
-    # can assert that it selects these crates out of a real scope rather
-    # than out of a copy of the pattern.
-    PARITY_SCOPE=$(audit_scope_parity_names)
-else
-    PARITY_SCOPE=""
-fi
+# The only check here that can say a parser change left `instar info` output
+# alone. It costs a second full build, so it runs only when the audited range
+# touches what it is for. It reads AUDIT_RANGE itself, to find the tree from
+# before the work.
+PARITY_SCOPE=$(audit_scope_parity_names) || unreadable
 if [[ -n "$PARITY_SCOPE" ]]; then
-    # Only asked when the scope is this script's default. With --range or
-    # --commits-file the parity script resolves its own base from the
-    # same option, and this merge-base says nothing about it -- on a
-    # push-audit branch it is current develop, which is the whole of
-    # issue #1159.
-    if [[ "$AUDIT_SCOPE_EXPLICIT" -eq 1 ]]; then
-        PARITY_CAN_RUN=1
-    else
-        PARITY_CAN_RUN=0
-        PARITY_MERGE_BASE="$(git merge-base origin/develop HEAD 2>/dev/null || true)"
-        if [[ -n "$PARITY_MERGE_BASE" && "$PARITY_MERGE_BASE" != "$(git rev-parse HEAD)" ]]; then
-            PARITY_CAN_RUN=1
-        fi
+    bold "=== wave 1a: tools/verify-info-output-parity.sh (vhd/vhdx scope) ==="
+    while IFS= read -r scoped; do echo "  $scoped"; done <<< "$PARITY_SCOPE"
+    # 1 is a difference in the output. Anything else means that the gate could
+    # not run, and must not send someone looking for a difference.
+    ./tools/verify-info-output-parity.sh
+    PARITY_RC=$?
+    if [[ "$PARITY_RC" -eq 1 ]]; then
+        red "FAIL: instar info output differs from the base build"
+        red "      (if the change means to alter info output, say so and"
+        red "       do not claim parity)"
+        exit 10
+    elif [[ "$PARITY_RC" -ne 0 ]]; then
+        red "FAIL: could not run the info-output parity gate (exit"
+        red "      $PARITY_RC): it needs an ../instar-testdata checkout"
+        red "      holding the differencing fixtures, a buildable tree at"
+        red "      both this commit and the base, and a base whose diff to"
+        red "      HEAD reaches the build at all. This is not a statement"
+        red "      about info output either way."
+        exit 11
     fi
-    if [[ "$PARITY_CAN_RUN" -eq 0 ]]; then
-        # Nothing to compare against: on develop itself, or with no
-        # origin/develop to compute a merge-base from. Said out loud
-        # rather than skipped quietly, because the files that ask for
-        # this check are in the scope.
-        echo "SKIP: info-output parity -- no merge-base to compare against"
-        echo "      (run \`git fetch origin\` if origin/develop is stale, or name"
-        echo "      the work with --range / --commits-file)"
-        while IFS= read -r scoped; do echo "      scope: $scoped"; done \
-            <<< "$PARITY_SCOPE"
-    else
-        bold "=== wave 1a: tools/verify-info-output-parity.sh (vhd/vhdx scope) ==="
-        while IFS= read -r scoped; do echo "  $scoped"; done \
-            <<< "$PARITY_SCOPE"
-        # Its two failure statuses mean opposite things. 1 is a real
-        # stdout difference; 2 is "the gate could not run" -- no
-        # ../instar-testdata checkout, a failed `make instar` in either
-        # tree, none of the four differencing fixtures present, or zero
-        # images compared. Reporting both as a difference sends someone
-        # whose testdata sibling is simply missing to look for a diff
-        # that does not exist.
-        ./tools/verify-info-output-parity.sh "${WAVE1_ARGV[@]+"${WAVE1_ARGV[@]}"}"
-        PARITY_RC=$?
-        if [[ "$PARITY_RC" -eq 1 ]]; then
-            red "FAIL: instar info output differs from the base build"
-            red "      (if the change means to alter info output, say so and"
-            red "       do not claim parity)"
-            exit 10
-        elif [[ "$PARITY_RC" -ne 0 ]]; then
-            red "FAIL: could not run the info-output parity gate (exit"
-            red "      $PARITY_RC): it needs an ../instar-testdata checkout"
-            red "      holding the differencing fixtures, a buildable tree at"
-            red "      both this commit and the base, and a base whose diff to"
-            red "      HEAD reaches the build at all. This is not a statement"
-            red "      about info output either way."
-            exit 11
-        fi
-        green "PASS: info-output parity"
-    fi
+    green "PASS: info-output parity"
     echo
 fi
 
 bold "=== wave 1b: mechanical style checks ==="
 
-# 1. Long-line check: warn on Rust source lines over 120 chars in
-#    changed files relative to the resolved audit scope (default:
-#    develop...HEAD). Non-fatal -- purely informational. Skipped when
-#    AUDIT_SCOPE_SKIP_SCOPED is set: the default scope's `develop` is
-#    not a known ref (e.g. shallow clone in CI), or the default scope
-#    resolved to zero files (nothing merits a warning here, since
-#    audit_scope_report already printed one).
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    # -z / -0: NUL-delimited so filenames with spaces or special
-    # characters survive the xargs split.
-    #
-    # FNR, not NR: awk is handed every file at once, and NR counts
-    # across the whole input, so every file after the first reported a
-    # cumulative line number. That was wrong from the start and is
-    # wrong more often now, since a --commits-file scope passes dozens
-    # of files in one invocation; the same NR/FNR defect was already
-    # fixed once in inline-script-check.awk. xargs may also split a
-    # long list into several awk runs, which resets NR but never FNR.
-    #
-    # names_existing_null, not names_null: a scope can name a file that
-    # was deleted, and awk's error for it used to be discarded by a
-    # 2>/dev/null that discarded every other error with it.
-    LONG_LINES=$(audit_scope_names_existing_null '*.rs' \
-        | xargs -r -0 awk 'length > 120 {print FILENAME":"FNR": "length" chars"}' \
-        || true)
-    if [[ -n "$LONG_LINES" ]]; then
-        echo "ADVISORY: lines over 120 chars in changed Rust files:"
-        echo "$LONG_LINES" | head -20
-    fi
+# 1. Long-line check: warn on lines over 120 characters in the Rust files the
+#    range changed. Non-fatal.
+mapfile -d '' -t files < <(audit_range_files '*.rs')
+wait "$!" || unreadable
+LONG_LINES=()
+for file in "${files[@]}"; do
+    content=$(audit_range_show "$file") || unreadable
+    while read -r found; do
+        LONG_LINES+=("$file:$found")
+    done < <(awk 'length > 120 {print NR": "length" chars"}' <<< "$content")
+done
+if ((${#LONG_LINES[@]})); then
+    echo "ADVISORY: lines over 120 chars in changed Rust files:"
+    printf '%s\n' "${LONG_LINES[@]:0:20}"
 fi
 
 # 2. Inline-script check: warn on multi-line `run: |` blocks in
@@ -256,24 +188,27 @@ fi
 # 3. Adversarial / CVE fixture check: any new test asset committed
 #    under src/, tests/, or scripts/ that looks like a malicious
 #    image probably belongs in shakenfist/instar-testdata, not here.
-#    "Added" is the union across the resolved scope: a file added in
-#    one commit of a --commits-file counts as added even if a later
-#    commit in the same union modified it.
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    # shellcheck disable=SC2119  # no pathspec: whole-scope, by design
-    BADPLACE=$(audit_scope_names_added \
-        | grep -E '^(src|tests|scripts)/.*(adversarial|malicious|cve|exploit)' \
-        || true)
-    if [[ -n "$BADPLACE" ]]; then
-        echo "ADVISORY: adversarial/CVE assets added under src/tests/scripts:"
-        echo "$BADPLACE"
-        echo "(consider moving to shakenfist/instar-testdata)"
-    fi
+ADDED=$(audit_range_diff --diff-filter=A --name-only) || unreadable
+BADPLACE=$(sort -u <<< "$ADDED" \
+    | grep -E '^(src|tests|scripts)/.*(adversarial|malicious|cve|exploit)' \
+    || true)
+if [[ -n "$BADPLACE" ]]; then
+    echo "ADVISORY: adversarial/CVE assets added under src/tests/scripts:"
+    echo "$BADPLACE"
+    echo "(consider moving to shakenfist/instar-testdata)"
 fi
 
-green "PASS: wave 1b mechanical"
+if ((${#AUDIT_RANGE_MEMBERS[@]})); then
+    green "PASS: wave 1b mechanical"
+else
+    echo "SKIP: the checks of changed files, because no commits are audited"
+fi
 echo
 
 bold "=== wave 1 complete ==="
+if ! audit_range_summary; then
+    red "FAIL: no commits were audited"
+    exit 9
+fi
 green "all mechanical checks passed; proceed to wave 2 (judgment agents)"
 exit 0

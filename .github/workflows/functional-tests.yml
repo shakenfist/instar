@@ -666,16 +666,19 @@ jobs:
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/audit/test-audit-range.sh
 
-      # The audit scripts' file scope. Before the differencing push
-      # audit, every diff-scoped check in both waves computed its file
-      # set from `git diff develop...HEAD`, which on a push-audit branch
-      # covers only what the branch itself adds -- nothing, for a branch
-      # with no commits of its own, which reads as a clean audit. The
-      # test builds its own fixture repository, so it needs no history
-      # and runs at this job's fetch-depth of 1.
-      - name: Test the audit scope library
+      # What the push audit's scripts do with those commits. A check that has
+      # stopped reading anything reports a clean result, so each is shown
+      # finding something. Fixture-based, with the builds stubbed out.
+      - name: Test the audit wave scripts
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
-        run: tools/audit/test-audit-scope.sh
+        run: tools/audit/test-audit-waves.sh
+
+      # Which changes the info-output parity gate runs for, and which two
+      # trees it compares. Getting either wrong is silent: the gate runs
+      # nowhere, or compares a build with itself. Builds nothing.
+      - name: Test the info-output parity scope
+        if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
+        run: tools/audit/test-parity-scope.sh
 
       # The file:line attribution wave 2's unsafe, unwrap and dead-code
       # checks report. It replaced a grep -n over the concatenated diff
@@ -691,11 +694,9 @@ jobs:
         run: tools/audit/test-diff-added-lines.sh
 
       # The push auditor's by-hand stand-in for the source-size ratchet.
-      # Its scope comes from the audit scope library, so --commits-file
-      # sees phases that have already merged, and every way it can fail
-      # to measure is asserted to come out as an error rather than as a
-      # clean "(none)". Fixture-based, so it runs at this job's
-      # fetch-depth of 1.
+      # Every way it can fail to measure is asserted to come out as an
+      # error rather than as a clean "(none)". Fixture-based, so it runs at
+      # this job's fetch-depth of 1.
       - name: Test the source size audit check
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: tools/audit/test-source-size.sh

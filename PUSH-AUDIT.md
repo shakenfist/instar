@@ -53,62 +53,64 @@ in shakenfist/development at
   was not audited, not that it passed.
 <!-- shared-block-end -->
 
-The wave scripts do not read `AUDIT_RANGE` themselves. They, and
-`tools/audit/scope-patch.sh`, take `--range` or `--commits-file`,
-and with neither they audit `develop...HEAD`, against the local
-branch. Setting `AUDIT_RANGE` alone does not reach them, so the
-commands here pass it as `--range`.
-
 Every check below that reads changed files -- in both
-scripts, and in all four judgment briefs -- works over one
-resolved set of files called the *audit scope*.
-`tools/audit/audit-scope.sh` resolves it, both scripts
-print the resolved file count before running anything, and
-both take the same two options:
+scripts, and in all four judgment briefs -- works over the
+same commits, called the *audit scope*. `AUDIT_RANGE` in the
+environment names them. The scripts read it through
+`tools/audit/audit-range.sh`, and none of them takes a range
+as an argument.
 
-```
-# the default range
-tools/audit/wave1.sh --range "${AUDIT_RANGE:-origin/develop...HEAD}"
-
-# an explicit range
-tools/audit/wave1.sh --range REV..REV
-
-# one commit per line; # comments and blanks ignored
-tools/audit/wave1.sh --commits-file FILE
-```
-
-**For an ordinary pre-push audit, use the default range**, as
-in the first command above: it is what the branch is about to
+**For an ordinary pre-push audit, leave it unset.** It is then
+`origin/develop...HEAD`, which is what the branch is about to
 push.
 
-**For a push-audit phase, you must pass `--commits-file`.**
+**For a push-audit phase, you must set it.**
 A push audit reviews what every phase in a plan landed, and
 those phases have already merged, so
 the default range covers only what the audit branch itself
 adds -- a handful of files, or nothing at all for a branch
-with no commits of its own. Either reads as a clean audit.
-List the plan's phase merge commits one per line and the
-library unions each one's first-parent diff, which is the
-set the audit is actually for. Mind the plan's `Merged`
-cells: one can name several commits, or commits in more
-than one repository.
+with no commits of its own.
+Give the script the plan's phase merge commits, in the order
+they landed:
 
-An explicitly-given scope that resolves to zero files is an
-error (exit 9) -- you asserted a scope and got it wrong. The
-default resolving to zero files is not, because it
-legitimately means "no changes against develop", and the
-unscoped checks must still run.
+```
+AUDIT_RANGE="$(tools/audit/audit-range.sh <merge-sha> [<merge-sha> ...])" || exit 1
+export AUDIT_RANGE
+```
+
+Keep those as two lines: `export` on the first would hide a
+failure. The script prints one range for each merge, separated
+by spaces, and every check covers all of them and nothing that
+landed in between. It refuses a commit that is not a merge,
+one that did not land on `origin/develop`, and merges out of
+order. For a phase that landed without a merge, add
+`<first>^..<last>` in its place by hand. Mind the plan's
+`Merged` cells: one can name several commits, or commits in
+more than one repository.
+
+The scripts exit 9 before their first check if any range names
+something that is not a commit here, has its ends reversed, or
+changes nothing, or if the default branch cannot be found. The
+message says what to write instead. A landing that changed
+nothing is left out of the list, and recorded as read and
+empty.
+
+A default range that changes nothing means the branch has
+nothing on it, or has already landed. Both wave scripts still
+run the checks that read the whole tree, and then exit 9,
+because no commit was audited.
+
+File content is read from the last commit in the range, so
+uncommitted changes are not audited, and the scripts warn when
+there are some. The builds, lints and tests of wave 1 are the
+exception: they run on the files as they are checked out.
 
 The management session should materialise the resolved scope
 once as a patch file and hand that to the judgment agents,
 rather than having each of them recompute it:
 
 ```
-# pre-push audit
-tools/audit/scope-patch.sh --range "${AUDIT_RANGE:-origin/develop...HEAD}" > scope.patch
-
-# push-audit phase
-tools/audit/scope-patch.sh --commits-file commits.txt > scope.patch
+tools/audit/scope-patch.sh > scope.patch
 ```
 
 Use that script rather than assembling the patch by hand.
@@ -117,18 +119,18 @@ and run once per merge the `>` truncates, so only the last
 one survives -- an audit reading a subset of the work and
 reporting cleanly on it. Measured on a two-merge scope: the
 union is 7733 lines and the hand-rolled version produced
-4261 of them, with nothing to say it had. The script prints
-the resolved file count to stderr so the patch on stdout
-stays clean, and refuses to write anything for an
-unresolved or empty scope.
+4261 of them, with nothing to say it had. The script puts a
+line naming the range before each landing's diff, prints the
+commits to stderr so that they stay out of the patch, and
+writes nothing at all if there are no commits or if any of
+them cannot be read.
 
 ## Wave 1: Mechanical checks
 
-Run the consolidated script (one approval), passing
-`--commits-file` instead for a push-audit phase:
+Run the consolidated script (one approval):
 
 ```
-tools/audit/wave1.sh --range "${AUDIT_RANGE:-origin/develop...HEAD}"
+tools/audit/wave1.sh
 ```
 
 It performs (and exits non-zero on any failure):
@@ -154,35 +156,27 @@ It performs (and exits non-zero on any failure):
   renderer does not, naming the file and the line)
 - `tools/verify-info-output-parity.sh`, but only when the
   audit scope touches `src/crates/vhd/`, `src/crates/vhdx/`
-  or the script itself. It builds the merge-base's instar
+  or the script itself. It builds the base's instar
   as well as this tree's and requires byte-identical
   `instar info` output over every differencing fixture, so
   it costs a second full build and earns it only for the
   changes it was written for. A change that means to alter
   info output will fail it; say so rather than claiming
-  parity. Skipped, out loud, when there is no merge-base to
-  compare against (on `develop`, or with no
-  `origin/develop`)
+  parity
 
-  wave 1 hands it the same `--range` / `--commits-file` it
-  was given itself, and it takes its base from that: the
-  left side of `A..B`, `git merge-base A B` for `A...B`, or
-  the first audited commit's first parent for a commits
-  file, which is the tree from before the work. Pass one on
-  a push-audit branch. Without it the base is the merge-base
-  with `origin/develop`, which on such a branch is current
-  `develop` -- the two trees then build the same binary and
-  every image compares equal. It reported that as
-  "byte-identical ... for all 222 compared images". It now
-  refuses it instead: a base whose diff to `HEAD` touches
-  neither `src` nor the `Makefile` exits 2, naming what to
-  pass (issue #1159)
+  The base is where the first audited range starts, which is
+  the tree from before the work. On a push-audit branch with
+  `AUDIT_RANGE` unset that is current `develop`: the two
+  trees then build the same binary and every image compares
+  equal, having proved nothing. So a base whose diff to
+  `HEAD` touches neither `src` nor the `Makefile` is refused
+  with exit 2, naming what to set (issue #1159)
 
   The head side is always this worktree, since that is what
-  it builds as the "current" binary, so every audited commit
-  has to be an ancestor of `HEAD` and a range or commit that
-  is not is refused -- a comparison against work the
-  worktree does not contain proves nothing about it
+  it builds as the "current" binary, so a range that does not
+  end at `HEAD` or an ancestor of it is refused -- a
+  comparison against work the worktree does not contain
+  proves nothing about it
 
   Its scope is the two differencing parsers and the script,
   and nothing else. A change to the info operation, to the
@@ -211,9 +205,9 @@ Exit codes:
 | 6    | could not enter the repo root  |
 | 7    | `make fuzz-build` failed       |
 | 8    | `tools/mermaid-lint.sh` failed |
-| 9    | could not resolve a usable audit scope (bad `--range`/`--commits-file`, or an explicitly-given `--range`/`--commits-file` resolved to zero files -- the implicit `develop...HEAD` default resolving to zero files is not an error) |
-| 10   | `instar info` output differs from the merge-base build |
-| 11   | the info-output parity gate could not run: it needs an `../instar-testdata` checkout holding the four differencing fixtures, and a buildable tree at both this commit and the merge-base. Not a statement about info output either way |
+| 9    | the audit range is bad, could not be read, or holds no commits, or the script was given an argument |
+| 10   | `instar info` output differs from the base build |
+| 11   | the info-output parity gate could not run: it needs an `../instar-testdata` checkout holding the four differencing fixtures, and a buildable tree at both this commit and the base. Not a statement about info output either way |
 
 If wave 1 fails, fix the cause and re-run before
 spending on wave 2.
@@ -263,14 +257,15 @@ say "Style checks passed."
 Only run wave 2 after wave 1 passes.
 
 Start with the consolidated mechanical script (one
-approval), with the same scope option as wave 1:
+approval), with the same `AUDIT_RANGE` as wave 1:
 
 ```
-tools/audit/wave2-mechanical.sh --range "${AUDIT_RANGE:-origin/develop...HEAD}"
+tools/audit/wave2-mechanical.sh
 ```
 
 It reports (does not block; never exits non-zero on
-findings):
+findings, only with 1 if it cannot enter the repo root, or
+with wave 1's code 9):
 
 - TODO / FIXME / HACK / XXX in changed source files.
 - Source files over 800 lines that the scope grows, for
@@ -499,10 +494,9 @@ copy lives in shakenfist/development at
       file growing through the candidate-to-split band is invisible to
       it. `tools/audit/source-size.sh` over the audit scope is wave 2's
       mechanical pass: every source file the scope grows that is over
-      800 lines now, with its net growth. Because it uses the audit
-      scope, `--commits-file` covers merged phases as it does for every
-      other check, and a scope that cannot be resolved, or a diff or
-      count that fails, is reported as such rather than as "(none)". A
+      800 lines at the last audited commit, with its net growth. A range
+      that cannot be resolved, or a diff or count that fails, is
+      reported as such rather than as "(none)". A
       pure rename is not growth and does not appear. Pass `--baseline
       800` for the whole candidate set.
     - **Workflow YAML.** The ratchet counts a fixed list of source
