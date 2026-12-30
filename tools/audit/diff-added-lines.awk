@@ -11,13 +11,12 @@
 # path in its `+++` header and the new-file line number in each hunk
 # header, so the real location is derivable.
 #
-# <line> is the line's number in the file as that commit left it. For
-# a single range that is the current file. For a --commits-file union
-# it is the file as of that commit, which a later commit in the union
-# may have shifted -- the path is always right, the number is right as
-# of its own commit. Still far better than a stream offset, and the
-# alternative (re-finding each line in HEAD) cannot work for a line a
-# later commit changed again.
+# <line> is the line's number in the file at the end of the range that
+# added it. Where several ranges are audited together, a later one may
+# have shifted it: the path is always right, the number is right as of its
+# own range. Still far better than a stream offset, and the alternative
+# (re-finding each line in HEAD) cannot work for a line a later range
+# changed again.
 #
 # Why the hunk bookkeeping, rather than matching `^+++ ` wherever it
 # appears: a diff body line is its marker followed by the content, so
@@ -112,6 +111,6 @@ in_hunk {
 }
 
 # Outside a hunk: "diff --git", "index", "--- a/path", "old mode",
-# "Binary files ... differ", and the "# commit ..." markers
+# "Binary files ... differ", and the "# <base>..<head>" markers
 # scope-patch.sh adds.
 { next }

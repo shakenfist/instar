@@ -5,21 +5,16 @@
 # parts (missed abstractions, doc accuracy, security analysis) still
 # need agents (waves 2a-judgment, 2b, 2c, 2d).
 #
-# Reports findings as plain text; never exits non-zero on a finding,
-# only if the script itself failed or the scope was misused (exit 9).
-# A broken invocation is not a finding. Read the output and decide
-# what to fix.
+# Reports findings as plain text, and never fails because of one. Read the
+# output and decide what to fix.
 #
-# Usage: tools/audit/wave2-mechanical.sh [--range REV..REV | --commits-file PATH]
-# Run from the worktree root.
+# Usage: tools/audit/wave2-mechanical.sh
 #
-# Every check below is scoped to a set of files that audit-scope.sh
-# resolves. That file is the authority on what --range and
-# --commits-file mean, on the default, and on when an empty scope is
-# an error; it is not restated here, because three copies of one
-# policy drift. The resolved file count is printed before any check
-# runs, and every check below is skipped when the scope is unresolved
-# or legitimately empty.
+# AUDIT_RANGE says which commits to audit: PUSH-AUDIT.md describes it.
+#
+# Exit status: 0 if everything was reported, and otherwise
+#   1  could not reach the repository root
+#   9  the audit range is bad, could not be read, or holds no commits
 
 set -u
 
@@ -27,40 +22,38 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
-# shellcheck source=tools/audit/audit-scope.sh
-source "$SCRIPT_DIR/audit-scope.sh"
-# shellcheck source=tools/audit/source-size.sh
-source "$SCRIPT_DIR/source-size.sh"
-audit_scope_init "$@"
-audit_scope_report
-
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 
+# A failed read leaves nothing to search, which reads as "(none)".
+unreadable() {
+    echo "FAIL: could not read the audited range" >&2
+    exit 9
+}
+
+# True if there are commits to look in. Says so if there are not, because
+# "(none)" would claim that something had been examined.
+scoped() {
+    ((${#AUDIT_RANGE_MEMBERS[@]})) && return
+    echo "skipped: no commits are audited"
+    return 1
+}
+
+# touched PATHSPEC... -- the paths the range changed, deleted ones included.
+touched() {
+    local names
+    names=$(audit_range_diff --name-only -- "$@") || return
+    sort -u <<< "$names"
+}
+
 # diff_added_lines -- read a unified diff on stdin and print each ADDED
-# line as "<path>:<line>: <content>". The awk program is a separate
-# file so tools/audit/test-diff-added-lines.sh can exercise it against
-# fixtures; it documents why a stream offset was the wrong thing to
-# report and what the line number means for a multi-commit union.
+# line as "<path>:<line>: <content>".
 diff_added_lines() {
     awk -f "$SCRIPT_DIR/diff-added-lines.awk"
 }
 
-# show_capped CAP CONTENT -- print CONTENT (one hit per line) capped
-# at CAP lines, preceded by a line naming the true total; or "(none)"
-# when CONTENT is empty.
-#
-# It printed nothing at all for empty content when it was introduced,
-# which left two of the four sections below showing only their hint
-# line while the other two said "(none)" explicitly. In an audit whose
-# whole purpose is telling "nothing found" apart from "nothing
-# examined", every section has to state its result.
-#
-# This fixes a sibling of a defect the push-audit runbook already hit at
-# a smaller scale, where `head -20` cut 32 hits and hid six of them: a
-# bare `head -N` silently hides everything past the cap, which at this
-# audit's 55,000-line union is far more likely to bite than it did
-# there. It does not change which lines are shown or the cap, only
-# whether a reader can tell the list was cut.
+# show_capped CAP CONTENT -- print CONTENT (one hit per line) capped at CAP
+# lines, preceded by a line naming the true total, so that a reader can tell
+# the list was cut; or "(none)" when CONTENT is empty.
 show_capped() {
     local cap="$1" content="$2" total
     total="$(printf '%s\n' "$content" | grep -c .)"
@@ -76,23 +69,39 @@ show_capped() {
     printf '%s\n' "$content" | head -n "$cap"
 }
 
-# Deliberately whole-file, not added-lines: a TODO already sitting in
-# a file this work touched is worth a reader's attention, and the
-# diff-scoped checks below cover what was added. What was wrong was
-# the heading, which implied every hit was new -- over a 103-file
-# union most of them predate the plan.
+if (($#)); then
+    echo "FAIL: wave2-mechanical.sh takes no arguments; set AUDIT_RANGE to name the commits" >&2
+    exit 9
+fi
+
+# shellcheck source=tools/audit/audit-range.sh
+source "$SCRIPT_DIR/audit-range.sh"
+# shellcheck source=tools/audit/source-size.sh
+source "$SCRIPT_DIR/source-size.sh"
+audit_range_resolve || exit 9
+
+RS_DIFF=$(audit_range_diff -- '*.rs') || unreadable
+
+# Deliberately whole-file, not added-lines: a TODO already sitting in a file
+# this work touched is worth a reader's attention.
 bold "=== wave 2a: TODO / FIXME / HACK anywhere in touched files (not only added lines) ==="
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    # NUL-delimited and filtered to files still on disk: the old
-    # pipeline split on whitespace (so a path with a space became two
-    # unreadable paths) and sent deleted paths to grep, then discarded
-    # grep's complaint -- and every other error it could raise -- with
-    # 2>/dev/null.
-    # shellcheck disable=SC2119  # no pathspec: whole-scope, by design
-    HITS=$(audit_scope_names_existing_null \
-        | xargs -r -0 grep -nH -E '\b(TODO|FIXME|HACK|XXX)\b' \
-        | grep -v 'docs/plans/' \
-        || true)
+if scoped; then
+    # Through a file: the status of a process substitution cannot be waited
+    # for before bash 5.0.
+    list=$(mktemp) || unreadable
+    audit_range_files > "$list" || { rm -f "$list"; unreadable; }
+    mapfile -d '' -t files < "$list"
+    rm -f "$list"
+    HITS=''
+    for file in "${files[@]}"; do
+        # Piped, and not held in a variable, which would drop the NULs that
+        # tell grep a file is binary.
+        found=$(audit_range_show "$file" \
+            | grep -nIH --label="$file" -E '\b(TODO|FIXME|HACK|XXX)\b' \
+            | grep -v 'docs/plans/'
+            exit "${PIPESTATUS[0]}") || unreadable
+        HITS+="${found:+${HITS:+$'\n'}$found}"
+    done
     if [[ -n "$HITS" ]]; then
         echo "$HITS"
     else
@@ -106,18 +115,14 @@ echo
 # lines, which are under its threshold, and workflow YAML, which is not
 # on its extension list. Past 1,500 the ratchet has already stopped the
 # growth at commit time, so what is left here is the judgement.
-# source-size.sh owns what counts as source and how growth is measured.
-# Called whatever the scope, unlike the sections around it: it states a
-# skip itself, and the runbook promises a skip here is said out loud
-# rather than left blank.
+# It says for itself that it was skipped, or why it could not measure.
 bold "=== wave 2a: source files over ${SOURCE_SIZE_SPLIT} lines that this work grows ==="
-source_size_growth
+source_size_growth || exit 9
 echo
 
 bold "=== wave 2a: new #[allow(dead_code)] in changed files ==="
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    DEAD_CODE=$(audit_scope_diff '*.rs' \
-        | diff_added_lines \
+if scoped; then
+    DEAD_CODE=$(diff_added_lines <<< "$RS_DIFF" \
         | grep -E 'allow\(dead_code\)' \
         || true)
     show_capped 20 "$DEAD_CODE"
@@ -128,21 +133,17 @@ fi
 echo
 
 bold "=== wave 2b: new test count in changed files ==="
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    NEW_TESTS=$(audit_scope_diff '*.rs' \
-        | grep -cE '^\+\s*#\[test\]' \
-        || true)
+if scoped; then
+    NEW_TESTS=$(grep -cE '^\+\s*#\[test\]' <<< "$RS_DIFF" || true)
     echo "new #[test] functions: $NEW_TESTS"
-    NEW_RS=$(audit_scope_names_all '*.rs' | wc -l)
-    echo "rust files changed: $NEW_RS"
+    CHANGED=$(touched '*.rs') || unreadable
+    echo "rust files changed: $(grep -c . <<< "$CHANGED")"
 fi
 echo
 
 bold "=== wave 2c: doc files touched in changed set ==="
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    DOCS=$(audit_scope_names_all \
-        | grep -E '^(README\.md|ARCHITECTURE\.md|AGENTS\.md|docs/)' \
-        || true)
+if scoped; then
+    DOCS=$(touched README.md ARCHITECTURE.md AGENTS.md docs) || unreadable
     if [[ -n "$DOCS" ]]; then
         echo "$DOCS"
     else
@@ -170,9 +171,9 @@ fi
 echo
 
 bold "=== wave 2d: VMM unsafe blocks added (host-side, higher risk) ==="
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    VMM_UNSAFE=$(audit_scope_diff 'src/vmm/**/*.rs' \
-        | diff_added_lines \
+if scoped; then
+    DIFF=$(audit_range_diff -- 'src/vmm/**/*.rs') || unreadable
+    VMM_UNSAFE=$(diff_added_lines <<< "$DIFF" \
         | grep -E '\bunsafe\b' \
         || true)
     show_capped 10 "$VMM_UNSAFE"
@@ -183,18 +184,18 @@ fi
 echo
 
 bold "=== wave 2d: guest-side unsafe blocks added (sandboxed, lower risk) ==="
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
+if scoped; then
     # src/fuzz is named explicitly: it sits outside the main cargo
     # workspace (which is why make fuzz-build is its own wave 1 step),
     # so it is easy to leave out of a path list and nothing else here
     # would report an unsafe block added under it.
-    GUEST_UNSAFE=$(audit_scope_diff \
-            'src/core/**/*.rs' \
-            'src/operations/**/*.rs' \
-            'src/crates/**/*.rs' \
-            'src/fuzz/**/*.rs' \
-            'src/shared/**/*.rs' \
-        | diff_added_lines \
+    DIFF=$(audit_range_diff -- \
+        'src/core/**/*.rs' \
+        'src/operations/**/*.rs' \
+        'src/crates/**/*.rs' \
+        'src/fuzz/**/*.rs' \
+        'src/shared/**/*.rs') || unreadable
+    GUEST_UNSAFE=$(diff_added_lines <<< "$DIFF" \
         | grep -E '\bunsafe\b' \
         || true)
     show_capped 10 "$GUEST_UNSAFE"
@@ -202,9 +203,8 @@ fi
 echo
 
 bold "=== wave 2d: new .unwrap() / .expect() in changed code ==="
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    UNWRAP=$(audit_scope_diff '*.rs' \
-        | diff_added_lines \
+if scoped; then
+    UNWRAP=$(diff_added_lines <<< "$RS_DIFF" \
         | grep -E '\.(unwrap|expect)\s*\(' \
         || true)
     show_capped 20 "$UNWRAP"
@@ -215,9 +215,9 @@ fi
 echo
 
 bold "=== wave 2d: adversarial / CVE fixtures added under src/tests/scripts ==="
-if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 0 ]]; then
-    # shellcheck disable=SC2119  # no pathspec: whole-scope, by design
-    BADPLACE=$(audit_scope_names_added \
+if scoped; then
+    ADDED=$(audit_range_diff --diff-filter=A --name-only) || unreadable
+    BADPLACE=$(sort -u <<< "$ADDED" \
         | grep -E '^(src|tests|scripts)/.*(adversarial|malicious|cve|exploit)' \
         || true)
     if [[ -n "$BADPLACE" ]]; then
@@ -230,6 +230,11 @@ fi
 echo
 
 bold "=== wave 2 mechanical complete ==="
+if ! audit_range_summary; then
+    echo "FAIL: no commits were audited" >&2
+    exit 9
+fi
+echo
 echo "now spawn agents for the judgment-needing parts:"
 echo "  2a-judgment: code quality / missed abstractions"
 echo "  2b-judgment: test coverage review"

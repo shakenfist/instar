@@ -14,13 +14,9 @@
 # over-800-line file; the ratchet's note names it against its ceiling.
 # The auditor applies the block's rule by hand; this does the counting.
 #
-# The scope is audit-scope.sh's, so --commits-file means here what it
-# means everywhere else in the audit: on a push-audit branch the phases
-# under review have already merged, and a range computed from the
-# branch alone would see none of them. Every way this script can fail
-# to measure -- an unresolved scope, a diff or count that errors -- is
-# printed as such. None of them may come out as "(none)", because that
-# is what a clean result looks like.
+# Every way this script can fail to measure -- a range that does not
+# resolve, a diff or count that errors -- is printed as such. None of them
+# may come out as "(none)", because that is what a clean result looks like.
 #
 # Usage:
 #   tools/audit/source-size.sh --baseline [LINES]
@@ -29,13 +25,17 @@
 #       candidate-to-split set, which is the band tools/source-size-baseline
 #       does not reach; at 1500 it is that baseline plus the file types
 #       the ratchet does not count.
-#   tools/audit/source-size.sh [--range REV..REV | --commits-file PATH]
-#       The findings: every source file the audit scope grows that is
-#       over 800 lines now, with its length and its net growth across
-#       the scope. wave2-mechanical.sh runs this for you.
+#   tools/audit/source-size.sh
+#       The findings: every source file the commits in AUDIT_RANGE grow that
+#       is over 800 lines at the last of them, with its length and its net
+#       growth. wave2-mechanical.sh runs this for you.
+#
+# Exit status: 0 if it could measure, 2 if not, 6 if it could not reach the
+# repository root, and 9 for arguments it does not take or a range that is
+# bad or holds no commits.
 #
 # When sourced, defines source_size_growth for wave2-mechanical.sh,
-# which has already resolved the scope.
+# which has already resolved the range.
 
 # What counts as source is every tracked file except the formats that
 # are not, rather than a list of languages: a new language is then in
@@ -60,65 +60,32 @@ SOURCE_SIZE_PATHSPECS=(
 SOURCE_SIZE_SPLIT=800
 SOURCE_SIZE_RATCHET=1500
 
-# _source_size_diff -- the scope's diff, restricted to source, with
-# rename detection forced on. A pure move of an oversize file is not
-# growth, and without -M a user's diff.renames=false would make it read
-# as a new file the length of the old one. Same loop as scope-patch.sh,
-# through the library's wrapper so colour, external diff drivers and
-# prefix settings cannot change the patch's shape. Fails if any one
-# diff fails, not only the last.
-_source_size_diff() {
-    if [[ "$AUDIT_SCOPE_MODE" == "commits" ]]; then
-        local sha
-        for sha in "${AUDIT_SCOPE_COMMITS[@]}"; do
-            _audit_scope_git_diff -M "${sha}^1" "$sha" -- "${SOURCE_SIZE_PATHSPECS[@]}" || return 1
-        done
-    else
-        _audit_scope_git_diff -M "$AUDIT_SCOPE_RANGE" -- "${SOURCE_SIZE_PATHSPECS[@]}"
-    fi
-}
-
-# _source_size_count PATH -- PATH's line count, or an error line and a
-# non-zero status. Called inside a pipeline stage, so the caller's
-# pipefail is what carries the failure out.
-_source_size_count() {
-    local n
-    if ! n=$(wc -l < "$1"); then
-        echo "error: could not count the lines in $1"
-        return 1
-    fi
-    printf '%s' "$n"
-}
-
 # source_size_growth -- print one line per finding, longest first;
 # "(none)" with the reason when there is genuinely nothing; or a
 # "skipped" or "error" line, and a non-zero status for an error.
-# Requires audit_scope_init to have run.
+# Requires audit_range_resolve to have run.
 #
-# Growth is the net of lines added and removed across the whole scope,
-# summed per path. `git apply --numstat` does the counting because it
-# parses the patch's structure rather than its line prefixes, so an
-# added line whose content begins "++" is not mistaken for a header.
-# It refuses an empty patch, which is why a scope that touches no
-# source is answered before it is called. In commits mode the sum is
-# over the audited commits only, so a file that unrelated work grew
-# between two phases is not charged to this one. A binary file's
-# numstat is "-" for both counts, which nets to zero and so never
-# reaches the findings. A path the scope grew but that is gone from
-# the worktree has nothing left to review.
+# Growth is the net of lines added and removed by the audited commits, summed
+# per path, so a file that unrelated work grew between two of them is not
+# charged to this work. `git apply --numstat` does the counting because it
+# parses the patch's structure rather than its line prefixes, so an added
+# line whose content begins "++" is not mistaken for a header. It refuses an
+# empty patch, which is answered before it is called. A binary file's numstat
+# is "-" for both counts, which nets to zero and so is never a finding.
 source_size_growth() {
     # Scoped to this function: wave2-mechanical.sh sources it and runs
     # without pipefail, and a failed stage must not read as no output.
     local -
     set -o pipefail
 
-    if [[ "$AUDIT_SCOPE_SKIP_SCOPED" -eq 1 ]]; then
-        echo "skipped: no scope to measure growth against -- this is not a clean result"
+    if ((${#AUDIT_RANGE_MEMBERS[@]} == 0)); then
+        echo "skipped: no commits to measure growth over -- this is not a clean result"
         return 0
     fi
 
+    # -M because a pure move of an oversize file is not growth.
     local patch findings
-    if ! patch=$(_source_size_diff); then
+    if ! patch=$(audit_range_diff -M -- "${SOURCE_SIZE_PATHSPECS[@]}"); then
         echo "error: could not compute the scope's diff -- this is not a clean result"
         return 2
     fi
@@ -126,6 +93,25 @@ source_size_growth() {
         echo "(none): the scope changes no file that counts as source"
         return 0
     fi
+
+    # A path the scope grew but that has gone since has nothing to review.
+    local path
+    local -a files
+    local -A present=()
+    # Through a file: the status of a process substitution cannot be waited
+    # for before bash 5.0.
+    local list
+    list=$(mktemp) || return 2
+    if ! audit_range_files "${SOURCE_SIZE_PATHSPECS[@]}" > "$list"; then
+        rm -f "$list"
+        echo "error: could not list the scope's files -- this is not a clean result"
+        return 2
+    fi
+    mapfile -d '' -t files < "$list"
+    rm -f "$list"
+    for path in "${files[@]}"; do
+        present[$path]=1
+    done
 
     if ! findings=$(
         printf '%s\n' "$patch" \
@@ -141,8 +127,11 @@ source_size_growth() {
                 END { for (p in net) if (net[p] > 0) printf "%d\t%s%c", net[p], p, 0 }
             ' \
             | while IFS=$'\t' read -r -d '' net path; do
-                [[ -f "$path" ]] || continue
-                now=$(_source_size_count "$path") || { echo "$now"; exit 1; }
+                [[ -n "${present[$path]:-}" ]] || continue
+                now=$(audit_range_show "$path" | wc -l) || {
+                    echo "error: could not count the lines in $path"
+                    exit 1
+                }
                 [[ "$now" -gt "$SOURCE_SIZE_SPLIT" ]] || continue
                 verdict="over ${SOURCE_SIZE_SPLIT}: a question"
                 if [[ "$now" -gt "$SOURCE_SIZE_RATCHET" ]]; then
@@ -174,7 +163,7 @@ source_size_baseline() {
     git ls-files -z -- "${SOURCE_SIZE_PATHSPECS[@]}" \
         | while IFS= read -r -d '' f; do
             [[ -f "$f" ]] || continue
-            n=$(_source_size_count "$f") || { echo "$n" >&2; exit 1; }
+            n=$(wc -l < "$f") || { echo "error: could not count the lines in $f" >&2; exit 1; }
             if [[ "$n" -gt "$lines" ]]; then
                 printf '%7d %s\n' "$n" "$f"
             fi
@@ -196,11 +185,15 @@ _source_size_main() {
         exit 0
     fi
 
-    # shellcheck source=tools/audit/audit-scope.sh
-    source "$script_dir/audit-scope.sh"
-    audit_scope_init "$@"
-    audit_scope_report
-    source_size_growth
+    if (($#)); then
+        echo "source-size.sh takes no argument but --baseline; set AUDIT_RANGE to name the commits" >&2
+        exit 9
+    fi
+    # shellcheck source=tools/audit/audit-range.sh
+    source "$script_dir/audit-range.sh"
+    audit_range_resolve || exit 9
+    source_size_growth || exit 2
+    audit_range_summary || exit 9
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

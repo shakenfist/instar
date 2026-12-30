@@ -78,15 +78,13 @@
 59 27 tests/test_map.py
 24 24 tests/test_oslo_crossval.py
 36 19 tests/test_resize.py
-138 102 tools/audit/audit-scope.sh
-25 25 tools/audit/scope-patch.sh
-67 51 tools/audit/source-size.sh
-42 42 tools/audit/test-audit-scope.sh
+21 21 tools/audit/scope-patch.sh
+50 50 tools/audit/source-size.sh
 17 17 tools/audit/test-diff-added-lines.sh
 16 16 tools/audit/test-inline-script-check.sh
-41 41 tools/audit/test-source-size.sh
-43 27 tools/audit/wave1.sh
-37 21 tools/audit/wave2-mechanical.sh
+20 20 tools/audit/test-source-size.sh
+32 16 tools/audit/wave1.sh
+16 16 tools/audit/wave2-mechanical.sh
 20 20 tools/check-no-capability-claims.py
 46 46 tools/ci/bump-rust-nightly.sh
 92 47 tools/ci/check-devcontainer-pins.sh
@@ -152,4 +150,4 @@
 38 38 tools/validate-published-release.sh
 19 19 tools/verify-block-device-parity.sh
 30 30 tools/verify-glibc-floor.sh
-52 52 tools/verify-info-output-parity.sh
+51 51 tools/verify-info-output-parity.sh
