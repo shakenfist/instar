@@ -3,10 +3,10 @@
 A sibling of `test_differencing.py`, split out of it along the seam
 between a parent that is absent and a parent that resolved but cannot
 be used. `test_differencing.py`'s `TestDifferencingParentAbsent` pins
-the first; this module pins the second (issue #608), and shares that
-module's fixture table and base class rather than restating them. The
-substitute parents it writes, and what each is called, are the table
-in docs/chain-discovery.md.
+the first; this module pins the second (issue #608), and shares the
+fixture table and base class in `helpers/differencing.py` rather than
+restating them. The substitute parents it writes, and what each is
+called, are the table in docs/chain-discovery.md.
 """
 
 import shutil
@@ -14,8 +14,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from helpers.differencing import CHAIN_FIXTURE_PARENT, DIFFERENCING_CHAIN_FIXTURES, DifferencingTestBase
 from helpers.headerless import headerless_bytes
-from test_differencing import CHAIN_FIXTURE_PARENT, DIFFERENCING_CHAIN_FIXTURES, DifferencingTestBase
 
 
 class TestDifferencingParentWrongFormat(DifferencingTestBase):

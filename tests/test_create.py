@@ -29,7 +29,8 @@ from base import QEMU_TOOL_TIMEOUT, InstarTestBase
 from helpers import qemu_pins
 from helpers import vhdx_structure
 from helpers.info_json import FLAT_EXTENT_NAMES, assert_info_equivalent
-from test_vhdx_fixed_fixtures import PARTIAL_PAST_FIRST_CHUNK, RUNTIME_CREATE_IMAGES
+from helpers.vhdx_fixed import (PARTIAL_PAST_FIRST_CHUNK, RUNTIME_CREATE_IMAGES, TiB,
+                                VHDX_FIXED_TOO_LARGE_FOR_EXT4, VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH)
 
 # ----------------------------------------------------------------------
 # Differencing identity readers
@@ -2449,19 +2450,9 @@ class TestCreateVhdxFixedPinLayout(InstarTestBase):
                     self.assertFalse(path.exists())
 
 
-TiB = 1 << 40
-
 # The fixed VHDX sizes compared with the host qemu-img rather than with the pin: 2 TiB at 1 MiB blocks, in both
 # block_state_zero modes. Each is a sparse file of a little over 2 TiB, of which some 17 MiB is allocated.
 VHDX_FIXED_2_TIB_OPTIONS = ('subformat=fixed,block_size=1M', 'subformat=fixed,block_size=1M,block_state_zero=off')
-
-# A fixed VHDX that ext4, whose largest file is 16 TiB less 4 KiB, cannot hold. At 16 TiB qemu's default block size is
-# 32 MiB (vhdx_co_create, qemu 7.0.0 block/vhdx.c), so the BAT holds 524288 payload and 4096 sector bitmap entries, a
-# 5 MiB region at 2 MiB. vhdx_create_bat puts the data start 5 MiB past the end of the BAT region, at 12 MiB, and
-# truncates a fixed image to the data start plus the virtual size. A dynamic 16 TiB image from the host qemu-img
-# 10.0.13, truncated to the data start alone, is 12582912 bytes long (measured).
-VHDX_FIXED_TOO_LARGE_FOR_EXT4 = 16 * TiB
-VHDX_FIXED_TOO_LARGE_FOR_EXT4_FILE_LENGTH = VHDX_FIXED_TOO_LARGE_FOR_EXT4 + 12 * 1024 * 1024
 
 
 def skip_unless_the_filesystem_refuses(case, directory, length):

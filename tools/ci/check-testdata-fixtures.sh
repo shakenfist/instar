@@ -13,7 +13,7 @@
 # A missing fixture is quieter and worse. Every consumer of the paths
 # below resolves its fixture through a helper that calls skipTest when
 # the path does not exist -- get_adversarial_image in tests/base.py,
-# differencing_image and composed_golden in tests/test_differencing.py,
+# differencing_image and composed_golden in tests/helpers/differencing.py,
 # and the explicit `if not image.path.exists()` in tests/test_security.py,
 # in the VHD and LUKS conversion tests in tests/test_convert.py, and in
 # the LUKS tests in tests/test_bench.py and tests/test_compare.py.
