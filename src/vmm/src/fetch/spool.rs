@@ -47,6 +47,7 @@ use super::connect::{self, Reading};
 use super::input::OpenedInput;
 use super::{RemoteSource, RemoteTarget};
 use crate::backing::BackingStore;
+use crate::output_file::remove_output_file;
 use crate::size::format_size_human;
 
 /// The most instar will pour into a spool file, whatever room the filesystem
@@ -300,7 +301,7 @@ impl Drop for SpoolCleanup {
         // has appeared at the name is never removed, and a failure to remove
         // is not reported because the run's own result is the message worth
         // printing.
-        crate::remove_output_file(&self.path);
+        remove_output_file(&self.path);
     }
 }
 

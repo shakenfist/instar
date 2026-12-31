@@ -18,6 +18,8 @@
 
 use std::path::Path;
 
+use crate::output_file::remove_output_file;
+
 /// The files a create has opened, and which of them it brought into
 /// existence.
 ///
@@ -158,9 +160,46 @@ impl CreatedOutputFiles {
     pub fn remove_created(&self) {
         for (path, created) in &self.opened {
             if *created {
-                crate::remove_output_file(path);
+                remove_output_file(path);
             }
         }
+    }
+}
+
+/// Removes the output files a failed `create` created, however it failed.
+///
+/// Wraps [`CreatedOutputFiles`] so the cleanup runs on
+/// every way out rather than on the error paths someone remembered.
+/// `run_create_nonraw` opens its output before it resolves a backing
+/// file or makes the guest's stub input, and both of those exit with
+/// `?`: `create -f qcow2 -b /nonexistent fresh.qcow2` left the empty
+/// output it had just created, which the table in docs/create.md says
+/// is removed. The same mistake, in convert, was issue #849, and
+/// `EmptyOutputCleanup` above is its fix; this is the create-side twin.
+///
+/// Declared before the output's `BackingStore`, so it runs after that
+/// file has been closed and after the I/O thread has been joined.
+pub(crate) struct CreatedOutputCleanup(CreatedOutputFiles);
+
+impl CreatedOutputCleanup {
+    pub(crate) fn new() -> Self {
+        Self(CreatedOutputFiles::default())
+    }
+
+    /// The bookkeeping itself, for the openers that record into it.
+    pub(crate) fn files(&mut self) -> &mut CreatedOutputFiles {
+        &mut self.0
+    }
+
+    /// The create succeeded: keep every output, created here or not.
+    pub(crate) fn succeeded(mut self) {
+        self.0 = CreatedOutputFiles::default();
+    }
+}
+
+impl Drop for CreatedOutputCleanup {
+    fn drop(&mut self) {
+        self.0.remove_created();
     }
 }
 

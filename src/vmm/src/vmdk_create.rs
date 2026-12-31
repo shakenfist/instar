@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use crate::created_files::CreatedOutputFiles;
+use crate::created_files::{CreatedOutputCleanup, CreatedOutputFiles};
 use crate::escape::terminal_safe_path;
 use crate::image_format::{IMAGE_FORMAT_UNKNOWN, IMAGE_FORMAT_VMDK4};
 use crate::output_extents::{layout_output_extents, OutputExtentRequest, OutputExtentTable};
@@ -918,7 +918,7 @@ pub(super) fn run_create_vmdk_split_sparse(
 
     // Armed before the first file is opened, so every return below
     // removes what this run created.
-    let mut cleanup = crate::CreatedOutputCleanup::new();
+    let mut cleanup = CreatedOutputCleanup::new();
     let opened = open_vmdk_split_extents(&cut, &paths, &table, "create", cleanup.files());
     let store = match opened {
         Ok(store) => store,
