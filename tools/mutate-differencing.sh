@@ -1860,6 +1860,7 @@ VMM_MAIN_LIB='src/vmm/src/main.rs'
 VMM_SERIAL_LIB='src/vmm/src/serial.rs'
 VMM_FAILURE_LIB='src/vmm/src/serial/failure.rs'
 VMM_OUTPUT_EXTENTS_LIB='src/vmm/src/output_extents.rs'
+VMM_CHAIN_DISCOVERY_LIB='src/vmm/src/chain_discovery.rs'
 
 rust_case 'vmm-data-device-written-unmarked' "${VMM_MAIN_LIB}" \
     '            guest_mem.write_obj(
@@ -1996,7 +1997,7 @@ rust_case 'vmm-data-file-read-side-ungated' 'src/vmm/src/fetch/scope.rs' \
 # chain carried an origin at all: the probe opens the reference blocking,
 # and a FIFO named as a backing file waits there for a writer. The test
 # below has a timeout, so the hang is what fails it.
-integration_case 'vmm-chain-hop-origin-not-carried' "${VMM_MAIN_LIB}" \
+integration_case 'vmm-chain-hop-origin-not-carried' "${VMM_CHAIN_DISCOVERY_LIB}" \
     '                        current = backing_resolved;
                         origin = PathOrigin::Walked;' \
     '                        current = backing_resolved;
@@ -2046,7 +2047,7 @@ rust_case 'vmm-descriptor-length-not-measured' "${CHAIN_LIB}" \
 # A walked top is handed to chain discovery already physical, so
 # canonicalising it is the second, symlink-following resolution of the name
 # the walk proved -- and `commit` is the caller that reaches it that way.
-rust_case 'vmm-walked-top-canonicalised-again' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-walked-top-canonicalised-again' "${VMM_CHAIN_DISCOVERY_LIB}" \
     '    let mut current = match top_origin {
         PathOrigin::Walked => top_image.to_path_buf(),' \
     '    let mut current = match top_origin {
@@ -2058,7 +2059,7 @@ rust_case 'vmm-walked-top-canonicalised-again' "${VMM_MAIN_LIB}" \
 # The descriptor peek is the first open of a walked path, so flattening its
 # failure to "not a descriptor" hides a kernel without openat2, a seccomp
 # policy that blocks it, and a symlink planted since the walk.
-rust_case 'vmm-walked-peek-failure-flattened' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-walked-peek-failure-flattened' "${VMM_CHAIN_DISCOVERY_LIB}" \
     '            Err(_) if origin == PathOrigin::Argument => false,' \
     '            Err(_) => false, // MUTATED' \
     instar 'a_walked_top_is_not_resolved_again_by_chain_discovery'
