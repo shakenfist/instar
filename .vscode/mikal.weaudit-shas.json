@@ -69,6 +69,10 @@
       "sha": "5ba0ab2b312e22228efeebb244f978e455d96b0a",
       "date": "2026-12-28"
     },
+    ".github/fork-exposure.json": {
+      "sha": "40ca27217c950afcaa8119f38a905d910272adfd",
+      "date": "2027-01-01"
+    },
     ".github/fork-posture.json": {
       "sha": "549c9187513a0892764a3b121a148b168bdc4a08",
       "date": "2026-12-28"
@@ -85,6 +89,14 @@
       "sha": "1d0100656f98cc8770e641e7014dc18f7f645781",
       "date": "2026-12-28"
     },
+    ".github/workflows/export-repo-config.yml": {
+      "sha": "b9b3936053b8685ef0ae47f656b2f35aa62ba637",
+      "date": "2027-01-01"
+    },
+    ".github/workflows/functional-tests.yml": {
+      "sha": "2ac7972323d846b06ab4e1a6fb8e97c9ee49a1bf",
+      "date": "2027-01-01"
+    },
     ".github/workflows/lint.yml": {
       "sha": "9046cfcfa2d6585e9e0e155179063875dc51d015",
       "date": "2026-12-28"
@@ -93,9 +105,21 @@
       "sha": "b03b52d15c5486cd099dd93c8e75876a03e4fb1f",
       "date": "2026-12-26"
     },
+    ".github/workflows/nightly-matrix.yml": {
+      "sha": "f572409e0fc844d65a57384802f24b2f717018d7",
+      "date": "2027-01-01"
+    },
     ".github/workflows/pr-re-review.yml": {
       "sha": "589499959b707143a2bc7eae3a4e37abb60cc59e",
       "date": "2026-12-28"
+    },
+    ".github/workflows/release.yml": {
+      "sha": "a193d77fe53d294e254d778c438b334da1e09c9a",
+      "date": "2027-01-01"
+    },
+    ".github/workflows/rust-nightly-bump.yml": {
+      "sha": "456a2edda3412c0e1723ca006b1c56bc06cac737",
+      "date": "2027-01-01"
     },
     ".github/workflows/supply-chain.yml": {
       "sha": "db57cfb9b0d8ebeb55b8202368c044584767ca64",
