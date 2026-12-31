@@ -279,7 +279,7 @@ case_() {
     restore
 }
 
-NO_CREATE='test_convert.test_basic.TestConvertNoCreate'
+NO_CREATE='test_convert.test_no_create.TestConvertNoCreate'
 KEEPS='test_create.TestCreateKeepsAFileItDidNotMake'
 
 # --- #946: which files a finished conversion flushes -------------------
@@ -390,7 +390,7 @@ case_ 'fixed-vhdx-efbig-removes-any-regular-file' "${VHDX_OUTPUT}" \
 
 # --- #946/#883: a post-pass that assumes the output is a regular file --
 
-DEVICE='test_convert.test_basic.TestStructuredOutputToADeviceNode'
+DEVICE='test_convert.test_no_create.TestStructuredOutputToADeviceNode'
 
 # A device node answered as a regular file, so every post-pass treats
 # it as one: the VHDX extension asks for an extension a device's
