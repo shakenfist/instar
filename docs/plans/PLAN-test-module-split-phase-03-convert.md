@@ -194,22 +194,22 @@ in the pull request.
 
 ## Definition of done
 
-- [ ] `tools/ci/check-moved-tests.sh` passes over steps 3a to 3d with no
+- [x] `tools/ci/check-moved-tests.sh` passes over steps 3a to 3d with no
       `--expect-` option, and over the branch with only `--expect-changed
       TestConvertDetectOnlyRefusal`. It lists no stale timing row.
-- [ ] `tools/ci/check-test-partition.sh` passes, with 50 tests for
+- [x] `tools/ci/check-test-partition.sh` passes, with 50 tests for
       `convert-vhd`, 329 for `convert-qcow2` and 6 for the nightly, or the
       counts `develop` then has.
-- [ ] `tests/test_convert.py` does not exist, and `tests/test_convert/`
+- [x] `tests/test_convert.py` does not exist, and `tests/test_convert/`
       holds the ten modules in decision 1 and an `__init__.py` with no code.
-- [ ] No module in the package is over 1,500 lines, and
+- [x] No module in the package is over 1,500 lines, and
       `git grep test_convert tools/source-size-baseline
       tools/comment-block-baseline` finds nothing.
-- [ ] `git diff --stat origin/develop...HEAD -- tests/test_adversarial.py`
+- [x] `git diff --stat origin/develop...HEAD -- tests/test_adversarial.py`
       is empty.
-- [ ] `git grep -nE 'test_convert(\\?\.)Test' -- Makefile tools/mutate*
+- [x] `git grep -nE 'test_convert(\\?\.)Test' -- Makefile tools/mutate*
       tests/stestr-timing.txt` finds nothing.
-- [ ] `python3 -m unittest discover -s tools/ci -t tools/ci` and
+- [x] `python3 -m unittest discover -s tools/ci -t tools/ci` and
       `pre-commit run --all-files` pass.
 - [ ] On the pull request, every test in the integration jobs has the same
       outcome as in a recent run without this change.
@@ -220,3 +220,20 @@ Before executing any step, back brief the operator on your understanding of
 this plan and how the work aligns with it. The gate is decision 1: where a
 class goes is cheap to change now, and means a second move once reviewed
 files exist.
+
+## Execution notes
+
+- 2027-01-01 (AEDT): the operator agreed to the layout in decision 1. They
+  approved pushing and opening the pull request in advance, provided every
+  item that can be checked locally passes. The last item needs that pull
+  request's CI, so it is not ticked here.
+- The branch was rebased before it was pushed, over
+  [#1237](https://github.com/shakenfist/instar/pull/1237), which edits both
+  mutation harnesses. The only conflict was the row in
+  `docs/plans/index.md`. Nothing had changed in `tests/`, and every check
+  above was run again after the rebase.
+- The rehearsal's docstring for `test_manifest.py` claimed every image in
+  the manifest. The classes take only the raw and qcow2 ones, and the
+  docstring now says so.
+- The heading "Convert Tests (`test_convert.py`)" in
+  `docs/testing/harness.md` is left for phase 7 with the section under it.
