@@ -1862,6 +1862,7 @@ VMM_FAILURE_LIB='src/vmm/src/serial/failure.rs'
 VMM_OUTPUT_EXTENTS_LIB='src/vmm/src/output_extents.rs'
 VMM_CHAIN_DISCOVERY_LIB='src/vmm/src/chain_discovery.rs'
 VMM_CHAIN_DEVICES_LIB='src/vmm/src/chain_devices.rs'
+VMM_IMAGE_INPUT_LIB='src/vmm/src/image_input.rs'
 
 rust_case 'vmm-data-device-written-unmarked' "${VMM_CHAIN_DEVICES_LIB}" \
     '            guest_mem.write_obj(
@@ -2388,7 +2389,7 @@ REBASE_TWO_CHAINS="${REBASE_COMPOSES}.test_rebase_onto_a_new_backing_keeps_the_t
 # than a reading. The call is shared by every reading operation that
 # composes a chain, so bench is the one that catches it, not the only one
 # the mutation reaches.
-integration_case 'bench-host-capability-reverted-to-unsupported' "${VMM_MAIN}" \
+integration_case 'bench-host-capability-reverted-to-unsupported' "${VMM_IMAGE_INPUT_LIB}" \
     '            let chain = discover_backing_chain(
                 path,
                 PathOrigin::Argument,
