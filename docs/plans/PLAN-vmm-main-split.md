@@ -218,7 +218,7 @@ and `bench`, whose tests are about as long as their code.
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
 | 1. Guards and move checker | [PLAN-vmm-main-split-phase-01-guards.md](PLAN-vmm-main-split-phase-01-guards.md) | Complete | `1b1e8353` (#1227) |
-| 2. Guest VM and serial | [PLAN-vmm-main-split-phase-02-guest-vm.md](PLAN-vmm-main-split-phase-02-guest-vm.md) | In progress | |
+| 2. Guest VM and serial | [PLAN-vmm-main-split-phase-02-guest-vm.md](PLAN-vmm-main-split-phase-02-guest-vm.md) | Complete | `4e8dfe28` (#1233) |
 | 3. Sizes and outputs | PLAN-vmm-main-split-phase-03-outputs.md | Not started | |
 | 4. Chain, info probe and inputs | PLAN-vmm-main-split-phase-04-chain.md | Not started | |
 | 5. CLI and in-place subcommands | PLAN-vmm-main-split-phase-05-in-place.md | Not started | |
