@@ -77,10 +77,6 @@
       "sha": "057f6290e388db93518e13bc16276200bc5d9977",
       "date": "2026-12-26"
     },
-    ".github/workflows/codeql-analysis.yml": {
-      "sha": "6c425ae622e1b3d52a0f1fa29715fcdb8455466e",
-      "date": "2026-12-26"
-    },
     ".github/workflows/coverage-fuzz.yml": {
       "sha": "a5223408b02c99c1e0a29a9f54408acce6763a37",
       "date": "2026-12-28"
@@ -100,10 +96,6 @@
     ".github/workflows/pr-re-review.yml": {
       "sha": "589499959b707143a2bc7eae3a4e37abb60cc59e",
       "date": "2026-12-28"
-    },
-    ".github/workflows/prune-reviews.yml": {
-      "sha": "e26503ce741b47a1e1fa6edceae8ab710619ac54",
-      "date": "2026-12-26"
     },
     ".github/workflows/supply-chain.yml": {
       "sha": "db57cfb9b0d8ebeb55b8202368c044584767ca64",
