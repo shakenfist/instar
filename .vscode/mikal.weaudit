@@ -547,6 +547,234 @@
     {
       "path": "tools/audit/test-diff-added-lines.sh",
       "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/export-repo-config.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/functional-tests.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/nightly-matrix.yml",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/fork-exposure.json",
+      "author": "mikal"
+    },
+    {
+      "path": ".github/workflows/rust-nightly-bump.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/architectural-decisions.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/index.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/prototypes.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/reading-order.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/crates/fetch-protocol.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/crates/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/crates/guest-protocol.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/crates",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development/building.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development/ci.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development/conventions.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development/releases.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/cirros-qcow2.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/qcow2-v2.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/README.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/virtualpc-vhd.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-encryption.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-format.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-l1l2-tables.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-refcount.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-snapshots.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-write-planner.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/detection.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/differencing.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/dmg.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/image-structure.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/output.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/parallels.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/qcow1.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/vdi.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/raw/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/raw/raw-format.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/raw",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/harness.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/coverage-fuzzing.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/differencing.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/differential-fuzzing.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/qemu-versions.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/running.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/test-images.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
