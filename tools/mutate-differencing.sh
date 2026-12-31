@@ -2830,6 +2830,7 @@ integration_case 'check-chain-device-count-guard-removed' "${VMM_MAIN}" \
 
 CREATE_OP='src/operations/create/src/main.rs'
 CONVERT_OP='src/operations/convert/src/main.rs'
+VMM_VHDX_OUTPUT='src/vmm/src/vhdx_output.rs'
 ROUND_TRIP='test_create.TestCreateSmoke.test_create_vhd_and_vhdx_differencing_round_trip'
 MISMATCH='test_create.TestCreateSmoke.test_create_vhd_and_vhdx_reject_mismatched_parent_format'
 FIXED_PARENT='test_create.TestCreateSmoke.test_create_vhd_differencing_from_a_fixed_parent'
@@ -2961,7 +2962,7 @@ rust_case 'create-host-vhdx-fixed-backing-refusal-removed' "${VMM_MAIN}" \
 # only where ext4 or another ceiling makes it run. The body mutated here
 # serves convert as well, so the convert case below mutates the same
 # lines against its own test.
-integration_case 'create-host-vhdx-fixed-efbig-mapping-removed' "${VMM_MAIN}" \
+integration_case 'create-host-vhdx-fixed-efbig-mapping-removed' "${VMM_VHDX_OUTPUT}" \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            opened.remove_created();\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
     'test_create.TestCreateVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
@@ -3017,7 +3018,7 @@ integration_case 'convert-host-vhdx-fixed-output-sized-as-dynamic' "${VMM_MAIN}"
 # so there is one place to break and two tests that must each notice:
 # sharing the helper would otherwise have left convert's ceiling
 # refusal resting on create's test.
-integration_case 'convert-host-vhdx-fixed-efbig-mapping-removed' "${VMM_MAIN}" \
+integration_case 'convert-host-vhdx-fixed-efbig-mapping-removed' "${VMM_VHDX_OUTPUT}" \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            opened.remove_created();\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
     'test_convert.TestConvertVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
