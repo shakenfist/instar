@@ -94,8 +94,8 @@ the first step waits for it.
 3. **`CreatedOutputCleanup` goes to `created_files.rs`**, beside the type
    it wraps, so the dependency runs one way: `created_files` uses
    `output_file`. In that file the `created_files::` prefix has to go,
-   from the struct and one doc link. This is the only text this phase
-   changes, and the only name given to `--expect-changed`.
+    from the struct and one doc link. This is the only moved text this
+   phase changes.
 4. **`VMDK_SECTOR_SIZE` moves with the extent table.** `main.rs` imports
    it, and phase 4's `chain_devices.rs` will. It aliases
    `shared::VMDK_SECTOR_SIZE`, so deleting it is tempting, but its
@@ -141,8 +141,8 @@ These apply to every step:
   with warnings outstanding. Then `make instar`, `make test-rust` and
   `pre-commit run --all-files`.
 - Run `python3 -I tools/ci/check-moved-items.py --base HEAD`, which must
-  exit 0 with no `--expect-changed` except in 3d, and both vCPU guards,
-  which must say 17.
+  exit 0 with no `--expect-changed` except in 3a and 3d, and both vCPU
+  guards, which must say 17.
 
 | Step | Effort | Model | Isolation | Brief for sub-agent |
 |------|--------|-------|-----------|---------------------|
@@ -177,30 +177,31 @@ change itself.
 
 ## Definition of done
 
-- [ ] The five new files exist, each under 1,500 lines and with no entry
+- [x] The five new files exist, each under 1,500 lines and with no entry
       in `tools/source-size-baseline`. `main.rs` is under 28,200 lines
       and its entry is lowered to match.
-- [ ] `tools/comment-block-baseline` gains `17 17` for `size.rs` and
+- [x] `tools/comment-block-baseline` gains `17 17` for `size.rs` and
       `25 25` for `output_extents.rs`, and `main.rs`'s total falls by 42.
-- [ ] `check-moved-items.py --base <parent> --head <commit>` exits 0 for
-      each step, with `--expect-changed CreatedOutputCleanup` on 3d and
-      nothing on the others.
-- [ ] `git grep -n 'created_files' -- src/vmm/src/output_file.rs` finds no
+- [x] `check-moved-items.py --base <parent> --head <commit>` exits 0 for
+      each step, with `--expect-changed resize_size_parser_tests` on 3a,
+      `--expect-changed CreatedOutputCleanup` on 3d and nothing on the
+      others.
+- [x] `git grep -n 'created_files' -- src/vmm/src/output_file.rs` finds no
       import, and none of the five new files imports an item, as opposed
       to a module, from the crate root.
-- [ ] No file outside `main.rs` reaches a moved item as `crate::<item>`,
+- [x] No file outside `main.rs` reaches a moved item as `crate::<item>`,
       and `main.rs` has no `pub use`.
-- [ ] Each moved item that is `pub(crate)` is used outside its file.
-- [ ] Both vCPU guards report 17.
-- [ ] The set of test function names equals the merge base's.
-- [ ] The eight repointed mutation cases and the two named in 3d each
+- [x] Each moved item that is `pub(crate)` is used outside its file.
+- [x] Both vCPU guards report 17.
+- [x] The set of test function names equals the merge base's.
+- [x] The eight repointed mutation cases and the two named in 3d each
       build and are killed by their named test, and `--check-patterns`
       passes for all five harnesses.
-- [ ] `instar --help` and each subcommand's `--help` are byte-identical
+- [x] `instar --help` and each subcommand's `--help` are byte-identical
       to the merge base's.
-- [ ] `make instar`, `make test-rust`, `make lint` and
+- [x] `make instar`, `make test-rust`, `make lint` and
       `pre-commit run --all-files` pass.
-- [ ] `test_create`, `test_convert`, `test_resize` and `test_dd` from the
+- [x] `test_create`, `test_convert`, `test_resize` and `test_dd` from the
       integration suite pass locally, since they cover the outputs and
       sizes that moved.
 
@@ -212,6 +213,28 @@ decision 2 on 2026-12-31, when this was planned.
 
 There is no gate between steps. Phase 2 established the shape and the
 operator approved it.
+
+## Execution notes
+
+Run on 2026-12-31 (AEDT), in the order planned, after #1235 merged and
+this branch was rebased on it.
+
+- The operator agreed to all five steps running without a pause, and to
+  this session pushing and opening the pull request if the definition of
+  done passed.
+- This plan contradicted itself. Decision 7 has a divided test module
+  keep a true `//!` line, but the steps allowed no declared change for
+  it, and the checker refuses an edited one. 3a declares
+  `resize_size_parser_tests`, and the steps and the definition of done
+  now say so. Any later phase that divides a test module with a `//!`
+  comment will need the same.
+- `tools/mutate/output-integrity.sh` stops a case at its first failing
+  test. `create-cleanup-never-fires` names two, so the second,
+  `test_raw_removes_a_file_it_made`, was not run against the mutant. The
+  move did not change that.
+- `vhdx_virtual_size_limit_tests` in `main.rs` now holds only the tests of
+  `measure`'s messages. They leave with `measure` in phase 6, which should
+  not keep the module's name.
 
 ## Left for phase 8
 
@@ -225,3 +248,5 @@ already wrong. No check fails on them.
 | `src/vmm/src/size.rs`, on `parse_qemu_img_size` | "Used by `instar resize`"; `bitmap` and `dd` use it too |
 | `src/vmm/src/output_extents.rs`, on `OutputExtentTable` | It says nothing outside its tests constructs one, but `vmdk_create`'s tests do |
 | `src/vmm/src/created_files.rs`, on `CreatedOutputCleanup` | "`EmptyOutputCleanup` above" is in `output_file.rs` |
+| `src/vmm/src/output_extents.rs`, in `write_output_config` | It compares itself with `write_chain_config_header` and "the chain writer", which are in another file |
+| `src/vmm/src/vhdx_output.rs`, on `open_fixed_vhdx_output` | The link to `CreatedOutputFiles` does not resolve. It did not in `main.rs` either |
