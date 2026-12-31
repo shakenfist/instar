@@ -67,10 +67,11 @@
 36 20 src/shared/src/lib.rs
 19 19 src/vmm/src/backing.rs
 37 21 src/vmm/src/chain.rs
+75 32 src/vmm/src/chain_devices.rs
 102 81 src/vmm/src/chain_discovery.rs
 48 48 src/vmm/src/fetch/spawn.rs
 18 18 src/vmm/src/ioevent.rs
-482 46 src/vmm/src/main.rs
+407 46 src/vmm/src/main.rs
 25 25 src/vmm/src/output_extents.rs
 17 17 src/vmm/src/size.rs
 35 18 tests/helpers/differencing.py

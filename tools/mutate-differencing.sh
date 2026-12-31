@@ -1861,8 +1861,9 @@ VMM_SERIAL_LIB='src/vmm/src/serial.rs'
 VMM_FAILURE_LIB='src/vmm/src/serial/failure.rs'
 VMM_OUTPUT_EXTENTS_LIB='src/vmm/src/output_extents.rs'
 VMM_CHAIN_DISCOVERY_LIB='src/vmm/src/chain_discovery.rs'
+VMM_CHAIN_DEVICES_LIB='src/vmm/src/chain_devices.rs'
 
-rust_case 'vmm-data-device-written-unmarked' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-data-device-written-unmarked' "${VMM_CHAIN_DEVICES_LIB}" \
     '            guest_mem.write_obj(
                 shared::ChainDeviceInfo::FLAG_DATA_DEVICE,
                 device_field!(dev_offset, flags),
@@ -1870,7 +1871,7 @@ rust_case 'vmm-data-device-written-unmarked' "${VMM_MAIN_LIB}" \
     '            guest_mem.write_obj(0u32, device_field!(dev_offset, flags))?; // MUTATED' \
     instar 'write_chain_device_entries_marks_every_data_device_and_nothing_else'
 
-rust_case 'vmm-image-flags-keep-the-data-device-mark' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-image-flags-keep-the-data-device-mark' "${VMM_CHAIN_DEVICES_LIB}" \
     '            image.flags & !shared::ChainDeviceInfo::FLAG_DATA_DEVICE,' \
     '            image.flags, // MUTATED' \
     instar 'write_chain_device_entries_marks_every_data_device_and_nothing_else'
@@ -1890,7 +1891,7 @@ rust_case 'vmm-image-flags-keep-the-data-device-mark' "${VMM_MAIN_LIB}" \
 # the last stops requiring a member to be a regular file, which reads a
 # lengthless node's whole extent as zeros and calls it a success.
 
-rust_case 'vmm-descriptor-layout-measured-per-pass' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-descriptor-layout-measured-per-pass' "${VMM_CHAIN_DEVICES_LIB}" \
     '        let file_length = extent.file_length.clone().map_err(|e| {
             format!(
                 "VMDK descriptor '"'"'{}'"'"' extent '"'"'{}'"'"': {e}",
@@ -1909,7 +1910,7 @@ rust_case 'vmm-descriptor-layout-measured-per-pass' "${VMM_MAIN_LIB}" \
             .len();' \
     instar 'a_descriptors_layout_ignores_a_file_that_changed_after_discovery'
 
-rust_case 'vmm-descriptor-layout-unmeasured-extent-is-zero' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-descriptor-layout-unmeasured-extent-is-zero' "${VMM_CHAIN_DEVICES_LIB}" \
     '        let file_length = extent.file_length.clone().map_err(|e| {
             format!(
                 "VMDK descriptor '"'"'{}'"'"' extent '"'"'{}'"'"': {e}",
@@ -1920,7 +1921,7 @@ rust_case 'vmm-descriptor-layout-unmeasured-extent-is-zero' "${VMM_MAIN_LIB}" \
     '        let file_length = extent.file_length.clone().unwrap_or(0); // MUTATED' \
     instar 'layout_descriptor_extents_refuses_an_extent_it_could_not_measure'
 
-rust_case 'vmm-descriptor-extent-with-no-kind-read-as-flat' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-descriptor-extent-with-no-kind-read-as-flat' "${VMM_CHAIN_DEVICES_LIB}" \
     '            None => {
                 return Err(format!(
                     "internal error: VMDK descriptor '"'"'{}'"'"' extent '"'"'{}'"'"' reached device \
@@ -1935,7 +1936,7 @@ rust_case 'vmm-descriptor-extent-with-no-kind-read-as-flat' "${VMM_MAIN_LIB}" \
         };' \
     instar 'layout_descriptor_extents_refuses_an_extent_whose_kind_did_not_arrive'
 
-rust_case 'vmm-descriptor-attached-for-writing' "${VMM_MAIN_LIB}" \
+rust_case 'vmm-descriptor-attached-for-writing' "${VMM_CHAIN_DEVICES_LIB}" \
     '        if is_rw && image.is_vmdk_descriptor() {' \
     '        if false { // MUTATED' \
     instar 'open_chain_devices_rw_refuses_a_vmdk_descriptor_in_a_writable_slot'
@@ -3912,27 +3913,27 @@ rust_case 'check-split-regular-file-unchecked' "${CHAIN_LIB}" \
     instar "${SPLIT_CHECK_NOT_ONE}"
 
 # The truncation refusal removed outright.
-rust_case 'check-split-truncation-check-removed' "${VMM_MAIN_LIB}" \
+rust_case 'check-split-truncation-check-removed' "${VMM_CHAIN_DEVICES_LIB}" \
     '                    if device_len < header.overhead_bytes {' \
     '                    if false && device_len < header.overhead_bytes { // MUTATED' \
     instar "${SPLIT_CHECK_SHORTER}"
 
 # An extent exactly as long as its metadata is not truncated.
-rust_case 'check-split-truncation-off-by-one' "${VMM_MAIN_LIB}" \
+rust_case 'check-split-truncation-off-by-one' "${VMM_CHAIN_DEVICES_LIB}" \
     '                    if device_len < header.overhead_bytes {' \
     '                    if device_len <= header.overhead_bytes { // MUTATED' \
     instar "${SPLIT_CHECK_SECTORS}"
 
 # The raw file length in place of the rounded one refuses a file one
 # byte into the last metadata sector, which qemu-img opens.
-rust_case 'check-split-truncation-raw-length' "${VMM_MAIN_LIB}" \
+rust_case 'check-split-truncation-raw-length' "${VMM_CHAIN_DEVICES_LIB}" \
     '                    if device_len < header.overhead_bytes {' \
     '                    if file_length < header.overhead_bytes { // MUTATED' \
     instar "${SPLIT_CHECK_SECTORS}"
 
 # Every extent is measured, not the first alone: a truncated second
 # extent is what the test builds.
-rust_case 'check-split-truncation-first-extent-only' "${VMM_MAIN_LIB}" \
+rust_case 'check-split-truncation-first-extent-only' "${VMM_CHAIN_DEVICES_LIB}" \
     '        if kind == shared::ChainExtent::KIND_SPARSE {
             match &extent.sparse_header {' \
     '        if kind == shared::ChainExtent::KIND_SPARSE && device_offset == 0 { // MUTATED
@@ -3941,7 +3942,7 @@ rust_case 'check-split-truncation-first-extent-only' "${VMM_MAIN_LIB}" \
 
 # A flat extent has no header to measure, so applying the test to one
 # reaches the arm for a header that never arrived.
-rust_case 'check-split-flat-extent-measured' "${VMM_MAIN_LIB}" \
+rust_case 'check-split-flat-extent-measured' "${VMM_CHAIN_DEVICES_LIB}" \
     '        if kind == shared::ChainExtent::KIND_SPARSE {
             match &extent.sparse_header {' \
     '        if true { // MUTATED
@@ -3962,7 +3963,7 @@ IFS= read -r -d '' CHECK_SPLIT_UNUSABLE_ARM <<'ARM' || true
                 }
 ARM
 CHECK_SPLIT_UNUSABLE_ARM="${CHECK_SPLIT_UNUSABLE_ARM%$'\n'}"
-rust_case 'check-split-unusable-header-attached' "${VMM_MAIN_LIB}" \
+rust_case 'check-split-unusable-header-attached' "${VMM_CHAIN_DEVICES_LIB}" \
     "${CHECK_SPLIT_UNUSABLE_ARM}" \
     '                Some(Err(reason)) => {
                     let _ = reason; // MUTATED
@@ -3983,7 +3984,7 @@ IFS= read -r -d '' CHECK_SPLIT_NO_HEADER_ARM <<'ARM' || true
                 }
 ARM
 CHECK_SPLIT_NO_HEADER_ARM="${CHECK_SPLIT_NO_HEADER_ARM%$'\n'}"
-rust_case 'check-split-missing-header-skipped' "${VMM_MAIN_LIB}" \
+rust_case 'check-split-missing-header-skipped' "${VMM_CHAIN_DEVICES_LIB}" \
     "${CHECK_SPLIT_NO_HEADER_ARM}" \
     '                None => {} // MUTATED' \
     instar "${SPLIT_CHECK_ABSENT_HEADER}"
@@ -4005,19 +4006,19 @@ rust_case 'check-split-extent-not-found-worded-as-backing' "${CHAIN_LIB}" \
 
 # The same host guards through the real binary, where what matters is
 # that discovery's answer becomes exit 1 with no guest report.
-integration_case 'check-split-unusable-header-attached-binary' "${VMM_MAIN_LIB}" \
+integration_case 'check-split-unusable-header-attached-binary' "${VMM_CHAIN_DEVICES_LIB}" \
     "${CHECK_SPLIT_UNUSABLE_ARM}" \
     '                Some(Err(reason)) => {
                     let _ = reason; // MUTATED
                 }' \
     "${SPLIT_CHECK_REFUSED}.test_overwritten_magic_is_refused"
 
-integration_case 'check-split-truncation-check-removed-binary' "${VMM_MAIN_LIB}" \
+integration_case 'check-split-truncation-check-removed-binary' "${VMM_CHAIN_DEVICES_LIB}" \
     '                    if device_len < header.overhead_bytes {' \
     '                    if false && device_len < header.overhead_bytes { // MUTATED' \
     "${SPLIT_CHECK_REFUSED}.test_truncation_below_the_metadata_is_refused"
 
-integration_case 'check-split-truncation-raw-length-binary' "${VMM_MAIN_LIB}" \
+integration_case 'check-split-truncation-raw-length-binary' "${VMM_CHAIN_DEVICES_LIB}" \
     '                    if device_len < header.overhead_bytes {' \
     '                    if file_length < header.overhead_bytes { // MUTATED' \
     "${SPLIT_CHECK_REFUSED}.test_the_truncation_boundary_is_sharp_to_the_byte"

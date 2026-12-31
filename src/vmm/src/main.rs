@@ -21,6 +21,7 @@
 
 mod backing;
 mod chain;
+mod chain_devices;
 mod chain_discovery;
 mod chain_print;
 mod check_report;
@@ -51,7 +52,7 @@ mod virtio;
 mod vmdk_convert;
 mod vmdk_create;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -71,6 +72,11 @@ use chain::{
     is_windows_reference, peek_is_qcow2_v3, peek_is_vmdk_descriptor, reference_spells_path,
     validate_backing_path, validate_backing_write_target, BackingChain, ChainError, ChainImage,
     DifferencingComposition, ImageFormat,
+};
+use chain_devices::{
+    chain_devices_base, open_chain_devices, open_chain_devices_rw, write_chain_config,
+    write_chain_config_header, write_chain_device_entries, write_single_image_chain_config,
+    write_standalone_device_entry, MAX_CHAIN_DEVICES,
 };
 use chain_discovery::{discover_backing_chain, refuse_windows_backing_argument, ChainUse};
 use chain_print::{
@@ -95,7 +101,7 @@ use info_probe::{
     INFO_CONFIG_FLAG_SECURITY_CHECK, INFO_CONFIG_FLAG_UNSAFE_QUIRKS, INFO_CONFIG_MAGIC,
 };
 use ioevent::IoEvent;
-use output_extents::{write_output_config, OutputExtentTable, VMDK_SECTOR_SIZE};
+use output_extents::{write_output_config, OutputExtentTable};
 use output_file::{
     apply_preallocation, fill_zeros, preallocation_is_noop_format, preallocation_metadata_refusal,
     remove_output_file, EmptyOutputCleanup,
@@ -398,16 +404,6 @@ const CHECK_RESULT_FLAG_REPAIR_INCOMPLETE: u32 = 1 << 8;
 // Mirrors shared::CheckResult::FLAG_HAS_BACKING (1 << 9): the image names
 // a backing file, which the host then confirms resolves.
 const CHECK_RESULT_FLAG_HAS_BACKING: u32 = 1 << 9;
-
-// The guest's device budget, which every chain-reading op is checked
-// against. An alias for the shared crate's constant rather than a copy
-// of its value: this number now decides whether an operation fails
-// instead of what gets logged, and three guards in this file reach for
-// `shared::MAX_CHAIN_DEVICES` directly, so a second 16 here would be a
-// drift that made a pre-check and its backstop disagree about the
-// budget. An alias cannot drift, so there is nothing to assert about
-// it.
-const MAX_CHAIN_DEVICES: usize = shared::MAX_CHAIN_DEVICES;
 
 // InfoResult constants (must match shared crate)
 // These are defined for future use when parsing results from guest
@@ -1633,996 +1629,6 @@ mod info_backing_reference_tests {
     }
 }
 
-/// Byte address in guest memory of the chain config's device array.
-const fn chain_devices_base() -> u64 {
-    CHAIN_CONFIG_ADDR + 16
-}
-
-/// Byte address of the chain config's segment array. Derived from the
-/// device array's byte length for the same reason as the device stride
-/// in [`write_chain_device_entries`]: a field added to a device entry
-/// moves everything after it, and a literal would stay behind.
-const fn chain_segments_base() -> u64 {
-    chain_devices_base()
-        + (MAX_CHAIN_DEVICES * core::mem::size_of::<shared::ChainDeviceInfo>()) as u64
-}
-
-/// Byte address of the chain config's `extent_count`.
-const fn chain_extent_count_addr() -> u64 {
-    chain_segments_base()
-        + (shared::MAX_CHAIN_SEGMENTS * core::mem::size_of::<shared::ChainSegment>()) as u64
-}
-
-/// Byte address of the chain config's extent table. `ChainExtent` is
-/// 8-aligned, so four bytes of padding follow the `u32` count.
-const fn chain_extents_base() -> u64 {
-    chain_extent_count_addr() + 8
-}
-
-/// One extent of a VMDK descriptor, placed in the single device the
-/// descriptor and all of its extents are attached as.
-#[derive(Debug)]
-struct DescriptorExtent {
-    /// Absolute, allowlist-validated path to the extent file.
-    path: PathBuf,
-    /// Byte offset within the device at which this extent's file begins.
-    device_offset: u64,
-    /// Length of the extent's own file on disk.
-    file_length: u64,
-    /// Bytes of the device given to this extent: its file's length
-    /// padded up to a 512-byte boundary.
-    device_len: u64,
-    /// Bytes of the virtual disk the descriptor declares for it.
-    virtual_span: u64,
-    /// `shared::ChainExtent::KIND_FLAT` or `KIND_SPARSE`.
-    kind: u32,
-}
-
-/// Lay a VMDK descriptor's extent files out as the one device the
-/// descriptor is attached as.
-///
-/// The files go end to end in descriptor order. What each one
-/// contributes is its own length, never the span the descriptor
-/// declares for it: a sparse extent whose grains are all allocated is
-/// longer than its span and a span would cut it short, while one that
-/// is mostly holes is far shorter and a span would leave the next
-/// extent's base inside a gap the guest would read as that extent's
-/// header.
-///
-/// Each contribution is padded up to a 512-byte boundary. Sparse VMDK
-/// counts sectors of 512 bytes from the start of its own file, and the
-/// guest refuses a sparse extent whose base is not a multiple of 512
-/// because only then does its header, and every entry of its tables,
-/// sit whole inside one device sector. qemu writes extent files in
-/// whole sectors, so for every image either reader has seen the padding
-/// is nothing; where a file does end mid-sector, the padding reads as
-/// zeros and nothing addresses it, because a flat read stops at the
-/// extent's `file_length` and a sparse one is held inside its own file.
-/// The extent lengths are the ones chain discovery measured, so two
-/// calls for one image agree however the files change underneath. The
-/// only thing a changed file can cost is content: a member shorter than
-/// its declared length reads as zeros past its end, which is what the
-/// extent's own span says is there.
-fn layout_descriptor_extents(
-    image: &ChainImage,
-) -> Result<Vec<DescriptorExtent>, Box<dyn std::error::Error>> {
-    // The guest's table is a fixed array in a page of its own, so an
-    // image with more extents than it holds is refused rather than
-    // read as its first MAX_CHAIN_EXTENTS. qemu has no such limit;
-    // lifting this one means moving the config region.
-    let count = image.external_data_files.len();
-    if count > shared::MAX_CHAIN_EXTENTS {
-        return Err(format!(
-            "VMDK descriptor '{}' declares {count} extents, more than the {} the \
-             guest's extent table holds; refusing to read part of the image",
-            terminal_safe_path(&image.path),
-            shared::MAX_CHAIN_EXTENTS
-        )
-        .into());
-    }
-
-    let mut laid_out = Vec::with_capacity(count);
-    let mut device_offset = 0u64;
-    for extent in &image.external_data_files {
-        // Every table entry has to state a kind, and the guest refuses
-        // one left at zero rather than guessing from the bytes. The
-        // descriptor's extent line is where the kind comes from, so an
-        // extent that reached here without one is a host bug: it is
-        // refused with the file named instead of at guest init, where
-        // nothing would say which file was at fault.
-        let kind = match extent.vmdk_extent_kind {
-            Some(crate::chain::VmdkExtentKind::Flat) => shared::ChainExtent::KIND_FLAT,
-            Some(crate::chain::VmdkExtentKind::Sparse) => shared::ChainExtent::KIND_SPARSE,
-            None => {
-                return Err(format!(
-                    "internal error: VMDK descriptor '{}' extent '{}' reached device \
-                     attachment without the kind its descriptor line declared",
-                    terminal_safe_path(&image.path),
-                    terminal_safe_path(&extent.path)
-                )
-                .into());
-            }
-        };
-
-        // The length comes from the single measurement chain discovery
-        // took, not from a fresh one: this function runs twice for one
-        // image -- once to tell the guest where each extent begins in
-        // the device, once to open the files as that device -- and two
-        // measurements of a file that changed in between would put the
-        // same extent at two different offsets. See
-        // `ExternalDataFile::file_length`.
-        let file_length = extent.file_length.clone().map_err(|e| {
-            format!(
-                "VMDK descriptor '{}' extent '{}': {e}",
-                terminal_safe_path(&image.path),
-                terminal_safe_path(&extent.path)
-            )
-        })?;
-
-        let too_long = || -> Box<dyn std::error::Error> {
-            format!(
-                "VMDK descriptor '{}' extents do not fit one device's address space",
-                terminal_safe_path(&image.path)
-            )
-            .into()
-        };
-        let device_len = file_length
-            .checked_next_multiple_of(VMDK_SECTOR_SIZE)
-            .ok_or_else(too_long)?;
-
-        // A sparse extent has to hold the metadata its own header
-        // declares, and one that cannot is refused here, as it is when
-        // qemu-img opens the image, rather than left for the guest's
-        // walk to find a table running off its end. The test is on the
-        // length in whole sectors, which is the one qemu measured to
-        // refuse 327,168 bytes of a 327,680-byte header and open
-        // 327,169. A longer file is fine: the grains need not fill it.
-        if kind == shared::ChainExtent::KIND_SPARSE {
-            match &extent.sparse_header {
-                Some(Ok(header)) => {
-                    if device_len < header.overhead_bytes {
-                        return Err(format!(
-                            "VMDK descriptor '{}' extent '{}' is truncated: its header \
-                             declares {} bytes of metadata and the file is {file_length} \
-                             bytes",
-                            terminal_safe_path(&image.path),
-                            terminal_safe_path(&extent.path),
-                            header.overhead_bytes
-                        )
-                        .into());
-                    }
-                }
-                Some(Err(reason)) => {
-                    return Err(format!(
-                        "VMDK descriptor '{}' extent '{}' {reason}",
-                        terminal_safe_path(&image.path),
-                        terminal_safe_path(&extent.path)
-                    )
-                    .into());
-                }
-                None => {
-                    return Err(format!(
-                        "internal error: VMDK descriptor '{}' sparse extent '{}' reached \
-                         device attachment without the header read when it was discovered",
-                        terminal_safe_path(&image.path),
-                        terminal_safe_path(&extent.path)
-                    )
-                    .into());
-                }
-            }
-        }
-        let next_offset = device_offset.checked_add(device_len).ok_or_else(too_long)?;
-
-        laid_out.push(DescriptorExtent {
-            path: extent.path.clone(),
-            device_offset,
-            file_length,
-            device_len,
-            virtual_span: extent.extent_size,
-            kind,
-        });
-        device_offset = next_offset;
-    }
-
-    Ok(laid_out)
-}
-
-/// The capacity of the device a descriptor's extents make up: every
-/// file's contribution, padding included.
-///
-/// This and not the sum of the spans is what the device holds, and the
-/// guest bounds a flat read against it rather than against the extent's
-/// own length.
-fn descriptor_device_capacity(extents: &[DescriptorExtent]) -> u64 {
-    extents
-        .last()
-        .map_or(0, |last| last.device_offset + last.device_len)
-}
-
-/// Open the backing store for one chain image's device, and the
-/// capacity to expose for it.
-///
-/// A VMDK descriptor's device is its extent files concatenated, so the
-/// guest can reach each of them at the offset the extent table gives
-/// it. Every other image's device is the image's own file. The
-/// descriptor's own bytes are not in the device at all: they are the
-/// descriptor's text, and the disk's content is the extents.
-///
-/// A `Walked` path is opened once, and its length comes from that
-/// descriptor rather than from a second open of the name: the geometry
-/// handed to the guest has to describe the file the guest will read.
-/// Extent files are always image-named, whatever their owner's origin, so
-/// a descriptor's members take the proved open either way.
-fn open_chain_image_backing(
-    image: &ChainImage,
-    origin: PathOrigin,
-) -> Result<(BackingStore, u64), Box<dyn std::error::Error>> {
-    if image.is_vmdk_descriptor() {
-        let extents = layout_descriptor_extents(image)?;
-        let members: Vec<(PathBuf, u64)> = extents
-            .iter()
-            .map(|extent| (extent.path.clone(), extent.device_len))
-            .collect();
-        let capacity = descriptor_device_capacity(&extents);
-        return Ok((BackingStore::open_concatenated(&members, true)?, capacity));
-    }
-    if origin == PathOrigin::Walked {
-        return Ok(BackingStore::open_proved(&image.path)?);
-    }
-    let backing = BackingStore::open(&image.path, true, None, false)?;
-    let capacity = input_byte_length(&image.path)?;
-    Ok((backing, capacity))
-}
-
-/// The guest address of one field of the device entry based at `$base`.
-///
-/// The offsets come from `shared::ChainDeviceInfo` rather than from literals
-/// at the write sites, so a field added to it moves every write with it. A
-/// literal would keep writing at the old layout while the guest read at the
-/// new one, and the entry stride -- which is taken from the type already --
-/// would be the only half that moved.
-///
-/// It fixes the offset and not the width: `write_obj` is generic, so the
-/// value's type must match the field's.
-macro_rules! device_field {
-    ($base:expr, $field:ident) => {
-        GuestAddress($base + core::mem::offset_of!(shared::ChainDeviceInfo, $field) as u64)
-    };
-}
-
-/// Write device info entries for a single backing chain to guest memory.
-///
-/// Writes one `ChainDeviceInfo` entry per device, the first at
-/// `devices_base + start_idx * size_of::<ChainDeviceInfo>()`.
-/// If the chain has an external data file, it is inserted as device `start_idx + 1`
-/// (between the top image and the rest of the backing chain).
-///
-/// Every data device written -- a qcow2's external data file -- carries
-/// `ChainDeviceInfo::FLAG_DATA_DEVICE`, and nothing else does. The slot
-/// after an owner is otherwise indistinguishable from a raw backing
-/// file, and the guest's chain reader read it as one (issue #792). The
-/// guest checks the marks against `ChainConfig::data_devices_are_owned`
-/// before it reads.
-///
-/// A VMDK descriptor takes no data devices. It is written as one
-/// device, whose bytes are its extent files laid end to end, and this
-/// is also where the extent table entries naming those files are
-/// written. `extent_cursor` is how far the table has been filled: an
-/// operation reading two images calls this twice, and the guest
-/// requires the devices' slices to tile the table from its first entry
-/// in device order (`ChainConfig::extents_are_sound`), so the second
-/// call must carry on where the first stopped rather than start again
-/// at zero.
-///
-/// Returns the number of device entries written.
-fn write_chain_device_entries(
-    guest_mem: &GuestMemoryMmap,
-    chain: &BackingChain,
-    devices_base: u64,
-    start_idx: usize,
-    extent_cursor: &mut usize,
-) -> Result<usize, Box<dyn std::error::Error>> {
-    // Refused here rather than truncated, and here rather than in the
-    // callers, because this is the one function every caller reaches
-    // the guest's device array through: write_chain_config for a
-    // single chain, run_compare and run_rebase_guest for two of them
-    // at successive start_idx. The refusal used to live in
-    // write_chain_config alone, so the two-chain paths kept the silent
-    // `break` this replaces -- and a prefix of the chain the user
-    // asked about is a wrong answer reported as a success.
-    //
-    // A backstop: no command reaches it today, because each counts the
-    // devices of the chain it is about to write and refuses an
-    // over-budget one itself, with a message naming the operation.
-    // What it closes is a caller whose own count drifts from the chain
-    // it passes, which the budget makes easy to get wrong -- it is in
-    // devices and not images, so `security.max_chain_depth` (16 by
-    // default, and configurable upwards) counts images while
-    // total_devices() adds a slot for each qcow2 external data file. A
-    // guard taking its number from the depth limit would undershoot by
-    // one per data file. A VMDK descriptor's extents add no slot: they
-    // share the descriptor's own device and are described by the extent
-    // table, so an extent costs a table entry, which is bounded
-    // separately below.
-    let needed = chain.total_devices();
-    if start_idx + needed > MAX_CHAIN_DEVICES {
-        return Err(format!(
-            "chain needs {needed} device slots from slot {start_idx}, which exceeds \
-             the maximum of {MAX_CHAIN_DEVICES} devices; refusing to pass a truncated \
-             chain to the guest"
-        )
-        .into());
-    }
-
-    // The bound is still enforced slot by slot below. The check above
-    // is on total_devices(), which is exactly what this loop writes --
-    // one slot per image, one per external data file -- so the two can
-    // only disagree if one of them is wrong, and then the loop would
-    // write past the device array into whatever follows it in guest
-    // memory. It refuses rather than breaking, because breaking is
-    // what handed the guest a prefix of the chain in the first place.
-    fn overflowed(idx: usize) -> Box<dyn std::error::Error> {
-        format!(
-            "internal error: the chain config needs more than the \
-             {MAX_CHAIN_DEVICES} device slots the guest can hold (at slot \
-             {idx}); refusing to truncate it"
-        )
-        .into()
-    }
-
-    // The entry stride comes from the shared type rather than from a
-    // literal of its own. A field added to ChainDeviceInfo moves every
-    // entry after the first, and a literal here would go on writing at
-    // the old stride while the guest read at the new one -- which is a
-    // whole config misread, not a missing field.
-    const ENTRY_SIZE: u64 = core::mem::size_of::<shared::ChainDeviceInfo>() as u64;
-
-    // Same reasoning for the extent table's stride.
-    const EXTENT_SIZE: u64 = core::mem::size_of::<shared::ChainExtent>() as u64;
-
-    let mut idx = start_idx;
-
-    for image in chain.images().iter() {
-        if idx >= MAX_CHAIN_DEVICES {
-            return Err(overflowed(idx));
-        }
-
-        // A VMDK descriptor and all of its extents are one device,
-        // whose bytes are the extent files laid end to end. Where the
-        // files sit in it is worked out here and again by
-        // `open_chain_image_backing`, which opens them as that device.
-        // Both read the extent lengths chain discovery recorded rather
-        // than measuring the files again, so the two cannot put an
-        // extent at different offsets -- that divergence is a read of
-        // one extent's offset inside another's bytes, reported as a
-        // success.
-        let descriptor_extents = if image.is_vmdk_descriptor() {
-            layout_descriptor_extents(image)?
-        } else {
-            Vec::new()
-        };
-
-        // Per-descriptor the bound is checked in the layout above. This
-        // is the table as a whole, which several descriptors share: a
-        // flat image with a flat parent is two of them, and `compare`
-        // packs two chains into one table.
-        let table_end = *extent_cursor + descriptor_extents.len();
-        if table_end > shared::MAX_CHAIN_EXTENTS {
-            return Err(format!(
-                "the chain's images declare more extents than the {} the guest's \
-                 extent table holds ({} laid out before '{}' and {} more for it); \
-                 refusing to pass a truncated image to the guest",
-                shared::MAX_CHAIN_EXTENTS,
-                *extent_cursor,
-                terminal_safe_path(&image.path),
-                descriptor_extents.len()
-            )
-            .into());
-        }
-
-        let dev_offset = devices_base + (idx as u64 * ENTRY_SIZE);
-        // `read_format`, not `format`: the guest is being told how to
-        // read these bytes, not what to call them. The two differ only
-        // for a member the secure-mode info gate named `unknown`, which
-        // the guest's chain reader already reads through its raw arm --
-        // so this is what the operations that allowlist their readable
-        // formats needed to see all along.
-        guest_mem.write_obj(
-            image.format.read_format().to_shared_format_u32(),
-            device_field!(dev_offset, format),
-        )?;
-        // The flags are the info operation's, which runs on the image's
-        // own bytes. The data device mark is the host's statement about
-        // a slot's role, so it is cleared here rather than trusted: an
-        // image must not be able to make the guest step over itself.
-        guest_mem.write_obj(
-            image.flags & !shared::ChainDeviceInfo::FLAG_DATA_DEVICE,
-            device_field!(dev_offset, flags),
-        )?;
-        guest_mem.write_obj(image.virtual_size, device_field!(dev_offset, virtual_size))?;
-        guest_mem.write_obj(image.actual_size, device_field!(dev_offset, actual_size))?;
-        guest_mem.write_obj(image.cluster_size, device_field!(dev_offset, cluster_size))?;
-
-        // If this image has an external data device, point to it. A
-        // descriptor has none, because its extents are not devices, so
-        // this stays zero for one and the guest reads its content
-        // through the extent table alone.
-        let data_dev_idx: u32 = if image.data_device_count() > 0 {
-            (idx + 1) as u32
-        } else {
-            0 // data is in self
-        };
-        guest_mem.write_obj(data_dev_idx, device_field!(dev_offset, data_device_idx))?;
-
-        // The device's slice of the extent table. Zero and zero for
-        // every device that is a single file, which is the value the
-        // guest reads as "this device has no extent table entries".
-        let first_extent: u32 = if descriptor_extents.is_empty() {
-            0
-        } else {
-            *extent_cursor as u32
-        };
-        guest_mem.write_obj(first_extent, device_field!(dev_offset, first_extent))?;
-        guest_mem.write_obj(
-            descriptor_extents.len() as u32,
-            device_field!(dev_offset, extent_count),
-        )?;
-
-        for extent in &descriptor_extents {
-            let entry = chain_extents_base() + (*extent_cursor as u64 * EXTENT_SIZE);
-            guest_mem.write_obj(extent.device_offset, GuestAddress(entry))?;
-            guest_mem.write_obj(extent.file_length, GuestAddress(entry + 8))?;
-            guest_mem.write_obj(extent.virtual_span, GuestAddress(entry + 16))?;
-            guest_mem.write_obj(extent.kind, GuestAddress(entry + 24))?;
-            guest_mem.write_obj(0u32, GuestAddress(entry + 28))?;
-            *extent_cursor += 1;
-        }
-
-        idx += 1;
-
-        // Insert external data file device entries after this image.
-        // A descriptor's extents are not among them: they share the
-        // descriptor's device and were written to the extent table
-        // above, so neither this loop nor the slot bound above ever
-        // sees one.
-        for data_file in image.data_devices() {
-            if idx >= MAX_CHAIN_DEVICES {
-                return Err(overflowed(idx));
-            }
-            // The length chain discovery measured, like every other
-            // figure in this table and like the extent lengths above,
-            // rather than a second measurement of the same file.
-            let data_size = data_file.file_length.clone().unwrap_or(0);
-            let dev_offset = devices_base + (idx as u64 * ENTRY_SIZE);
-            guest_mem.write_obj(
-                ImageFormat::Raw.to_shared_format_u32(),
-                device_field!(dev_offset, format),
-            )?;
-            guest_mem.write_obj(
-                shared::ChainDeviceInfo::FLAG_DATA_DEVICE,
-                device_field!(dev_offset, flags),
-            )?;
-            guest_mem.write_obj(
-                data_file.extent_size,
-                device_field!(dev_offset, virtual_size),
-            )?;
-            guest_mem.write_obj(data_size, device_field!(dev_offset, actual_size))?;
-            guest_mem.write_obj(0u32, device_field!(dev_offset, cluster_size))?;
-            guest_mem.write_obj(0u32, device_field!(dev_offset, data_device_idx))?;
-            // A data device is a single file and owns no extents.
-            guest_mem.write_obj(0u32, device_field!(dev_offset, first_extent))?;
-            guest_mem.write_obj(0u32, device_field!(dev_offset, extent_count))?;
-            idx += 1;
-        }
-    }
-
-    Ok(idx - start_idx)
-}
-
-/// Open virtio-block devices for a backing chain, including data file if present.
-///
-/// After the top image (first in chain), if the chain has an external data file,
-/// it is opened as a separate read-only device. Remaining backing chain images follow.
-///
-/// Returns the number of devices opened.
-fn open_chain_devices(
-    chain: &BackingChain,
-    sector_size: u64,
-    device_set: &mut DeviceSet,
-    io_events: &mut Vec<IoEvent>,
-    start_idx: usize,
-    label: &str,
-) -> Result<usize, Box<dyn std::error::Error>> {
-    let mut idx = start_idx;
-
-    // The chain says where its top came from; `rebase` attaches one whose
-    // top is a walked reference, so reading `Argument` off index 0 opened
-    // that reference by name.
-    for (position, image) in chain.images().iter().enumerate() {
-        let (backing, file_size) = open_chain_image_backing(image, chain.origin_of(position))?;
-        let mmio = device_set.device_mmio_base(idx);
-        let vq = device_vq_base(idx);
-        let device = VirtioBlockDevice::new(
-            backing,
-            file_size,
-            sector_size,
-            true, // read-only
-            mmio,
-            vq,
-        );
-        // The path goes last: it is image-derived text, and a line that
-        // ends with it is what lets a reader -- and
-        // `test_verbose_stderr_escapes_chain_device_paths` -- see the
-        // whole escaped name without anything of ours after it.
-        debug!(
-            "Created {} device [{}] at MMIO 0x{:x} ({} extent(s), {} bytes): {}",
-            label,
-            idx,
-            mmio,
-            image.external_data_files.len(),
-            file_size,
-            terminal_safe_path(&image.path)
-        );
-        let device = Arc::new(Mutex::new(device));
-        device_set.add_device(Arc::clone(&device), true);
-        io_events.push(IoEvent::new(mmio)?);
-        idx += 1;
-
-        // Insert external data file devices after this image. A VMDK
-        // descriptor's extents are inside the device opened above and
-        // are never attached as devices of their own, which is what
-        // keeps a 26-extent image's slot count at one.
-        for data_file in image.data_devices() {
-            // An external data file's path is image-derived at every
-            // position in the chain, the top image's included, so it is
-            // opened as proved and measured from that descriptor.
-            let (data_backing, data_size) = BackingStore::open_proved(&data_file.path)?;
-            let mmio = device_set.device_mmio_base(idx);
-            let vq = device_vq_base(idx);
-            let device = VirtioBlockDevice::new(
-                data_backing,
-                data_size,
-                sector_size,
-                true, // read-only
-                mmio,
-                vq,
-            );
-            debug!(
-                "Created {} data file device [{}] at MMIO 0x{:x}: {}",
-                label,
-                idx,
-                mmio,
-                terminal_safe_path(&data_file.path)
-            );
-            let device = Arc::new(Mutex::new(device));
-            device_set.add_device(Arc::clone(&device), true);
-            io_events.push(IoEvent::new(mmio)?);
-            idx += 1;
-        }
-    }
-
-    Ok(idx - start_idx)
-}
-
-/// Variant of [`open_chain_devices`] that opens specific slots
-/// with read-write access instead of read-only.
-///
-/// `rw_slots` lists the device-slot indices (relative to
-/// `start_idx`, i.e. 0 = first opened image, 1 = second, ...)
-/// that should be attached via [`BackingStore::open_rw_existing`].
-/// Every other slot is opened read-only just as
-/// [`open_chain_devices`] does. The virtio device is also
-/// constructed with `read_only=false` for RW slots so that the
-/// guest's `write_input_sector` reaches the file rather than
-/// being rejected by the device's read-only feature flag.
-///
-/// Designed for commit, where the overlay attached as input
-/// slot 0 needs RW so the overlay-clear pass can zero its L2 /
-/// refcount entries. Rebase does not use this variant — the
-/// overlay being rebased is the output device, not an input.
-/// Bench also uses it for `-w`, attaching the top image RW at
-/// slot 0.
-///
-/// The `rw_slots` indices count chain images and external data
-/// files in the same order they would be attached by
-/// `open_chain_devices`, starting from `0`. Indices outside the
-/// number of devices actually opened are ignored, matching the
-/// "tolerate extra entries" convention used by the chain
-/// helpers elsewhere in this file.
-///
-/// A writable slot is opened by name, so it may only be one the operator
-/// typed: slot 0, the top image. A walked image or an external data file
-/// is image-derived and would need [`backing::open_writable`]; a `rw_slots`
-/// entry asking for either is an error in every build.
-#[allow(clippy::too_many_arguments)]
-fn open_chain_devices_rw(
-    chain: &BackingChain,
-    sector_size: u64,
-    device_set: &mut DeviceSet,
-    io_events: &mut Vec<IoEvent>,
-    start_idx: usize,
-    label: &str,
-    rw_slots: &[usize],
-    rw_capacity_hint: Option<u64>,
-) -> Result<usize, Box<dyn std::error::Error>> {
-    let mut idx = start_idx;
-    let mut slot_in_chain: usize = 0;
-
-    // `slot_in_chain` counts devices, data devices included, so the chain
-    // position an origin depends on is the enumeration and not that counter.
-    for (position, image) in chain.images().iter().enumerate() {
-        let origin = chain.origin_of(position);
-        let is_rw = rw_slots.contains(&slot_in_chain);
-        // A descriptor's device spans its extent files, and a write
-        // across them cannot be routed without saying which file it
-        // belongs in -- that is the write path, which nothing here
-        // reads an image for. Refused with the image named rather than
-        // left to fail inside the backing store.
-        if is_rw && image.is_vmdk_descriptor() {
-            return Err(format!(
-                "{label}: '{}' is a VMDK descriptor and cannot be attached for \
-                 writing; its content is in its extent files",
-                terminal_safe_path(&image.path)
-            )
-            .into());
-        }
-        // An RW slot may need to grow past its current EOF (bench's
-        // qcow2 `-w` appends fresh data / L2 / refcount clusters). When
-        // a capacity hint is supplied, expose it to BOTH the backing
-        // store (so `write_at` accepts the appended offsets) and the
-        // virtio device capacity (so `get_input_capacity` — which the
-        // guest's `cluster_lookup` bounds-checks against — covers them).
-        // The file still grows sparsely on demand; the hint is only an
-        // upper bound. RO slots and hint-less RW slots keep the file's
-        // current size as the capacity.
-        let (backing, on_disk_size) = if is_rw {
-            // `open_rw_existing` opens by name, so a walked path may not
-            // reach it: the chain that carries one is a parents-only
-            // sub-chain, every entry of which is a reference an image named.
-            // Refused rather than asserted, because a debug assertion holds
-            // in no release build and the open it guards is the unproved
-            // second resolution issue #660 is about.
-            if origin != PathOrigin::Argument {
-                return Err(format!(
-                    "{label}: '{}' was read out of an image and cannot be attached for \
-                     writing; only a path the operator named may be",
-                    terminal_safe_path(&image.path)
-                )
-                .into());
-            }
-            (
-                BackingStore::open_rw_existing(&image.path, rw_capacity_hint)?,
-                std::fs::metadata(&image.path)?.len(),
-            )
-        } else {
-            open_chain_image_backing(image, origin)?
-        };
-        let file_size = if is_rw {
-            rw_capacity_hint.unwrap_or(on_disk_size).max(on_disk_size)
-        } else {
-            on_disk_size
-        };
-        let mmio = device_set.device_mmio_base(idx);
-        let vq = device_vq_base(idx);
-        let device = VirtioBlockDevice::new(backing, file_size, sector_size, !is_rw, mmio, vq);
-        debug!(
-            "Created {} device [{}] at MMIO 0x{:x} ({}): {}",
-            label,
-            idx,
-            mmio,
-            if is_rw { "rw" } else { "ro" },
-            terminal_safe_path(&image.path)
-        );
-        let device = Arc::new(Mutex::new(device));
-        device_set.add_device(Arc::clone(&device), true);
-        io_events.push(IoEvent::new(mmio)?);
-        idx += 1;
-        slot_in_chain += 1;
-
-        // A descriptor's extents are in the device opened above, not
-        // devices of their own, so `slot_in_chain` does not advance for
-        // them and an `rw_slots` index still counts devices.
-        for data_file in image.data_devices() {
-            let is_rw = rw_slots.contains(&slot_in_chain);
-            if is_rw {
-                return Err(format!(
-                    "an external data file ('{}') is named by an image; opening one read-write is \
-                     deliberately unimplemented",
-                    terminal_safe_path(&data_file.path)
-                )
-                .into());
-            }
-            let (data_backing, data_size) = BackingStore::open_proved(&data_file.path)?;
-            let mmio = device_set.device_mmio_base(idx);
-            let vq = device_vq_base(idx);
-            let device =
-                VirtioBlockDevice::new(data_backing, data_size, sector_size, !is_rw, mmio, vq);
-            debug!(
-                "Created {} data file device [{}] at MMIO 0x{:x} ({}): {}",
-                label,
-                idx,
-                mmio,
-                if is_rw { "rw" } else { "ro" },
-                terminal_safe_path(&data_file.path)
-            );
-            let device = Arc::new(Mutex::new(device));
-            device_set.add_device(Arc::clone(&device), true);
-            io_events.push(IoEvent::new(mmio)?);
-            idx += 1;
-            slot_in_chain += 1;
-        }
-    }
-
-    Ok(idx - start_idx)
-}
-
-/// Write the `ChainConfig` header and segmentation to guest memory at
-/// CHAIN_CONFIG_ADDR.
-///
-/// The device entries themselves are written separately, by one or more
-/// `write_chain_device_entries` calls, because an operation reading two
-/// images packs two chains into the one array. `segments` describes
-/// what those calls laid out: one `(first, count)` pair per independent
-/// chain, in device order, which is exactly what the guest hands its
-/// chain reader. They must tile `[0, device_count)` exactly, and that
-/// is checked here as well as in the guest — the host has a real error
-/// channel, so a segmentation bug should surface as a message rather
-/// than as a guest that declines to start.
-///
-/// `extent_count` is how far those calls filled the extent table, which
-/// is how much of it the guest reads. The entries themselves are
-/// written beside the device entries that own them, because a device's
-/// slice of the table and the device's own entry describe one
-/// attachment.
-fn write_chain_config_header(
-    guest_mem: &GuestMemoryMmap,
-    device_count: usize,
-    segments: &[shared::ChainSegment],
-    extent_count: usize,
-) -> Result<(), Box<dyn std::error::Error>> {
-    // Layout matches shared::ChainConfig exactly:
-    // - magic: u32 (offset 0)
-    // - device_count: u32 (offset 4)
-    // - version: u32 (offset 8)
-    // - segment_count: u32 (offset 12)
-    // - devices: [ChainDeviceInfo; 16] (offset 16)
-    // - segments: [ChainSegment; 16] (offset 656)
-    // - extent_count: u32 (offset 784)
-    // - extents: [ChainExtent; 64] (offset 792, 8-aligned, so four bytes
-    //   of padding follow extent_count)
-    // - _reserved: [u8; 64] (offset 2840)
-    //
-    // ChainDeviceInfo layout (40 bytes each):
-    // - format: u32 (offset 0)
-    // - flags: u32 (offset 4)
-    // - virtual_size: u64 (offset 8)
-    // - actual_size: u64 (offset 16)
-    // - cluster_size: u32 (offset 24)
-    // - data_device_idx: u32 (offset 28)
-    // - first_extent: u32 (offset 32)
-    // - extent_count: u32 (offset 36)
-    //
-    // ChainSegment layout (8 bytes each):
-    // - first: u32 (offset 0)
-    // - count: u32 (offset 4)
-    //
-    // ChainExtent layout (32 bytes each):
-    // - device_offset: u64 (offset 0)
-    // - file_length: u64 (offset 8)
-    // - virtual_span: u64 (offset 16)
-    // - kind: u32 (offset 24)
-    // - _reserved: u32 (offset 28)
-    if segments.len() > shared::MAX_CHAIN_SEGMENTS {
-        return Err(format!(
-            "chain config describes {} chains, more than the {} the config holds",
-            segments.len(),
-            shared::MAX_CHAIN_SEGMENTS
-        )
-        .into());
-    }
-    if !shared::ChainSegment::covers(segments, device_count) {
-        return Err(format!(
-            "chain config segmentation {:?} does not cover its {device_count} devices exactly",
-            segments
-                .iter()
-                .map(|s| (s.first, s.count))
-                .collect::<Vec<_>>()
-        )
-        .into());
-    }
-    if extent_count > shared::MAX_CHAIN_EXTENTS {
-        return Err(format!(
-            "chain config describes {extent_count} extents, more than the {} the \
-             config holds",
-            shared::MAX_CHAIN_EXTENTS
-        )
-        .into());
-    }
-
-    // The magic and the version come from the shared crate the guest
-    // is built against, not from copies kept here: two definitions let
-    // a change reach one side only, which is the skew both exist to
-    // refuse.
-    guest_mem.write_obj(shared::ChainConfig::MAGIC, GuestAddress(CHAIN_CONFIG_ADDR))?;
-    guest_mem.write_obj(device_count as u32, GuestAddress(CHAIN_CONFIG_ADDR + 4))?;
-    guest_mem.write_obj(
-        shared::ChainConfig::VERSION,
-        GuestAddress(CHAIN_CONFIG_ADDR + 8),
-    )?;
-    guest_mem.write_obj(segments.len() as u32, GuestAddress(CHAIN_CONFIG_ADDR + 12))?;
-
-    // Derived for the same reason as the device stride in
-    // write_chain_device_entries: the byte length of the device array is
-    // what puts the segments where the guest looks for them, and a
-    // literal would stay behind when a device entry grows.
-    let segments_base = chain_segments_base();
-    for (i, seg) in segments.iter().enumerate() {
-        let seg_offset = segments_base + (i as u64 * 8);
-        guest_mem.write_obj(seg.first, GuestAddress(seg_offset))?;
-        guest_mem.write_obj(seg.count, GuestAddress(seg_offset + 4))?;
-    }
-
-    guest_mem.write_obj(extent_count as u32, GuestAddress(chain_extent_count_addr()))?;
-
-    Ok(())
-}
-
-/// Write a ChainConfig structure to guest memory at CHAIN_CONFIG_ADDR
-/// for an operation whose devices form a single backing chain.
-///
-/// This populates the chain config with metadata about all devices in the
-/// backing chain, allowing guest operations to understand the chain structure
-/// without parsing image headers. If the chain has an external data file,
-/// it is inserted as device 1 between the top image and the backing chain.
-///
-/// An operation that attaches two unrelated images (`compare`, or
-/// `rebase` with a new backing chain) must not use this: the guest
-/// would be told that the second image is behind the first. Those
-/// callers write their device entries themselves and declare one
-/// segment per chain.
-///
-/// # Arguments
-///
-/// * `guest_mem` - Guest memory to write to
-/// * `chain` - The backing chain to convert and write
-///
-/// # Returns
-///
-/// Ok(()) on success, error on memory write failure
-fn write_chain_config(
-    guest_mem: &GuestMemoryMmap,
-    chain: &BackingChain,
-) -> Result<(), Box<dyn std::error::Error>> {
-    // An over-budget chain is refused by write_chain_device_entries
-    // below rather than written as its first MAX_CHAIN_DEVICES slots,
-    // and the refusal is there and not here so that it also covers
-    // run_compare and run_rebase_guest, which write entries for two
-    // chains without going through this function.
-    //
-    // No command reaches it: all four callers of this function refuse
-    // an over-budget chain at the command level first, and each counts
-    // the devices of the very chain it then writes here -- run_check
-    // and run_bench from `chain.total_devices()`, execute_convert from
-    // that plus its output slot, and run_commit from the overlay plus
-    // the backing's parents, which is the same arithmetic as the
-    // `combined_chain` it hands over, because that overlay's
-    // ChainImage is built with no external data files.
-    //
-    // Write device entries (handles data file insertion) before the
-    // header, so `device_count` and the segment are the count of slots
-    // actually written rather than a separately derived figure: the
-    // entry writer inserts a slot per external data file, so a count
-    // taken from the images alone would name slots the guest was never
-    // given.
-    let devices_base = chain_devices_base();
-    let mut extent_count = 0usize;
-    let device_count =
-        write_chain_device_entries(guest_mem, chain, devices_base, 0, &mut extent_count)?;
-
-    // One chain, every device in it: device 0 is the top image and
-    // each following slot is behind the one before it.
-    let segments = [shared::ChainSegment {
-        first: 0,
-        count: device_count as u32,
-    }];
-    write_chain_config_header(guest_mem, device_count, &segments, extent_count)?;
-
-    debug!(
-        "Wrote chain config at 0x{CHAIN_CONFIG_ADDR:x} ({device_count} devices, \
-         1 chain, {extent_count} extents)"
-    );
-
-    Ok(())
-}
-
-/// Write the device entry for one image with no chain behind it, in slot
-/// `idx`.
-///
-/// One slot, nothing behind it, and no extent-table entries. Its own function
-/// because an operation that attaches two inputs puts one of these in a slot
-/// that is not slot 0, so the slot cannot be the writer's own assumption.
-///
-/// The field offsets and the entry stride both come from the shared type, for
-/// the reason [`write_chain_device_entries`] takes them from there: a field
-/// added to `ChainDeviceInfo` moves the entries after the first and the
-/// fields within each, and a literal here would write at the old layout
-/// while the guest read at the new one. See `device_field!`.
-fn write_standalone_device_entry(
-    guest_mem: &GuestMemoryMmap,
-    devices_base: u64,
-    idx: usize,
-    format: ImageFormat,
-    virtual_size: u64,
-    actual_size: u64,
-    cluster_size: u32,
-) -> Result<(), Box<dyn std::error::Error>> {
-    const ENTRY_SIZE: u64 = core::mem::size_of::<shared::ChainDeviceInfo>() as u64;
-
-    let dev_offset = devices_base + (idx as u64 * ENTRY_SIZE);
-    // `read_format`, not `format`: the guest is being told how to read
-    // these bytes, not what to call them.
-    guest_mem.write_obj(
-        format.read_format().to_shared_format_u32(),
-        device_field!(dev_offset, format),
-    )?;
-    // No flags: the info parse's flags describe features the chain reader
-    // does not consult for a single device, and the data-device mark is the
-    // host's statement about a slot's role, which this slot does not have.
-    guest_mem.write_obj(0u32, device_field!(dev_offset, flags))?;
-    guest_mem.write_obj(virtual_size, device_field!(dev_offset, virtual_size))?;
-    guest_mem.write_obj(actual_size, device_field!(dev_offset, actual_size))?;
-    guest_mem.write_obj(cluster_size, device_field!(dev_offset, cluster_size))?;
-    // Its data is in itself, it owns no extent-table entries.
-    guest_mem.write_obj(0u32, device_field!(dev_offset, data_device_idx))?;
-    guest_mem.write_obj(0u32, device_field!(dev_offset, first_extent))?;
-    guest_mem.write_obj(0u32, device_field!(dev_offset, extent_count))?;
-
-    Ok(())
-}
-
-/// Write a ChainConfig describing one standalone image in slot 0.
-///
-/// For a source that is not a file on this machine, and so has no
-/// [`ChainImage`] to describe it: a `ChainImage` is a path plus what the
-/// info parse said about it, and an input that has no path cannot have one
-/// without inventing a path that names nothing.
-///
-/// There is one device and nothing behind it. An image whose header names a
-/// backing file is not one of these -- the caller refuses that before it
-/// gets here -- because declaring a backing chain of one for a differencing
-/// image would have the guest read the child's unwritten clusters as the
-/// child's own bytes, and report the result as a success.
-///
-/// The slot itself is written by [`write_standalone_device_entry`], which an
-/// operation attaching two inputs reaches for its own slots.
-fn write_single_image_chain_config(
-    guest_mem: &GuestMemoryMmap,
-    format: ImageFormat,
-    virtual_size: u64,
-    actual_size: u64,
-    cluster_size: u32,
-) -> Result<(), Box<dyn std::error::Error>> {
-    write_standalone_device_entry(
-        guest_mem,
-        chain_devices_base(),
-        0,
-        format,
-        virtual_size,
-        actual_size,
-        cluster_size,
-    )?;
-
-    let segments = [shared::ChainSegment { first: 0, count: 1 }];
-    write_chain_config_header(guest_mem, 1, &segments, 0)?;
-
-    debug!(
-        "Wrote chain config at 0x{CHAIN_CONFIG_ADDR:x} (1 device, 1 chain, 0 extents, \
-         format={format})"
-    );
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod info_extent_figures_tests {
     //! The two per-extent figures `info` cannot get from the guest: an
@@ -2714,1162 +1720,6 @@ mod info_extent_figures_tests {
         )]);
         assert_eq!(info_cluster_size(&info, Some(&flat)), 65536);
     }
-}
-
-#[cfg(test)]
-mod chain_config_writer_tests {
-    //! The chain config the host writes, read back as the guest's own
-    //! type and checked against the rule the guest checks it with.
-    use super::*;
-    use crate::chain::ExternalDataFile;
-    use std::path::PathBuf;
-    use tempfile::TempDir;
-
-    fn image(format: ImageFormat, flags: u32, extents: &[u64]) -> ChainImage {
-        ChainImage {
-            path: PathBuf::from("/nonexistent/image"),
-            format,
-            virtual_size: 1 << 20,
-            actual_size: 1 << 20,
-            cluster_size: 0,
-            backing_file_raw: None,
-            flags,
-            external_data_files: extents
-                .iter()
-                .map(|&extent_size| ExternalDataFile {
-                    path: PathBuf::from("/nonexistent/data"),
-                    extent_size,
-                    vmdk_extent_kind: None,
-                    file_length: Ok(extent_size),
-                    sparse_header: None,
-                })
-                .collect(),
-        }
-    }
-
-    /// A VMDK descriptor image whose extent files exist on disk, since
-    /// the host lays them out from their real lengths.
-    ///
-    /// Each entry is `(file length, declared span, kind)`. The image's
-    /// `virtual_size` is the sum of the spans, which is what the
-    /// resolver reports for a real descriptor.
-    fn descriptor(
-        dir: &std::path::Path,
-        extents: &[(u64, u64, crate::chain::VmdkExtentKind)],
-    ) -> ChainImage {
-        let mut files = Vec::with_capacity(extents.len());
-        for (i, (file_length, span, kind)) in extents.iter().enumerate() {
-            let path = dir.join(format!("extent-s{i:03}.vmdk"));
-            std::fs::write(&path, vec![0u8; *file_length as usize]).expect("write extent");
-            // A sparse extent's header, as discovery would have read
-            // it: a plain grain size and no metadata the file has to
-            // be long enough to hold.
-            let sparse_header = (*kind == crate::chain::VmdkExtentKind::Sparse).then_some(Ok(
-                crate::chain::SparseExtentHeader {
-                    grain_size_bytes: 65536,
-                    overhead_bytes: 0,
-                    capacity_bytes: *span,
-                },
-            ));
-            files.push(ExternalDataFile {
-                path,
-                extent_size: *span,
-                vmdk_extent_kind: Some(*kind),
-                file_length: Ok(*file_length),
-                sparse_header,
-            });
-        }
-        ChainImage {
-            path: dir.join("descriptor.vmdk"),
-            format: ImageFormat::VmdkDescriptor,
-            virtual_size: extents.iter().map(|(_, span, _)| *span).sum(),
-            actual_size: 1024,
-            cluster_size: 0,
-            backing_file_raw: None,
-            flags: 0,
-            external_data_files: files,
-        }
-    }
-
-    /// Read the config back out of guest memory as the type the guest
-    /// parses it with.
-    fn read_back(guest_mem: &GuestMemoryMmap) -> shared::ChainConfig {
-        let mut bytes = [0u8; core::mem::size_of::<shared::ChainConfig>()];
-        guest_mem
-            .read_slice(&mut bytes, GuestAddress(CHAIN_CONFIG_ADDR))
-            .expect("read back");
-        // SAFETY: ChainConfig is repr(C) and made of integers only, so
-        // every bit pattern is a valid value; read_unaligned copies it
-        // out of a byte buffer with no alignment of its own.
-        unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const shared::ChainConfig) }
-    }
-
-    /// Guest memory covering the whole chain config page.
-    fn config_memory() -> GuestMemoryMmap {
-        GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(CHAIN_CONFIG_ADDR), 0x2000)])
-            .expect("guest memory")
-    }
-
-    fn chain(images: Vec<ChainImage>) -> BackingChain {
-        chain_of(PathOrigin::Argument, images)
-    }
-
-    /// A chain whose top came from `origin`, which is how `rebase` and
-    /// `commit` build a parents-only sub-chain: every entry of one, the
-    /// first included, is a reference an image named.
-    fn chain_of(origin: PathOrigin, images: Vec<ChainImage>) -> BackingChain {
-        let mut chain = BackingChain::new(origin);
-        for image in images {
-            chain.push(image);
-        }
-        chain
-    }
-
-    /// The config for one image that is not a file describes exactly one
-    /// device, in one chain, with nothing behind it.
-    ///
-    /// The guest's own soundness rules are what this is checked against,
-    /// because they are what refuses a config: a declared device the
-    /// segmentation does not cover, or a data-device index pointing at a
-    /// slot that was never written, is a config the guest rejects and a run
-    /// that fails with nothing said about the image.
-    #[test]
-    fn a_single_image_config_declares_one_device_and_no_chain_behind_it() {
-        let guest_mem = config_memory();
-        write_single_image_chain_config(&guest_mem, ImageFormat::Qcow2, 1 << 30, 1 << 20, 65536)
-            .expect("one image");
-
-        let config = read_back(&guest_mem);
-        assert!(config.is_valid());
-        assert_eq!(config.device_count, 1);
-        assert_eq!(config.segment_count, 1);
-        assert_eq!(config.extent_count, 0);
-        assert_eq!(config.devices[0].virtual_size, 1 << 30);
-        assert_eq!(config.devices[0].actual_size, 1 << 20);
-        assert_eq!(config.devices[0].cluster_size, 65536);
-        assert_eq!(config.devices[0].extent_count, 0);
-        // Its data is in itself: a non-zero index here would send the
-        // guest to a slot nothing was written to.
-        assert_eq!(config.devices[0].data_device_idx, 0);
-        assert!(!config.devices[0].is_data_device());
-        assert!(config.segmentation_covers(1));
-        assert!(config.data_devices_are_owned(1));
-        assert!(config.extents_are_sound(1));
-    }
-
-    /// The format the guest is told to read the bytes with is the read
-    /// format, not the name the image is reported under.
-    ///
-    /// The two differ for exactly the member whose format the secure-mode
-    /// info gate could not name, which the guest's chain reader reads
-    /// through its raw arm. Writing the display format instead would hand
-    /// the guest a format it has no reader for, and the run would fail as
-    /// an unsupported format for an image instar can read.
-    #[test]
-    fn a_single_image_config_states_the_read_format() {
-        let guest_mem = config_memory();
-        write_single_image_chain_config(&guest_mem, ImageFormat::Unknown, 1 << 20, 1 << 20, 0)
-            .expect("one image");
-        let config = read_back(&guest_mem);
-        assert_eq!(
-            config.devices[0].format,
-            ImageFormat::Unknown.read_format().to_shared_format_u32()
-        );
-    }
-
-    // Unit-level because there is nothing reachable to drive: every
-    // caller refuses an over-budget chain before the writer sees one
-    // (see write_chain_device_entries), so an end-to-end case would be
-    // asserting the caller's guard, not this one. What has to hold is
-    // the writer's own contract, which is what these assert.
-    #[test]
-    fn write_chain_config_refuses_a_chain_deeper_than_the_guest_can_hold() {
-        let guest_mem =
-            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(CHAIN_CONFIG_ADDR), 0x2000)])
-                .expect("guest memory");
-        let deep = chain(
-            (0..MAX_CHAIN_DEVICES + 1)
-                .map(|_| image(ImageFormat::Qcow2, 0, &[]))
-                .collect(),
-        );
-        let err = write_chain_config(&guest_mem, &deep)
-            .expect_err("a chain the guest cannot hold must be refused");
-        let message = err.to_string();
-        // The depth and the limit both have to be in the message: the
-        // caller that hits this is the one that forgot to check, and
-        // the numbers are what says by how much.
-        assert!(
-            message.contains(&(MAX_CHAIN_DEVICES + 1).to_string())
-                && message.contains(&MAX_CHAIN_DEVICES.to_string()),
-            "message must name the depth and the limit: {message}"
-        );
-
-        // The boundary itself is accepted, so the refusal is not one
-        // device early.
-        let at_limit = chain(
-            (0..MAX_CHAIN_DEVICES)
-                .map(|_| image(ImageFormat::Qcow2, 0, &[]))
-                .collect(),
-        );
-        write_chain_config(&guest_mem, &at_limit)
-            .expect("a chain exactly at the limit must be written");
-    }
-
-    // The two-chain callers -- run_compare and run_rebase_guest --
-    // write entries for each chain at successive start_idx without
-    // going through write_chain_config, so the budget has to hold
-    // against the slots already written and not just against one
-    // chain's own length. That is the case the refusal used to miss.
-    #[test]
-    fn write_chain_device_entries_refuses_a_second_chain_that_does_not_fit() {
-        let guest_mem =
-            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(CHAIN_CONFIG_ADDR), 0x2000)])
-                .expect("guest memory");
-        let devices_base = chain_devices_base();
-        let mut extent_count = 0usize;
-        let ten = chain((0..10).map(|_| image(ImageFormat::Qcow2, 0, &[])).collect());
-        let seven = chain((0..7).map(|_| image(ImageFormat::Qcow2, 0, &[])).collect());
-        let written =
-            write_chain_device_entries(&guest_mem, &ten, devices_base, 0, &mut extent_count)
-                .expect("ten devices fit");
-        assert_eq!(written, 10);
-        // Seven would fit on its own; after ten it does not.
-        write_chain_device_entries(&guest_mem, &seven, devices_base, 0, &mut extent_count)
-            .expect("seven devices fit on their own");
-        let err = write_chain_device_entries(
-            &guest_mem,
-            &seven,
-            devices_base,
-            written,
-            &mut extent_count,
-        )
-        .expect_err("a second chain past the budget must be refused");
-        let message = err.to_string();
-        assert!(
-            message.contains("10") && message.contains(&MAX_CHAIN_DEVICES.to_string()),
-            "message must name the slot it starts at and the limit: {message}"
-        );
-        // The combined boundary is accepted, so the refusal is not one
-        // device early for the two-chain callers either.
-        let six = chain((0..6).map(|_| image(ImageFormat::Qcow2, 0, &[])).collect());
-        write_chain_device_entries(&guest_mem, &six, devices_base, written, &mut extent_count)
-            .expect("ten plus six is exactly the budget");
-    }
-
-    // A data file takes a device slot of its own, so a chain can be
-    // inside the depth limit in images and over the budget in devices.
-    // That is the drift the backstop exists for, so it is asserted in
-    // the shape a caller would hit it in.
-    #[test]
-    fn write_chain_device_entries_counts_data_files_towards_the_budget() {
-        let guest_mem =
-            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(CHAIN_CONFIG_ADDR), 0x2000)])
-                .expect("guest memory");
-        let devices_base = chain_devices_base();
-        let mut extent_count = 0usize;
-        // Sixteen images is exactly the budget; make one of them carry
-        // a data file and the same sixteen images need seventeen slots.
-        let mut images: Vec<ChainImage> = (0..MAX_CHAIN_DEVICES)
-            .map(|_| image(ImageFormat::Qcow2, 0, &[]))
-            .collect();
-        images[0] = image(
-            ImageFormat::Qcow2,
-            shared::InfoResult::FLAG_HAS_EXTERNAL_DATA,
-            &[1 << 20],
-        );
-        let with_data = chain(images);
-        assert_eq!(with_data.total_devices(), MAX_CHAIN_DEVICES + 1);
-        let err =
-            write_chain_device_entries(&guest_mem, &with_data, devices_base, 0, &mut extent_count)
-                .expect_err("a data file takes a slot, so this is over the budget");
-        assert!(
-            err.to_string()
-                .contains(&(MAX_CHAIN_DEVICES + 1).to_string()),
-            "message must name the slots the chain needs: {err}"
-        );
-    }
-
-    #[test]
-    fn write_chain_device_entries_marks_every_data_device_and_nothing_else() {
-        use crate::chain::VmdkExtentKind::{Flat, Sparse};
-
-        let tmp = TempDir::new().unwrap();
-        let guest_mem = config_memory();
-        // `compare`'s packing of two chains: a data-file qcow2 over a raw
-        // backing file, whose info flags claim the data device mark for
-        // the image itself, and a descriptor with two extents over a
-        // parent. The descriptor's extents are not devices, so the
-        // second chain is two slots and not four.
-        let chain1 = chain(vec![
-            image(
-                ImageFormat::Qcow2,
-                shared::ChainDeviceInfo::FLAG_DATA_DEVICE
-                    | shared::InfoResult::FLAG_HAS_EXTERNAL_DATA,
-                &[1 << 20],
-            ),
-            image(ImageFormat::Raw, 0, &[]),
-        ]);
-        let chain2 = chain(vec![
-            descriptor(
-                tmp.path(),
-                &[(4096, 1 << 19, Flat), (8192, 1 << 19, Sparse)],
-            ),
-            image(ImageFormat::Raw, 0, &[]),
-        ]);
-        let devices_base = chain_devices_base();
-        let mut extent_count = 0usize;
-        let n1 =
-            write_chain_device_entries(&guest_mem, &chain1, devices_base, 0, &mut extent_count)
-                .expect("chain 1");
-        let n2 =
-            write_chain_device_entries(&guest_mem, &chain2, devices_base, n1, &mut extent_count)
-                .expect("chain 2");
-        assert_eq!((n1, n2), (3, 2));
-        let segments = [
-            shared::ChainSegment { first: 0, count: 3 },
-            shared::ChainSegment { first: 3, count: 2 },
-        ];
-        write_chain_config_header(&guest_mem, n1 + n2, &segments, extent_count).expect("header");
-
-        let config = read_back(&guest_mem);
-
-        assert!(config.is_valid());
-        let marked: Vec<bool> = config.devices[..5]
-            .iter()
-            .map(|d| d.is_data_device())
-            .collect();
-        assert_eq!(marked, [false, true, false, false, false]);
-        assert_eq!(config.devices[0].data_device_idx, 1);
-        // A descriptor's content is its extents, so it names no data
-        // device at all.
-        assert_eq!(config.devices[3].data_device_idx, 0);
-        assert_eq!(config.devices[3].extent_count, 2);
-        // The info flags survive; only the mark an image cannot give
-        // itself is cleared.
-        assert_eq!(
-            config.devices[0].flags,
-            shared::InfoResult::FLAG_HAS_EXTERNAL_DATA
-        );
-        assert!(config.segmentation_covers(5));
-        assert!(
-            config.data_devices_are_owned(5),
-            "the guest must accept the layout the host writes"
-        );
-        assert!(
-            config.extents_are_sound(5),
-            "the guest must accept the extent table the host writes"
-        );
-    }
-
-    // The whole point of the extent table: a descriptor is one device
-    // whatever its extent count, and each entry says where that
-    // extent's file sits in the device, how long the file is, how much
-    // of the virtual disk it covers, and which kind it is.
-    #[test]
-    fn write_chain_device_entries_lays_a_descriptors_extents_out_as_one_device() {
-        use crate::chain::VmdkExtentKind::{Flat, Sparse};
-
-        let tmp = TempDir::new().unwrap();
-        let guest_mem = config_memory();
-        // A flat extent whose file is shorter than its span, a sparse
-        // one whose file is shorter still, and a flat one whose file
-        // does not end on a 512-byte boundary followed by a sparse one
-        // -- which is what makes the padding visible.
-        let image = descriptor(
-            tmp.path(),
-            &[
-                (4096, 1 << 20, Flat),
-                (2048, 1 << 20, Sparse),
-                (1000, 1 << 20, Flat),
-                (1536, 1 << 20, Sparse),
-            ],
-        );
-        let one = chain(vec![image]);
-        assert_eq!(
-            one.total_devices(),
-            1,
-            "a descriptor and its extents are one device"
-        );
-
-        let mut extent_count = 0usize;
-        let written = write_chain_device_entries(
-            &guest_mem,
-            &one,
-            chain_devices_base(),
-            0,
-            &mut extent_count,
-        )
-        .expect("entries");
-        assert_eq!(written, 1);
-        assert_eq!(extent_count, 4);
-        write_chain_config_header(
-            &guest_mem,
-            written,
-            &[shared::ChainSegment { first: 0, count: 1 }],
-            extent_count,
-        )
-        .expect("header");
-
-        let config = read_back(&guest_mem);
-        assert_eq!(config.extent_count, 4);
-        assert_eq!(config.devices[0].first_extent, 0);
-        assert_eq!(config.devices[0].extent_count, 4);
-        let laid_out: Vec<(u64, u64, u64, u32)> = config
-            .device_extents(0)
-            .iter()
-            .map(|e| (e.device_offset, e.file_length, e.virtual_span, e.kind))
-            .collect();
-        assert_eq!(
-            laid_out,
-            vec![
-                (0, 4096, 1 << 20, shared::ChainExtent::KIND_FLAT),
-                (4096, 2048, 1 << 20, shared::ChainExtent::KIND_SPARSE),
-                // The third file is 1000 bytes, so it is given 1024 and
-                // the fourth begins on a 512-byte boundary.
-                (6144, 1000, 1 << 20, shared::ChainExtent::KIND_FLAT),
-                (7168, 1536, 1 << 20, shared::ChainExtent::KIND_SPARSE),
-            ],
-            "offsets are the running sum of the files' own lengths, padded to 512"
-        );
-        for extent in config.device_extents(0) {
-            if extent.kind == shared::ChainExtent::KIND_SPARSE {
-                assert_eq!(
-                    extent.device_offset % 512,
-                    0,
-                    "sparse VMDK counts 512-byte sectors from its own file's start"
-                );
-            }
-        }
-        assert!(config.extents_are_sound(1));
-    }
-
-    // The device the host opens and the offsets it tells the guest come
-    // from one layout, so a read at an entry's `device_offset` has to
-    // land on that extent's own first byte.
-    #[test]
-    fn a_descriptors_device_reads_each_extent_where_its_entry_says() {
-        use crate::chain::VmdkExtentKind::Flat;
-
-        let tmp = TempDir::new().unwrap();
-        let image = descriptor(tmp.path(), &[(1000, 1 << 20, Flat), (512, 1 << 20, Flat)]);
-        // Make each file's bytes name it, so a read at the wrong offset
-        // cannot pass.
-        for (i, extent) in image.external_data_files.iter().enumerate() {
-            let len = std::fs::metadata(&extent.path).unwrap().len() as usize;
-            std::fs::write(&extent.path, vec![b'A' + i as u8; len]).unwrap();
-        }
-
-        let laid_out = layout_descriptor_extents(&image).expect("layout");
-        let (mut store, capacity) =
-            open_chain_image_backing(&image, PathOrigin::Argument).expect("device");
-        assert_eq!(capacity, 1024 + 512, "the padded lengths are the device");
-        assert_eq!(capacity, descriptor_device_capacity(&laid_out));
-
-        for (extent, expected) in laid_out.iter().zip([b'A', b'B']) {
-            let mut buf = [0u8; 4];
-            store
-                .read_at(extent.device_offset, &mut buf)
-                .expect("read the extent's first bytes");
-            assert_eq!(buf, [expected; 4], "extent at {}", extent.device_offset);
-        }
-        // The padding at the end of the first file is this extent's,
-        // and reads as zeros rather than as the next file's first bytes.
-        let mut buf = [0u8; 8];
-        store.read_at(1000, &mut buf).expect("read the padding");
-        assert_eq!(buf, [0u8; 8]);
-    }
-
-    // The layout runs twice for one image -- once for the guest's table,
-    // once to open the device -- and a file measured in each pass would
-    // put the same extent at two offsets. The lengths come from chain
-    // discovery instead, so a file that changes afterwards moves
-    // nothing: the guest's entry still names the byte the device serves
-    // there. Measured per pass, the second extent's base would move with
-    // the first file's growth and this read would land in the first
-    // extent's zero padding, reported as a successful read of the
-    // second extent.
-    #[test]
-    fn a_descriptors_layout_ignores_a_file_that_changed_after_discovery() {
-        use crate::chain::VmdkExtentKind::Flat;
-
-        let tmp = TempDir::new().unwrap();
-        let image = descriptor(tmp.path(), &[(1024, 1 << 20, Flat), (512, 1 << 20, Flat)]);
-        for (i, extent) in image.external_data_files.iter().enumerate() {
-            let len = std::fs::metadata(&extent.path).unwrap().len() as usize;
-            std::fs::write(&extent.path, vec![b'A' + i as u8; len]).unwrap();
-        }
-
-        // What the guest is told, before anything grows.
-        let told = layout_descriptor_extents(&image).expect("layout");
-
-        // The first extent grows by a sector, as an untrusted writer
-        // holding the file could make it between the two passes.
-        let first = &image.external_data_files[0].path;
-        std::fs::write(first, vec![b'A'; 1024 + 512]).unwrap();
-
-        let after = layout_descriptor_extents(&image).expect("layout again");
-        assert_eq!(
-            after
-                .iter()
-                .map(|e| (e.device_offset, e.device_len, e.file_length))
-                .collect::<Vec<_>>(),
-            told.iter()
-                .map(|e| (e.device_offset, e.device_len, e.file_length))
-                .collect::<Vec<_>>(),
-            "the layout is the lengths discovery recorded, not the files as they are now"
-        );
-
-        let (mut store, capacity) =
-            open_chain_image_backing(&image, PathOrigin::Argument).expect("device");
-        assert_eq!(capacity, 1024 + 512);
-        let mut buf = [0u8; 4];
-        store
-            .read_at(told[1].device_offset, &mut buf)
-            .expect("read the second extent");
-        assert_eq!(
-            buf, [b'B'; 4],
-            "the second extent is still where the guest was told it is"
-        );
-    }
-
-    // An extent reaches attachment with no kind only through a host bug,
-    // and the refusal names both files rather than leaving the guest to
-    // fail on a zero kind with nothing to say which file it was.
-    #[test]
-    fn layout_descriptor_extents_refuses_an_extent_whose_kind_did_not_arrive() {
-        use crate::chain::VmdkExtentKind::Flat;
-
-        let tmp = TempDir::new().unwrap();
-        let mut image = descriptor(tmp.path(), &[(512, 1 << 20, Flat), (512, 1 << 20, Flat)]);
-        image.external_data_files[1].vmdk_extent_kind = None;
-
-        let err = layout_descriptor_extents(&image)
-            .expect_err("an extent with no kind is refused")
-            .to_string();
-        assert!(err.contains("internal error"), "{err}");
-        assert!(
-            err.contains(&image.path.display().to_string()),
-            "names the descriptor: {err}"
-        );
-        assert!(
-            err.contains(&image.external_data_files[1].path.display().to_string()),
-            "names the extent: {err}"
-        );
-    }
-
-    /// A descriptor of sparse extents whose files are `lengths` long,
-    /// each header declaring `overhead_bytes` of metadata.
-    fn sparse_descriptor(
-        dir: &std::path::Path,
-        lengths: &[u64],
-        overhead_bytes: u64,
-    ) -> ChainImage {
-        use crate::chain::VmdkExtentKind::Sparse;
-
-        let extents: Vec<(u64, u64, crate::chain::VmdkExtentKind)> =
-            lengths.iter().map(|&len| (len, 1 << 31, Sparse)).collect();
-        let mut image = descriptor(dir, &extents);
-        for file in &mut image.external_data_files {
-            file.sparse_header = Some(Ok(crate::chain::SparseExtentHeader {
-                grain_size_bytes: 65536,
-                overhead_bytes,
-                capacity_bytes: 1 << 31,
-            }));
-        }
-        image
-    }
-
-    // qemu-img refuses to open an image whose sparse extent is shorter
-    // than the metadata its header declares, at any position, so the
-    // check is on every extent and not on the first. The boundary is
-    // the one measured against it: an extent declaring 640 sectors of
-    // metadata is refused at 327,168 bytes and opens at 327,169, which
-    // is whole sectors compared with whole sectors.
-    #[test]
-    fn layout_descriptor_extents_refuses_a_sparse_extent_shorter_than_its_metadata() {
-        let tmp = TempDir::new().unwrap();
-        let overhead = 640 * 512;
-        let image = sparse_descriptor(tmp.path(), &[overhead, overhead - 512, overhead], overhead);
-
-        let err = layout_descriptor_extents(&image)
-            .expect_err("a truncated second extent is refused")
-            .to_string();
-        assert!(err.contains("is truncated"), "{err}");
-        assert!(err.contains(&format!("declares {overhead} bytes")), "{err}");
-        assert!(
-            err.contains(&format!("file is {} bytes", overhead - 512)),
-            "{err}"
-        );
-        assert!(
-            err.contains(&image.path.display().to_string()),
-            "names the descriptor: {err}"
-        );
-        assert!(
-            err.contains(&image.external_data_files[1].path.display().to_string()),
-            "names the extent: {err}"
-        );
-    }
-
-    #[test]
-    fn layout_descriptor_extents_measures_a_sparse_extent_against_its_metadata_in_sectors() {
-        let tmp = TempDir::new().unwrap();
-        let overhead = 640 * 512;
-        // One byte into the last sector still fills it, as it does for
-        // qemu-img; the whole sector before does not.
-        for (length, accepted) in [
-            (overhead - 512, false),
-            (overhead - 511, true),
-            (overhead, true),
-            (overhead + 1, true),
-            (overhead * 4, true),
-        ] {
-            let dir = tmp.path().join(format!("l{length}"));
-            std::fs::create_dir(&dir).unwrap();
-            let image = sparse_descriptor(&dir, &[length], overhead);
-            assert_eq!(
-                layout_descriptor_extents(&image).is_ok(),
-                accepted,
-                "an extent of {length} bytes declaring {overhead} of metadata"
-            );
-        }
-    }
-
-    // An extent whose header could not be used is refused with the
-    // reason discovery gave, and the file named. This is what an
-    // overwritten magic reached before: the extent was attached as if it
-    // were raw and the guest was left to fail, or to say nothing.
-    #[test]
-    fn layout_descriptor_extents_refuses_a_sparse_extent_whose_header_was_unusable() {
-        let tmp = TempDir::new().unwrap();
-        let mut image = sparse_descriptor(tmp.path(), &[4096, 4096], 0);
-        image.external_data_files[0].sparse_header = Some(Err(
-            "is not in VMDK format: its header does not carry the sparse extent magic".to_string(),
-        ));
-
-        let err = layout_descriptor_extents(&image)
-            .expect_err("an extent with a bad magic is refused")
-            .to_string();
-        assert!(err.contains("is not in VMDK format"), "{err}");
-        assert!(
-            err.contains(&image.path.display().to_string()),
-            "names the descriptor: {err}"
-        );
-        assert!(
-            err.contains(&image.external_data_files[0].path.display().to_string()),
-            "names the extent: {err}"
-        );
-
-        // The same on a later extent, because an extent that is not the
-        // first is no less part of the image.
-        let mut later = sparse_descriptor(tmp.path(), &[4096, 4096, 4096], 0);
-        later.external_data_files[2].sparse_header = Some(Err(
-            "header could not be read: Input/output error".to_string(),
-        ));
-        let err = layout_descriptor_extents(&later)
-            .expect_err("an unreadable header on the last extent is refused")
-            .to_string();
-        assert!(err.contains("could not be read"), "{err}");
-    }
-
-    // A sparse extent whose header was never read is a host bug, as an
-    // extent with no kind is: the length check would otherwise be
-    // skipped without a word.
-    #[test]
-    fn layout_descriptor_extents_refuses_a_sparse_extent_whose_header_did_not_arrive() {
-        let tmp = TempDir::new().unwrap();
-        let mut image = sparse_descriptor(tmp.path(), &[4096], 0);
-        image.external_data_files[0].sparse_header = None;
-
-        let err = layout_descriptor_extents(&image)
-            .expect_err("a sparse extent with no header is refused")
-            .to_string();
-        assert!(err.contains("internal error"), "{err}");
-        assert!(
-            err.contains(&image.external_data_files[0].path.display().to_string()),
-            "names the extent: {err}"
-        );
-    }
-
-    // A flat extent has no header and no metadata, so the length check
-    // has nothing to say about it however short it is.
-    #[test]
-    fn layout_descriptor_extents_does_not_apply_the_metadata_test_to_a_flat_extent() {
-        use crate::chain::VmdkExtentKind::Flat;
-
-        let tmp = TempDir::new().unwrap();
-        let image = descriptor(tmp.path(), &[(512, 1 << 20, Flat), (512, 1 << 20, Flat)]);
-        assert!(layout_descriptor_extents(&image).is_ok());
-    }
-
-    // A length discovery could not take is carried to attachment rather
-    // than reported as a zero-length extent, which would hand the guest
-    // a device whose extents all sit at offset zero.
-    #[test]
-    fn layout_descriptor_extents_refuses_an_extent_it_could_not_measure() {
-        use crate::chain::VmdkExtentKind::Flat;
-
-        let tmp = TempDir::new().unwrap();
-        let mut image = descriptor(tmp.path(), &[(512, 1 << 20, Flat)]);
-        image.external_data_files[0].file_length = Err("No such file or directory".to_string());
-
-        let err = layout_descriptor_extents(&image)
-            .expect_err("an unmeasured extent is refused")
-            .to_string();
-        assert!(err.contains("No such file or directory"), "{err}");
-        assert!(
-            err.contains(&image.external_data_files[0].path.display().to_string()),
-            "names the extent: {err}"
-        );
-    }
-
-    // A descriptor's device spans several files, so a write across it
-    // cannot be routed to one of them. The refusal is here rather than
-    // inside the backing store, which would report the same thing
-    // without naming the image.
-    #[test]
-    fn open_chain_devices_rw_refuses_a_vmdk_descriptor_in_a_writable_slot() {
-        use crate::chain::VmdkExtentKind::Flat;
-
-        let tmp = TempDir::new().unwrap();
-        let descriptor_image = descriptor(tmp.path(), &[(512, 1 << 20, Flat)]);
-        let expected_path = descriptor_image.path.display().to_string();
-        let one = chain(vec![descriptor_image]);
-        let mut device_set = DeviceSet::new(&create_guest_memory(GUEST_MEM_SIZE).unwrap());
-        let mut io_events: Vec<IoEvent> = Vec::new();
-
-        let err = open_chain_devices_rw(
-            &one,
-            512,
-            &mut device_set,
-            &mut io_events,
-            0,
-            "bench",
-            &[0],
-            None,
-        )
-        .expect_err("a descriptor cannot be attached for writing")
-        .to_string();
-        assert!(err.contains("cannot be attached for writing"), "{err}");
-        assert!(err.contains(&expected_path), "names the image: {err}");
-        assert!(
-            err.contains("extent files"),
-            "says where the content is: {err}"
-        );
-
-        // The same descriptor in a read-only slot opens, so the refusal
-        // is the write, not the format.
-        assert_eq!(
-            open_chain_devices_rw(
-                &one,
-                512,
-                &mut device_set,
-                &mut io_events,
-                0,
-                "bench",
-                &[],
-                None,
-            )
-            .expect("read-only is fine"),
-            1
-        );
-    }
-
-    #[test]
-    fn open_chain_devices_rw_refuses_a_walked_image_in_a_writable_slot() {
-        // A writable slot is opened by name, through `open_rw_existing`,
-        // which is the unproved second resolution of a path the walk already
-        // proved. Only an operator-typed path may reach it -- and index 0 is
-        // not that path in a parents-only sub-chain, which is what `rebase`
-        // attaches and what reading the origin off the position called an
-        // argument.
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("parent.qcow2");
-        std::fs::write(&path, vec![0u8; 512]).unwrap();
-        let image = ChainImage {
-            path: path.clone(),
-            format: ImageFormat::Qcow2,
-            virtual_size: 1 << 20,
-            actual_size: 512,
-            cluster_size: 65536,
-            backing_file_raw: None,
-            flags: 0,
-            external_data_files: Vec::new(),
-        };
-        let mut device_set = DeviceSet::new(&create_guest_memory(GUEST_MEM_SIZE).unwrap());
-        let mut io_events: Vec<IoEvent> = Vec::new();
-
-        let err = open_chain_devices_rw(
-            &chain_of(PathOrigin::Walked, vec![image.clone()]),
-            512,
-            &mut device_set,
-            &mut io_events,
-            0,
-            "rebase-old",
-            &[0],
-            None,
-        )
-        .expect_err("a walked path cannot be attached for writing")
-        .to_string();
-        assert!(err.contains("was read out of an image"), "{err}");
-        assert!(
-            err.contains(&path.display().to_string()),
-            "names the image: {err}"
-        );
-
-        // The same image at the top of a chain the operator named opens, so
-        // the refusal is the origin and not the file.
-        assert_eq!(
-            open_chain_devices_rw(
-                &chain_of(PathOrigin::Argument, vec![image]),
-                512,
-                &mut device_set,
-                &mut io_events,
-                0,
-                "bench",
-                &[0],
-                None,
-            )
-            .expect("an operator-typed top is writable"),
-            1
-        );
-    }
-
-    // `compare` and `rebase` write two chains into one table, and the
-    // guest requires the slices to tile it from entry zero in device
-    // order. A second chain that started again at zero would have both
-    // descriptors reading the first one's extents.
-    #[test]
-    fn write_chain_device_entries_tiles_the_extent_table_across_two_chains() {
-        use crate::chain::VmdkExtentKind::Flat;
-
-        let first_dir = TempDir::new().unwrap();
-        let second_dir = TempDir::new().unwrap();
-        let guest_mem = config_memory();
-        let chain1 = chain(vec![descriptor(
-            first_dir.path(),
-            &[(512, 1 << 20, Flat), (512, 1 << 20, Flat)],
-        )]);
-        let chain2 = chain(vec![descriptor(
-            second_dir.path(),
-            &[
-                (1024, 1 << 20, Flat),
-                (1024, 1 << 20, Flat),
-                (1024, 1 << 20, Flat),
-            ],
-        )]);
-        let devices_base = chain_devices_base();
-        let mut extent_count = 0usize;
-        let n1 =
-            write_chain_device_entries(&guest_mem, &chain1, devices_base, 0, &mut extent_count)
-                .expect("chain 1");
-        let n2 =
-            write_chain_device_entries(&guest_mem, &chain2, devices_base, n1, &mut extent_count)
-                .expect("chain 2");
-        assert_eq!((n1, n2, extent_count), (1, 1, 5));
-        let segments = [
-            shared::ChainSegment { first: 0, count: 1 },
-            shared::ChainSegment { first: 1, count: 1 },
-        ];
-        write_chain_config_header(&guest_mem, n1 + n2, &segments, extent_count).expect("header");
-
-        let config = read_back(&guest_mem);
-        assert_eq!(
-            (
-                config.devices[0].first_extent,
-                config.devices[0].extent_count
-            ),
-            (0, 2)
-        );
-        assert_eq!(
-            (
-                config.devices[1].first_extent,
-                config.devices[1].extent_count
-            ),
-            (2, 3)
-        );
-        // The second descriptor's files start again at zero inside its
-        // own device, because each device is a concatenation of its own.
-        assert_eq!(config.device_extents(1)[0].device_offset, 0);
-        assert!(config.extents_are_sound(2));
-    }
-
-    // The table is a fixed array in a page of its own, so an image with
-    // more extents than it holds is refused with the bound named rather
-    // than read as its first MAX_CHAIN_EXTENTS. Asserted against the
-    // layout rather than the writer, because the writer has a bound of
-    // its own -- the table several descriptors share -- and a test of
-    // one that the other also satisfies would prove neither.
-    #[test]
-    fn layout_descriptor_extents_refuses_more_extents_than_the_table_holds() {
-        use crate::chain::VmdkExtentKind::Flat;
-
-        let tmp = TempDir::new().unwrap();
-        let too_many: Vec<(u64, u64, crate::chain::VmdkExtentKind)> = (0
-            ..shared::MAX_CHAIN_EXTENTS + 1)
-            .map(|_| (512u64, 1u64 << 20, Flat))
-            .collect();
-        let over = descriptor(tmp.path(), &too_many);
-        let err = layout_descriptor_extents(&over)
-            .expect_err("an image past the table's size must be refused");
-        let message = err.to_string();
-        assert!(
-            message.contains(&shared::MAX_CHAIN_EXTENTS.to_string())
-                && message.contains(&(shared::MAX_CHAIN_EXTENTS + 1).to_string()),
-            "message must name the bound and the count: {message}"
-        );
-
-        // The boundary itself is accepted, so the refusal is not one
-        // extent early, and a table exactly full is written.
-        let at_limit: Vec<(u64, u64, crate::chain::VmdkExtentKind)> = (0
-            ..shared::MAX_CHAIN_EXTENTS)
-            .map(|_| (512u64, 1u64 << 20, Flat))
-            .collect();
-        let full_descriptor = descriptor(tmp.path(), &at_limit);
-        assert_eq!(
-            layout_descriptor_extents(&full_descriptor)
-                .expect("a descriptor exactly at the bound")
-                .len(),
-            shared::MAX_CHAIN_EXTENTS
-        );
-        let guest_mem = config_memory();
-        let full = chain(vec![full_descriptor]);
-        let mut extent_count = 0usize;
-        write_chain_device_entries(
-            &guest_mem,
-            &full,
-            chain_devices_base(),
-            0,
-            &mut extent_count,
-        )
-        .expect("a table exactly full must be written");
-        assert_eq!(extent_count, shared::MAX_CHAIN_EXTENTS);
-    }
-
-    // Two descriptors can each be inside the bound and together over
-    // it: a descriptor with a descriptor parent, or `compare`'s two
-    // inputs.
-    #[test]
-    fn write_chain_device_entries_refuses_a_second_descriptor_the_table_cannot_hold() {
-        use crate::chain::VmdkExtentKind::Flat;
-
-        let first_dir = TempDir::new().unwrap();
-        let second_dir = TempDir::new().unwrap();
-        let guest_mem = config_memory();
-        let half: Vec<(u64, u64, crate::chain::VmdkExtentKind)> =
-            (0..40).map(|_| (512u64, 1u64 << 20, Flat)).collect();
-        let chain1 = chain(vec![descriptor(first_dir.path(), &half)]);
-        let chain2 = chain(vec![descriptor(second_dir.path(), &half)]);
-        let devices_base = chain_devices_base();
-        let mut extent_count = 0usize;
-        write_chain_device_entries(&guest_mem, &chain1, devices_base, 0, &mut extent_count)
-            .expect("forty extents fit on their own");
-        let err =
-            write_chain_device_entries(&guest_mem, &chain2, devices_base, 1, &mut extent_count)
-                .expect_err("eighty extents do not fit the table");
-        let message = err.to_string();
-        assert!(
-            message.contains(&shared::MAX_CHAIN_EXTENTS.to_string()) && message.contains("40"),
-            "message must name the bound and what was already laid out: {message}"
-        );
-    }
-
-    /// An input with no path, open, described as the parse would describe
-    /// it. Opened from a file because an `OpenedInput` is the real thing in
-    /// either case; what is being tested is the config written for an input
-    /// that has no chain, not where its bytes come from.
-    fn standalone(format: ImageFormat, cluster_size: u32) -> (tempfile::TempDir, ImageInput) {
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let path = dir.path().join("image");
-        std::fs::write(&path, vec![0u8; 4096]).expect("write image");
-        let opened = fetch::open_info_input(&fetch::InputSource::Path(path), false, None)
-            .expect("open the image");
-        (
-            dir,
-            ImageInput::Standalone(Box::new(StandaloneImage {
-                opened,
-                name: "https://host/image".to_string(),
-                format,
-                virtual_size: 1 << 20,
-                actual_size: 4096,
-                cluster_size,
-            })),
-        )
-    }
-
-    /// Two inputs with no path sit in successive slots, each its own chain.
-    ///
-    /// The shape `compare` writes when both of its images are URLs, which
-    /// nothing else produces. The guest's own soundness rules are what it
-    /// is checked against: a segmentation that does not tile the device
-    /// array, or a second input declared as the first's backing file, is
-    /// either refused by the guest or answered against the wrong bytes.
-    #[test]
-    fn two_inputs_with_no_path_each_get_their_own_slot_and_segment() {
-        let guest_mem = config_memory();
-        let devices_base = chain_devices_base();
-        let (_dir1, input1) = standalone(ImageFormat::Qcow2, 65536);
-        let (_dir2, input2) = standalone(ImageFormat::Raw, 0);
-        let mut extent_count = 0usize;
-
-        let first = write_image_input_device_entries(
-            &guest_mem,
-            &input1,
-            devices_base,
-            0,
-            &mut extent_count,
-        )
-        .expect("the first input");
-        let second = write_image_input_device_entries(
-            &guest_mem,
-            &input2,
-            devices_base,
-            first,
-            &mut extent_count,
-        )
-        .expect("the second input");
-        assert_eq!((first, second), (1, 1));
-        write_chain_config_header(
-            &guest_mem,
-            first + second,
-            &[
-                shared::ChainSegment {
-                    first: 0,
-                    count: first as u32,
-                },
-                shared::ChainSegment {
-                    first: first as u32,
-                    count: second as u32,
-                },
-            ],
-            extent_count,
-        )
-        .expect("two chains of one");
-
-        let config = read_back(&guest_mem);
-        assert!(config.is_valid());
-        assert_eq!(config.device_count, 2);
-        assert_eq!(config.segment_count, 2);
-        assert_eq!((config.segments[0].first, config.segments[0].count), (0, 1));
-        assert_eq!((config.segments[1].first, config.segments[1].count), (1, 1));
-        // Each slot describes its own image, so the second input is not
-        // read with the first's format.
-        assert_eq!(
-            config.devices[0].format,
-            ImageFormat::Qcow2.to_shared_format_u32()
-        );
-        assert_eq!(
-            config.devices[1].format,
-            ImageFormat::Raw.to_shared_format_u32()
-        );
-        assert!(config.segmentation_covers(2));
-        assert!(config.data_devices_are_owned(2));
-        assert!(config.extents_are_sound(2));
-    }
-
-    /// A chain and an input with no path pack into one device array: the
-    /// slot an input starts at is the caller's, so the mixed case needs no
-    /// arm of its own.
-    #[test]
-    fn a_chain_and_an_input_with_no_path_pack_into_successive_slots() {
-        let guest_mem = config_memory();
-        let devices_base = chain_devices_base();
-        let chained = ImageInput::Chain(chain(vec![
-            image(ImageFormat::Qcow2, 0, &[]),
-            image(ImageFormat::Raw, 0, &[]),
-        ]));
-        let (_dir, standalone_input) = standalone(ImageFormat::Qcow2, 65536);
-        let mut extent_count = 0usize;
-
-        let first = write_image_input_device_entries(
-            &guest_mem,
-            &chained,
-            devices_base,
-            0,
-            &mut extent_count,
-        )
-        .expect("the chain");
-        let second = write_image_input_device_entries(
-            &guest_mem,
-            &standalone_input,
-            devices_base,
-            first,
-            &mut extent_count,
-        )
-        .expect("the input with no path");
-        assert_eq!((first, second), (2, 1));
-        write_chain_config_header(
-            &guest_mem,
-            first + second,
-            &[
-                shared::ChainSegment {
-                    first: 0,
-                    count: first as u32,
-                },
-                shared::ChainSegment {
-                    first: first as u32,
-                    count: second as u32,
-                },
-            ],
-            extent_count,
-        )
-        .expect("a chain beside one image");
-
-        let config = read_back(&guest_mem);
-        assert!(config.is_valid());
-        assert_eq!(config.device_count, 3);
-        assert_eq!((config.segments[1].first, config.segments[1].count), (2, 1));
-        assert!(config.segmentation_covers(3));
-        assert!(config.data_devices_are_owned(3));
-    }
-
-    /// An input with no path is refused a slot past the device array, the
-    /// bound the chain writer enforces for itself: a slot the guest cannot
-    /// hold is a write into whatever follows the entries.
-    #[test]
-    fn an_input_with_no_path_is_refused_a_slot_past_the_device_array() {
-        let guest_mem = config_memory();
-        let (_dir, input) = standalone(ImageFormat::Qcow2, 65536);
-        let mut extent_count = 0usize;
-        let err = write_image_input_device_entries(
-            &guest_mem,
-            &input,
-            chain_devices_base(),
-            MAX_CHAIN_DEVICES,
-            &mut extent_count,
-        )
-        .expect_err("slot 16 is past the device array");
-        assert!(
-            err.to_string().contains(&MAX_CHAIN_DEVICES.to_string()),
-            "message must name the bound: {err}"
-        );
-    }
-}
-
-/// Create a single-device BackingChain from image info for simple operations.
-///
-/// This is used to populate chain config even for operations on single images
-/// without backing files, providing a consistent interface for operations.
-#[allow(dead_code)] // Not currently called; kept for single-image chain-reading ops
-fn create_single_image_chain(
-    path: &Path,
-    format: ImageFormat,
-    virtual_size: u64,
-    actual_size: u64,
-    cluster_size: u32,
-    flags: u32,
-) -> BackingChain {
-    let mut chain = BackingChain::new(PathOrigin::Argument);
-    chain.push(ChainImage {
-        path: path.to_path_buf(),
-        format,
-        virtual_size,
-        actual_size,
-        cluster_size,
-        backing_file_raw: None,
-        flags,
-        external_data_files: Vec::new(),
-    });
-    chain
 }
 
 #[derive(Parser, Debug)]
@@ -5808,6 +3658,7 @@ mod image_input_tests {
     //! the second case having no path: nothing an operation asks of its
     //! input may be answered by inventing one.
     use super::*;
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     /// An image with no path, open, described as the parse would describe it.
@@ -5918,6 +3769,185 @@ mod image_input_tests {
         assert!(
             message.contains("VMDK descriptor") && message.contains("https://host/flat.vmdk"),
             "the descriptor refusal does not name the image and why: {message}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod image_input_config_tests {
+    //! The chain config written for an input that has no path, alone and
+    //! beside another input, read back as the guest's own type.
+    use super::*;
+    use crate::chain_devices::chain_config_writer_tests::{chain, config_memory, image, read_back};
+
+    /// An input with no path, open, described as the parse would describe
+    /// it. Opened from a file because an `OpenedInput` is the real thing in
+    /// either case; what is being tested is the config written for an input
+    /// that has no chain, not where its bytes come from.
+    fn standalone(format: ImageFormat, cluster_size: u32) -> (tempfile::TempDir, ImageInput) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("image");
+        std::fs::write(&path, vec![0u8; 4096]).expect("write image");
+        let opened = fetch::open_info_input(&fetch::InputSource::Path(path), false, None)
+            .expect("open the image");
+        (
+            dir,
+            ImageInput::Standalone(Box::new(StandaloneImage {
+                opened,
+                name: "https://host/image".to_string(),
+                format,
+                virtual_size: 1 << 20,
+                actual_size: 4096,
+                cluster_size,
+            })),
+        )
+    }
+
+    /// Two inputs with no path sit in successive slots, each its own chain.
+    ///
+    /// The shape `compare` writes when both of its images are URLs, which
+    /// nothing else produces. The guest's own soundness rules are what it
+    /// is checked against: a segmentation that does not tile the device
+    /// array, or a second input declared as the first's backing file, is
+    /// either refused by the guest or answered against the wrong bytes.
+    #[test]
+    fn two_inputs_with_no_path_each_get_their_own_slot_and_segment() {
+        let guest_mem = config_memory();
+        let devices_base = chain_devices_base();
+        let (_dir1, input1) = standalone(ImageFormat::Qcow2, 65536);
+        let (_dir2, input2) = standalone(ImageFormat::Raw, 0);
+        let mut extent_count = 0usize;
+
+        let first = write_image_input_device_entries(
+            &guest_mem,
+            &input1,
+            devices_base,
+            0,
+            &mut extent_count,
+        )
+        .expect("the first input");
+        let second = write_image_input_device_entries(
+            &guest_mem,
+            &input2,
+            devices_base,
+            first,
+            &mut extent_count,
+        )
+        .expect("the second input");
+        assert_eq!((first, second), (1, 1));
+        write_chain_config_header(
+            &guest_mem,
+            first + second,
+            &[
+                shared::ChainSegment {
+                    first: 0,
+                    count: first as u32,
+                },
+                shared::ChainSegment {
+                    first: first as u32,
+                    count: second as u32,
+                },
+            ],
+            extent_count,
+        )
+        .expect("two chains of one");
+
+        let config = read_back(&guest_mem);
+        assert!(config.is_valid());
+        assert_eq!(config.device_count, 2);
+        assert_eq!(config.segment_count, 2);
+        assert_eq!((config.segments[0].first, config.segments[0].count), (0, 1));
+        assert_eq!((config.segments[1].first, config.segments[1].count), (1, 1));
+        // Each slot describes its own image, so the second input is not
+        // read with the first's format.
+        assert_eq!(
+            config.devices[0].format,
+            ImageFormat::Qcow2.to_shared_format_u32()
+        );
+        assert_eq!(
+            config.devices[1].format,
+            ImageFormat::Raw.to_shared_format_u32()
+        );
+        assert!(config.segmentation_covers(2));
+        assert!(config.data_devices_are_owned(2));
+        assert!(config.extents_are_sound(2));
+    }
+
+    /// A chain and an input with no path pack into one device array: the
+    /// slot an input starts at is the caller's, so the mixed case needs no
+    /// arm of its own.
+    #[test]
+    fn a_chain_and_an_input_with_no_path_pack_into_successive_slots() {
+        let guest_mem = config_memory();
+        let devices_base = chain_devices_base();
+        let chained = ImageInput::Chain(chain(vec![
+            image(ImageFormat::Qcow2, 0, &[]),
+            image(ImageFormat::Raw, 0, &[]),
+        ]));
+        let (_dir, standalone_input) = standalone(ImageFormat::Qcow2, 65536);
+        let mut extent_count = 0usize;
+
+        let first = write_image_input_device_entries(
+            &guest_mem,
+            &chained,
+            devices_base,
+            0,
+            &mut extent_count,
+        )
+        .expect("the chain");
+        let second = write_image_input_device_entries(
+            &guest_mem,
+            &standalone_input,
+            devices_base,
+            first,
+            &mut extent_count,
+        )
+        .expect("the input with no path");
+        assert_eq!((first, second), (2, 1));
+        write_chain_config_header(
+            &guest_mem,
+            first + second,
+            &[
+                shared::ChainSegment {
+                    first: 0,
+                    count: first as u32,
+                },
+                shared::ChainSegment {
+                    first: first as u32,
+                    count: second as u32,
+                },
+            ],
+            extent_count,
+        )
+        .expect("a chain beside one image");
+
+        let config = read_back(&guest_mem);
+        assert!(config.is_valid());
+        assert_eq!(config.device_count, 3);
+        assert_eq!((config.segments[1].first, config.segments[1].count), (2, 1));
+        assert!(config.segmentation_covers(3));
+        assert!(config.data_devices_are_owned(3));
+    }
+
+    /// An input with no path is refused a slot past the device array, the
+    /// bound the chain writer enforces for itself: a slot the guest cannot
+    /// hold is a write into whatever follows the entries.
+    #[test]
+    fn an_input_with_no_path_is_refused_a_slot_past_the_device_array() {
+        let guest_mem = config_memory();
+        let (_dir, input) = standalone(ImageFormat::Qcow2, 65536);
+        let mut extent_count = 0usize;
+        let err = write_image_input_device_entries(
+            &guest_mem,
+            &input,
+            chain_devices_base(),
+            MAX_CHAIN_DEVICES,
+            &mut extent_count,
+        )
+        .expect_err("slot 16 is past the device array");
+        assert!(
+            err.to_string().contains(&MAX_CHAIN_DEVICES.to_string()),
+            "message must name the bound: {err}"
         );
     }
 }
