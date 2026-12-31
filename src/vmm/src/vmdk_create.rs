@@ -19,6 +19,7 @@ use std::path::Path;
 use crate::created_files::CreatedOutputFiles;
 use crate::escape::terminal_safe_path;
 use crate::image_format::{IMAGE_FORMAT_UNKNOWN, IMAGE_FORMAT_VMDK4};
+use crate::output_extents::{layout_output_extents, OutputExtentRequest, OutputExtentTable};
 use crate::size::parse_memory_size;
 use crate::{render_create_success, CreateArgs};
 
@@ -366,7 +367,7 @@ pub(super) enum SplitOpenError {
 pub(super) fn open_vmdk_split_extents(
     layout: &vmdk::SplitLayout,
     paths: &VmdkExtentPaths,
-    table: &crate::OutputExtentTable,
+    table: &OutputExtentTable,
     op: &str,
     opened: &mut CreatedOutputFiles,
 ) -> Result<crate::backing::BackingStore, SplitOpenError> {
@@ -903,7 +904,7 @@ pub(super) fn run_create_vmdk_split_sparse(
                  {grain_size} bytes: {e:?}"
             )
         })?;
-        requests.push(crate::OutputExtentRequest {
+        requests.push(OutputExtentRequest {
             virtual_span: span_sectors * shared::VMDK_SECTOR_SIZE,
             kind: crate::chain::VmdkExtentKind::Sparse,
             metadata_length: geometry.metadata_len_bytes,
@@ -913,7 +914,7 @@ pub(super) fn run_create_vmdk_split_sparse(
 
     // The sector size is the output device's, which create forces to
     // 512 and the table then rounds every run up to.
-    let table = crate::layout_output_extents(&requests, u64::from(args.sector_size))?;
+    let table = layout_output_extents(&requests, u64::from(args.sector_size))?;
 
     // Armed before the first file is opened, so every return below
     // removes what this run created.
@@ -1250,10 +1251,7 @@ mod vmdk_split_extent_paths_tests {
     /// pre-existing-path refusal -- so a test can hand the opener an
     /// output whose extents are already on disk and see what the opener
     /// itself does with them.
-    fn output(
-        dir: &Path,
-        bytes: u64,
-    ) -> (vmdk::SplitLayout, VmdkExtentPaths, crate::OutputExtentTable) {
+    fn output(dir: &Path, bytes: u64) -> (vmdk::SplitLayout, VmdkExtentPaths, OutputExtentTable) {
         let (layout, paths) = vmdk_split_layout_and_paths(
             &dir.join("out.vmdk"),
             bytes,
@@ -1272,16 +1270,16 @@ mod vmdk_split_extent_paths_tests {
     /// store and the descriptor are built from comes from. The device
     /// sector is 512 here, which is the one create uses, so each run is
     /// its extent's span exactly.
-    fn table(bytes: u64) -> crate::OutputExtentTable {
+    fn table(bytes: u64) -> OutputExtentTable {
         let layout = vmdk::split_layout(bytes, vmdk::SplitKind::Flat);
-        let requests: Vec<crate::OutputExtentRequest> = (0..layout.extent_count)
-            .map(|index| crate::OutputExtentRequest {
+        let requests: Vec<OutputExtentRequest> = (0..layout.extent_count)
+            .map(|index| OutputExtentRequest {
                 virtual_span: layout.sectors_of_extent(index) * 512,
                 kind: crate::chain::VmdkExtentKind::Flat,
                 metadata_length: 0,
             })
             .collect();
-        crate::layout_output_extents(&requests, 512).expect("the layout's own extents lay out")
+        layout_output_extents(&requests, 512).expect("the layout's own extents lay out")
     }
 
     /// One flat output extent, for a table a test assembles from parts
@@ -1358,15 +1356,15 @@ mod vmdk_split_extent_paths_tests {
     #[test]
     fn a_count_the_table_cannot_hold_is_refused_with_nothing_opened() {
         let dir = TempDir::new().unwrap();
-        let too_many: Vec<crate::OutputExtentRequest> = (0..shared::MAX_OUTPUT_EXTENTS + 1)
-            .map(|_| crate::OutputExtentRequest {
+        let too_many: Vec<OutputExtentRequest> = (0..shared::MAX_OUTPUT_EXTENTS + 1)
+            .map(|_| OutputExtentRequest {
                 virtual_span: EXTENT_BYTES,
                 kind: crate::chain::VmdkExtentKind::Flat,
                 metadata_length: 0,
             })
             .collect();
         assert!(
-            crate::layout_output_extents(&too_many, 512).is_err(),
+            layout_output_extents(&too_many, 512).is_err(),
             "an extent past the guest's table must be refused before an opener could be \
              handed one"
         );
@@ -1388,7 +1386,7 @@ mod vmdk_split_extent_paths_tests {
 
         // Two extents whose spans sum to less than one, so the layout
         // cuts the image into one extent and the table names two.
-        let count = crate::OutputExtentTable::from_parts(
+        let count = OutputExtentTable::from_parts(
             vec![hand_built(0, 1024, 1024), hand_built(1024, 512, 512)],
             1536,
             512,
@@ -1406,7 +1404,7 @@ mod vmdk_split_extent_paths_tests {
 
         // The same total cut differently: two extents of the right
         // count whose boundary is not where the layout puts it.
-        let spans = crate::OutputExtentTable::from_parts(
+        let spans = OutputExtentTable::from_parts(
             vec![
                 hand_built(0, EXTENT_BYTES - 512, EXTENT_BYTES - 512),
                 hand_built(EXTENT_BYTES - 512, EXTENT_BYTES + 512, EXTENT_BYTES + 512),
@@ -1448,7 +1446,7 @@ mod vmdk_split_extent_paths_tests {
         // The spans the layout cuts EXTENT_BYTES + 1 into, so the
         // opener's own agreement check passes and the store constructor
         // is what refuses the second extent's empty run.
-        let unsound = crate::OutputExtentTable::from_parts(
+        let unsound = OutputExtentTable::from_parts(
             vec![
                 hand_built(0, EXTENT_BYTES, EXTENT_BYTES),
                 hand_built(EXTENT_BYTES, 0, 512),

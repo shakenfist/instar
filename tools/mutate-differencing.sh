@@ -1859,6 +1859,7 @@ rust_case 'chain-config-qcow2-claims-a-run' "${SHARED_LIB}" \
 VMM_MAIN_LIB='src/vmm/src/main.rs'
 VMM_SERIAL_LIB='src/vmm/src/serial.rs'
 VMM_FAILURE_LIB='src/vmm/src/serial/failure.rs'
+VMM_OUTPUT_EXTENTS_LIB='src/vmm/src/output_extents.rs'
 
 rust_case 'vmm-data-device-written-unmarked' "${VMM_MAIN_LIB}" \
     '            guest_mem.write_obj(
@@ -3342,12 +3343,12 @@ rust_case 'concat-write-member-boundary' "${BACKING_LIB}" \
     '            .position(|m| offset >= m.start && offset - m.start <= m.declared_len); // MUTATED' \
     instar 'test_concatenated_write_on_either_side_of_a_boundary'
 
-rust_case 'output-write-run-whole-device-sectors' "${VMM_MAIN_LIB}" \
+rust_case 'output-write-run-whole-device-sectors' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '        if !extent.reserved_length.is_multiple_of(sector_size) {' \
     '        if false && !extent.reserved_length.is_multiple_of(sector_size) { // MUTATED' \
     instar 'write_output_config_refuses_a_run_that_is_not_whole_device_sectors'
 
-rust_case 'output-write-capacity-whole-device-sectors' "${VMM_MAIN_LIB}" \
+rust_case 'output-write-capacity-whole-device-sectors' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '    if !device_capacity.is_multiple_of(sector_size) {' \
     '    if false && !device_capacity.is_multiple_of(sector_size) { // MUTATED' \
     instar 'write_output_config_refuses_a_device_that_is_not_whole_sectors'
@@ -3357,12 +3358,12 @@ rust_case 'output-write-capacity-whole-device-sectors' "${VMM_MAIN_LIB}" \
 # and the capacity are both whole device sectors, so a total can differ
 # from the capacity only in sector steps and a one-byte widening is
 # behaviour-preserving rather than a missing test.
-rust_case 'output-write-total-over-capacity' "${VMM_MAIN_LIB}" \
+rust_case 'output-write-total-over-capacity' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '    if reserved_total > device_capacity {' \
     '    if reserved_total > device_capacity.saturating_add(sector_size) { // MUTATED' \
     instar 'write_output_config_refuses_a_table_the_device_cannot_hold'
 
-rust_case 'output-write-total-equal-capacity-accepted' "${VMM_MAIN_LIB}" \
+rust_case 'output-write-total-equal-capacity-accepted' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '    if reserved_total > device_capacity {' \
     '    if reserved_total >= device_capacity { // MUTATED' \
     instar 'write_output_config_refuses_a_table_the_device_cannot_hold'
@@ -3371,7 +3372,7 @@ rust_case 'output-write-total-equal-capacity-accepted' "${VMM_MAIN_LIB}" \
 # extent table and from nowhere else, so the one thing a caller still
 # supplies is the list of files. Pairing a list of the wrong length
 # would open a store that is not the device the guest was told about.
-rust_case 'output-table-members-count' "${VMM_MAIN_LIB}" \
+rust_case 'output-table-members-count' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '        if paths.len() != self.extents.len() {' \
     '        if false && paths.len() != self.extents.len() { // MUTATED' \
     instar 'output_extent_table_refuses_a_path_list_that_is_not_one_per_extent'

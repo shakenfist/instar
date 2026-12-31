@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use crate::created_files::CreatedOutputFiles;
 use crate::escape::terminal_safe_path;
+use crate::output_extents::{layout_output_extents, OutputExtentRequest, OutputExtentTable};
 use crate::vmdk_create::{
     open_vmdk_split_extents, vmdk_split_descriptor_for_finished_extents,
     vmdk_split_layout_and_paths, SplitOpenError, VmdkExtentPaths,
@@ -75,7 +76,7 @@ pub(super) struct SplitOutput {
     paths: VmdkExtentPaths,
     /// Where each extent's file sits on the one device the guest writes
     /// every extent through.
-    table: crate::OutputExtentTable,
+    table: OutputExtentTable,
     /// What each extent file holds.
     shape: SplitExtentShape,
 }
@@ -113,15 +114,15 @@ impl SplitOutput {
         // One request per extent, each covering the part of the virtual
         // disk that extent holds and reserving nothing beyond it: a flat
         // extent's file is its span byte for byte.
-        let requests: Vec<crate::OutputExtentRequest> = (0..layout.extent_count)
-            .map(|index| crate::OutputExtentRequest {
+        let requests: Vec<OutputExtentRequest> = (0..layout.extent_count)
+            .map(|index| OutputExtentRequest {
                 virtual_span: layout.sectors_of_extent(index) * shared::VMDK_SECTOR_SIZE,
                 kind: crate::chain::VmdkExtentKind::Flat,
                 metadata_length: 0,
             })
             .collect();
-        let table = crate::layout_output_extents(&requests, sector_size)
-            .map_err(|e| format!("convert: {e}"))?;
+        let table =
+            layout_output_extents(&requests, sector_size).map_err(|e| format!("convert: {e}"))?;
 
         Ok(Self {
             descriptor: descriptor.to_path_buf(),
@@ -195,7 +196,7 @@ impl SplitOutput {
                 .metadata_len_bytes
                 .checked_add(whole_grains.saturating_sub(span))
                 .ok_or("internal error: convert: a vmdk extent's reservation does not fit")?;
-            requests.push(crate::OutputExtentRequest {
+            requests.push(OutputExtentRequest {
                 virtual_span: span,
                 kind: crate::chain::VmdkExtentKind::Sparse,
                 metadata_length,
@@ -203,7 +204,7 @@ impl SplitOutput {
             geometries.push(geometry);
         }
 
-        let table = crate::layout_output_extents(&requests, sector_size.min(grain_size))
+        let table = layout_output_extents(&requests, sector_size.min(grain_size))
             .map_err(|e| format!("convert: {e}"))?;
 
         Ok(Self {
@@ -219,7 +220,7 @@ impl SplitOutput {
     /// capacity they tile and the sector size they were rounded to. All
     /// come from the one layout, so a caller cannot build a device the
     /// table does not fit.
-    pub(super) fn table(&self) -> &crate::OutputExtentTable {
+    pub(super) fn table(&self) -> &OutputExtentTable {
         &self.table
     }
 
