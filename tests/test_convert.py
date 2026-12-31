@@ -6094,6 +6094,36 @@ class TestConvertNativeLuks(InstarTestBase):
                     )
 
 
+class TestConvertGuestMemorySize(InstarTestBase):
+    """The size of the guest does not change what it converts."""
+
+    def test_output_matches_input_at_every_guest_memory_size(self):
+        """Above 256M the devices move, and the guest must still find them.
+
+        A guest that could not find them wrote nothing, and convert exited
+        0 over an output of zeroes (issue #1230).
+        """
+        with ScratchFile(suffix='.raw') as source:
+            content = os.urandom(1024 * 1024)
+            Path(source.name).write_bytes(content)
+            for size in ('32M', '256M', '257M', '512M', '1G', '2G'):
+                for output_format in ('raw', 'qcow2'):
+                    with self.subTest(size=size, output_format=output_format):
+                        with ScratchFile(suffix='.img') as out:
+                            _, stderr, rc = self.run_instar_convert(
+                                Path(source.name), Path(out.name),
+                                output_format=output_format,
+                                max_guest_memory=size,
+                            )
+                            self.assertEqual(rc, 0, stderr)
+                            if output_format == 'raw':
+                                self.assertEqual(content, Path(out.name).read_bytes())
+                            else:
+                                cmp_out, _, cmp_rc = self.run_instar_compare(
+                                    Path(source.name), Path(out.name))
+                                self.assertEqual(cmp_rc, 0, cmp_out)
+
+
 class TestConvertNativeLuksV2(InstarTestBase):
     """Test conversion of native LUKS v2 containers (Argon2id
     KDF)."""
@@ -6136,6 +6166,25 @@ class TestConvertNativeLuksV2(InstarTestBase):
                 f'Output differs from expected: '
                 f'{cmp_out}'
             )
+
+    def test_convert_native_luks_v2_with_documented_memory(self):
+        """The 1G that docs/convert.md recommends decrypts the same payload."""
+        image = self.get_image('luks-v2-aes-xts')
+        expected_raw = image.path.parent / 'luks-v2-aes-xts-inner.raw'
+        for path in (image.path, expected_raw):
+            if not path.exists():
+                self.skipTest(f'Image not found: {path}')
+
+        with ScratchFile(suffix='.raw') as raw_out:
+            _, stderr, rc = self.run_instar_convert(
+                image.path, Path(raw_out.name),
+                luks_passphrase='test-passphrase',
+                max_guest_memory='1G',
+            )
+            self.assertEqual(rc, 0, f'Native LUKS v2 convert failed: {stderr}')
+
+            cmp_out, _, cmp_rc = self.run_instar_compare(Path(raw_out.name), expected_raw)
+            self.assertEqual(cmp_rc, 0, f'Output differs from expected: {cmp_out}')
 
     def test_convert_native_luks_v2_without_memory(self):
         """LUKS v2 without --max-guest-memory should fail."""

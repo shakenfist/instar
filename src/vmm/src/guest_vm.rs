@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use kvm_bindings::{kvm_regs, kvm_segment, kvm_sregs, KVM_MAX_CPUID_ENTRIES};
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd};
-use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
 use crate::io_thread::{self, DeviceRole, IoDevice};
 use crate::ioevent::IoEvent;
@@ -37,7 +37,7 @@ pub(crate) const STACK_TOP: u64 = STACK_BASE + STACK_SIZE - 8;
 
 // Virtio MMIO regions (must be OUTSIDE guest memory region for KVM to trap)
 // Default MMIO base for 32MB guest memory (256MB, well outside memory region).
-// When guest memory exceeds this, MMIO is dynamically placed above guest memory.
+// `mmio_base_for` places the window higher when guest memory exceeds this.
 const DEFAULT_MMIO_BASE: u64 = 0x10000000;
 const MMIO_SIZE: u64 = 0x1000; // 4KB per device
 
@@ -50,36 +50,18 @@ const VQ_SIZE_PER_DEVICE: u64 = 0x10000; // 64KB per device
 // This limits: MMIO range (16 * 4KB = 64KB) and VQ range (16 * 64KB = 1MB)
 const MAX_CHAIN_DEPTH: usize = 16;
 
-/// Active MMIO base address. Only `run_info` sets it, to clear the guest
-/// memory it was asked for; every other operation uses this initial value.
-static mut ACTIVE_MMIO_BASE: u64 = DEFAULT_MMIO_BASE;
-
-/// Set the MMIO base address based on guest memory size.
-/// Must be called before the page tables, any device or any vCPU is created,
-/// and before the process starts a thread.
-pub(crate) fn set_mmio_base_for_mem_size(guest_mem_size: u64) {
-    // SAFETY: The only caller is run_info, on the main thread, before it
-    // starts its I/O thread. Nothing on the way there starts a thread, so
-    // nothing else can access the static during this write.
-    unsafe {
-        ACTIVE_MMIO_BASE = if guest_mem_size <= DEFAULT_MMIO_BASE {
-            DEFAULT_MMIO_BASE
-        } else {
-            // Place MMIO at next 1GB boundary above guest memory
-            (guest_mem_size + (1 << 30) - 1) & !((1 << 30) - 1)
-        };
+/// Where the device window starts for a guest with this much memory.
+///
+/// KVM only traps an access to an address no memory slot covers. A window
+/// inside guest memory is ordinary RAM: the guest reads zeroes where a
+/// device should answer, and no request reaches the host (issue #1230).
+fn mmio_base_for(guest_mem_size: u64) -> u64 {
+    if guest_mem_size <= DEFAULT_MMIO_BASE {
+        DEFAULT_MMIO_BASE
+    } else {
+        // The first 1GB boundary at or above the end of guest memory.
+        guest_mem_size.next_multiple_of(1 << 30)
     }
-}
-
-/// Calculate MMIO base address for device at given index.
-/// Index 0 = first input device (top of chain), higher indices = backing files.
-/// For operations with output, output device uses index after all inputs.
-#[inline]
-pub(crate) fn device_mmio_base(device_index: usize) -> u64 {
-    // SAFETY: The static always holds a valid value: its initial one, or the
-    // one run_info set. That is the only write, and it happens before the
-    // process starts a thread, so no read can race with it.
-    unsafe { ACTIVE_MMIO_BASE + (device_index as u64 * MMIO_SIZE) }
 }
 
 /// Calculate virtqueue base address for device at given index.
@@ -137,9 +119,9 @@ struct ManagedDevice {
 ///
 /// # Device Layout
 ///
-/// Devices are assigned sequential MMIO addresses starting at `device_mmio_base(0)`.
-/// The addresses below assume the default base, `DEFAULT_MMIO_BASE`;
-/// `set_mmio_base_for_mem_size` moves it for guests with more memory:
+/// Devices are assigned sequential MMIO addresses from the base
+/// `mmio_base_for` returns for the guest's memory size. The addresses below assume
+/// the default, `DEFAULT_MMIO_BASE`; a guest with more memory has a higher one:
 /// - Device 0: MMIO at 0x10000000, VQ at 0x100000 (typically top image/input)
 /// - Device 1: MMIO at 0x10001000, VQ at 0x110000 (backing file or output)
 /// - Device N: MMIO at 0x10000000 + N*0x1000, VQ at 0x100000 + N*0x10000
@@ -153,14 +135,24 @@ struct ManagedDevice {
 pub(crate) struct DeviceSet {
     /// All managed devices in order of their device index
     devices: Vec<ManagedDevice>,
+    /// Where the device window starts in the guest these devices belong to
+    mmio_base: u64,
 }
 
 impl DeviceSet {
-    /// Create a new empty device set.
-    pub(crate) fn new() -> Self {
+    /// Create an empty device set for the guest that owns this memory.
+    pub(crate) fn new(guest_mem: &GuestMemoryMmap) -> Self {
         Self {
             devices: Vec::new(),
+            mmio_base: mmio_base_for(guest_mem.last_addr().0 + 1),
         }
+    }
+
+    /// Calculate MMIO base address for device at given index.
+    /// Index 0 = first input device (top of chain), higher indices = backing files.
+    /// For operations with output, output device uses index after all inputs.
+    pub(crate) fn device_mmio_base(&self, device_index: usize) -> u64 {
+        self.mmio_base + (device_index as u64 * MMIO_SIZE)
     }
 
     /// Add a device at the next available index.
@@ -187,7 +179,7 @@ impl DeviceSet {
             "Maximum chain depth ({MAX_CHAIN_DEPTH}) exceeded"
         );
         let index = self.devices.len();
-        let mmio_base = device_mmio_base(index);
+        let mmio_base = self.device_mmio_base(index);
         self.devices.push(ManagedDevice {
             device,
             mmio_base,
@@ -378,11 +370,16 @@ pub(crate) fn load_guest_binary(path: &str) -> Result<Vec<u8>, Box<dyn std::erro
     Ok(code)
 }
 
+/// Allocate guest memory, and leave the guest the address of its devices.
+///
+/// The address is written here so that no operation can size its guest
+/// without telling the guest where that put the device window.
 pub(crate) fn create_guest_memory(
     size: u64,
 ) -> Result<GuestMemoryMmap, Box<dyn std::error::Error>> {
     let regions = vec![(GuestAddress(0), size as usize)];
     let guest_mem = GuestMemoryMmap::<()>::from_ranges(&regions)?;
+    guest_mem.write_obj(mmio_base_for(size), GuestAddress(VMM_PARAMS_ADDR))?;
     Ok(guest_mem)
 }
 
@@ -412,7 +409,7 @@ pub(crate) fn setup_page_tables(
 
     // Coverage must include both guest memory AND the MMIO region.
     // MMIO is placed above guest memory when guest_mem_size > DEFAULT_MMIO_BASE.
-    let mmio_base = device_mmio_base(0);
+    let mmio_base = mmio_base_for(guest_mem_size);
     let mmio_end = mmio_base + MMIO_SIZE * MAX_CHAIN_DEPTH as u64;
     let coverage = guest_mem_size.max(mmio_end);
 
@@ -554,5 +551,58 @@ pub(crate) fn write_mmio_data(data: &mut [u8], value: u32) {
             data[..8].copy_from_slice(&bytes);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    /// What `--max-guest-memory` can ask for, around both boundaries the
+    /// placement has: the default base, and the 1GB rounding above it.
+    const SIZES: [u64; 7] = [
+        GUEST_MEM_SIZE,
+        256 * MIB,
+        257 * MIB,
+        512 * MIB,
+        1024 * MIB,
+        1025 * MIB,
+        2048 * MIB,
+    ];
+
+    #[test]
+    fn devices_sit_above_guest_memory_whatever_its_size() {
+        for size in SIZES {
+            let guest_mem = create_guest_memory(size).unwrap();
+            let device_set = DeviceSet::new(&guest_mem);
+            let base = device_set.device_mmio_base(0);
+            assert!(base >= size, "{size:#x}: devices at {base:#x} are in RAM");
+        }
+    }
+
+    #[test]
+    fn a_guest_is_told_where_its_devices_are() {
+        for size in SIZES {
+            let guest_mem = create_guest_memory(size).unwrap();
+            let told: u64 = guest_mem.read_obj(GuestAddress(VMM_PARAMS_ADDR)).unwrap();
+            let base = DeviceSet::new(&guest_mem).device_mmio_base(0);
+            assert_eq!(told, base, "{size:#x}");
+        }
+    }
+
+    #[test]
+    fn page_tables_reach_the_last_device() {
+        for size in SIZES {
+            let guest_mem = create_guest_memory(size).unwrap();
+            setup_page_tables(&guest_mem, size).unwrap();
+            let last = DeviceSet::new(&guest_mem).device_mmio_base(MAX_CHAIN_DEPTH - 1);
+            let pdpt = PAGE_TABLE_BASE + 0x1000;
+            let entry: u64 = guest_mem
+                .read_obj(GuestAddress(pdpt + (last >> 30) * 8))
+                .unwrap();
+            assert_ne!(entry & PTE_PRESENT, 0, "{size:#x}: {last:#x} is unmapped");
+        }
     }
 }

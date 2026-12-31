@@ -40,7 +40,8 @@ use crate::serial::{
 use crate::virtio::VirtioBlock;
 
 // Memory layout constants
-// Default MMIO base; overridden by VMM via VMM_PARAMS_ADDR when guest memory > 256MB.
+// Default MMIO base. The VMM always publishes the real base at VMM_PARAMS_ADDR;
+// this is used only if that is zero, and differs from it above 256MB of guest memory.
 const DEFAULT_MMIO_BASE: usize = 0x10000000;
 const MMIO_SIZE: usize = 0x1000; // 4KB per device
 const VQ_BASE_START: usize = shared::VQ_BASE_START; // 1MB
