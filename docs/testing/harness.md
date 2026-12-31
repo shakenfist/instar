@@ -768,6 +768,9 @@ out so that its tests would be skipped or run twice.
   LUKS-wrapping-QCOW2 conversion, snapshot extraction,
   extended L2 output with `--extended-l2`,
   LUKS-encrypted output with `--luks-encrypt-passphrase`)
+- `tests/test_convert/test_read_only_inputs.py` - Convert from the
+  read-only input formats: Parallels, QCOW1, VDI and DMG to raw against
+  qemu-img, to qcow2 and VPC, and in backing chains
 - `tests/test_convert/test_vhd.py` - VHD convert: VHD to raw, `compare`
   of VHD images against raw, VHD output and `check` on it, the
   VHD-to-QCOW2-to-raw round trip, and output block sizes
@@ -775,6 +778,10 @@ out so that its tests would be skipped or run twice.
   `compare` of VHDX images against raw, dynamic and `--subformat fixed`
   output and `check` on it, output structure against qemu-img's, block
   sizes, and the 64 TiB output limit (`dd` included)
+- `tests/test_convert/test_vmdk.py` - VMDK convert: sparse,
+  streamOptimized and flat VMDK to raw (backing chains and multi-extent
+  included), `compare` of VMDK images against raw, VMDK output and `check`
+  on it, the VMDK-to-QCOW2-to-raw round trip, and output grain sizes
 - `tests/test_convert_split_sparse.py` - Split VMDK images read byte for
   byte through the guest, which `info` on a descriptor cannot show: split
   sparse, a stored split-flat fixture, and a generated multi-gigabyte
