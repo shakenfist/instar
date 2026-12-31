@@ -1,9 +1,10 @@
 //! Backing chain discovery and validation.
 //!
-//! This module handles discovery of backing file chains for qcow2 images by
-//! iteratively running the sandboxed info operation. All format parsing happens
-//! inside the KVM guest - this module only coordinates the discovery process
-//! and validates backing file paths against a security allowlist.
+//! This module holds the rules a reference read out of an image is held to:
+//! path validation, the allowlist walk and the VMDK descriptor resolver. The
+//! walk that runs the sandboxed info operation hop by hop is in
+//! `chain_discovery.rs`. All format parsing happens inside the KVM guest -
+//! this module never parses an image format.
 //!
 //! # Security
 //!

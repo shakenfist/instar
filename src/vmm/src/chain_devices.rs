@@ -23,7 +23,7 @@ use crate::virtio::VirtioBlockDevice;
 // The guest's device budget, which every chain-reading op is checked
 // against. An alias for the shared crate's constant rather than a copy
 // of its value: this number now decides whether an operation fails
-// instead of what gets logged, and three guards in this file reach for
+// instead of what gets logged, and two guards in `main.rs` reach for
 // `shared::MAX_CHAIN_DEVICES` directly, so a second 16 here would be a
 // drift that made a pre-check and its backstop disagree about the
 // budget. An alias cannot drift, so there is nothing to assert about
@@ -629,7 +629,7 @@ pub(crate) fn open_chain_devices(
 ///
 /// A writable slot is opened by name, so it may only be one the operator
 /// typed: slot 0, the top image. A walked image or an external data file
-/// is image-derived and would need [`backing::open_writable`]; a `rw_slots`
+/// is image-derived and would need [`crate::backing::open_writable`]; a `rw_slots`
 /// entry asking for either is an error in every build.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_chain_devices_rw(

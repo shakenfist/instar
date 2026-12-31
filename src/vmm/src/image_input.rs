@@ -30,8 +30,8 @@ use crate::virtio::VirtioBlockDevice;
 
 /// One standalone image, open, with what the sandboxed parse said about it.
 ///
-/// What a [`ChainImage`] holds for an image that is a file, for an image
-/// that is not one: the fields a chain config entry needs, and the store
+/// What a [`crate::chain::ChainImage`] holds for an image that is a file, for
+/// an image that is not one: the fields a chain config entry needs, and the store
 /// its bytes come from. There is no path, because the input this describes
 /// has none, and a path invented for it would name nothing.
 pub(crate) struct StandaloneImage {

@@ -145,6 +145,7 @@ const COPY_CONFIG_FLAG_SKIP_ZEROS: u32 = 1 << 1;
 #[allow(dead_code)]
 const COPY_CONFIG_FLAG_VERBOSE: u32 = 1 << 31;
 
+// InfoConfig flags only run_info sets (must match shared crate)
 const INFO_CONFIG_FLAG_EXTRA_DETAIL: u32 = 1 << 3;
 const INFO_CONFIG_FLAG_VERBOSE: u32 = 1 << 31;
 

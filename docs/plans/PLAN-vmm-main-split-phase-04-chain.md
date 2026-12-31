@@ -311,15 +311,12 @@ wrong once it has moved. No check fails on them.
 
 | Where | What |
 |-------|------|
-| `src/vmm/src/chain.rs`, module comment | It says that module discovers chains by running the info operation, which `chain_discovery.rs` does |
 | `docs/chain-config.md`, near 243 and 269 | Places the chain config writer in `main.rs` |
 | `tests/helpers/differencing.py`, near 239; `tests/test_differencing.py`, near 161 and 2637 | Name `main.rs` for discovery |
 | `src/vmm/Cargo.toml`, near 49 | Places the lookup of the guest binaries in `main.rs` |
 | `src/vmm/src/fetch/scope.rs`, near 168 and 474 | Speak of "the host-side probes in `main.rs`" |
-| `MAX_CHAIN_DEVICES`' comment | "three guards in this file" are elsewhere, and there are two |
 | `print_backing_chain_json` | "keys built above" are not in its file |
-| `open_chain_devices_rw` | "chain helpers elsewhere in this file" and the link to `backing::open_writable` |
-| `StandaloneImage` | The link to `ChainImage` does not resolve |
+| `open_chain_devices_rw` | "chain helpers elsewhere in this file" |
 | `input_byte_length` | It says it measures a chain's data files, which `open_proved` does |
 | `execute_info_operation`, `discover_backing_chain`, `open_chain_devices`, `write_standalone_device_entry`, `input_byte_length` | Each relies on its caller: a walked path already validated, an index in range, or a path that was typed. Say so where the doc comment does not |
 | `tools/mutate-differencing.sh` | `VMM_MAIN_LIB` and `VMM_MAIN` name the same file |
