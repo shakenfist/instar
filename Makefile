@@ -843,13 +843,13 @@ test-container-convert-vhd: instar-devcontainer instar
 			cd tests && \
 			if [ ! -d .stestr ]; then /build/test-venv/bin/stestr init > /dev/null; fi && \
 			/build/test-venv/bin/stestr list \
-				"test_convert\.TestConvert.*Vhd" \
+				"test_convert\..*Vhd" \
 				> /tmp/stestr-list.txt && \
 			echo "selection contains $$(grep -c . /tmp/stestr-list.txt) tests" && \
 			echo "Running VHD/VHDX convert tests..."; \
 			/build/test-venv/bin/stestr run \
 				--concurrency $(STESTR_CONCURRENCY) \
-				"test_convert\.TestConvert.*Vhd" \
+				"test_convert\..*Vhd" \
 		'
 
 # The merge-queue / nightly split of the distro matrix.
@@ -933,7 +933,7 @@ test-container-matrix-queue: instar-devcontainer instar
 			/build/test-venv/bin/stestr run \
 				--exclude-regex "(test_info_malicious|test_bench)" \
 				--concurrency $(STESTR_CONCURRENCY) \
-				"^(?!(?:test_convert\.TestConvertVhdToQcow2Roundtrip\.test_hyperv_vhd_qcow2_roundtrip|test_convert\.TestConvertVhdToQcow2Roundtrip\.test_virtualpc_vhd_qcow2_roundtrip|test_convert\.TestConvertVhdToRaw\.test_convert_hyperv_dynamic_vhd|test_convert\.TestConvertVhdToRaw\.test_convert_virtualpc_vhd|test_convert\.TestConvertVhdCompare\.test_compare_hyperv_vhd_vs_raw|test_convert\.TestConvertVhdCompare\.test_compare_virtualpc_vhd_vs_raw)$$)" \
+				"^(?!(?:test_convert\.test_vhd\.TestConvertVhdToQcow2Roundtrip\.test_hyperv_vhd_qcow2_roundtrip|test_convert\.test_vhd\.TestConvertVhdToQcow2Roundtrip\.test_virtualpc_vhd_qcow2_roundtrip|test_convert\.test_vhd\.TestConvertVhdToRaw\.test_convert_hyperv_dynamic_vhd|test_convert\.test_vhd\.TestConvertVhdToRaw\.test_convert_virtualpc_vhd|test_convert\.test_vhd\.TestConvertVhdCompare\.test_compare_hyperv_vhd_vs_raw|test_convert\.test_vhd\.TestConvertVhdCompare\.test_compare_virtualpc_vhd_vs_raw)$$)" \
 		'
 
 # The nightly half of the split above: the six heavy VHD conversion
@@ -975,7 +975,7 @@ test-container-matrix-nightly: instar-devcontainer instar
 			cd tests && \
 			/build/test-venv/bin/stestr run \
 				--concurrency $(STESTR_CONCURRENCY) \
-				"^(?:test_convert\.TestConvertVhdToQcow2Roundtrip\.test_hyperv_vhd_qcow2_roundtrip|test_convert\.TestConvertVhdToQcow2Roundtrip\.test_virtualpc_vhd_qcow2_roundtrip|test_convert\.TestConvertVhdToRaw\.test_convert_hyperv_dynamic_vhd|test_convert\.TestConvertVhdToRaw\.test_convert_virtualpc_vhd|test_convert\.TestConvertVhdCompare\.test_compare_hyperv_vhd_vs_raw|test_convert\.TestConvertVhdCompare\.test_compare_virtualpc_vhd_vs_raw)$$" \
+				"^(?:test_convert\.test_vhd\.TestConvertVhdToQcow2Roundtrip\.test_hyperv_vhd_qcow2_roundtrip|test_convert\.test_vhd\.TestConvertVhdToQcow2Roundtrip\.test_virtualpc_vhd_qcow2_roundtrip|test_convert\.test_vhd\.TestConvertVhdToRaw\.test_convert_hyperv_dynamic_vhd|test_convert\.test_vhd\.TestConvertVhdToRaw\.test_convert_virtualpc_vhd|test_convert\.test_vhd\.TestConvertVhdCompare\.test_compare_hyperv_vhd_vs_raw|test_convert\.test_vhd\.TestConvertVhdCompare\.test_compare_virtualpc_vhd_vs_raw)$$" \
 		'
 
 # Run CI-suitable tests (safe + caution)
@@ -1005,6 +1005,7 @@ clean-tests:
 	rm -rf $(TESTS_DIR)/.venv
 	rm -rf $(TESTS_DIR)/__pycache__
 	rm -rf $(TESTS_DIR)/helpers/__pycache__
+	rm -rf $(TESTS_DIR)/test_convert/__pycache__
 	rm -rf $(TESTS_DIR)/.stestr
 	@echo "Test cleanup complete."
 

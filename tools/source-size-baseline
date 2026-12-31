@@ -53,7 +53,6 @@
 2743 tests/test_check_formats.py
 2071 tests/test_commit.py
 1857 tests/test_compare.py
-8471 tests/test_convert.py
 3806 tests/test_create.py
 2046 tests/test_dd.py
 4724 tests/test_differencing.py
