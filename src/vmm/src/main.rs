@@ -27426,7 +27426,7 @@ Offset          Length          Mapped to       File
     /// Helper: build a minimal SnapshotArgs for refusal tests.
     /// The filename is intentionally bogus — the force-share check
     /// must fire before any file access.
-    fn snapshot_args_for_d1(
+    fn minimal_snapshot_args(
         force_share: bool,
         create: Option<&str>,
         delete: Option<&str>,
@@ -27453,7 +27453,7 @@ Offset          Length          Mapped to       File
     #[test]
     fn snapshot_force_share_with_create_is_refused_before_file() {
         // -U -c must be rejected before any file access.
-        let args = snapshot_args_for_d1(true, Some("snap1"), None, None, false);
+        let args = minimal_snapshot_args(true, Some("snap1"), None, None, false);
         let err = run_snapshot(args, false).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -27466,7 +27466,7 @@ Offset          Length          Mapped to       File
     #[test]
     fn snapshot_force_share_with_delete_is_refused_before_file() {
         // -U -d must be rejected before any file access.
-        let args = snapshot_args_for_d1(true, None, Some("snap1"), None, false);
+        let args = minimal_snapshot_args(true, None, Some("snap1"), None, false);
         let err = run_snapshot(args, false).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -27479,7 +27479,7 @@ Offset          Length          Mapped to       File
     #[test]
     fn snapshot_force_share_with_apply_is_refused_before_file() {
         // -U -a must be rejected before any file access.
-        let args = snapshot_args_for_d1(true, None, None, Some("snap1"), false);
+        let args = minimal_snapshot_args(true, None, None, Some("snap1"), false);
         let err = run_snapshot(args, false).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -27491,7 +27491,7 @@ Offset          Length          Mapped to       File
 
     // --- Host-side name/needle validation --------------------------
     // These fire before any file access, so the bogus filename from
-    // `snapshot_args_for_d1` proves the validation path (not
+    // `minimal_snapshot_args` proves the validation path (not
     // file-not-found) produced the error. Unit tests rather than only
     // harness coverage (tools/snapshot-create-refusals.sh), which a
     // silent regression of the host-side check would not necessarily
@@ -27499,7 +27499,7 @@ Offset          Length          Mapped to       File
 
     #[test]
     fn snapshot_create_empty_name_refused_host_side() {
-        let args = snapshot_args_for_d1(false, Some(""), None, None, false);
+        let args = minimal_snapshot_args(false, Some(""), None, None, false);
         let err = run_snapshot(args, false).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -27512,7 +27512,7 @@ Offset          Length          Mapped to       File
     #[test]
     fn snapshot_create_over_255_byte_name_refused_host_side() {
         let long = "n".repeat(256);
-        let args = snapshot_args_for_d1(false, Some(&long), None, None, false);
+        let args = minimal_snapshot_args(false, Some(&long), None, None, false);
         let err = run_snapshot(args, false).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -27529,7 +27529,7 @@ Offset          Length          Mapped to       File
         // not-found surface without touching the file.
         let long = "n".repeat(257);
         for (delete, apply) in [(Some(long.as_str()), None), (None, Some(long.as_str()))] {
-            let args = snapshot_args_for_d1(false, None, delete, apply, false);
+            let args = minimal_snapshot_args(false, None, delete, apply, false);
             let err = run_snapshot(args, false).unwrap_err();
             let msg = err.to_string();
             assert!(
@@ -27541,16 +27541,16 @@ Offset          Length          Mapped to       File
     }
 
     #[test]
-    fn snapshot_force_share_with_list_proceeds_past_d1_check() {
+    fn snapshot_force_share_with_list_proceeds_past_force_share_gate() {
         // -U -l must NOT be refused at the force-share gate;
         // the error that follows is file-not-found (or similar),
         // NOT a force-share message.
-        let args = snapshot_args_for_d1(true, None, None, None, true);
+        let args = minimal_snapshot_args(true, None, None, None, true);
         let err = run_snapshot(args, false).unwrap_err();
         let msg = err.to_string();
         assert!(
             !msg.contains("force-share") && !msg.contains("sharing-safe"),
-            "D1 gate must not fire for -U -l; got: {}",
+            "force-share-mutation gate must not fire for -U -l; got: {}",
             msg
         );
     }
@@ -27562,7 +27562,7 @@ Offset          Length          Mapped to       File
         // No mode flag → list path. The list path fails because
         // the file doesn't exist, but the error must not be a
         // force-share or "required mode" clap error.
-        let args = snapshot_args_for_d1(false, None, None, None, false);
+        let args = minimal_snapshot_args(false, None, None, None, false);
         let err = run_snapshot(args, false).unwrap_err();
         let msg = err.to_string();
         // Must NOT be a mode-required clap error:
@@ -27574,7 +27574,7 @@ Offset          Length          Mapped to       File
         // Must be a file-access-level error (the I/O path fires):
         assert!(
             msg.contains("No such file") || msg.contains("not found") || msg.contains("os error"),
-            "expected file-not-found after D2 dispatch, got: {}",
+            "expected file-not-found after bare-file-list dispatch, got: {}",
             msg
         );
     }
