@@ -615,6 +615,30 @@
     {
       "path": "docs/crates",
       "author": "mikal"
+    },
+    {
+      "path": "docs/development/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development/building.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development/ci.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development/conventions.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development/releases.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],

@@ -177,6 +177,26 @@
       "sha": "8dca0a4e9efb1814d52a89f52210c788e8abf085",
       "date": "2027-01-01"
     },
+    "docs/development/building.md": {
+      "sha": "df8bfd05bc23c71a1a38aae61547cdab1a87493e",
+      "date": "2027-01-01"
+    },
+    "docs/development/ci.md": {
+      "sha": "6e52ad4f19b02450c1a71704321e652e913ebb7b",
+      "date": "2027-01-01"
+    },
+    "docs/development/conventions.md": {
+      "sha": "9cd16b373517929c5bae233a9c2559e296033429",
+      "date": "2027-01-01"
+    },
+    "docs/development/order.yml": {
+      "sha": "c4ea54fad496346e5913c69dd3c87dcb68ff62e2",
+      "date": "2027-01-01"
+    },
+    "docs/development/releases.md": {
+      "sha": "97f0cb68b567683b1c35ae0da60964163182fc45",
+      "date": "2027-01-01"
+    },
     "scripts/check-binary-sizes.sh": {
       "sha": "a9e45f6853e50859a99ed1e699e6abb719451f0a",
       "date": "2026-12-28"
