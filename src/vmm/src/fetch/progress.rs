@@ -43,6 +43,8 @@ use std::collections::VecDeque;
 use std::io::{IsTerminal, Write};
 use std::time::{Duration, Instant};
 
+use crate::size::format_size_human;
+
 /// How long between redraws of the progress line.
 ///
 /// Short enough that the rate reads as live rather than as a stale snapshot,
@@ -123,7 +125,7 @@ fn rate_suffix(rate: Option<f64>) -> String {
         // cannot be a surprise; it is saturating in either direction anyway.
         Some(rate) => format!(
             " at {}/s",
-            crate::format_size_human(rate as u64, QEMU_COMPAT_SIZES)
+            format_size_human(rate as u64, QEMU_COMPAT_SIZES)
         ),
         None => String::new(),
     }
@@ -157,8 +159,8 @@ fn format_elapsed(elapsed: Duration) -> String {
 fn progress_line(bytes: u64, capacity: u64, rate: Option<f64>) -> String {
     format!(
         "reading {} from a {} image{}",
-        crate::format_size_human(bytes, QEMU_COMPAT_SIZES),
-        crate::format_size_human(capacity, QEMU_COMPAT_SIZES),
+        format_size_human(bytes, QEMU_COMPAT_SIZES),
+        format_size_human(capacity, QEMU_COMPAT_SIZES),
         rate_suffix(rate)
     )
 }
@@ -172,8 +174,8 @@ fn progress_line(bytes: u64, capacity: u64, rate: Option<f64>) -> String {
 fn final_line(bytes: u64, capacity: u64, elapsed: Duration, rate: Option<f64>) -> String {
     format!(
         "read {} from a {} image in {}{}",
-        crate::format_size_human(bytes, QEMU_COMPAT_SIZES),
-        crate::format_size_human(capacity, QEMU_COMPAT_SIZES),
+        format_size_human(bytes, QEMU_COMPAT_SIZES),
+        format_size_human(capacity, QEMU_COMPAT_SIZES),
         format_elapsed(elapsed),
         rate_suffix(rate)
     )

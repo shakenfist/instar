@@ -18,7 +18,8 @@ use std::path::Path;
 
 use crate::created_files::CreatedOutputFiles;
 use crate::escape::terminal_safe_path;
-use crate::{parse_memory_size, render_create_success, CreateArgs};
+use crate::size::parse_memory_size;
+use crate::{render_create_success, CreateArgs};
 
 /// How a VMDK names the extent files that sit beside its descriptor,
 /// and how many of them there are.

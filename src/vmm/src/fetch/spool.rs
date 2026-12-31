@@ -47,6 +47,7 @@ use super::connect::{self, Reading};
 use super::input::OpenedInput;
 use super::{RemoteSource, RemoteTarget};
 use crate::backing::BackingStore;
+use crate::size::format_size_human;
 
 /// The most instar will pour into a spool file, whatever room the filesystem
 /// has.
@@ -230,9 +231,9 @@ fn cap_from_free(dir: &Path, free: u64) -> io::Result<Cap> {
                 "{} has {} bytes ({}) free, and instar will not spool into less than {} bytes ({})",
                 dir.display(),
                 free,
-                crate::format_size_human(free, false),
+                format_size_human(free, false),
                 least,
-                crate::format_size_human(least, false),
+                format_size_human(least, false),
             ),
         ));
     }
@@ -536,9 +537,9 @@ fn too_large(name: &str, dir: &Path, declared: u64, cap: &Cap) -> String {
         "instar will not read {name} into {}: the source says the object is {declared} bytes \
          ({}) and at most {} bytes ({}) may be spooled there, which is {}",
         dir.display(),
-        crate::format_size_human(declared, false),
+        format_size_human(declared, false),
         cap.bytes,
-        crate::format_size_human(cap.bytes, false),
+        format_size_human(cap.bytes, false),
         cap.bound.why()
     )
 }
@@ -572,7 +573,7 @@ fn pour_failed(
              {declared} bytes, so the source sent more than it declared. The size limit stopped \
              the fetcher; nothing is wrong with it",
             cap.bytes,
-            crate::format_size_human(cap.bytes, false),
+            format_size_human(cap.bytes, false),
             spool.directory().display(),
             cap.bound.why(),
         );
