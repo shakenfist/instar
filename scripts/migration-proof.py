@@ -290,7 +290,12 @@ def prove_combo(combo, workdir, args):
     # shape), where the tail-cluster clamp may leave bytes past virtual_size
     # different, gets virtual-content equality when raw sha256 differs
     # (expected unnecessary for commit now that qcow2-write zero-fills the EOV
-    # tail cluster — flag loudly if it triggers).
+    # tail cluster — flag loudly if it triggers). The two verdicts below take
+    # their names from that marker: D9-VIRTUAL-EQUAL is the fallback taken and
+    # satisfied, D9-VIRTUAL-DIVERGENT the same combo differing in virtual
+    # content too, which is always a failure. Both spellings, and the
+    # OVERSIZED-D9 combo tag, are keys in result sets already committed
+    # elsewhere: reword this comment freely, never the strings.
     only_sha_diffs = all(d.startswith('sha256(') for d in diffs)
     if combo['d9'] and bucket == 'both-succeed' and only_sha_diffs:
         virt_equal = all(
@@ -772,6 +777,11 @@ def _rebase_eviction(workdir, args):
     det = diff_invocations('run1', after1, 'run2', after2)
     if det:
         failures.append('rebase eviction: after-binary nondeterministic: ' + '; '.join(det))
+    # Eviction spills more L2 tables than the stage window holds, and the
+    # migration must not make that visible: the final bytes have to match the
+    # pre-migration binary's. `R-D5` in the message below is this harness's
+    # own tag for that requirement, kept verbatim because committed result
+    # sets are searched for it.
     if before.rc == 0:
         bd = diff_invocations('before', before, 'after', after1)
         if bd:
@@ -854,10 +864,10 @@ def _rebase_holed_rt(workdir, args):
 # Bench is NOT a byte-identity migration for allocating schedules: the crate
 # allocates L2-first while pre-migration bench allocated data-first, so with a
 # shared linear cursor the two host offsets swap for every fresh-L2 write and
-# the final images differ (verdict details tag this `B-D1`). The proof
-# therefore pre-declares a bucket per combo (a/b/c/d, seeded from a refusal
-# inventory probed on the pre-migration binary) and runs the right assertion
-# for each bucket rather than a blanket byte compare:
+# the final images differ. Bucket (c) records that swap in its verdict detail
+# as `B-D1`, the spelling committed result sets carry. The proof pre-declares
+# a bucket per combo (a/b/c/d, from a refusal inventory probed on the
+# pre-migration binary) and asserts per bucket, not a blanket byte compare:
 #
 #   (a) controls  — raw `-w`, read runs (paths untouched by the migration):
 #       full identity (normalised stdout + stderr + per-file sha256).
