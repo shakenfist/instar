@@ -613,7 +613,7 @@ class TestConvertDetectOnlyRefusal(InstarTestBase):
     # NOTE: dmg is not refused here.  DMG (Apple UDIF) is a real read
     # format: the chain discovery variant maps "dmg" to a reader arm, so
     # convert reads it byte-for-byte instead of gating it.  The convert
-    # byte-parity smoke lives in TestConvertDmgToRaw below.
+    # byte-parity smoke lives in test_read_only_inputs.TestConvertDmgToRaw.
 
     def test_convert_refuses_midchain_qed(self):
         """convert refuses when a qcow2 overlay's backing file is qed.

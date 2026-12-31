@@ -1,8 +1,8 @@
 """Tests for compare operation (raw-vs-raw, QCOW2, backing chains, LUKS).
 
 Note: VHD compare integration tests (VHD vs raw comparison) are in
-test_convert.py (TestConvertVhdCompare). VHDX compare integration
-tests are in test_convert.py (TestConvertVhdxCompare).
+test_convert/test_vhd.py (TestConvertVhdCompare). VHDX compare integration
+tests are in test_convert/test_vhdx.py (TestConvertVhdxCompare).
 """
 
 import json
