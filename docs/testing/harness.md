@@ -757,17 +757,24 @@ out so that its tests would be skipped or run twice.
   start of the 512-byte sector it falls in, in the common region and past a
   shorter image alike, measured against qemu-img rather than asserted from
   the rule
+- `tests/test_convert/test_backing.py` - Convert from a backing chain
+  (zero-flagged clusters included) to raw, flattening a chain to
+  standalone QCOW2, and snapshot extraction by name or ID
 - `tests/test_convert/test_basic.py` - Tests for convert operation
   (QCOW2-to-raw, raw-to-QCOW2, QCOW2 re-encoding,
-  compressed output with `-c` flag, backing chains,
-  round-trip validation, errors, large cluster sizes up to
-  2MB, manifest-driven cross-validation against qemu-img
-  including compressed output, encrypted QCOW2 decryption,
+  compressed QCOW2 input,
+  round-trip validation, errors, encrypted QCOW2 decryption,
   LUKS-in-QCOW2 decryption, native LUKS v1/v2 decryption,
   LUKS v2 with Argon2id KDF and --max-guest-memory,
-  LUKS-wrapping-QCOW2 conversion, snapshot extraction,
-  extended L2 output with `--extended-l2`,
+  LUKS-wrapping-QCOW2 conversion,
   LUKS-encrypted output with `--luks-encrypt-passphrase`)
+- `tests/test_convert/test_manifest.py` - Manifest-driven
+  cross-validation against qemu-img: QCOW2 images to raw, and raw and
+  QCOW2 images to QCOW2, including compressed output
+- `tests/test_convert/test_qcow2_output.py` - QCOW2 output: `check` and
+  qemu-img reading it, compressed output with `-c` flag, large cluster
+  sizes up to 2MB (as input too), and extended L2 output with
+  `--extended-l2`, its sparse subcluster bitmaps and narrow reads
 - `tests/test_convert/test_read_only_inputs.py` - Convert from the
   read-only input formats: Parallels, QCOW1, VDI and DMG to raw against
   qemu-img, to qcow2 and VPC, and in backing chains
