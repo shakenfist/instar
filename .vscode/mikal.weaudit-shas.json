@@ -217,6 +217,38 @@
       "sha": "bbb1122b6c95a9fb84e58fcab3a0eac7f86bea04",
       "date": "2027-01-01"
     },
+    "docs/qcow2/order.yml": {
+      "sha": "7ef3df5d58d1fc95bb962fd730679e5440c58bfd",
+      "date": "2027-01-01"
+    },
+    "docs/qcow2/qcow2-compression.md": {
+      "sha": "d34e52e8c88e00b7b640f27cd226920e164a46b4",
+      "date": "2027-01-01"
+    },
+    "docs/qcow2/qcow2-encryption.md": {
+      "sha": "c78ff6ac053f247158f435edf91e535170511f37",
+      "date": "2027-01-01"
+    },
+    "docs/qcow2/qcow2-format.md": {
+      "sha": "e7b562b89819dbf933802f6ba3338d624fd013d6",
+      "date": "2027-01-01"
+    },
+    "docs/qcow2/qcow2-l1l2-tables.md": {
+      "sha": "bbb420aee0cbb1cc0b4f7416843c909d3a88c1d2",
+      "date": "2027-01-01"
+    },
+    "docs/qcow2/qcow2-refcount.md": {
+      "sha": "821fbbd00808c05af1c214d2ed5edf2fbb71e202",
+      "date": "2027-01-01"
+    },
+    "docs/qcow2/qcow2-snapshots.md": {
+      "sha": "5ef2c7494e497db1dbbb14da16b84430a8c1593b",
+      "date": "2027-01-01"
+    },
+    "docs/qcow2/qcow2-write-planner.md": {
+      "sha": "345055d50281dae44c0641e46298555f676d7fd7",
+      "date": "2027-01-01"
+    },
     "scripts/check-binary-sizes.sh": {
       "sha": "a9e45f6853e50859a99ed1e699e6abb719451f0a",
       "date": "2026-12-28"

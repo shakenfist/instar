@@ -663,6 +663,42 @@
     {
       "path": "docs/image_notes",
       "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-compression.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-encryption.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-format.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-l1l2-tables.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-refcount.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-snapshots.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-write-planner.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
