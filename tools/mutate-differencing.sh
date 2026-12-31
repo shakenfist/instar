@@ -1859,6 +1859,7 @@ rust_case 'chain-config-qcow2-claims-a-run' "${SHARED_LIB}" \
 VMM_MAIN_LIB='src/vmm/src/main.rs'
 VMM_SERIAL_LIB='src/vmm/src/serial.rs'
 VMM_FAILURE_LIB='src/vmm/src/serial/failure.rs'
+VMM_OUTPUT_EXTENTS_LIB='src/vmm/src/output_extents.rs'
 
 rust_case 'vmm-data-device-written-unmarked' "${VMM_MAIN_LIB}" \
     '            guest_mem.write_obj(
@@ -2829,6 +2830,7 @@ integration_case 'check-chain-device-count-guard-removed' "${VMM_MAIN}" \
 
 CREATE_OP='src/operations/create/src/main.rs'
 CONVERT_OP='src/operations/convert/src/main.rs'
+VMM_VHDX_OUTPUT='src/vmm/src/vhdx_output.rs'
 ROUND_TRIP='test_create.TestCreateSmoke.test_create_vhd_and_vhdx_differencing_round_trip'
 MISMATCH='test_create.TestCreateSmoke.test_create_vhd_and_vhdx_reject_mismatched_parent_format'
 FIXED_PARENT='test_create.TestCreateSmoke.test_create_vhd_differencing_from_a_fixed_parent'
@@ -2960,7 +2962,7 @@ rust_case 'create-host-vhdx-fixed-backing-refusal-removed' "${VMM_MAIN}" \
 # only where ext4 or another ceiling makes it run. The body mutated here
 # serves convert as well, so the convert case below mutates the same
 # lines against its own test.
-integration_case 'create-host-vhdx-fixed-efbig-mapping-removed' "${VMM_MAIN}" \
+integration_case 'create-host-vhdx-fixed-efbig-mapping-removed' "${VMM_VHDX_OUTPUT}" \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            opened.remove_created();\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
     'test_create.TestCreateVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
@@ -3016,7 +3018,7 @@ integration_case 'convert-host-vhdx-fixed-output-sized-as-dynamic' "${VMM_MAIN}"
 # so there is one place to break and two tests that must each notice:
 # sharing the helper would otherwise have left convert's ceiling
 # refusal resting on create's test.
-integration_case 'convert-host-vhdx-fixed-efbig-mapping-removed' "${VMM_MAIN}" \
+integration_case 'convert-host-vhdx-fixed-efbig-mapping-removed' "${VMM_VHDX_OUTPUT}" \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            opened.remove_created();\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
     'test_convert.TestConvertVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
@@ -3342,12 +3344,12 @@ rust_case 'concat-write-member-boundary' "${BACKING_LIB}" \
     '            .position(|m| offset >= m.start && offset - m.start <= m.declared_len); // MUTATED' \
     instar 'test_concatenated_write_on_either_side_of_a_boundary'
 
-rust_case 'output-write-run-whole-device-sectors' "${VMM_MAIN_LIB}" \
+rust_case 'output-write-run-whole-device-sectors' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '        if !extent.reserved_length.is_multiple_of(sector_size) {' \
     '        if false && !extent.reserved_length.is_multiple_of(sector_size) { // MUTATED' \
     instar 'write_output_config_refuses_a_run_that_is_not_whole_device_sectors'
 
-rust_case 'output-write-capacity-whole-device-sectors' "${VMM_MAIN_LIB}" \
+rust_case 'output-write-capacity-whole-device-sectors' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '    if !device_capacity.is_multiple_of(sector_size) {' \
     '    if false && !device_capacity.is_multiple_of(sector_size) { // MUTATED' \
     instar 'write_output_config_refuses_a_device_that_is_not_whole_sectors'
@@ -3357,12 +3359,12 @@ rust_case 'output-write-capacity-whole-device-sectors' "${VMM_MAIN_LIB}" \
 # and the capacity are both whole device sectors, so a total can differ
 # from the capacity only in sector steps and a one-byte widening is
 # behaviour-preserving rather than a missing test.
-rust_case 'output-write-total-over-capacity' "${VMM_MAIN_LIB}" \
+rust_case 'output-write-total-over-capacity' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '    if reserved_total > device_capacity {' \
     '    if reserved_total > device_capacity.saturating_add(sector_size) { // MUTATED' \
     instar 'write_output_config_refuses_a_table_the_device_cannot_hold'
 
-rust_case 'output-write-total-equal-capacity-accepted' "${VMM_MAIN_LIB}" \
+rust_case 'output-write-total-equal-capacity-accepted' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '    if reserved_total > device_capacity {' \
     '    if reserved_total >= device_capacity { // MUTATED' \
     instar 'write_output_config_refuses_a_table_the_device_cannot_hold'
@@ -3371,7 +3373,7 @@ rust_case 'output-write-total-equal-capacity-accepted' "${VMM_MAIN_LIB}" \
 # extent table and from nowhere else, so the one thing a caller still
 # supplies is the list of files. Pairing a list of the wrong length
 # would open a store that is not the device the guest was told about.
-rust_case 'output-table-members-count' "${VMM_MAIN_LIB}" \
+rust_case 'output-table-members-count' "${VMM_OUTPUT_EXTENTS_LIB}" \
     '        if paths.len() != self.extents.len() {' \
     '        if false && paths.len() != self.extents.len() { // MUTATED' \
     instar 'output_extent_table_refuses_a_path_list_that_is_not_one_per_extent'

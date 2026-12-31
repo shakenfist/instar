@@ -31,8 +31,10 @@
 use std::path::Path;
 
 use crate::escape::terminal_safe;
+use crate::image_format::{
+    IMAGE_FORMAT_QCOW2, IMAGE_FORMAT_VHD, IMAGE_FORMAT_VHDX, IMAGE_FORMAT_VMDK4,
+};
 use crate::sector_rounding::sector_rounded;
-use crate::{IMAGE_FORMAT_QCOW2, IMAGE_FORMAT_VHD, IMAGE_FORMAT_VHDX, IMAGE_FORMAT_VMDK4};
 
 /// The output files a finished conversion must flush, in write order.
 ///

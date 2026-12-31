@@ -1635,6 +1635,7 @@ mod tests {
     // instead of skipping, and a second copy of it is how one of the two
     // would come to skip silently.
     use crate::fetch::test_support::{pattern, spawn_test_fetcher, write_fixture};
+    use crate::output_extents::{layout_output_extents, OutputExtentRequest};
 
     /// A temporary directory whose own path holds no symlink.
     ///
@@ -2558,23 +2559,23 @@ mod tests {
         // rounded up and a store opened from the spans rather than the
         // runs would put the boundary in the wrong place.
         let requests = [
-            crate::OutputExtentRequest {
+            OutputExtentRequest {
                 virtual_span: 2048,
                 kind: crate::chain::VmdkExtentKind::Flat,
                 metadata_length: 0,
             },
-            crate::OutputExtentRequest {
+            OutputExtentRequest {
                 virtual_span: 2048,
                 kind: crate::chain::VmdkExtentKind::Flat,
                 metadata_length: 0,
             },
-            crate::OutputExtentRequest {
+            OutputExtentRequest {
                 virtual_span: 1024,
                 kind: crate::chain::VmdkExtentKind::Flat,
                 metadata_length: 0,
             },
         ];
-        let table = crate::layout_output_extents(&requests, 2048).expect("three extents lay out");
+        let table = layout_output_extents(&requests, 2048).expect("three extents lay out");
         let extents = table.extents();
 
         let paths: Vec<PathBuf> = (0..extents.len())

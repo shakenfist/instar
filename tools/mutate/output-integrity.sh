@@ -97,7 +97,11 @@ BACKING='src/vmm/src/backing.rs'
 # three (#997). A case landing in one of them names this file.
 OUTPUT_FINISH='src/vmm/src/output_finish.rs'
 
-FILES=("${VMM_MAIN}" "${CREATED_FILES}" "${OUTPUT_FINISH}" "${BACKING}")
+# The fixed-VHDX size limit and output opener; the case
+# `fixed-vhdx-efbig-removes-any-regular-file` lands here.
+VHDX_OUTPUT='src/vmm/src/vhdx_output.rs'
+
+FILES=("${VMM_MAIN}" "${CREATED_FILES}" "${OUTPUT_FINISH}" "${BACKING}" "${VHDX_OUTPUT}")
 
 restore() {
     # Every file, not just the mutated one: a case that failed between
@@ -379,9 +383,9 @@ case_ 'create-cleanup-never-fires' "${CREATED_FILES}" \
     "${KEEPS}.test_raw_removes_a_file_it_made"
 
 # The fixed-VHDX opener removing any regular file on EFBIG again.
-case_ 'fixed-vhdx-efbig-removes-any-regular-file' "${VMM_MAIN}" \
+case_ 'fixed-vhdx-efbig-removes-any-regular-file' "${VHDX_OUTPUT}" \
     '            opened.remove_created();' \
-    '            remove_output_file(path); // MUTATED' \
+    '            crate::output_file::remove_output_file(path); // MUTATED' \
     "${KEEPS}.test_fixed_vhdx_keeps_a_file_it_found"
 
 # --- #946/#883: a post-pass that assumes the output is a regular file --
