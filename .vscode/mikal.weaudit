@@ -213,10 +213,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/ci/check-testdata-fixtures.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/ci/check-tests-relocatable.sh",
       "author": "mikal"
     },

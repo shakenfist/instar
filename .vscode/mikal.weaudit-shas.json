@@ -269,10 +269,6 @@
       "sha": "18629005abbe5c975f0b7a48e1d55208c82e886e",
       "date": "2026-12-27"
     },
-    "tools/ci/check-testdata-fixtures.sh": {
-      "sha": "239746e826c53579f45669e029af9e92a2ee21dc",
-      "date": "2026-12-27"
-    },
     "tools/ci/check-tests-relocatable.sh": {
       "sha": "2805c9ba7888973b4b31910da3f318ce2f79f4d1",
       "date": "2026-12-27"
