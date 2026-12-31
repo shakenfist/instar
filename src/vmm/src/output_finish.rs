@@ -30,10 +30,12 @@
 
 use std::path::Path;
 
+use crate::backing::PathOrigin;
 use crate::escape::terminal_safe;
 use crate::image_format::{
     IMAGE_FORMAT_QCOW2, IMAGE_FORMAT_VHD, IMAGE_FORMAT_VHDX, IMAGE_FORMAT_VMDK4,
 };
+use crate::info_probe::execute_info_operation;
 use crate::sector_rounding::sector_rounded;
 
 /// The output files a finished conversion must flush, in write order.
@@ -422,14 +424,13 @@ pub(crate) fn check_structured_no_create_target(
     if !path.is_file() {
         return Ok(());
     }
-    let probed =
-        crate::execute_info_operation(path, PROBE_SECTOR_SIZE, false, crate::PathOrigin::Argument)
-            .map_err(|e| {
-                format!(
-                    "convert: reading the --no-create target {}: {e}",
-                    terminal_safe(output)
-                )
-            })?;
+    let probed = execute_info_operation(path, PROBE_SECTOR_SIZE, false, PathOrigin::Argument)
+        .map_err(|e| {
+            format!(
+                "convert: reading the --no-create target {}: {e}",
+                terminal_safe(output)
+            )
+        })?;
     match structured_no_create_refusal(
         output,
         target_format,
