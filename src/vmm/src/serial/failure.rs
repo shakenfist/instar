@@ -9,7 +9,8 @@ use std::path::Path;
 
 use super::SerialDecoder;
 use crate::escape::{self, terminal_safe_path};
-use crate::{image_format_name, DifferencingComposition};
+use crate::image_format::image_format_name;
+use crate::DifferencingComposition;
 
 /// Human-readable name for an Intel exception vector (0..=31), used when
 /// the guest IDT reports a caught CPU exception (issue #375).
@@ -493,7 +494,7 @@ mod guest_exception_tests {
     //! when the guest IDT catches a fault, a resultless run loop must
     //! explain *why* instead of the opaque "guest did not return a result".
 
-    use crate::IMAGE_FORMAT_QCOW2;
+    use crate::image_format::IMAGE_FORMAT_QCOW2;
 
     #[test]
     fn exception_name_maps_key_vectors() {

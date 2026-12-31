@@ -18,6 +18,7 @@ use std::path::Path;
 
 use crate::created_files::CreatedOutputFiles;
 use crate::escape::terminal_safe_path;
+use crate::image_format::{IMAGE_FORMAT_UNKNOWN, IMAGE_FORMAT_VMDK4};
 use crate::size::parse_memory_size;
 use crate::{render_create_success, CreateArgs};
 
@@ -945,7 +946,7 @@ pub(super) fn run_create_vmdk_split_sparse(
         &core_code,
         &operation_code,
         args,
-        crate::IMAGE_FORMAT_VMDK4,
+        IMAGE_FORMAT_VMDK4,
         crate::create_config_flags(args),
         virtual_size,
         args.cluster_size,
@@ -957,7 +958,7 @@ pub(super) fn run_create_vmdk_split_sparse(
         stub_backing,
         u64::from(args.sector_size),
         &[], // a backing file is refused for this subformat
-        crate::IMAGE_FORMAT_UNKNOWN,
+        IMAGE_FORMAT_UNKNOWN,
         store,
         crate::CreateOutputDevice::Extents(&table),
         verbose,
@@ -965,7 +966,7 @@ pub(super) fn run_create_vmdk_split_sparse(
     if result.error != crate::CREATE_RESULT_ERROR_OK {
         return Err(format!(
             "create failed: {}",
-            crate::create_error_message(result.error, crate::IMAGE_FORMAT_VMDK4)
+            crate::create_error_message(result.error, IMAGE_FORMAT_VMDK4)
         )
         .into());
     }
