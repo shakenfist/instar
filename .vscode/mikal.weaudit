@@ -409,14 +409,6 @@
       "author": "mikal"
     },
     {
-      "path": "tools/audit/audit-scope.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/audit/scope-patch.sh",
-      "author": "mikal"
-    },
-    {
       "path": ".github/actions/install-gh-cli/action.yml",
       "author": "mikal"
     },
@@ -561,39 +553,11 @@
       "author": "mikal"
     },
     {
-      "path": "tools/audit/diff-added-lines.awk",
-      "author": "mikal"
-    },
-    {
       "path": "tools/audit/test-inline-script-check.sh",
       "author": "mikal"
     },
     {
-      "path": "tools/audit/source-size.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/audit/test-source-size.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/audit/wave1.sh",
-      "author": "mikal"
-    },
-    {
       "path": "tools/audit/test-diff-added-lines.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/audit/test-audit-scope.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/audit/wave2-mechanical.sh",
-      "author": "mikal"
-    },
-    {
-      "path": "tools/audit",
       "author": "mikal"
     }
   ],
