@@ -252,7 +252,7 @@ class may move a boundary in this table, and says why in its phase plan.
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
 | 1. Guards and move checker | [PLAN-test-module-split-phase-01-guards.md](PLAN-test-module-split-phase-01-guards.md) | Complete | `de4d259f` (#1226) |
-| 2. Shared constants | [PLAN-test-module-split-phase-02-shared.md](PLAN-test-module-split-phase-02-shared.md) | In progress | |
+| 2. Shared constants | [PLAN-test-module-split-phase-02-shared.md](PLAN-test-module-split-phase-02-shared.md) | Complete | `88f70e9c` (#1232) |
 | 3. Convert | PLAN-test-module-split-phase-03-convert.md | Not started | |
 | 4. Differencing | PLAN-test-module-split-phase-04-differencing.md | Not started | |
 | 5. Create | PLAN-test-module-split-phase-05-create.md | Not started | |
@@ -936,6 +936,10 @@ intend to do aligns with that plan.
       [#1226](https://github.com/shakenfist/instar/pull/1226) concern
       guards that outlive this plan. Phase 2's plan lists them, and says
       why none was taken up.
+    * `KiB`, `MiB`, `GiB` and `TiB` are defined in several test modules and
+      helpers. One `tests/helpers/sizes.py` could hold them.
+    * `tests/helpers/vhdx_fixed.py` wraps its comments at two widths, and
+      spells `12 * MiB` as `12 * 1024 * 1024`.
 
     Related issues:
 
