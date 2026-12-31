@@ -221,10 +221,6 @@
       "sha": "7ef3df5d58d1fc95bb962fd730679e5440c58bfd",
       "date": "2027-01-01"
     },
-    "docs/qcow2/qcow2-compression.md": {
-      "sha": "d34e52e8c88e00b7b640f27cd226920e164a46b4",
-      "date": "2027-01-01"
-    },
     "docs/qcow2/qcow2-encryption.md": {
       "sha": "c78ff6ac053f247158f435edf91e535170511f37",
       "date": "2027-01-01"
@@ -283,6 +279,46 @@
     },
     "docs/quirks/vdi.md": {
       "sha": "921e58b315fabbecfc9d2c03713fbdffcd3b186c",
+      "date": "2027-01-01"
+    },
+    "docs/raw/order.yml": {
+      "sha": "9ad4eb453f8998e4b60ece518c53ecb51210d2fd",
+      "date": "2027-01-01"
+    },
+    "docs/raw/raw-format.md": {
+      "sha": "9d45533f0708e72c2cda474226dea60ac1f259b5",
+      "date": "2027-01-01"
+    },
+    "docs/testing/coverage-fuzzing.md": {
+      "sha": "b86759e8e6a203c7ddd1c8b67b712a65b0132022",
+      "date": "2027-01-01"
+    },
+    "docs/testing/differencing.md": {
+      "sha": "1a99f2e69b93c633bb033e3b3de2f7896ef746b5",
+      "date": "2027-01-01"
+    },
+    "docs/testing/differential-fuzzing.md": {
+      "sha": "5d1a564f7712447963334efc58dcdcab569cf148",
+      "date": "2027-01-01"
+    },
+    "docs/testing/harness.md": {
+      "sha": "8437ec9a682b7489322a6e181d6c45569d26413b",
+      "date": "2027-01-01"
+    },
+    "docs/testing/order.yml": {
+      "sha": "1856a9b1743a9d0dca492d6b6ce9afe335653d80",
+      "date": "2027-01-01"
+    },
+    "docs/testing/qemu-versions.md": {
+      "sha": "69b453bd2a9e3d44b46af10797883ea75527ed64",
+      "date": "2027-01-01"
+    },
+    "docs/testing/running.md": {
+      "sha": "0219c6d3c014f42c48eb6a6f2a17938ac7a3ce37",
+      "date": "2027-01-01"
+    },
+    "docs/testing/test-images.md": {
+      "sha": "ecc493204fd22e95f4f81220eeed2ebb3ec484eb",
       "date": "2027-01-01"
     },
     "scripts/check-binary-sizes.sh": {

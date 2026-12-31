@@ -573,10 +573,6 @@
       "author": "mikal"
     },
     {
-      "path": ".github/workflows",
-      "author": "mikal"
-    },
-    {
       "path": "docs/commentary/architectural-decisions.md",
       "author": "mikal"
     },
@@ -669,10 +665,6 @@
       "author": "mikal"
     },
     {
-      "path": "docs/qcow2/qcow2-compression.md",
-      "author": "mikal"
-    },
-    {
       "path": "docs/qcow2/qcow2-encryption.md",
       "author": "mikal"
     },
@@ -694,10 +686,6 @@
     },
     {
       "path": "docs/qcow2/qcow2-write-planner.md",
-      "author": "mikal"
-    },
-    {
-      "path": "docs/qcow2",
       "author": "mikal"
     },
     {
@@ -738,6 +726,54 @@
     },
     {
       "path": "docs/quirks",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/raw/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/raw/raw-format.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/raw",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/harness.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/coverage-fuzzing.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/differencing.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/differential-fuzzing.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/qemu-versions.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/running.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing/test-images.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/testing",
       "author": "mikal"
     }
   ],
