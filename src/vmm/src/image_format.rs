@@ -4,23 +4,15 @@
 //! Working out which format an image or a command line argument is does not
 //! belong here.
 
-// ImageFormat values (must match shared crate)
-// These are defined for future use when interpreting guest results
-#[allow(dead_code)]
+// ImageFormat values (must match the shared crate).
+// VDI, QED and ISO are named for completeness and have no user here.
 pub(crate) const IMAGE_FORMAT_UNKNOWN: u32 = 0;
-#[allow(dead_code)]
 pub(crate) const IMAGE_FORMAT_RAW: u32 = 1;
-#[allow(dead_code)]
 pub(crate) const IMAGE_FORMAT_QCOW2: u32 = 2;
-#[allow(dead_code)]
 pub(crate) const IMAGE_FORMAT_VMDK4: u32 = 3;
-#[allow(dead_code)]
 pub(crate) const IMAGE_FORMAT_VMDK3: u32 = 4;
-#[allow(dead_code)]
 pub(crate) const IMAGE_FORMAT_VHD: u32 = 5;
-#[allow(dead_code)]
 pub(crate) const IMAGE_FORMAT_VHDX: u32 = 6;
-#[allow(dead_code)]
 pub(crate) const IMAGE_FORMAT_QCOW1: u32 = 7;
 #[allow(dead_code)]
 const IMAGE_FORMAT_VDI: u32 = 8;
@@ -28,7 +20,6 @@ const IMAGE_FORMAT_VDI: u32 = 8;
 const IMAGE_FORMAT_QED: u32 = 9;
 #[allow(dead_code)]
 const IMAGE_FORMAT_ISO: u32 = 10;
-#[allow(dead_code)]
 pub(crate) const IMAGE_FORMAT_LUKS: u32 = 11;
 
 /// Map an `IMAGE_FORMAT_*` constant to its qemu-img-canonical

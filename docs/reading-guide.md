@@ -124,7 +124,7 @@ CI machinery described in [development.md](development.md).
 
 ## What this guide cannot explain
 
-`src/vmm/src/main.rs` is over 30,000 lines, the large majority of them
+`src/vmm/src/main.rs` is still tens of thousands of lines, the large majority of them
 not tests, holding several hundred top-level items: argument parsing,
 VM construction, the run loop, and the host-side half of every subcommand. There is no
 order to read it in and no summary of what it is for, because it is not

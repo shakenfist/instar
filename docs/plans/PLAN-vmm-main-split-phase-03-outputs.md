@@ -243,10 +243,8 @@ already wrong. No check fails on them.
 
 | Where | What |
 |-------|------|
+| Prose line counts for `main.rs` | `docs/reading-guide.md` now avoids a figure; sweep for others |
 | `docs/guest-architecture.md`, near 450 | `apply_preallocation` is placed in `src/vmm/src/main.rs` |
-| `src/vmm/src/image_format.rs`, on the codes | "defined for future use" is out of date: they are in use |
 | `src/vmm/src/size.rs`, on `parse_qemu_img_size` | "Used by `instar resize`"; `bitmap` and `dd` use it too |
-| `src/vmm/src/output_extents.rs`, on `OutputExtentTable` | It says nothing outside its tests constructs one, but `vmdk_create`'s tests do |
-| `src/vmm/src/created_files.rs`, on `CreatedOutputCleanup` | "`EmptyOutputCleanup` above" is in `output_file.rs` |
 | `src/vmm/src/output_extents.rs`, in `write_output_config` | It compares itself with `write_chain_config_header` and "the chain writer", which are in another file |
 | `src/vmm/src/vhdx_output.rs`, on `open_fixed_vhdx_output` | The link to `CreatedOutputFiles` does not resolve. It did not in `main.rs` either |

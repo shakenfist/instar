@@ -8,10 +8,15 @@
 //! writer. It lives in its own module because `main.rs` and
 //! `vmdk_create.rs` both need it and neither is the natural owner.
 //!
+//! It also holds [`CreatedOutputCleanup`], the drop guard that removes
+//! what a failed create made. It sits here rather than in
+//! `output_file.rs` because that file's cleanup would otherwise import
+//! this one while this one imports it back.
+//!
 //! Two of those paths do not open the output here, because the file has
 //! to become a virtio device the guest writes through:
 //! `run_create_nonraw` opens it with `BackingStore::open` and
-//! `open_fixed_vhdx_output` opens and extends it. They call
+//! `vhdx_output::open_fixed_vhdx_output` opens and extends it. They call
 //! [`CreatedOutputFiles::record_open`] immediately before that open
 //! instead, which is the same test on the same side of the same open,
 //! so the cleanup rule is still decided in one place.
@@ -175,7 +180,7 @@ impl CreatedOutputFiles {
 /// `?`: `create -f qcow2 -b /nonexistent fresh.qcow2` left the empty
 /// output it had just created, which the table in docs/create.md says
 /// is removed. The same mistake, in convert, was issue #849, and
-/// `EmptyOutputCleanup` above is its fix; this is the create-side twin.
+/// [`crate::output_file::EmptyOutputCleanup`] is its fix; this is the create-side twin.
 ///
 /// Declared before the output's `BackingStore`, so it runs after that
 /// file has been closed and after the I/O thread has been joined.

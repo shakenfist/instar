@@ -96,6 +96,9 @@ BACKING='src/vmm/src/backing.rs'
 # share, moved out of main.rs into their own module in review round
 # three (#997). A case landing in one of them names this file.
 OUTPUT_FINISH='src/vmm/src/output_finish.rs'
+
+# The fixed-VHDX size limit and output opener; the case
+# `fixed-vhdx-efbig-removes-any-regular-file` lands here.
 VHDX_OUTPUT='src/vmm/src/vhdx_output.rs'
 
 FILES=("${VMM_MAIN}" "${CREATED_FILES}" "${OUTPUT_FINISH}" "${BACKING}" "${VHDX_OUTPUT}")
