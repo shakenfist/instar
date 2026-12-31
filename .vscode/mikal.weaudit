@@ -639,6 +639,30 @@
     {
       "path": "docs/development",
       "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/cirros-qcow2.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/qcow2-v2.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/README.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes/virtualpc-vhd.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/image_notes",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],

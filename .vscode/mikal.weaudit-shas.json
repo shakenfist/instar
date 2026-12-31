@@ -197,6 +197,26 @@
       "sha": "97f0cb68b567683b1c35ae0da60964163182fc45",
       "date": "2027-01-01"
     },
+    "docs/image_notes/README.md": {
+      "sha": "efb42224dbb344145d9383d558320e9ae6065d90",
+      "date": "2027-01-01"
+    },
+    "docs/image_notes/cirros-qcow2.md": {
+      "sha": "368adaae7e85eae6740b09897c51d0fd87234d07",
+      "date": "2027-01-01"
+    },
+    "docs/image_notes/order.yml": {
+      "sha": "362479a99518b28f7b38a3de9d67d3273f68bba4",
+      "date": "2027-01-01"
+    },
+    "docs/image_notes/qcow2-v2.md": {
+      "sha": "76a82bc8305a043108bd2b7a3da3859fbf2efbd0",
+      "date": "2027-01-01"
+    },
+    "docs/image_notes/virtualpc-vhd.md": {
+      "sha": "bbb1122b6c95a9fb84e58fcab3a0eac7f86bea04",
+      "date": "2027-01-01"
+    },
     "scripts/check-binary-sizes.sh": {
       "sha": "a9e45f6853e50859a99ed1e699e6abb719451f0a",
       "date": "2026-12-28"
