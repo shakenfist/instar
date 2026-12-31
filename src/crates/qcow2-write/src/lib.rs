@@ -4077,6 +4077,13 @@ mod tests {
     }
 
     // ---------------- data-cluster COW ----------------
+    //
+    // Naming in these tests follows the qcow2 structures the fixtures
+    // build: `T` is an L2 table and `D` a data cluster it points at,
+    // numbered by L2 entry index where a fixture has more than one
+    // (`D0`, `D1`). A prime marks the copy a COW write allocates, so
+    // `D0'` is the fresh cluster the caller's bytes land in while `D0`
+    // keeps the pre-write bytes for the snapshot.
 
     #[test]
     fn cow_data_full_cluster_c1() {
