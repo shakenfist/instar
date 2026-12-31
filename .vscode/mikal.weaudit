@@ -599,6 +599,22 @@
     {
       "path": "docs/commentary",
       "author": "mikal"
+    },
+    {
+      "path": "docs/crates/fetch-protocol.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/crates/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/crates/guest-protocol.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/crates",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],

@@ -165,6 +165,18 @@
       "sha": "d5cc900e5873099490cdb394a146bd310c1b406c",
       "date": "2027-01-01"
     },
+    "docs/crates/fetch-protocol.md": {
+      "sha": "1d75da621fbb8e20a4368c794d11fdbb3b8176b6",
+      "date": "2027-01-01"
+    },
+    "docs/crates/guest-protocol.md": {
+      "sha": "c07d7385e33b7c4e98b6bfbaa821f6e8e0a11758",
+      "date": "2027-01-01"
+    },
+    "docs/crates/order.yml": {
+      "sha": "8dca0a4e9efb1814d52a89f52210c788e8abf085",
+      "date": "2027-01-01"
+    },
     "scripts/check-binary-sizes.sh": {
       "sha": "a9e45f6853e50859a99ed1e699e6abb719451f0a",
       "date": "2026-12-28"
