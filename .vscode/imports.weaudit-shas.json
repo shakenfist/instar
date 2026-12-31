@@ -12,17 +12,6 @@
         "verified": true
       }
     },
-    ".github/workflows/export-repo-config.yml": {
-      "sha": "b9b3936053b8685ef0ae47f656b2f35aa62ba637",
-      "date": "2026-09-27",
-      "imported": {
-        "repo": "shakenfist/development",
-        "reviewer": "mikal",
-        "path": ".github/workflows/export-repo-config.yml",
-        "commit": "149c6f72446e3fa4fc53e7eaa3a6e77a84ef3994",
-        "verified": true
-      }
-    },
     ".github/workflows/prune-reviews.yml": {
       "sha": "3b39f6a432bce1a569a70659f8e42695631278ae",
       "date": "2027-01-01",
