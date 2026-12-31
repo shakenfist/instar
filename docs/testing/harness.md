@@ -757,7 +757,7 @@ out so that its tests would be skipped or run twice.
   start of the 512-byte sector it falls in, in the common region and past a
   shorter image alike, measured against qemu-img rather than asserted from
   the rule
-- `tests/test_convert.py` - Tests for convert operation
+- `tests/test_convert/test_basic.py` - Tests for convert operation
   (QCOW2-to-raw, raw-to-QCOW2, QCOW2 re-encoding,
   compressed output with `-c` flag, backing chains,
   round-trip validation, errors, large cluster sizes up to
@@ -768,6 +768,13 @@ out so that its tests would be skipped or run twice.
   LUKS-wrapping-QCOW2 conversion, snapshot extraction,
   extended L2 output with `--extended-l2`,
   LUKS-encrypted output with `--luks-encrypt-passphrase`)
+- `tests/test_convert/test_vhd.py` - VHD convert: VHD to raw, `compare`
+  of VHD images against raw, VHD output and `check` on it, the
+  VHD-to-QCOW2-to-raw round trip, and output block sizes
+- `tests/test_convert/test_vhdx.py` - VHDX convert: VHDX to raw,
+  `compare` of VHDX images against raw, dynamic and `--subformat fixed`
+  output and `check` on it, output structure against qemu-img's, block
+  sizes, and the 64 TiB output limit (`dd` included)
 - `tests/test_convert_split_sparse.py` - Split VMDK images read byte for
   byte through the guest, which `info` on a descriptor cannot show: split
   sparse, a stored split-flat fixture, and a generated multi-gigabyte

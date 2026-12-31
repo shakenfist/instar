@@ -2983,7 +2983,7 @@ integration_case 'create-host-vhdx-fixed-efbig-mapping-removed' "${VMM_VHDX_OUTP
 # the output as a dynamic convert would, sparse and with the dynamic
 # capacity hint, which is shorter than the fixed file length, so the
 # guest's capacity check refuses the convert.
-FIXED_CONVERT='test_convert.TestConvertVhdxFixed.test_raw_source_matches_qemu'
+FIXED_CONVERT='test_convert.test_vhdx.TestConvertVhdxFixed.test_raw_source_matches_qemu'
 
 integration_case 'convert-op-vhdx-fixed-flag-ignored' "${CONVERT_OP}" \
     '    if vhdx_fixed {' \
@@ -3021,7 +3021,7 @@ integration_case 'convert-host-vhdx-fixed-output-sized-as-dynamic' "${VMM_MAIN}"
 integration_case 'convert-host-vhdx-fixed-efbig-mapping-removed' "${VMM_VHDX_OUTPUT}" \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| {\n        if e.raw_os_error() == Some(libc::EFBIG) {\n            opened.remove_created();\n        }\n        fixed_vhdx_open_error(op, &e, filename, geometry).into()\n    })' \
     $'    BackingStore::open(path, false, Some(device_len), false).map_err(|e| { // MUTATED\n        format!(\"{op}: open \'{}\' for write failed: {}\", filename, e).into()\n    })' \
-    'test_convert.TestConvertVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
+    'test_convert.test_vhdx.TestConvertVhdxFixedLarge.test_file_size_limit_is_refused_like_a_filesystem_ceiling'
 
 # Fixed VHDX measure, from the host's -o parser to the guest's calculator.
 # The prediction is checked against the length of the file a fixed VHDX
