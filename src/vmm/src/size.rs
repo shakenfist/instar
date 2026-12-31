@@ -240,7 +240,7 @@ pub(crate) enum QemuImgSizeError {
 /// `B`/`b`=1 byte, `k`/`K`=KiB, `M`/`m`=MiB, `G`/`g`=GiB,
 /// `T`/`t`=TiB, `P`/`p`=PiB, `E`/`e`=EiB, and a decimal fraction
 /// before any of them but `B`/`b`.  Used by `instar resize` for the
-/// `[+-]SIZE` argument; `parse_memory_size` renders the same grammar
+/// `[+-]SIZE` argument and by `bitmap` and `dd`; `parse_memory_size` renders the same grammar
 /// with its own messages.
 pub(crate) fn parse_qemu_img_size(s: &str) -> Result<u64, Box<dyn std::error::Error>> {
     let trimmed = s.trim();

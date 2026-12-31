@@ -52,7 +52,7 @@ pub(crate) fn check_vhdx_virtual_size(op: &str, virtual_size: u64) -> Result<(),
 ///
 /// When the filesystem refuses the length with
 /// `EFBIG` the file is removed again -- if this run created it, which is
-/// [`CreatedOutputFiles`]'s rule -- so a refused open leaves nothing it
+/// [`created_files::CreatedOutputFiles`]'s rule -- so a refused open leaves nothing it
 /// made behind, and the error says what was asked for and why it could
 /// not be stored. A file the user already had is kept, truncated, as it
 /// is everywhere else a create or a convert fails. A FIFO or a device

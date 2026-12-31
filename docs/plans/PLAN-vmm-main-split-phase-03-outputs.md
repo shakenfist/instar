@@ -233,8 +233,8 @@ this branch was rebased on it.
   `test_raw_removes_a_file_it_made`, was not run against the mutant. The
   move did not change that.
 - `vhdx_virtual_size_limit_tests` in `main.rs` now holds only the tests of
-  `measure`'s messages. They leave with `measure` in phase 6, which should
-  not keep the module's name.
+  `measure`'s messages, and was renamed `measure_result_code_tests`. They
+  leave with `measure` in phase 6.
 
 ## Left for phase 8
 

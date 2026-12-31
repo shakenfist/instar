@@ -82,8 +82,8 @@ pub(crate) struct OutputExtentRequest {
 /// So the only way to get one of these is to lay a request list out with
 /// [`layout_output_extents`], which computes all three from the
 /// requests; no constructor outside tests (this module's and
-/// `vmdk_create`'s) takes them separately, and the fields are private so none can be replaced
-/// afterwards.
+/// `vmdk_create`'s) takes them separately, and the fields are private
+/// so none can be replaced afterwards.
 /// [`OutputExtentTable::members`] is likewise the only thing that pairs
 /// the runs with the files that hold them, which is what keeps
 /// `BackingStore::open_concatenated_rw`'s plain `&[(PathBuf, u64)]`

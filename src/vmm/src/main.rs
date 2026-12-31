@@ -18272,8 +18272,8 @@ fn execute_convert(
     // created *or truncated* the target, so nothing that was in it
     // survives either way. Under `--no-create` the target is an image
     // the user supplied for us to write into, which is never ours to
-    // delete. See `output_file::remove_empty_output` for why an output holding bytes
-    // stays.
+    // delete. See `output_file::remove_empty_output` for why an output holding
+    // bytes stays.
     let output_cleanup = EmptyOutputCleanup::new(if exec.no_create {
         Vec::new()
     } else {
@@ -26203,9 +26203,8 @@ mod create_error_detail_tests {
 }
 
 #[cfg(test)]
-mod vhdx_virtual_size_limit_tests {
-    //! What is left here is measure's result-code messages; the size
-    //! limit tests moved to `vhdx_output.rs`.
+mod measure_result_code_tests {
+    //! The messages `measure` gives for each result code.
 
     use super::*;
 
