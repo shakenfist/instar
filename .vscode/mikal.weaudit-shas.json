@@ -145,6 +145,26 @@
       "sha": "a544fabee3907549120bc350290b6d931d8ada98",
       "date": "2026-12-28"
     },
+    "docs/commentary/architectural-decisions.md": {
+      "sha": "a43c258b227468dd807ebb6deda9f6b046db5a61",
+      "date": "2027-01-01"
+    },
+    "docs/commentary/index.md": {
+      "sha": "f3b28ea2451fe209d2903a89c9fc81a13fc63fc8",
+      "date": "2027-01-01"
+    },
+    "docs/commentary/order.yml": {
+      "sha": "6bc16b666c755a758f8119ab348a20290c0ef3c9",
+      "date": "2027-01-01"
+    },
+    "docs/commentary/prototypes.md": {
+      "sha": "b10ad44f07b68a07df49b87861fd51cd583f8210",
+      "date": "2027-01-01"
+    },
+    "docs/commentary/reading-order.md": {
+      "sha": "d5cc900e5873099490cdb394a146bd310c1b406c",
+      "date": "2027-01-01"
+    },
     "scripts/check-binary-sizes.sh": {
       "sha": "a9e45f6853e50859a99ed1e699e6abb719451f0a",
       "date": "2026-12-28"

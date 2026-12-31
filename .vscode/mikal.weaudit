@@ -575,6 +575,30 @@
     {
       "path": ".github/workflows",
       "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/architectural-decisions.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/index.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/prototypes.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary/reading-order.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commentary",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
