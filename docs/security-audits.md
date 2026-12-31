@@ -50,8 +50,7 @@ KVM sandbox entirely.
 | vmm/kvm_stats.rs: KVM_CHECK_EXTENSION | libc FFI | Sound | Capability check, no safety concern |
 | vmm/virtio/block.rs: ByteValued impls | Trait impls | Sound | All 5 structs are repr(C) POD with no padding |
 
-**VMM summary:** 0 unsound, 1 fragile (cosmetic — static mut could
-use OnceLock), all others sound.
+**VMM summary:** 0 unsound, 0 fragile, all sound.
 
 #### Guest core
 

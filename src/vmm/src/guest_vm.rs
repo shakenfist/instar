@@ -59,7 +59,7 @@ fn mmio_base_for(guest_mem_size: u64) -> u64 {
     if guest_mem_size <= DEFAULT_MMIO_BASE {
         DEFAULT_MMIO_BASE
     } else {
-        // The next 1GB boundary above guest memory.
+        // The first 1GB boundary at or above the end of guest memory.
         guest_mem_size.next_multiple_of(1 << 30)
     }
 }
@@ -120,7 +120,7 @@ struct ManagedDevice {
 /// # Device Layout
 ///
 /// Devices are assigned sequential MMIO addresses from the base
-/// `mmio_base_for` gives the guest's memory size. The addresses below assume
+/// `mmio_base_for` returns for the guest's memory size. The addresses below assume
 /// the default, `DEFAULT_MMIO_BASE`; a guest with more memory has a higher one:
 /// - Device 0: MMIO at 0x10000000, VQ at 0x100000 (typically top image/input)
 /// - Device 1: MMIO at 0x10001000, VQ at 0x110000 (backing file or output)
