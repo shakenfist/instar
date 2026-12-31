@@ -77,6 +77,9 @@ const DMA_POOL_BASE: u64 = 0x200000;
 // Total guest memory: 32MB (generous for complex operations)
 pub(crate) const GUEST_MEM_SIZE: u64 = 0x2000000;
 
+// Maximum sector size supported by guest (must match guest's MAX_SECTOR_SIZE)
+pub(crate) const MAX_SECTOR_SIZE: u32 = 65536; // 64KB
+
 // GDT segment selectors
 const CODE_SELECTOR: u16 = 0x08;
 const DATA_SELECTOR: u16 = 0x10;

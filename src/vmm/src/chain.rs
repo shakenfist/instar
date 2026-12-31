@@ -577,6 +577,26 @@ pub struct InfoOperationResult {
     pub external_data_file: Option<String>,
 }
 
+/// Whether the operation behind a call can read a differencing VHD or
+/// VHDX child against its parent.
+///
+/// Composition arrived one operation at a time rather than all at
+/// once, so this is a property of the *call* and not of [`ChainUse`].
+/// Stating it at each call site is what keeps the set of operations
+/// that compose enumerable by reading the call sites, instead of
+/// inferred from a caller's kind and then audited image by image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DifferencingComposition {
+    /// The operation reads a differencing child against its parent, so
+    /// the parent is data it needs and is resolved like any other
+    /// backing file.
+    Supported,
+    /// The operation does not: either it refuses such a source by name
+    /// before any parent matters, or it composes nothing at all. The
+    /// parent must not be resolved.
+    Unsupported,
+}
+
 /// The most symbolic links one resolution follows. It matches Linux's
 /// own limit (`MAXSYMLINKS`), past which the kernel answers `ELOOP`.
 const MAX_SYMLINK_HOPS: u32 = 40;

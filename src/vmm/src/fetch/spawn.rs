@@ -25,6 +25,7 @@ use fetch_protocol::{FetchClient, SeqPacketSocket};
 use super::confine::{set_hard_limit, KernelConfinement, CHILD_MAX_FILES};
 
 use super::RemoteSource;
+use crate::runtime_files::get_binary_path;
 
 /// The fetcher's file name, resolved from the directory instar loads its
 /// runtime files out of.
@@ -161,7 +162,7 @@ fn open_regular_file(path: &Path) -> io::Result<File> {
 /// cannot keep it for its second input, whose fetcher starts after the first
 /// input's VM has run; see `docs/crates/fetch-protocol.md`.
 pub fn spawn_file_fetcher(path: &Path, verbose: bool) -> io::Result<RemoteSource> {
-    spawn_fetcher_binary(&crate::get_binary_path(FETCHER_BINARY), path, verbose)
+    spawn_fetcher_binary(&get_binary_path(FETCHER_BINARY), path, verbose)
 }
 
 /// Start `fetcher` serving the file at `path`.

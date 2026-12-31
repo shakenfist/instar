@@ -37,6 +37,7 @@ mod kvm_stats;
 mod output_extents;
 mod output_file;
 mod output_finish;
+mod runtime_files;
 mod sector_rounding;
 mod serial;
 mod size;
@@ -62,20 +63,21 @@ use kvm_ioctls::{Kvm, VcpuExit};
 use log::{debug, info, warn};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
-use backing::{BackingStore, PathOrigin};
+use backing::{input_byte_length, BackingStore, PathOrigin};
 use chain::{
     check_chain_depth, check_circular_reference, is_windows_reference, peek_is_qcow2_v3,
     peek_is_vmdk_descriptor, peek_is_vmdk_descriptor_from, reference_spells_path,
     resolve_vmdk_flat_descriptor_from, validate_backing_path, validate_backing_write_target,
-    BackingChain, ChainError, ChainImage, ExternalDataFile, ImageFormat, InfoOperationResult,
+    BackingChain, ChainError, ChainImage, DifferencingComposition, ExternalDataFile, ImageFormat,
+    InfoOperationResult,
 };
 use created_files::CreatedOutputCleanup;
 use escape::{json_escape, terminal_safe, terminal_safe_path};
 use guest_vm::{
     create_guest_memory, device_vq_base, load_guest_binary, read_mmio_data, run_guest, setup_cpuid,
     setup_gdt, setup_page_tables, setup_regs, setup_sregs, write_mmio_data, DeviceSet,
-    CHAIN_CONFIG_ADDR, GDT_BASE, GUEST_CODE_BASE, GUEST_MEM_SIZE, OPERATION_CONFIG_ADDR,
-    OPERATION_LOAD_ADDR, PAGE_TABLE_BASE, STACK_BASE, STACK_SIZE, STACK_TOP,
+    CHAIN_CONFIG_ADDR, GDT_BASE, GUEST_CODE_BASE, GUEST_MEM_SIZE, MAX_SECTOR_SIZE,
+    OPERATION_CONFIG_ADDR, OPERATION_LOAD_ADDR, PAGE_TABLE_BASE, STACK_BASE, STACK_SIZE, STACK_TOP,
 };
 use image_format::{
     image_format_name, IMAGE_FORMAT_LUKS, IMAGE_FORMAT_QCOW1, IMAGE_FORMAT_QCOW2, IMAGE_FORMAT_RAW,
@@ -93,6 +95,7 @@ use output_finish::{
     check_structured_no_create_target, flush_error, flush_one_output, open_finished_output,
     output_paths_to_flush, structured_convert_target, FinishedOutput, NoCreateFinish,
 };
+use runtime_files::get_binary_path;
 use sector_rounding::{image_unroundable, sector_rounded, sector_rounded_length, unroundable};
 use serial::failure::{
     info_without_a_result, input_read_failure_error, luks_structured_target_error,
@@ -106,6 +109,7 @@ use size::{
     QemuImgSizeError,
 };
 use stats::VmmStats;
+use version::resolve_output_profile;
 use vhdx_output::{check_vhdx_virtual_size, open_fixed_vhdx_output};
 use virtio::VirtioBlockDevice;
 use vmdk_create::{
@@ -420,9 +424,6 @@ const INFO_RESULT_FLAG_DIRTY: u32 = 1 << 5;
 #[allow(dead_code)]
 const INFO_RESULT_FLAG_CORRUPT: u32 = 1 << 6;
 
-// Maximum sector size supported by guest (must match guest's MAX_SECTOR_SIZE)
-const MAX_SECTOR_SIZE: u32 = 65536; // 64KB
-
 // Maximum QCOW2 cluster size supported (must match guest's MAX_CLUSTER_SIZE)
 const MAX_CLUSTER_SIZE: usize = 2 * 1024 * 1024; // 2MB
 
@@ -585,53 +586,6 @@ mod probe_reclaim_tests {
         let device = super::reclaim_probed_input(device_set, input_device, &input_name)
             .expect("the store is handed on");
         assert_eq!(device.last_io_error(), None);
-    }
-}
-
-#[cfg(test)]
-mod input_length_tests {
-    //! Tests for `input_byte_length`, which states an input's length
-    //! for `info`, `map` and `measure`.
-    //!
-    //! The regular-file cases are the ones that can be asserted here.
-    //! A character device is covered too -- it must measure zero
-    //! rather than fail -- but zero is also what its stat says, so
-    //! these cannot tell the seek from the stat for one. Only a block
-    //! device can, and none is reachable from the test environment;
-    //! `tools/verify-block-device-parity.sh` covers one by hand.
-    use super::*;
-    use tempfile::TempDir;
-
-    #[test]
-    fn a_regular_file_measures_its_own_length() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("some.raw");
-        std::fs::write(&path, vec![0u8; 1536]).unwrap();
-        assert_eq!(input_byte_length(&path).unwrap(), 1536);
-    }
-
-    #[test]
-    fn an_empty_regular_file_measures_zero() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("empty.raw");
-        std::fs::write(&path, b"").unwrap();
-        assert_eq!(input_byte_length(&path).unwrap(), 0);
-    }
-
-    #[test]
-    fn a_character_device_measures_zero_rather_than_failing() {
-        let path = Path::new("/dev/null");
-        if !path.exists() {
-            return;
-        }
-        assert_eq!(input_byte_length(path).unwrap(), 0);
-    }
-
-    #[test]
-    fn a_missing_path_is_an_error_rather_than_a_zero() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("nothing-here.raw");
-        assert!(input_byte_length(&path).is_err());
     }
 }
 
@@ -2150,49 +2104,6 @@ fn print_info_result_json(
     println!("}}");
 }
 
-/// Get the directory containing the files instar loads or spawns at runtime:
-/// the guest binaries (.bin files) and the `instar-fetch` helper.
-///
-/// Resolution order:
-///   1. `INSTAR_BIN_DIR` environment variable, if set (testing/override).
-///   2. The directory containing the instar executable (developer mode:
-///      `make instar` writes the binaries alongside the VMM at
-///      `src/target/release/`).
-///   3. `/usr/lib/instar` (system install via .deb/.rpm).
-///
-/// The first candidate that contains `core.bin` wins. `core.bin` stays the
-/// sentinel for the whole set, the fetcher included, because every build and
-/// every package puts them all in one directory and it is the one file no
-/// operation can run without. If no candidate has it, the executable
-/// directory is returned so the subsequent load error reports the
-/// developer-mode path that most users expect.
-fn get_binary_dir() -> std::path::PathBuf {
-    if let Ok(dir) = std::env::var("INSTAR_BIN_DIR") {
-        return std::path::PathBuf::from(dir);
-    }
-
-    let exe_dir = std::env::current_exe()
-        .expect("Failed to get executable path")
-        .parent()
-        .expect("Failed to get executable directory")
-        .to_path_buf();
-
-    let system_dir = std::path::PathBuf::from("/usr/lib/instar");
-
-    for candidate in [&exe_dir, &system_dir] {
-        if candidate.join("core.bin").exists() {
-            return candidate.clone();
-        }
-    }
-
-    exe_dir
-}
-
-/// Get the path to one of those runtime files by name.
-fn get_binary_path(name: &str) -> std::path::PathBuf {
-    get_binary_dir().join(name)
-}
-
 /// Execute the info operation on a single image file and capture the result.
 ///
 /// This function sets up and runs the KVM guest with the info operation,
@@ -2601,26 +2512,6 @@ enum ChainUse {
     ComposeTopOnly,
     /// The caller only prints the chain and returns.
     Report,
-}
-
-/// Whether the operation behind a call can read a differencing VHD or
-/// VHDX child against its parent.
-///
-/// Composition arrived one operation at a time rather than all at
-/// once, so this is a property of the *call* and not of [`ChainUse`].
-/// Stating it at each call site is what keeps the set of operations
-/// that compose enumerable by reading the call sites, instead of
-/// inferred from a caller's kind and then audited image by image.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DifferencingComposition {
-    /// The operation reads a differencing child against its parent, so
-    /// the parent is data it needs and is resolved like any other
-    /// backing file.
-    Supported,
-    /// The operation does not: either it refuses such a source by name
-    /// before any parent matters, or it composes nothing at all. The
-    /// parent must not be resolved.
-    Unsupported,
 }
 
 /// What the walk does with the parent reference it has just read out
@@ -14254,39 +14145,6 @@ fn run_config(args: ConfigArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// Resolve the qemu-img output profile for a subcommand.
-///
-/// `flag` is the subcommand's `--qemu-version` value when the user
-/// supplied one; otherwise the installed qemu-img is detected and its
-/// profile used (falling back to the newest known format when qemu-img
-/// is absent). Shared by every subcommand whose output is
-/// version-dependent — `info`, `map` and `snapshot` — so the
-/// resolution rule and the error text stay in one place.
-fn resolve_output_profile(
-    flag: Option<&str>,
-) -> Result<version::OutputProfile, Box<dyn std::error::Error>> {
-    match flag {
-        Some(version_str) => match version::profile_for_version_str(version_str) {
-            Some(p) => {
-                debug!("Using output profile for qemu-img version {version_str}");
-                Ok(p)
-            }
-            None => {
-                Err(format!("invalid qemu version '{version_str}' (expected format: X.Y)").into())
-            }
-        },
-        None => {
-            let p = version::get_profile();
-            if let Some(v) = &p.version {
-                debug!("Detected qemu-img version {v}, using matching output profile");
-            } else {
-                debug!("qemu-img not found, using newest output profile");
-            }
-            Ok(p.clone())
-        }
-    }
-}
-
 /// Run the info operation (format detection)
 #[expect(
     clippy::too_many_lines,
@@ -24209,24 +24067,6 @@ fn validate_vhdx_fixed_create_args(args: &CreateArgs) -> Result<(), Box<dyn std:
         return Err("create: vhdx subformat=fixed cannot have a backing file".into());
     }
     Ok(())
-}
-
-/// The length of an input image in bytes, for a path that may name a
-/// device node: `backing::input_length` of the file the path opens.
-///
-/// Every host path that sizes an image it reads calls this: `info`,
-/// `map` and `measure`, the guest `info` probe that chain discovery and
-/// `commit` run, and the devices, data files included, that a composed
-/// chain attaches (#1030, #1045). An in-place operation's writable target
-/// keeps the stat; see `BackingStore::open`.
-///
-/// The open is `backing::open_input`'s rather than a plain `File::open`, so
-/// a file swapped for a FIFO between the argument gate's stat and this call
-/// returns from the open instead of waiting for a writer (#1173). Nothing is
-/// read through the descriptor -- only its length is asked for -- so
-/// `O_NONBLOCK` is left set rather than cleared.
-fn input_byte_length(path: &Path) -> std::io::Result<u64> {
-    backing::input_length(&backing::open_input(path, PathOrigin::Argument)?)
 }
 
 /// Refuse a backing reference, given as an argument, that is written in

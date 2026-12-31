@@ -481,6 +481,24 @@ pub fn input_length(file: &File) -> io::Result<u64> {
     Ok(end.unwrap_or(0))
 }
 
+/// The length of an input image in bytes, for a path that may name a
+/// device node: `backing::input_length` of the file the path opens.
+///
+/// Every host path that sizes an image it reads calls this: `info`,
+/// `map` and `measure`, the guest `info` probe that chain discovery and
+/// `commit` run, and the devices, data files included, that a composed
+/// chain attaches (#1030, #1045). An in-place operation's writable target
+/// keeps the stat; see `BackingStore::open`.
+///
+/// The open is `backing::open_input`'s rather than a plain `File::open`, so
+/// a file swapped for a FIFO between the argument gate's stat and this call
+/// returns from the open instead of waiting for a writer (#1173). Nothing is
+/// read through the descriptor -- only its length is asked for -- so
+/// `O_NONBLOCK` is left set rather than cleared.
+pub(crate) fn input_byte_length(path: &Path) -> std::io::Result<u64> {
+    input_length(&open_input(path, PathOrigin::Argument)?)
+}
+
 /// Backing store for virtio-block devices using buffered file I/O.
 pub struct BackingStore {
     storage: Storage,
@@ -3315,5 +3333,52 @@ mod tests {
         // offset near u64::MAX + any length would overflow
         let result = backing.read_at(u64::MAX, &mut [0u8; 1]);
         assert!(result.is_err());
+    }
+}
+
+#[cfg(test)]
+mod input_length_tests {
+    //! Tests for `input_byte_length`, which states an input's length
+    //! for `info`, `map` and `measure`.
+    //!
+    //! The regular-file cases are the ones that can be asserted here.
+    //! A character device is covered too -- it must measure zero
+    //! rather than fail -- but zero is also what its stat says, so
+    //! these cannot tell the seek from the stat for one. Only a block
+    //! device can, and none is reachable from the test environment;
+    //! `tools/verify-block-device-parity.sh` covers one by hand.
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn a_regular_file_measures_its_own_length() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("some.raw");
+        std::fs::write(&path, vec![0u8; 1536]).unwrap();
+        assert_eq!(input_byte_length(&path).unwrap(), 1536);
+    }
+
+    #[test]
+    fn an_empty_regular_file_measures_zero() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("empty.raw");
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(input_byte_length(&path).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_character_device_measures_zero_rather_than_failing() {
+        let path = Path::new("/dev/null");
+        if !path.exists() {
+            return;
+        }
+        assert_eq!(input_byte_length(path).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_missing_path_is_an_error_rather_than_a_zero() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("nothing-here.raw");
+        assert!(input_byte_length(&path).is_err());
     }
 }

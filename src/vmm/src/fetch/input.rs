@@ -38,7 +38,7 @@ use fetch_protocol::MAX_TRUST_ANCHOR_LEN;
 
 use super::address::Allowance;
 use super::{connect, InputSource};
-use crate::backing::BackingStore;
+use crate::backing::{input_byte_length, BackingStore};
 use crate::chain::ResolvedVmdkDescriptor;
 use shared::format_detection::VMDK_DESCRIPTOR_MAGIC;
 
@@ -221,7 +221,7 @@ pub fn open_info_input(
             let metadata = std::fs::metadata(path)?;
             // Not `metadata.len()`: a device node carries no length in its
             // stat, and answering zero for one is issue #1030.
-            let apparent_size = crate::input_byte_length(path)?;
+            let apparent_size = input_byte_length(path)?;
             Ok(OpenedInput {
                 backing: BackingStore::open(path, true, None, false)?,
                 device_size: apparent_size,
