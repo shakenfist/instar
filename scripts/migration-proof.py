@@ -295,7 +295,11 @@ def prove_combo(combo, workdir, args):
     # satisfied, D9-VIRTUAL-DIVERGENT the same combo differing in virtual
     # content too, which is always a failure. Both spellings, and the
     # OVERSIZED-D9 combo tag, are keys in result sets already committed
-    # elsewhere: reword this comment freely, never the strings.
+    # elsewhere: reword this comment freely, never the strings. The detail
+    # string calls the same fallback "decision-8", a tag whose referent is no
+    # longer anywhere in this tree: it is the zero-fill described above, kept
+    # only because the per-combo TSV is committed. Read it as that, not as a
+    # pointer.
     only_sha_diffs = all(d.startswith('sha256(') for d in diffs)
     if combo['d9'] and bucket == 'both-succeed' and only_sha_diffs:
         virt_equal = all(
