@@ -249,6 +249,42 @@
       "sha": "345055d50281dae44c0641e46298555f676d7fd7",
       "date": "2027-01-01"
     },
+    "docs/quirks/detection.md": {
+      "sha": "c7b7b3707eff787c46e1e22f3cc651495e2e1d68",
+      "date": "2027-01-01"
+    },
+    "docs/quirks/differencing.md": {
+      "sha": "0d23e5d8c2874fc12b96c11e1e705f4d7ee3712d",
+      "date": "2027-01-01"
+    },
+    "docs/quirks/dmg.md": {
+      "sha": "2ce487c60e5f5839bb87566fe412384684dcd152",
+      "date": "2027-01-01"
+    },
+    "docs/quirks/image-structure.md": {
+      "sha": "a536a19dad49d886ce687485594184a94cd661ea",
+      "date": "2027-01-01"
+    },
+    "docs/quirks/order.yml": {
+      "sha": "4712d70dc3b206796d6187f79fd6d871a0294907",
+      "date": "2027-01-01"
+    },
+    "docs/quirks/output.md": {
+      "sha": "25d68ebb194c7507f99d116eca22912dbfc15601",
+      "date": "2027-01-01"
+    },
+    "docs/quirks/parallels.md": {
+      "sha": "5bd9998c329ce4cb0b6e21f7182c27ed5eb70247",
+      "date": "2027-01-01"
+    },
+    "docs/quirks/qcow1.md": {
+      "sha": "30a94f4c798d2ddd45686c8c43934071943af6bd",
+      "date": "2027-01-01"
+    },
+    "docs/quirks/vdi.md": {
+      "sha": "921e58b315fabbecfc9d2c03713fbdffcd3b186c",
+      "date": "2027-01-01"
+    },
     "scripts/check-binary-sizes.sh": {
       "sha": "a9e45f6853e50859a99ed1e699e6abb719451f0a",
       "date": "2026-12-28"

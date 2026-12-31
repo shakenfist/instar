@@ -699,6 +699,46 @@
     {
       "path": "docs/qcow2",
       "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/detection.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/differencing.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/dmg.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/image-structure.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/output.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/parallels.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/qcow1.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks/vdi.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/quirks",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
