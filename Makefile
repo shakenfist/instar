@@ -1006,6 +1006,7 @@ clean-tests:
 	rm -rf $(TESTS_DIR)/__pycache__
 	rm -rf $(TESTS_DIR)/helpers/__pycache__
 	rm -rf $(TESTS_DIR)/test_convert/__pycache__
+	rm -rf $(TESTS_DIR)/test_differencing/__pycache__
 	rm -rf $(TESTS_DIR)/.stestr
 	@echo "Test cleanup complete."
 

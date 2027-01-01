@@ -79,7 +79,7 @@
 35 19 tests/test_bitmap.py
 17 17 tests/test_commit.py
 17 17 tests/test_create.py
-45 23 tests/test_differencing.py
+45 23 tests/test_differencing/test_malformed.py
 59 27 tests/test_map.py
 24 24 tests/test_oslo_crossval.py
 36 19 tests/test_resize.py
