@@ -3,3 +3,8 @@
 //! Only `main.rs` and `cli.rs` import from here.
 
 pub(crate) mod config;
+pub(crate) mod resize;
+
+#[cfg(test)]
+#[path = "in_place_probe_tests.rs"]
+mod in_place_probe_open_tests;

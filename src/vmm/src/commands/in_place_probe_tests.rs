@@ -1,7 +1,9 @@
 //! The in-place probes open their target by itself, after the argument
 //! gate's stat, so a regular file swapped for a FIFO in between must be
 //! refused from the descriptor and not waited on (#1173).
-use super::*;
+use super::resize::probe_resize_target;
+use crate::{probe_amend_target, probe_bitmap_target, probe_rebase_target};
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
