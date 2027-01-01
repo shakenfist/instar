@@ -220,40 +220,40 @@ change itself.
 
 ## Definition of done
 
-- [ ] The twelve files in the scope table exist, each under 1,500 lines
+- [x] The twelve files in the scope table exist, each under 1,500 lines
       with no entry in `tools/source-size-baseline`. `main.rs` is under
       16,500 lines and its entry is lowered to match.
-- [ ] `tools/comment-block-baseline` gains `17 17` for `resize.rs`,
+- [x] `tools/comment-block-baseline` gains `17 17` for `resize.rs`,
       `16 16` for `rebase.rs` and `26 26` for `bitmap.rs`, and `main.rs`
       falls from `407 46` to `348 46`.
-- [ ] `check-moved-items.py --base <parent> --head <commit>` exits 0 for
+- [x] `check-moved-items.py --base <parent> --head <commit>` exits 0 for
       each step, with `--expect-changed resize_size_parser_tests` on 5c
       and nothing on the others.
-- [ ] Outside tests, the only items a new file imports from the crate
+- [x] Outside tests, the only items a new file imports from the crate
       root are `InfoArgs`, `CopyArgs`, `CheckArgs`, `CompareArgs`,
       `ConvertArgs`, `DdArgs`, `BenchArgs`, `MeasureArgs`, `CreateArgs`
       and `MapArgs`, all in `cli.rs`. `main.rs` and `commands/mod.rs`
       have no `pub use`.
-- [ ] Nothing outside `main.rs`, `cli.rs` and `commands/` names
+- [x] Nothing outside `main.rs`, `cli.rs` and `commands/` names
       `commands::`, and no subcommand's module names another's, apart
       from `in_place_probe_tests.rs`.
-- [ ] Every item widened to `pub(crate)` or `pub(super)` is used where
+- [x] Every item widened to `pub(crate)` or `pub(super)` is used where
       the narrower form would not reach, or is part of the signature of
       one that is.
-- [ ] Both vCPU guards report 17, and `check-image-lock-sites.py` passes
+- [x] Both vCPU guards report 17, and `check-image-lock-sites.py` passes
       with the same five sites.
-- [ ] The set of test function names equals the merge base's.
-- [ ] The three repointed mutation cases each build and are killed by
+- [x] The set of test function names equals the merge base's.
+- [x] The three repointed mutation cases each build and are killed by
       their named test. `--check-patterns` passes for all five harnesses.
-- [ ] Step 5i reports no difference in any function it checks, or each
+- [x] Step 5i reports no difference in any function it checks, or each
       one it reports is explained in the execution notes.
-- [ ] `instar --help` and each subcommand's `--help` are byte-identical
+- [x] `instar --help` and each subcommand's `--help` are byte-identical
       to the merge base's.
-- [ ] `make instar`, `make test-rust`, `make lint` and
+- [x] `make instar`, `make test-rust`, `make lint` and
       `pre-commit run --all-files` pass. Until #1245 is fixed, the
       shellcheck hook may fail, but only with SC2337 and only in the 17
       scripts it names.
-- [ ] The whole integration suite passes locally, except
+- [x] The whole integration suite passes locally, except
       `test_info_malicious`, whose fixtures are left to CI.
 
 ## Back brief
@@ -265,6 +265,25 @@ may push and open the pull request. The operator approved decision 1 on
 
 There is no gate between steps. If 5i reports a difference that the
 declared change does not explain, stop and ask before pushing.
+
+## Execution notes
+
+Run on 2027-01-02 (AEDT), in the order planned.
+
+- The operator agreed to every step running without a pause, and to this
+  session pushing and opening the pull request if the definition of done
+  passed and 5i was clean.
+- #1244 merged after 5c, so the branch was rebased before 5d. The rebase
+  changed none of its commits, and the checker passed again on each. The
+  one test name that differs from the first baseline is one #1244 renamed.
+- All three repointed mutants built and were caught by their named tests.
+- **5i found no difference** in any function it checked. It compared the
+  text with a script of its own rather than the checker. Every item that
+  became `pub(crate)` or `pub(super)` was already visible to the whole
+  crate, so nothing is newly callable.
+- 5i did find one untrue comment. The one this phase wrote for
+  `commands/commit.rs` said the host probes both images, where the
+  sandboxed info operation does. The commit that added it was corrected.
 
 ## Left for phase 8
 
@@ -280,4 +299,5 @@ wrong once it has moved. No check fails on them.
 | `docs/security-audits.md` | Several places. Decide whether a dated audit should be changed at all |
 | `tests/test_bitmap.py`, near 1023; `tests/test_resize.py`, near 898 | Name `main.rs` |
 | `run_snapshot_mutating_guest` | "see src/vmm/src/main.rs rebase open path" |
+| `run_snapshot` | "instar takes no image locks". It takes one for the modes that change an image, and none to list. It was wrong before this phase |
 | `run_bitmap` | Names a test, `clap_count_indices_probe`, that does not exist. It did not before this phase either |
