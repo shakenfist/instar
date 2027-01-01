@@ -301,20 +301,12 @@
       "sha": "5d1a564f7712447963334efc58dcdcab569cf148",
       "date": "2027-01-01"
     },
-    "docs/testing/harness.md": {
-      "sha": "8437ec9a682b7489322a6e181d6c45569d26413b",
-      "date": "2027-01-01"
-    },
     "docs/testing/order.yml": {
       "sha": "1856a9b1743a9d0dca492d6b6ce9afe335653d80",
       "date": "2027-01-01"
     },
     "docs/testing/qemu-versions.md": {
       "sha": "69b453bd2a9e3d44b46af10797883ea75527ed64",
-      "date": "2027-01-01"
-    },
-    "docs/testing/running.md": {
-      "sha": "0219c6d3c014f42c48eb6a6f2a17938ac7a3ce37",
       "date": "2027-01-01"
     },
     "docs/testing/test-images.md": {

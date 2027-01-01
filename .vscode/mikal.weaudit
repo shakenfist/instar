@@ -745,10 +745,6 @@
       "author": "mikal"
     },
     {
-      "path": "docs/testing/harness.md",
-      "author": "mikal"
-    },
-    {
       "path": "docs/testing/coverage-fuzzing.md",
       "author": "mikal"
     },
@@ -765,15 +761,7 @@
       "author": "mikal"
     },
     {
-      "path": "docs/testing/running.md",
-      "author": "mikal"
-    },
-    {
       "path": "docs/testing/test-images.md",
-      "author": "mikal"
-    },
-    {
-      "path": "docs/testing",
       "author": "mikal"
     }
   ],
