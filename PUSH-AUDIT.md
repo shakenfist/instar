@@ -602,7 +602,12 @@ canonical copy lives in shakenfist/development at
     not findings against a change that does not touch them. The numbered
     decisions in `docs/commentary/architectural-decisions.md` are
     published documentation with stable anchors; a link to one is not a
-    plan reference.
+    plan reference. The verdict strings, combo tags and detail text of
+    `scripts/migration-proof.py` are an output contract -- two proof
+    runs are diffed on those columns -- so the labels spelled into them
+    (`D9-*`, `-OVERSIZED-D9`, `B-D1`, `R-D5`) are retained deliberately
+    and explained where they are emitted; renaming one is a behaviour
+    change, not a cleanup.
 
 <!-- shared-block: python-version-discipline v1 -->
 Python version and typing (shared block; do not edit -- the

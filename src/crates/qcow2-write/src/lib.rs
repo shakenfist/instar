@@ -4022,7 +4022,8 @@ mod tests {
     // ordering), the zero-flag WRITE target, and the refcount-decrement
     // guard. The `mk`/`exec`/`run_write`/`run_flush` harness above applies
     // every emitted step to the Vec-backed image, so each test's post-state
-    // assertions verify the schedule end to end.
+    // assertions -- refcounts, COPIED flags, snapshot clusters intact,
+    // structural validity -- verify the schedule end to end.
     //
     // Naming (`T`, `D`, primes): see the legend above `ClusterStage::CowL2Load`.
     // =====================================================================

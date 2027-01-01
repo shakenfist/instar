@@ -295,6 +295,8 @@ def prove_combo(combo, workdir, args):
     # differing in virtual content too, which is always a failure. Those two
     # verdicts and the `-OVERSIZED-D9` combo-tag suffix are the columns two
     # proof runs are diffed on in the `--workdir` TSV; keep the spellings.
+    # `D9` is an opaque tag for this shape, not a reference to anything in
+    # docs/commentary/architectural-decisions.md.
     only_sha_diffs = all(d.startswith('sha256(') for d in diffs)
     if combo['d9'] and bucket == 'both-succeed' and only_sha_diffs:
         virt_equal = all(
@@ -1287,13 +1289,15 @@ def prove_bench_combo(combo, workdir, args):
             failures.append(f'RT-geometry delta differs before={gb} after={ga} (pristine {pristine_geom})')
         else:
             detail = (f'RT-geometry delta {pristine_geom} -> {ga} identical before-vs-after; '
-                      f'sha differs by B-D1 (before={before.shas[combo["image"]]} after={after1.shas[combo["image"]]})')
+                      f'sha differs by the L2-first allocation-order swap (B-D1) '
+                      f'(before={before.shas[combo["image"]]} after={after1.shas[combo["image"]]})')
 
     if failures:
         row.update(verdict='BUCKET-C-FAIL', fail=True, detail='; '.join(failures))
         return row
     row.update(verdict='PASS', detail=detail or
-               f'compare+check+info OK; sha differs by B-D1 (before={before.shas[combo["image"]]} '
+               f'compare+check+info OK; sha differs by the L2-first allocation-order swap '
+               f'(B-D1) (before={before.shas[combo["image"]]} '
                f'after={after1.shas[combo["image"]]})')
     return row
 
