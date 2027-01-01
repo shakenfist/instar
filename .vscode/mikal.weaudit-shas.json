@@ -145,6 +145,18 @@
       "sha": "a544fabee3907549120bc350290b6d931d8ada98",
       "date": "2026-12-28"
     },
+    "docs/amend.md": {
+      "sha": "8a4c8c1731b0b920bef6802cf08cf29c2a122b75",
+      "date": "2027-01-01"
+    },
+    "docs/bench.md": {
+      "sha": "80eeff4e9208f1aafd14d0e09729e5a53b3a8a4d",
+      "date": "2027-01-01"
+    },
+    "docs/bitmap.md": {
+      "sha": "e9f225d4161626ccb774101285f1c374f3726aa4",
+      "date": "2027-01-01"
+    },
     "docs/commentary/architectural-decisions.md": {
       "sha": "a43c258b227468dd807ebb6deda9f6b046db5a61",
       "date": "2027-01-01"
@@ -219,6 +231,10 @@
     },
     "docs/qcow2/order.yml": {
       "sha": "7ef3df5d58d1fc95bb962fd730679e5440c58bfd",
+      "date": "2027-01-01"
+    },
+    "docs/qcow2/qcow2-compression.md": {
+      "sha": "bd1a03020a2a619bc457570edc5efc9c39a4aab1",
       "date": "2027-01-01"
     },
     "docs/qcow2/qcow2-encryption.md": {
@@ -311,6 +327,26 @@
     },
     "docs/testing/test-images.md": {
       "sha": "ecc493204fd22e95f4f81220eeed2ebb3ec484eb",
+      "date": "2027-01-01"
+    },
+    "docs/vmdk/order.yml": {
+      "sha": "a8bdbe8f77a4add927e3cb0c39d0e13f20b84a24",
+      "date": "2027-01-01"
+    },
+    "docs/vmdk/vmdk-compression.md": {
+      "sha": "82e3d2c9b8f2738ceb7c85bce3f21d9c5059da70",
+      "date": "2027-01-01"
+    },
+    "docs/vmdk/vmdk-extents.md": {
+      "sha": "799aff2e08461ecb6c7b1bd95215591096ba87d7",
+      "date": "2027-01-01"
+    },
+    "docs/vmdk/vmdk-format.md": {
+      "sha": "6613c0d3e4db4d1b171774a5f63781fcd6582dc2",
+      "date": "2027-01-01"
+    },
+    "docs/vmdk/vmdk-grain-tables.md": {
+      "sha": "b6f914847a231058dcd045842c0d4b4efb6c4f67",
       "date": "2027-01-01"
     },
     "scripts/check-binary-sizes.sh": {
