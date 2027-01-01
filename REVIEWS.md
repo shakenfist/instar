@@ -94,6 +94,7 @@ for how this works, including how to verify the attestations.
 | docs/qcow2/order.yml | mikal | 2027-01-01 | 7ef3df5d58d1 | - |
 | docs/qcow2/qcow2-compression.md | mikal | 2027-01-01 | bd1a03020a2a | - |
 | docs/qcow2/qcow2-compression.md | mikal | 2027-01-01 | bd1a03020a2a | - |
+| docs/qcow2/qcow2-compression.md | mikal | 2027-01-01 | bd1a03020a2a | - |
 | docs/qcow2/qcow2-encryption.md | mikal | 2027-01-01 | c78ff6ac053f | - |
 | docs/qcow2/qcow2-format.md | mikal | 2027-01-01 | e7b562b89819 | - |
 | docs/qcow2/qcow2-l1l2-tables.md | mikal | 2027-01-01 | bbb420aee0cb | - |
