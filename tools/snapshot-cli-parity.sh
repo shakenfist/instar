@@ -71,7 +71,7 @@ for mode_flag in "-c s_new" "-d snap1" "-a snap1"; do
             bad "-U $mode_word: instar refused but image was MUTATED"
         fi
     else
-        bad "-U $mode_word: instar did not refuse (exit 0) — force-share-mutation regression"
+        bad "-U $mode_word: force-share-mutation regression (exit 0)"
         note "    output: $(tail -1 "$WORK/g1_${mode_name}.out")"
     fi
 
