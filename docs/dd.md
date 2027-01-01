@@ -126,6 +126,22 @@ The window math lives in `src/crates/dd/src/lib.rs`
 (`compute_dd_window`), a `no_std` crate that is unit-tested and fuzz-
 tested independently of the VMM binary.
 
+### What the window requires of the guest
+
+A window may start and end at any byte, which puts two constraints on the
+code underneath:
+
+- **The chain reader's primitives must be byte-accurate.**
+  `read_raw_sectors` and `read_cluster_sectors` in `src/crates/qcow2/`
+  return the exact bytes of a sub-sector range. A change that brought
+  back sector rounding there would make `dd` copy the wrong bytes without
+  reporting an error.
+- **The device sector size follows the kind of output.** Raw output uses
+  512 bytes, because `qemu-img dd` rounds its raw output file up to 512.
+  Structured output uses `MAX_SECTOR_SIZE` (64 KiB), as `convert` does,
+  because the structured writers assemble whole sectors of that size.
+  Neither choice moves the window, which is computed in bytes.
+
 ## Output formats and virtual-size rounding
 
 `-O` selects the output format. When `-O` is absent the output is
