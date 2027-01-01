@@ -70,6 +70,7 @@ use super::address::{self, Allowance};
 use super::spawn::{self, ChildBacking, StartedFetcher, FETCHER_BINARY};
 use super::url::RemoteTarget;
 use super::RemoteSource;
+use crate::runtime_files::get_binary_path;
 
 /// How long the connections made since the source last answered may take
 /// together.
@@ -494,7 +495,7 @@ pub fn spawn_remote_fetcher(
     reading: Reading,
 ) -> Result<RemoteSource, String> {
     let endpoint = pin_target(&SystemResolver, target, allowance)?;
-    let fetcher = crate::get_binary_path(FETCHER_BINARY);
+    let fetcher = get_binary_path(FETCHER_BINARY);
     spawn_remote_fetcher_binary(&fetcher, target, endpoint, trust_anchor, verbose, reading)
 }
 

@@ -10,6 +10,8 @@
 use std::process::Command;
 use std::sync::OnceLock;
 
+use log::debug;
+
 static VERSION_PROFILE: OnceLock<OutputProfile> = OnceLock::new();
 
 /// Parsed qemu-img version (major.minor).
@@ -212,6 +214,39 @@ pub fn get_profile() -> &'static OutputProfile {
 /// Used when the user specifies `--qemu-version` to override detection.
 pub fn profile_for_version_str(version_str: &str) -> Option<OutputProfile> {
     Version::parse(version_str).map(OutputProfile::for_version)
+}
+
+/// Resolve the qemu-img output profile for a subcommand.
+///
+/// `flag` is the subcommand's `--qemu-version` value when the user
+/// supplied one; otherwise the installed qemu-img is detected and its
+/// profile used (falling back to the newest known format when qemu-img
+/// is absent). Shared by every subcommand whose output is
+/// version-dependent — `info`, `map` and `snapshot` — so the
+/// resolution rule and the error text stay in one place.
+pub(crate) fn resolve_output_profile(
+    flag: Option<&str>,
+) -> Result<OutputProfile, Box<dyn std::error::Error>> {
+    match flag {
+        Some(version_str) => match profile_for_version_str(version_str) {
+            Some(p) => {
+                debug!("Using output profile for qemu-img version {version_str}");
+                Ok(p)
+            }
+            None => {
+                Err(format!("invalid qemu version '{version_str}' (expected format: X.Y)").into())
+            }
+        },
+        None => {
+            let p = get_profile();
+            if let Some(v) = &p.version {
+                debug!("Detected qemu-img version {v}, using matching output profile");
+            } else {
+                debug!("qemu-img not found, using newest output profile");
+            }
+            Ok(p.clone())
+        }
+    }
 }
 
 #[cfg(test)]

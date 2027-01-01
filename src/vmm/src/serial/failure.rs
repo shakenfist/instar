@@ -8,9 +8,9 @@
 use std::path::Path;
 
 use super::SerialDecoder;
+use crate::chain::DifferencingComposition;
 use crate::escape::{self, terminal_safe_path};
 use crate::image_format::image_format_name;
-use crate::DifferencingComposition;
 
 /// Human-readable name for an Intel exception vector (0..=31), used when
 /// the guest IDT reports a caught CPU exception (issue #375).
