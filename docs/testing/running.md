@@ -223,6 +223,17 @@ assets of the packaging manifest for the package under test, checked
 for mode as well as presence, and cross-checked against
 `src/operations/`: a binary in neither place is in neither check.
 
+`tools/test-wheel-install.sh <wheel> <python-image>` is the same check for
+the PyPI wheel, reading the same roster, and it is the only test of the
+layout the wheel installs into. The packages put the payloads at
+`/usr/lib/instar`, which the resolver looks for by name; the wheel puts
+them under the prefix it was installed into, which only this exercises. It
+also checks that `instar` is the only command the wheel puts on PATH, that
+nothing is at `/usr/lib/instar` in the image to serve the operations
+instead, and that instar still finds its payloads when run through a
+symlink from outside the prefix, as pipx installs it. The install is
+offline, so the wheel under test is the only thing that can satisfy it.
+
 Because this exercises instar against **older** qemu-img versions than
 the dev host's, it is the first thing to surface output-format parity
 gaps that single-version CI cannot: any command whose qemu-img output
@@ -280,6 +291,13 @@ on `debian:trixie`, the *newest* glibc in the matrix, where a floor
 regression cannot fail by construction. Keep both targets at the floor
 if the matrix distro list changes; trixie is still covered by the
 Debian 13 matrix entry.
+
+It builds and installs the PyPI wheel too, on `python:3-slim`. That one is
+not floor coverage -- the wheel's `manylinux_2_31` tag is the same floor,
+and no newer-glibc image can test it -- but layout coverage, and this is
+the only job that has it. Nothing in the queue installs the wheel, and the
+release workflow cannot: it builds the wheel on a runner with neither
+`/dev/kvm` nor `qemu-utils`.
 
 **Runner size is a merge-queue latency decision, not a comfort one.**
 The `xl` pool is shared across the whole Shaken Fist fleet and is the
