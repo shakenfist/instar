@@ -253,7 +253,7 @@ class may move a boundary in this table, and says why in its phase plan.
 |-------|------|--------|--------|
 | 1. Guards and move checker | [PLAN-test-module-split-phase-01-guards.md](PLAN-test-module-split-phase-01-guards.md) | Complete | `de4d259f` (#1226) |
 | 2. Shared constants | [PLAN-test-module-split-phase-02-shared.md](PLAN-test-module-split-phase-02-shared.md) | Complete | `88f70e9c` (#1232) |
-| 3. Convert | [PLAN-test-module-split-phase-03-convert.md](PLAN-test-module-split-phase-03-convert.md) | In progress | |
+| 3. Convert | [PLAN-test-module-split-phase-03-convert.md](PLAN-test-module-split-phase-03-convert.md) | Complete | `9fc7d3f8` (#1239) |
 | 4. Differencing | PLAN-test-module-split-phase-04-differencing.md | Not started | |
 | 5. Create | PLAN-test-module-split-phase-05-create.md | Not started | |
 | 6. Resize and check | PLAN-test-module-split-phase-06-resize-check.md | Not started | |
