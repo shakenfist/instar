@@ -1188,7 +1188,11 @@ enum ClusterStage {
     /// before the patch).
     TailDone,
     // ----- L2-table copy-on-write -----
-    // (`T`, `D` and primes name qcow2 structures; legend at the top of `mod tests`.)
+    // Naming here and in the tests: `T` is an L2 table and `D` a data cluster
+    // it points at, numbered by L2 entry index where more than one is in play
+    // (`D0`, `D1`). A prime marks the copy a COW write allocates: `D0'` is the
+    // fresh cluster the caller's bytes land in while `D0` keeps the pre-write
+    // bytes for the snapshot.
     /// The shared L2 table's replacement `T'` was allocated
     /// (`l2_host`, `cow_src` holds old `T`); the LoadCluster that
     /// copies old `T` into the window slot is next.
@@ -4020,11 +4024,7 @@ mod tests {
     // every emitted step to the Vec-backed image, so each test's post-state
     // assertions verify the schedule end to end.
     //
-    // Naming here and in the COW doc comments above: `T` is an L2 table and
-    // `D` a data cluster it points at, numbered by L2 entry index where a
-    // fixture has more than one (`D0`, `D1`). A prime marks the copy a COW
-    // write allocates: `D0'` is the fresh cluster the caller's bytes land
-    // in while `D0` keeps the pre-write bytes for the snapshot.
+    // Naming (`T`, `D`, primes): see the legend above `ClusterStage::CowL2Load`.
     // =====================================================================
 
     // ---------------- COW envelope capability ----------------

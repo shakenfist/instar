@@ -599,7 +599,10 @@ canonical copy lives in shakenfist/development at
     instar's existing backlog of plan, phase, step and decision
     references in code and docs is tracked in
     [#592](https://github.com/shakenfist/instar/issues/592). Those are
-    not findings against a change that does not touch them.
+    not findings against a change that does not touch them. The numbered
+    decisions in `docs/commentary/architectural-decisions.md` are
+    published documentation with stable anchors; a link to one is not a
+    plan reference.
 
 <!-- shared-block: python-version-discipline v1 -->
 Python version and typing (shared block; do not edit -- the

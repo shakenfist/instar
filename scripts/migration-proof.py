@@ -292,11 +292,9 @@ def prove_combo(combo, workdir, args):
     # (expected unnecessary for commit now that qcow2-write zero-fills the EOV
     # tail cluster -- flag loudly if it triggers). D9-VIRTUAL-EQUAL is the
     # fallback taken and satisfied; D9-VIRTUAL-DIVERGENT is the same combo
-    # differing in virtual content too, which is always a failure. Unlike
-    # ordinary harness prose these spellings, and the `-OVERSIZED-D9` suffix
-    # of the oversized-backing combo tag, are recorded per combo in the
-    # `--workdir` TSV, which is how two proof runs get diffed: reword this
-    # comment freely, never the strings.
+    # differing in virtual content too, which is always a failure. Those two
+    # verdicts and the `-OVERSIZED-D9` combo-tag suffix are the columns two
+    # proof runs are diffed on in the `--workdir` TSV; keep the spellings.
     only_sha_diffs = all(d.startswith('sha256(') for d in diffs)
     if combo['d9'] and bucket == 'both-succeed' and only_sha_diffs:
         virt_equal = all(
@@ -306,9 +304,9 @@ def prove_combo(combo, workdir, args):
         if virt_equal:
             row.update(verdict='D9-VIRTUAL-EQUAL', fail=False,
                        detail='LOUD: raw sha256 divergence on a pre-declared D9 combo, virtual content '
-                              'identical (EOV-tail fallback triggered — expected for commit '
-                              'unnecessary after the EOV zero-fill, expected for rebase on the '
-                              'oversized-backing shape): '
+                              'identical (EOV-tail fallback triggered — expected to be unnecessary for '
+                              'commit now that qcow2-write zero-fills the EOV tail cluster; '
+                              'expected for rebase on the oversized-backing shape): '
                               + '; '.join(diffs))
             return row
         row.update(verdict='D9-VIRTUAL-DIVERGENT', fail=True,
@@ -782,8 +780,8 @@ def _rebase_eviction(workdir, args):
     # Eviction spills more L2 tables than the stage window holds, and the
     # migration must not make that visible: the final bytes have to match the
     # pre-migration binary's. `R-D5` in the message below is this harness's
-    # own tag for that requirement, kept verbatim because it is recorded in
-    # the `--workdir` TSV that two runs are diffed by.
+    # own grep-able tag for that requirement; it appears in stdout only, not
+    # the `--workdir` TSV.
     if before.rc == 0:
         bd = diff_invocations('before', before, 'after', after1)
         if bd:
@@ -867,8 +865,8 @@ def _rebase_holed_rt(workdir, args):
 # allocates L2-first while pre-migration bench allocated data-first, so with a
 # shared linear cursor the two host offsets swap for every fresh-L2 write and
 # the final images differ. Bucket (c) records that swap in its verdict detail
-# as `B-D1`, kept verbatim for the same run-diffing reason as the verdicts. The proof pre-declares
-# a bucket per combo (a/b/c/d, from a refusal inventory probed on the
+# as `B-D1`, kept verbatim for the same run-diffing reason as the verdicts.
+# The proof pre-declares a bucket per combo (a/b/c/d, from a refusal inventory probed on the
 # pre-migration binary) and asserts per bucket, not a blanket byte compare:
 #
 #   (a) controls  — raw `-w`, read runs (paths untouched by the migration):
