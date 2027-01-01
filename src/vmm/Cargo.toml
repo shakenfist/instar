@@ -46,9 +46,10 @@ tempfile = "3"
 # Debian package metadata. The binary lives at /usr/bin/instar; the
 # sixteen guest .bin files (loaded into KVM at runtime) and the
 # host-side instar-fetch helper live in the private libdir
-# /usr/lib/instar/. The runtime resolver in src/main.rs probes
-# the executable directory first (developer mode) and falls back to
-# /usr/lib/instar/, so both layouts work without code changes per
+# /usr/lib/instar/. The runtime resolver in src/runtime_files.rs probes
+# the executable directory first (developer mode), then the private
+# libdir of the prefix beside it (the PyPI wheel, /usr/local), then
+# /usr/lib/instar/, so every layout works without code changes per
 # install.
 #
 # Built with `cargo deb --no-build -p instar` from the workspace root
