@@ -4,8 +4,8 @@
 # the version bump from tools/propose-release.sh has merged through the
 # merge queue. Nothing is signed or published unless CI passed on the
 # tagged commit and a reviewer approves the 'release' environment.
-# Releases go to GitHub Releases only, as pre-compiled binaries and
-# packages; there is no registry to publish to.
+# A release attaches the tarball, the .deb, the .rpm and the PyPI wheel to
+# a GitHub release, and publishes the wheel to PyPI.
 #
 # Every job outside the marked build section is the same in every Rust
 # repository. The build section holds this repository's own build job.
@@ -97,11 +97,11 @@ jobs:
   # ---------------------------------------------------------------------
   # BEGIN repository build and publish jobs.
   #
-  # instar has one build job and no publishing job of its own: its
-  # release is the GitHub release, which github-release below creates.
-  # Any job added here must need check-version, directly or through
-  # another build job; carry if: !cancelled() && every need's result ==
-  # 'success', so a dry run reaches it and a failed or skipped
+  # instar has one build job -- tarball, .deb, .rpm and PyPI wheel, all
+  # four attached to the GitHub release -- and one publishing job,
+  # publish-pypi. Any job added here must need check-version, directly or
+  # through another build job; carry if: !cancelled() && every need's
+  # result == 'success', so a dry run reaches it and a failed or skipped
   # dependency still stops it; be listed in sign-tag's needs; and, if it
   # publishes, need sign-tag and carry the push and tag guard.
   # ---------------------------------------------------------------------
@@ -193,12 +193,38 @@ jobs:
           cp src/target/debian/instar_*.deb .
           cp src/target/generate-rpm/instar-*.rpm .
 
+      # The PyPI wheel, built from the same artifacts as the packages and
+      # checked the same way: tools/build-wheel.sh runs maturin's
+      # manylinux_2_31 policy check and this repository's glibc-floor check
+      # over the wheel's own copies of both ELF binaries. x86_64 only, for
+      # the same reason the packages are -- the guest payloads are built
+      # for x86_64-unknown-none.
+      - name: Build the PyPI wheel
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: make wheel
+
+      # What the wheel holds, before it is uploaded, so that one carrying a
+      # test directory or nothing but its metadata stops the release before
+      # the tag is signed. instar's wheel holds the instar binary under
+      # instar-X.Y.Z.data/scripts/, the fetcher and the guest payloads
+      # under instar-X.Y.Z.data/data/lib/instar/, and its dist-info.
+      - name: Check the wheel contents
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        timeout-minutes: 2
+        uses: shakenfist/actions/check-dist@main
+        with:
+          path: src/target/wheels/
+
+      - name: Stage the wheel
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: cp src/target/wheels/instar-*.whl .
+
       # Multi-line `path:` is OR-semantics in upload-artifact@v7
       # (the action uploads the union of files matched by any
       # pattern, and `if-no-files-found: error` only fires when
       # zero files match across all patterns). Non-Linux matrix
-      # entries therefore upload just the tarball; the deb/rpm
-      # globs match nothing and that's fine. Filename-prefixed
+      # entries therefore upload just the tarball; the deb, rpm and
+      # wheel globs match nothing and that's fine. Filename-prefixed
       # globs avoid pulling in unrelated artifacts that may exist
       # in the working directory. The release- prefix is what
       # github-release attaches to the GitHub release.
@@ -210,7 +236,75 @@ jobs:
             ${{ env.ARCHIVE }}
             instar_*.deb
             instar-*.rpm
+            instar-*.whl
           if-no-files-found: error
+
+  # Publishes the wheel to PyPI through a trusted publisher: GitHub's OIDC
+  # token, no stored secret. Renaming this file or the environment breaks
+  # publishing until pypi.org is changed to match, because PyPI matches both
+  # exactly; see "The PyPI trusted publisher" in
+  # docs/development/releases.md. It runs after github-release, so the
+  # release's assets are public before the version can be installed.
+  #
+  # gh-action-pypi-publish runs in a Docker container, which sees only the
+  # workspace, so the wheel goes to a workspace-relative dist/, and the job
+  # checks out first so that the workspace is a cleaned one. Being a
+  # container action it needs a docker daemon, hence debian-13-docker
+  # rather than the mixed static pool; and the vm pool's runners are made
+  # for one job and destroyed, so no earlier job can have tampered with the
+  # one holding this job's OIDC token.
+  publish-pypi:
+    name: Publish the wheel to PyPI
+    needs: [build, sign-tag, github-release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: [self-hosted, vm, debian-13-docker, s]
+    timeout-minutes: 15
+    environment: release
+
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # Only the wheel: the artifact also holds the tarball and the Linux
+      # packages, and PyPI would refuse them.
+      - name: Download the wheel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: release-*
+          path: dist/
+          merge-multiple: true
+
+      - name: Keep only the wheel
+        run: |
+          find dist -maxdepth 1 -type f ! -name '*.whl' -delete
+          # A wheel must exist and be the only thing left: an empty dist/
+          # uploads nothing and reports success.
+          count=$(find dist -maxdepth 1 -name '*.whl' | wc -l)
+          if [ "$count" -ne 1 ]; then
+            echo "expected one wheel in dist/, found $count" >&2
+            ls -l dist >&2
+            exit 1
+          fi
+
+      - name: Attest the wheel's build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: 'dist/*'
+
+      # skip-existing makes a re-run after a failed upload send only what
+      # is missing, rather than fail on what PyPI already has.
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
 
   # ---------------------------------------------------------------------
   # END repository build and publish jobs.
