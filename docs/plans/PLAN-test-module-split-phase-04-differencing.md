@@ -191,23 +191,23 @@ in the pull request.
 
 ## Definition of done
 
-- [ ] `tools/ci/check-moved-tests.sh` passes over steps 4a and 4b with no
+- [x] `tools/ci/check-moved-tests.sh` passes over steps 4a and 4b with no
       `--expect-` option, and over the branch with only `--expect-changed`
       for the four classes in decision 5. It lists no stale timing row.
-- [ ] `tools/ci/check-test-partition.sh` passes.
-- [ ] `tests/test_differencing.py` does not exist, and
+- [x] `tools/ci/check-test-partition.sh` passes.
+- [x] `tests/test_differencing.py` does not exist, and
       `tests/test_differencing/` holds the five modules in decision 1 and an
       `__init__.py` with a docstring and no code.
-- [ ] No module in the package is over 1,500 lines, and `git grep
+- [x] No module in the package is over 1,500 lines, and `git grep
       test_differencing tools/source-size-baseline
       tools/comment-block-baseline` finds one line, `45 23
       tests/test_differencing/test_malformed.py`.
-- [ ] `git grep -nE 'test_differencing(\\?\.)Test' -- Makefile
+- [x] `git grep -nE 'test_differencing(\\?\.)Test' -- Makefile
       'tools/mutate*' tests/stestr-timing.txt` finds nothing, and `git grep
       -n 'test_differencing\.py' -- tests` finds nothing.
-- [ ] Every class entry in the old module docstring is in the docstring of
+- [x] Every class entry in the old module docstring is in the docstring of
       the module that holds the class.
-- [ ] `python3 -m unittest discover -s tools/ci -t tools/ci` passes, and
+- [x] `python3 -m unittest discover -s tools/ci -t tools/ci` passes, and
       `pre-commit run --all-files` fails only where `develop` does.
 - [ ] On the pull request, every test in the integration jobs has the same
       outcome as in a recent run without this change, and the seven tests of
@@ -219,3 +219,25 @@ Before executing any step, back brief the operator on your understanding of
 this plan and how the work aligns with it. The gate is decision 2, where
 the docstring goes: it is the one part of this phase that is not a
 mechanical move.
+
+## Execution notes
+
+- 2027-01-01 (AEDT): the operator agreed to the layout in decision 1 and to
+  dividing the docstring as decision 2 says. They approved pushing and
+  opening the pull request in advance, provided every item that can be
+  checked locally passes. The last item needs that pull request's CI, so it
+  is not ticked here.
+- The steps were run in order. Apart from wording, both move steps came out
+  the same as the rehearsal.
+- The branch was rebased before it was pushed, over
+  [#1241](https://github.com/shakenfist/instar/pull/1241). The only
+  conflict was the expected one in `docs/plans/index.md`. Nothing had
+  changed in `tests/`, and every check above was run again afterwards.
+- #1241 moved `UnresolvedParent` to `src/vmm/src/chain_discovery.rs`. The
+  comment on `ADVERSARIAL_LOCATOR_REASONS` in `test_malformed.py` still
+  says `main.rs`. It was already wrong on `develop`, so this move leaves it
+  alone.
+- `pre-commit run --all-files` failed only on the 29 shellcheck warnings
+  that `develop` has, which
+  [#1245](https://github.com/shakenfist/instar/issues/1245) tracks.
+  `rust-check` and `binary-sizes` were skipped, as no Rust changed.
