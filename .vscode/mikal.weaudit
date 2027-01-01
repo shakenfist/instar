@@ -803,6 +803,14 @@
     {
       "path": "docs/bitmap.md",
       "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-compression.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
