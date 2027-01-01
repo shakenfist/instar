@@ -1,0 +1,193 @@
+#!/bin/bash
+# Build the instar PyPI wheel from the artifacts `make instar` produced.
+#
+# Usage: tools/build-wheel.sh
+# Output: src/target/wheels/instar-<version>-py3-none-manylinux_2_31_x86_64.whl
+#
+# Runs inside the release build image, which `make wheel` starts it in, and
+# compiles nothing: maturin re-runs the `cargo build --release` build.sh
+# already ran. See "The PyPI wheel" in docs/development/building.md.
+#
+# The wheel is written to the container's own filesystem and copied into
+# src/target/wheels/ only once every check below has passed, so a failed
+# check leaves nothing behind to be mistaken for output.
+
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$REPO_ROOT"
+
+RELEASE_DIR="src/target/release"
+DATA_DIR="src/vmm/wheel-data"
+LIBDIR="$DATA_DIR/data/lib/instar"
+OUT_DIR="$REPO_ROOT/src/target/wheels"
+STAGE_DIR=$(mktemp -d)
+trap 'rm -rf "$STAGE_DIR"' EXIT
+
+if ! command -v maturin >/dev/null 2>&1; then
+    echo "Error: maturin not found. Run this inside the release build image ('make wheel')." >&2
+    exit 1
+fi
+
+# Written by `make wheel` on the host, as it is for the .deb and the .rpm,
+# rather than here: this runs in the release build image, whose Python is
+# bullseye's 3.9, and the repository's tooling is not held to that.
+if [ ! -f src/vmm/wheel-readme.md ]; then
+    echo "Error: src/vmm/wheel-readme.md is missing; run 'make wheel'." >&2
+    exit 1
+fi
+
+# Read the roster first: a manifest problem should be reported before a
+# missing artefact sends the reader to build.sh instead.
+ASSETS=$(tools/ci/package-manifest-assets.sh deb)
+
+MISSING=""
+while read -r path _mode; do
+    name=$(basename "$path")
+    [ -f "$RELEASE_DIR/$name" ] || MISSING="$MISSING $name"
+done <<< "$ASSETS"
+if [ -n "$MISSING" ]; then
+    echo "Error: build artifacts missing:$MISSING" >&2
+    echo "       run 'make instar' first" >&2
+    exit 1
+fi
+
+# Staged from scratch every time. A payload dropped from the manifest must
+# leave the wheel with it, and maturin packages whatever the directory
+# holds.
+rm -rf "$DATA_DIR"
+mkdir -p "$LIBDIR"
+while read -r path mode; do
+    name=$(basename "$path")
+    case "$path" in
+        /usr/bin/*)
+            # maturin packages this one itself, from the cargo build.
+            if [ "$name" != instar ]; then
+                echo "Error: $name installs to /usr/bin, and only instar can: the wheel puts" >&2
+                echo "       one command on PATH. Move it to /usr/lib/instar or teach this script." >&2
+                exit 1
+            fi
+            ;;
+        /usr/lib/instar/*)
+            install -m "$mode" "$RELEASE_DIR/$name" "$LIBDIR/$name"
+            ;;
+        *)
+            echo "Error: unexpected asset path $path" >&2
+            exit 1
+            ;;
+    esac
+done <<< "$ASSETS"
+echo "Staged $(find "$LIBDIR" -type f | wc -l) file(s) in $LIBDIR"
+
+# --compatibility manylinux_2_31: the floor docs/installation.md promises,
+# which is the release image's glibc. --auditwheel check rather than the
+# default repair: a library outside the policy is a decision to make, not
+# something to paper over by bundling bullseye's copy of it into a wheel
+# where the host's own belongs.
+echo "Building the wheel..."
+cd src/vmm
+maturin build --release \
+    --compatibility manylinux_2_31 \
+    --auditwheel check \
+    --out "$STAGE_DIR"
+cd "$REPO_ROOT"
+
+shopt -s nullglob
+WHEELS=("$STAGE_DIR"/*.whl)
+shopt -u nullglob
+if [ "${#WHEELS[@]}" -ne 1 ]; then
+    echo "Error: expected one wheel in $STAGE_DIR, found ${#WHEELS[@]}" >&2
+    exit 1
+fi
+WHEEL="${WHEELS[0]}"
+
+# Everything below reads the wheel's own copies rather than what went in,
+# so the checks are of the artefact that would be published.
+UNPACKED="$STAGE_DIR/unpacked"
+python3 -I -c '
+import sys, zipfile
+wheel, dest = sys.argv[1:]
+with zipfile.ZipFile(wheel) as zf:
+    zf.extractall(dest)
+' "$WHEEL" "$UNPACKED"
+
+WHEEL_BIN=$(find "$UNPACKED" -path '*.data/scripts/instar' -type f)
+if [ -z "$WHEEL_BIN" ]; then
+    echo "Error: $WHEEL holds no instar executable under *.data/scripts/" >&2
+    exit 1
+fi
+WHEEL_LIBDIR=$(find "$UNPACKED" -path '*.data/data/lib/instar' -type d)
+if [ -z "$WHEEL_LIBDIR" ]; then
+    echo "Error: $WHEEL holds no lib/instar directory; did the wheel data stage?" >&2
+    exit 1
+fi
+
+# Every staged file is in the wheel, and nothing else is: an extra file
+# under the libdir would be installed and loaded with the rest.
+STAGED=$(cd "$LIBDIR" && find . -type f | sort)
+PACKAGED=$(cd "$WHEEL_LIBDIR" && find . -type f | sort)
+if [ "$STAGED" != "$PACKAGED" ]; then
+    echo "Error: the wheel's lib/instar is not what was staged:" >&2
+    diff <(echo "$STAGED") <(echo "$PACKAGED") >&2 || true
+    exit 1
+fi
+
+# A wheel carries one bit per file, not a mode: pip installs an entry marked
+# executable as 0o777 & ~umask | 0o111 and every other entry as
+# 0o666 & ~umask. So the staged 755 and 644 survive only as that bit, and
+# this checks the bit, against the same roster. The fetcher is a process the
+# VMM spawns and the payloads are data it reads into a guest, so a payload
+# marked executable is wrong in the direction that matters.
+WHEEL_MODES=$(python3 -I -c '
+import stat, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    for info in zf.infolist():
+        parts = info.filename.split("/")
+        if ".data" not in parts[0] or parts[1:4] != ["data", "lib", "instar"]:
+            continue
+        mode = info.external_attr >> 16
+        executable = bool(mode and stat.S_ISREG(mode) and mode & 0o111)
+        print(parts[-1], "executable" if executable else "data")
+' "$WHEEL" | sort)
+EXPECTED_MODES=$(while read -r path mode; do
+    case "$path" in
+        /usr/lib/instar/*) ;;
+        *) continue ;;
+    esac
+    case "$mode" in
+        755) echo "$(basename "$path") executable" ;;
+        *) echo "$(basename "$path") data" ;;
+    esac
+done <<< "$ASSETS" | sort)
+if [ "$WHEEL_MODES" != "$EXPECTED_MODES" ]; then
+    echo "Error: the wheel's libdir entries are not marked as the manifest has them:" >&2
+    diff <(echo "$EXPECTED_MODES") <(echo "$WHEEL_MODES") >&2 || true
+    exit 1
+fi
+echo "The wheel marks the fetcher executable and every payload as data"
+
+# The floor is the product here, as it is for the .deb and .rpm: a wheel
+# tagged manylinux_2_31 whose binaries need a newer glibc installs happily
+# and then fails to start. maturin's policy check covers the binary it
+# built; instar-fetch ships through the wheel data, where it does not look.
+for binary in "$WHEEL_BIN" "$WHEEL_LIBDIR/instar-fetch"; do
+    tools/ci/check-glibc-floor.sh "$binary"
+
+    # dlopen and the loader search a binary's RPATH before the host's own
+    # directories, so a path baked in here would outrank the system's
+    # libraries wherever the wheel is installed.
+    SEARCH_PATHS=$(readelf -d "$binary" | grep -E '\((RPATH|RUNPATH)\)' || true)
+    if [ -n "$SEARCH_PATHS" ]; then
+        echo "Error: $(basename "$binary") names a library search path, which it must not:" >&2
+        echo "$SEARCH_PATHS" >&2
+        exit 1
+    fi
+done
+echo "Neither binary names an RPATH or RUNPATH"
+
+mkdir -p "$OUT_DIR"
+rm -f "$OUT_DIR"/instar-*.whl
+cp "$WHEEL" "$OUT_DIR/"
+echo ""
+echo "Built wheel:"
+ls -l "$OUT_DIR/$(basename "$WHEEL")"

@@ -99,6 +99,10 @@ RUN rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources && \
 # - protobuf-compiler: protoc for micropb-gen (guest-protocol codegen)
 # - curl, ca-certificates: fetch rustup
 # - git: cargo fetching git dependencies, if any
+# - python3, python3-pip: only to install maturin, below, which packs
+#   the built binaries into the PyPI wheel. maturin's `build` is a native
+#   binary and resolves no interpreter for `bindings = "bin"`, so nothing
+#   in the wheel build runs Python.
 # - rpm: NOT for building the package -- cargo-generate-rpm does that.
 #   It is here purely so /usr/lib/rpm/find-requires exists. With
 #   `auto-req = "auto"` (src/vmm/Cargo.toml) cargo-generate-rpm uses
@@ -118,6 +122,8 @@ RUN apt-get update && apt-get install -y \
     curl \
     git \
     protobuf-compiler \
+    python3 \
+    python3-pip \
     rpm \
     && rm -rf /var/lib/apt/lists/*
 
@@ -184,8 +190,19 @@ RUN --mount=type=cache,target=/build/.cargo/registry,sharing=locked \
         cargo-deb@"${CARGO_DEB_VERSION}" \
         cargo-generate-rpm@"${CARGO_GENERATE_RPM_VERSION}"
 
+# maturin, at an exact version and checked against PyPI's own hashes for
+# it, which is why it is pip and not `cargo install`: the wheel is a
+# published artifact, and this installs the same bytes PyPI publishes
+# instead of compiling maturin from source on every from-scratch image
+# build. Installed here, where the image build has the network, because
+# tools/build-wheel.sh runs where `make instar` ran and downloads nothing
+# of its own. It goes to /usr/local/bin, on PATH for whatever uid the
+# build runs as.
+COPY requirements.txt /build/wheel-requirements.txt
+RUN pip3 install --quiet --require-hashes -r /build/wheel-requirements.txt
+
 # Verify installation (mirrors the dev image's final check, minus the
 # test/fuzz tools this image intentionally omits).
 RUN rustc --version && cargo --version && rust-objcopy --version \
     && cargo deb --version && cargo generate-rpm --version \
-    && protoc --version
+    && maturin --version && protoc --version
