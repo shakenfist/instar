@@ -103,9 +103,14 @@ for how this works, including how to verify the attestations.
 | docs/testing/qemu-versions.md | mikal | 2027-01-01 | 69b453bd2a9e | - |
 | docs/testing/test-images.md | mikal | 2027-01-01 | ecc493204fd2 | - |
 | docs/vmdk/order.yml | mikal | 2027-01-01 | a8bdbe8f77a4 | - |
+| docs/vmdk/order.yml | mikal | 2027-01-01 | a8bdbe8f77a4 | - |
+| docs/vmdk/vmdk-compression.md | mikal | 2027-01-01 | 82e3d2c9b8f2 | - |
 | docs/vmdk/vmdk-compression.md | mikal | 2027-01-01 | 82e3d2c9b8f2 | - |
 | docs/vmdk/vmdk-extents.md | mikal | 2027-01-01 | 799aff2e0846 | - |
+| docs/vmdk/vmdk-extents.md | mikal | 2027-01-01 | 799aff2e0846 | - |
 | docs/vmdk/vmdk-format.md | mikal | 2027-01-01 | 6613c0d3e4db | - |
+| docs/vmdk/vmdk-format.md | mikal | 2027-01-01 | 6613c0d3e4db | - |
+| docs/vmdk/vmdk-grain-tables.md | mikal | 2027-01-01 | b6f914847a23 | - |
 | docs/vmdk/vmdk-grain-tables.md | mikal | 2027-01-01 | b6f914847a23 | - |
 | scripts/check-binary-sizes.sh | mikal | 2026-12-28 | a9e45f6853e5 | - |
 | scripts/check-rust.sh | mikal | 2026-12-28 | 3151c3658bb5 | - |

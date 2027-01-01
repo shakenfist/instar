@@ -811,6 +811,30 @@
     {
       "path": "docs/qcow2",
       "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/vmdk-compression.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/vmdk-extents.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/vmdk-format.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/vmdk-grain-tables.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
