@@ -1864,6 +1864,7 @@ VMM_CHAIN_DISCOVERY_LIB='src/vmm/src/chain_discovery.rs'
 VMM_CHAIN_DEVICES_LIB='src/vmm/src/chain_devices.rs'
 VMM_IMAGE_INPUT_LIB='src/vmm/src/image_input.rs'
 VMM_REBASE_LIB='src/vmm/src/commands/rebase.rs'
+VMM_COMMIT_LIB='src/vmm/src/commands/commit.rs'
 
 rust_case 'vmm-data-device-written-unmarked' "${VMM_CHAIN_DEVICES_LIB}" \
     '            guest_mem.write_obj(
@@ -2495,7 +2496,7 @@ integration_case 'rebase-differencing-refusal-call-site-removed' "${VMM_REBASE_L
 COMMIT_ANCESTOR='test_differencing.test_in_place.TestDifferencingCommitDoesNotOpenTheAncestor'
 COMMIT_ANCESTOR_ABSENT="${COMMIT_ANCESTOR}.test_commit_succeeds_when_the_differencing_ancestors_parent_is_absent"
 
-integration_case 'commit-host-capability-reverted-to-supported' "${VMM_MAIN}" \
+integration_case 'commit-host-capability-reverted-to-supported' "${VMM_COMMIT_LIB}" \
     '    let backing_chain_full = discover_backing_chain(
         &resolved_backing_path,
         backing_origin,
