@@ -59,7 +59,7 @@ class TestDifferencingLibvhdiOracle(DifferencingTestBase):
     against that fixture in tests/manifest.json). That is an oracle
     defect, so the fixture is not a valid input for an oracle
     cross-check -- an assertion built on it would be asserting
-    libvhdi's bug. It is exercised elsewhere in this file, where the
+    libvhdi's bug. It is exercised in `test_malformed.py`, where the
     reader under test is instar's.
 
     The parents are third-party fixtures rather than images instar
@@ -322,13 +322,13 @@ class TestDifferencingOracleComposes(DifferencingTestBase):
 
     Three of them, and the third is the point. The recorded
     `*-composed.raw` goldens and `instar convert -O raw` are compared
-    everywhere in this file already, and both are checked here too so
+    throughout `test_composition.py`, and both are checked here too so
     that a disagreement can be attributed rather than merely noticed.
     What is new is libvhdi reading the same two files through
     `set_parent`, which shares no code and no author with either: a
     sector whose ownership the goldens and instar both got wrong the
     same way -- the generator and the reader built from one reading of
-    the specification -- would pass every other test in this file and
+    the specification -- would pass every other test in this package and
     fail here.
 
     libvhdi cannot compose by accident. A differencing child opened
@@ -619,7 +619,7 @@ class TestDifferencingCreatedChildComposes(DifferencingTestBase):
     which nothing else in the tree closes. `test_create.py` asserts
     what a created child *records* about its parent -- the identity
     fields, the backing filename, the disk type -- and never reads a
-    byte through it, while every composition this file checks is of a
+    byte through it, while every composition this package checks is of a
     chain `scripts/create-vhd-testdata.sh` wrote. So a child instar's
     own emitters produced had never been handed to a reader at all,
     which is the one case here where a disagreement indicts the

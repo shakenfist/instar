@@ -2257,7 +2257,7 @@ class TestCheckVhdDifferencing(InstarTestBase):
         blaming the chain for a missing parent would contradict them.
 
         The policy is pinned in detail, across every operation and
-        both formats, in tests/test_differencing.py; this test remains
+        both formats, in tests/test_differencing/; this test remains
         here so the check-format matrix records the change of answer
         at the point where the old answer lived.
         """
