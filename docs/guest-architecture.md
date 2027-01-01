@@ -1090,7 +1090,7 @@ comments above the runners in, among others, `src/operations/amend`,
 `bitmap`, `commit`, `rebase` and `bench` say why the attribute is
 load-bearing. The history is issue
 [#375](https://github.com/shakenfist/instar/issues/375): built for
-`x86_64-unknown-none` with `opt-level = "z"` and `lto = true`, inlining
+`x86_64-unknown-none` with cargo's default release profile, inlining
 a large runner into the `extern "C"` `_start` produced a miscompiled
 `_start`, and the guest jumped into the middle of an instruction, hit an
 invalid opcode and -- with no IDT -- triple-faulted before doing any
@@ -1098,6 +1098,11 @@ work. The IDT described above is the safety net that makes a recurrence
 legible; the attributes remain the primary defence. Both exist because
 either alone is insufficient: the attributes stop the miscompile, and
 the IDT stops a future recurrence from being silent.
+
+The issue describes the build as `opt-level = "z"` with `lto = true`.
+Each guest manifest asked for that, but cargo ignores a `[profile]` in a
+workspace member, so no guest was ever built that way. Look for a
+reproducer under the default profile.
 
 Two explanations were tested and discarded before the IDT was written,
 and neither is worth testing again:

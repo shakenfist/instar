@@ -557,8 +557,8 @@ impl DmgState {
 /// and extract its fields via the shared helpers.
 ///
 /// `#[inline(never)]` with its own large tail buffer so a caller's stack
-/// frame stays small (guest codegen is sensitive to oversized inlined
-/// frames under `opt-level=z` + LTO — the same reason the info op's
+/// frame stays small (inlining large bodies into a guest's `_start` has
+/// been miscompiled, issue #375 — the same reason the info op's
 /// `probe_dmg_trailer` is out-of-lined).
 ///
 /// # Safety

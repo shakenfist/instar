@@ -25,10 +25,5 @@ vhdx = { path = "../../crates/vhdx" }
 # Argon2 crate still needed directly for Block type in memory allocation
 argon2 = { version = "0.6", default-features = false }
 
-[profile.release]
-panic = "abort"
-opt-level = "z"
-lto = true
-
 [lints]
 workspace = true

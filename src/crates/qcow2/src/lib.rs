@@ -246,10 +246,9 @@ pub unsafe fn compress_cluster_zlib(
     // window_bits <= 0 omits the header.
     let flags = create_comp_flags_from_zip_params(6, -15, 0);
 
-    // Initialize CompressorOxide at the provided scratch address.
-    // This avoids placing it on the stack (it's ~200KB, guest
-    // stack is only 64KB). With LTO the compiler should construct
-    // directly at the target address via return-value optimization.
+    // CompressorOxide is ~200KB, so it lives at the provided scratch
+    // address. `new` returns it by value and nothing guarantees the copy
+    // is elided, so the stack must have room for one as well.
     let compressor = compressor_mem as *mut CompressorOxide;
     core::ptr::write(compressor, CompressorOxide::new(flags));
 

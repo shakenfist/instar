@@ -360,7 +360,7 @@ fn rb_lookup(
 /// instead.
 ///
 /// `#[inline(never)]` is load-bearing. Built for `x86_64-unknown-none`
-/// with `opt-level = "z"` + `lto = true`, inlining a large runner body
+/// with cargo's default release profile, inlining a large runner body
 /// into the `extern "C"` `_start` (which already carries the call-table
 /// validation, config read, and result/send plumbing) has miscompiled
 /// `_start` on the sibling ops (the guest jumped mid-function, hit an

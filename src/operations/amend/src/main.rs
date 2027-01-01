@@ -139,7 +139,7 @@ shared::sector_byte_range! {
 /// summary, run the planner, and apply its patches.
 ///
 /// `#[inline(never)]` is load-bearing. Built for `x86_64-unknown-none`
-/// with `opt-level = "z"` + `lto = true`, inlining this body into the
+/// with cargo's default release profile, inlining this body into the
 /// `extern "C"` `_start` (which already carries the call-table
 /// validation, config read, and result/send plumbing) produced a
 /// miscompiled `_start`: at runtime the guest jumped into the middle of

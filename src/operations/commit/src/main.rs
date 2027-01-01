@@ -760,7 +760,7 @@ unsafe fn backing_file_end_clusters(carve: &BackingCarve, backing: &QcowHeader) 
 // ---------------------------------------------------------------------------
 
 /// `#[inline(never)]` is load-bearing: built for
-/// `x86_64-unknown-none` with `opt-level = "z"` + `lto = true`,
+/// `x86_64-unknown-none` with cargo's default release profile,
 /// inlining a large runner into the `extern "C"` `_start` can
 /// miscompile it (see the note on `run_qcow2` in
 /// `src/operations/amend/src/main.rs`). Moving the backing side

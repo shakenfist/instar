@@ -3,6 +3,11 @@ resolver = "2"
 members = ["vmm", "fetch", "shared", "core", "crates/qcow2", "crates/raw", "crates/vmdk", "crates/vhd", "crates/vhdx", "crates/vdi", "crates/parallels", "crates/qcow1", "crates/dmg", "crates/create", "crates/luks", "crates/measure", "crates/rebase", "crates/resize", "crates/amend", "crates/dd", "crates/bench", "crates/commit", "crates/snapshot", "crates/bitmap", "crates/check", "crates/qcow2-write", "crates/qcow2-write-exec", "crates/fetch-protocol", "crates/confine-probe", "operations/info", "operations/copy", "operations/check", "operations/compare", "operations/convert", "operations/create", "operations/measure", "operations/rebase", "operations/resize", "operations/commit", "operations/map", "operations/snapshot", "operations/amend", "operations/bitmap", "operations/bench"]
 exclude = ["fuzz"]
 
+# Cargo reads [profile] tables from this file only, and ignores one in a
+# member's manifest with no more than a warning. There is none, so the host
+# and the guest binaries all build with the default release profile. Adding
+# one changes the guest's codegen, which has been miscompiled before (#375).
+
 [workspace.lints.clippy]
 unwrap_used = "warn"
 too_many_lines = "warn"
