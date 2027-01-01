@@ -3,6 +3,7 @@
 //! Only `main.rs` and `cli.rs` import from here.
 
 pub(crate) mod amend;
+pub(crate) mod bitmap;
 pub(crate) mod commit;
 pub(crate) mod config;
 pub(crate) mod rebase;

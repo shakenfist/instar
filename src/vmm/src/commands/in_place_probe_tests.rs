@@ -2,9 +2,9 @@
 //! gate's stat, so a regular file swapped for a FIFO in between must be
 //! refused from the descriptor and not waited on (#1173).
 use super::amend::probe_amend_target;
+use super::bitmap::probe_bitmap_target;
 use super::rebase::probe_rebase_target;
 use super::resize::probe_resize_target;
-use crate::probe_bitmap_target;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
