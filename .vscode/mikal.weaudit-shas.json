@@ -221,6 +221,10 @@
       "sha": "7ef3df5d58d1fc95bb962fd730679e5440c58bfd",
       "date": "2027-01-01"
     },
+    "docs/qcow2/qcow2-compression.md": {
+      "sha": "bd1a03020a2a619bc457570edc5efc9c39a4aab1",
+      "date": "2027-01-01"
+    },
     "docs/qcow2/qcow2-encryption.md": {
       "sha": "c78ff6ac053f247158f435edf91e535170511f37",
       "date": "2027-01-01"
