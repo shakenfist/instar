@@ -12,9 +12,10 @@ use crate::commands::commit::CommitArgs;
 use crate::commands::config::ConfigArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::resize::ResizeArgs;
+use crate::commands::snapshot::SnapshotArgs;
 use crate::{
     BenchArgs, CheckArgs, CompareArgs, ConvertArgs, CopyArgs, CreateArgs, DdArgs, InfoArgs,
-    MapArgs, MeasureArgs, SnapshotArgs,
+    MapArgs, MeasureArgs,
 };
 
 #[derive(Parser, Debug)]

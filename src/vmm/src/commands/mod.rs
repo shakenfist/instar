@@ -8,6 +8,7 @@ pub(crate) mod commit;
 pub(crate) mod config;
 pub(crate) mod rebase;
 pub(crate) mod resize;
+pub(crate) mod snapshot;
 
 #[cfg(test)]
 #[path = "in_place_probe_tests.rs"]
