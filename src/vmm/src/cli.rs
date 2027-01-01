@@ -7,10 +7,11 @@
 use clap::{Parser, Subcommand};
 
 use crate::commands::config::ConfigArgs;
+use crate::commands::rebase::RebaseArgs;
 use crate::commands::resize::ResizeArgs;
 use crate::{
     AmendArgs, BenchArgs, BitmapArgs, CheckArgs, CommitArgs, CompareArgs, ConvertArgs, CopyArgs,
-    CreateArgs, DdArgs, InfoArgs, MapArgs, MeasureArgs, RebaseArgs, SnapshotArgs,
+    CreateArgs, DdArgs, InfoArgs, MapArgs, MeasureArgs, SnapshotArgs,
 };
 
 #[derive(Parser, Debug)]

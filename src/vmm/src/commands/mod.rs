@@ -3,6 +3,7 @@
 //! Only `main.rs` and `cli.rs` import from here.
 
 pub(crate) mod config;
+pub(crate) mod rebase;
 pub(crate) mod resize;
 
 #[cfg(test)]
