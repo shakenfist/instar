@@ -517,10 +517,6 @@
       "author": "mikal"
     },
     {
-      "path": "scripts/migration-proof.py",
-      "author": "mikal"
-    },
-    {
       "path": "tests/strace_injection.py",
       "author": "mikal"
     },

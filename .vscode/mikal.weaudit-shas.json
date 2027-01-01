@@ -349,10 +349,6 @@
       "sha": "6553ee1faff3116e803c067a533ce7a46de9aeda",
       "date": "2026-12-28"
     },
-    "scripts/migration-proof.py": {
-      "sha": "0c8c3bbdf300384b170fe819ce6949ebb509b848",
-      "date": "2026-12-28"
-    },
     "tests/strace_injection.py": {
       "sha": "025d7236d7a0cbd9a3a4d6a7c8ca654fb71dd11a",
       "date": "2026-12-28"
