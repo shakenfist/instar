@@ -240,6 +240,10 @@ class TestRemoteFailuresPartwayThrough(InstarTestBase):
         self.addCleanup(server.close)
         stdout, stderr, rc, _ = self._run(['check', f'{server.url}?{SIGNED_QUERY}'])
         self._assert_failed_read(stdout, stderr, rc, 'a failed footer copy read')
+        # The helper only asks for a non-zero exit. Pin 1 here: a failed read is
+        # a refusal to report, not a corruption, and exit 2 would say the image
+        # was checked and found bad.
+        self.assertEqual(1, rc, f'a failed read is exit 1, not a verdict: {stderr!r}')
         self.assertIn(
             'the image was not checked', stderr,
             f'the message does not say what did not happen: {stderr!r}')

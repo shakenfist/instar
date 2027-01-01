@@ -117,8 +117,8 @@ use output_finish::{
 use runtime_files::get_binary_path;
 use sector_rounding::{image_unroundable, sector_rounded, sector_rounded_length, unroundable};
 use serial::failure::{
-    info_without_a_result, input_read_failure_error, luks_structured_target_error,
-    vhd_footer_checksum_error, IoFailureContext, IoFailureSide,
+    info_without_a_result, input_access_failure_error, input_read_failure_error,
+    luks_structured_target_error, vhd_footer_checksum_error, IoFailureContext, IoFailureSide,
 };
 use serial::{
     format_message, DebugBuffer, SerialDecoder, SerialTransmitter, DEBUG_PORT, SERIAL_PORT,
@@ -11261,32 +11261,41 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
         vmm_stats.lock().expect("lock poisoned").display();
     }
 
-    // A repair confirmed the backing file before launch, and a chain was
-    // discovered whole, so only a plain check of a local file is left.
-    if vm_error.is_none() && names_backing && chain.is_none() && args.repair.is_none() {
-        if let Some(path) = input_path {
-            confirm_backing_opens(path, args.sector_size)?;
-        }
-    }
     // A result arriving says nothing about whether the reads behind it
     // worked: the guest carries on past a failed read of anything but
-    // sector zero -- a VMDK extent header, a VMDK descriptor sector and a
-    // VHD's trailing footer copy are each read through an `if read ... {}`
-    // -- so a verdict can be missing exactly the comparison the failed
-    // read was for and say nothing about it. The failure is recorded on
-    // the device before that read returns to the guest, so it is already
-    // here, and it is asked before the result is printed because a verdict
-    // derived partly from a failed read is not one to print. `run_info`
-    // asks the same question for the same reason (issues #1164 and #1176).
-    //
-    // Only once the VM is known to have run: a device poisoned by a
-    // panicking I/O thread panics in `io_error_for`, and a crashed VM is
-    // reported as the crash.
+    // sector zero. The ones this guards are conditional -- a VMDK
+    // descriptor sector, a VHDX file identifier and a VHD's trailing
+    // footer copy sit behind an `if read ... {}` with no else -- so a
+    // verdict can be missing exactly the comparison the failed read was
+    // for and say nothing about it. A VMDK extent header, a fixed VHD's
+    // footer and a dynamic VHD's header instead count a corruption and so
+    // reach exit 2 by themselves. The failure is recorded before the read
+    // returns to the guest, so it is already here, and it is asked before
+    // the result is printed because a verdict derived partly from a failed
+    // read is not one to print. `run_info` asks the same question for the
+    // same reason (issues #1164 and #1176). Only once the VM is known to
+    // have run: a device poisoned by a panicking I/O thread panics in
+    // `io_error_for`, and a crashed VM is reported as the crash.
     let read_failure = if vm_error.is_none() {
         device_set.io_error_for(true)
     } else {
         None
     };
+    // A repair confirmed the backing file before launch, and a chain was
+    // discovered whole, so only a plain check of a local file is left.
+    // Skipped when a read failed: this returns early, so asking first
+    // would blame a backing file that will not open for an image that was
+    // never read through.
+    if read_failure.is_none()
+        && vm_error.is_none()
+        && names_backing
+        && chain.is_none()
+        && args.repair.is_none()
+    {
+        if let Some(path) = input_path {
+            confirm_backing_opens(path, args.sector_size)?;
+        }
+    }
     if read_failure.is_none() {
         if let Some(msg) = pending_report {
             print_check_result(&msg, &result_name, &args.output, args.unsafe_quirks);
@@ -11306,25 +11315,33 @@ fn run_check(args: CheckArgs, verbose: bool) -> Result<(), Box<dyn std::error::E
     // failure blamed on the overlay. A single input is one device and the
     // name is exact.
     if let Some(reason) = read_failure {
-        return Err(input_read_failure_error(
-            "check",
-            if chain.is_some() {
-                "the input image or its backing chain"
-            } else {
-                "the input image"
-            },
-            &input_name,
-            &reason,
-            // A repair rewrites metadata in place, so what a failed read
-            // leaves behind is an unfinished repair rather than an image
-            // that was simply not checked.
-            if args.repair.is_some() {
-                "the repair may be incomplete"
-            } else {
-                "the image was not checked"
-            },
-        )
-        .into());
+        let which = if chain.is_some() {
+            "the input image or its backing chain"
+        } else {
+            "the input image"
+        };
+        // A repair rewrites metadata in place, so a failure leaves an
+        // unfinished repair rather than an unchecked image, and it writes
+        // through the same device, so the reason may be a write or a flush
+        // and "reading" would name the wrong operation.
+        let message = if args.repair.is_some() {
+            input_access_failure_error(
+                "check",
+                which,
+                &input_name,
+                &reason,
+                "the repair may be incomplete",
+            )
+        } else {
+            input_read_failure_error(
+                "check",
+                which,
+                &input_name,
+                &reason,
+                "the image was not checked",
+            )
+        };
+        return Err(message.into());
     }
 
     // A differencing source is refused rather than checked: check

@@ -177,8 +177,38 @@ pub(crate) fn input_read_failure_error(
     reason: &str,
     outcome: &str,
 ) -> String {
+    input_failure_error("reading", op, which, path, reason, outcome)
+}
+
+/// As [`input_read_failure_error`], for a caller whose input it also
+/// writes, where the recorded reason may be a write or a flush.
+///
+/// `check --repair` rewrites metadata in place through the same device,
+/// so the failure `io_error_for` hands back is not necessarily a read's
+/// and "reading" would name the wrong operation. Everything else about
+/// the sentence is the same.
+pub(crate) fn input_access_failure_error(
+    op: &str,
+    which: &str,
+    path: &str,
+    reason: &str,
+    outcome: &str,
+) -> String {
+    input_failure_error("accessing", op, which, path, reason, outcome)
+}
+
+/// The shared sentence behind [`input_read_failure_error`] and
+/// [`input_access_failure_error`], which differ only in `verb`.
+fn input_failure_error(
+    verb: &str,
+    op: &str,
+    which: &str,
+    path: &str,
+    reason: &str,
+    outcome: &str,
+) -> String {
     format!(
-        "{op}: reading {which}, {}, failed: {reason}; {outcome}",
+        "{op}: {verb} {which}, {}, failed: {reason}; {outcome}",
         terminal_safe_path(Path::new(path))
     )
 }

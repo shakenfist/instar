@@ -125,8 +125,12 @@ the file's start -- and sends a result regardless. That result is not
 printed: a verdict missing the comparison the failed read was for is not
 one to act on, so the read is named and nothing else is reported. Under
 `--repair` the message says the repair may be incomplete, because a repair
-that stopped partway has already written. `info` answers a failed read the
-same way; see [remote input](remote-input.md).
+that stopped partway has already written, and it says "accessing" rather
+than "reading", because a repair writes through the same device and the
+failure it reports may be a write or a flush. A failed read outranks the
+differencing refusal below and a backing file that will not open, because
+neither depends on the comparison the failed read was for. `info` answers a
+failed read the same way; see [remote input](remote-input.md).
 
 ## The report
 
