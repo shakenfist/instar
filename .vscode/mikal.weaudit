@@ -939,6 +939,54 @@
     {
       "path": "docs/bitmap.md",
       "author": "mikal"
+    },
+    {
+      "path": "docs/chain-config.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/chain-discovery.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/check.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commit.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/compare.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/configuration.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/convert.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/create.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/dd.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/format-coverage.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/format-internals.md",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
