@@ -157,6 +157,18 @@
       "sha": "e9f225d4161626ccb774101285f1c374f3726aa4",
       "date": "2027-01-01"
     },
+    "docs/chain-config.md": {
+      "sha": "a9ea268c79f5b53d25f03545ca977f19fd9e9c9a",
+      "date": "2027-01-02"
+    },
+    "docs/chain-discovery.md": {
+      "sha": "a41f5b4f20f625561997cb768a1ee61a92538ce2",
+      "date": "2027-01-02"
+    },
+    "docs/check.md": {
+      "sha": "e765d42a71ee99e20c970c2303a94e2366d37520",
+      "date": "2027-01-02"
+    },
     "docs/commentary/architectural-decisions.md": {
       "sha": "a43c258b227468dd807ebb6deda9f6b046db5a61",
       "date": "2027-01-01"
@@ -177,6 +189,22 @@
       "sha": "d5cc900e5873099490cdb394a146bd310c1b406c",
       "date": "2027-01-01"
     },
+    "docs/commit.md": {
+      "sha": "e0895d70b09e76253e57e5e93a634c53134d5fe0",
+      "date": "2027-01-02"
+    },
+    "docs/compare.md": {
+      "sha": "e15bd74988426a9da0813186fc315dabe047ce12",
+      "date": "2027-01-02"
+    },
+    "docs/configuration.md": {
+      "sha": "4fc99ac08f7d952b0bde26f09112185bbcbfeb26",
+      "date": "2027-01-02"
+    },
+    "docs/convert.md": {
+      "sha": "c4ba6021a47ba832ea16532d03af01a3503048c7",
+      "date": "2027-01-02"
+    },
     "docs/crates/fetch-protocol.md": {
       "sha": "1d75da621fbb8e20a4368c794d11fdbb3b8176b6",
       "date": "2027-01-01"
@@ -188,6 +216,18 @@
     "docs/crates/order.yml": {
       "sha": "8dca0a4e9efb1814d52a89f52210c788e8abf085",
       "date": "2027-01-01"
+    },
+    "docs/create.md": {
+      "sha": "598f198a661dae5ccd9abd97d75e4006a9d8422e",
+      "date": "2027-01-02"
+    },
+    "docs/dd.md": {
+      "sha": "503d385b51e13e1b529c1882eec424f9c9bd9f84",
+      "date": "2027-01-02"
+    },
+    "docs/development.md": {
+      "sha": "0e991647684dbbcb3fe51da28f855bcc007a5689",
+      "date": "2027-01-02"
     },
     "docs/development/building.md": {
       "sha": "df8bfd05bc23c71a1a38aae61547cdab1a87493e",
@@ -208,6 +248,14 @@
     "docs/development/releases.md": {
       "sha": "97f0cb68b567683b1c35ae0da60964163182fc45",
       "date": "2027-01-01"
+    },
+    "docs/format-coverage.md": {
+      "sha": "1b62566455f201cd8ceff7e054f7063aca85e55e",
+      "date": "2027-01-02"
+    },
+    "docs/format-internals.md": {
+      "sha": "46d84db52de8feccf1bf096187203f6a04b2485f",
+      "date": "2027-01-02"
     },
     "docs/image_notes/README.md": {
       "sha": "efb42224dbb344145d9383d558320e9ae6065d90",
