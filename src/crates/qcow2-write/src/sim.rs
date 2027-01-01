@@ -398,10 +398,11 @@ pub fn add_shared_data(img: &mut TestImg, l2_idx: usize) {
     set_rc(img, 5, 2); // shared with a snapshot
 }
 
-/// Snapshot-shared L2 table T (cluster 4, COPIED clear, rc 2)
-/// with two shared children D0 (cluster 5, index 0) and D1
-/// (cluster 6, index 1), both COPIED clear + rc 2 — the nested
-/// (shared-L2-over-shared-data) fixture (7p probe5).
+/// Snapshot-shared L2 table T (cluster 4, COPIED clear, rc 2) over two
+/// shared data clusters, named `D0` (cluster 5, L2 entry 0) and `D1`
+/// (cluster 6, L2 entry 1) after the entry that reaches them, both
+/// COPIED clear + rc 2. This is the nested fixture: a write to either
+/// child has to copy the table and the data cluster in one pass.
 pub fn add_shared_l2_two_children(img: &mut TestImg) {
     let cs = img.cs;
     set_l1(img, 0, 4 * cs as u64); // T, COPIED clear -> shared

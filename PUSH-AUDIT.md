@@ -551,7 +551,7 @@ lives in shakenfist/development at
   about startup or configuration, needs none of this.
 <!-- shared-block-end -->
 
-<!-- shared-block: plan-references-in-code v1 -->
+<!-- shared-block: plan-references-in-code v2 -->
 Plan references in code (shared block; do not edit -- the
 canonical copy lives in shakenfist/development at
 `templates/shared-blocks/plan-references-in-code.md`):
@@ -563,6 +563,15 @@ canonical copy lives in shakenfist/development at
   5", "per decision 3", "pending step 5f" or "the phase-4 leaks
   pass": a reader of the code has not read the plan, and the
   number tells them nothing.
+- A bare plan label is the same defect as the spelled-out citation:
+  `D13`, `P7` (where a phase plan renumbers its decisions to avoid
+  colliding with its master plan's), `F5` and `N1` (a survey's
+  findings and its census). The citing file usually does not name its
+  plan on the same line, so the pointer does not resolve even with
+  every plan still in the tree. Retirement erases the referent
+  silently: plan retirement rewrites `PLAN-*.md` pointers because
+  they are machine-visible, but nothing machine-visible points at a
+  bare `D5`.
 - Where a comment cites a plan to explain why the code is the way
   it is, the explanation belongs in the comment. Write the reason
   -- the constraint, the measurement, the failure it prevents --
@@ -590,7 +599,15 @@ canonical copy lives in shakenfist/development at
     instar's existing backlog of plan, phase, step and decision
     references in code and docs is tracked in
     [#592](https://github.com/shakenfist/instar/issues/592). Those are
-    not findings against a change that does not touch them.
+    not findings against a change that does not touch them. The numbered
+    decisions in `docs/commentary/architectural-decisions.md` are
+    published documentation with stable anchors; a link to one is not a
+    plan reference. The verdict strings, combo tags and detail text of
+    `scripts/migration-proof.py` are an output contract -- two proof
+    runs are diffed on those columns -- so the labels spelled into them
+    (`D9-*`, `-OVERSIZED-D9`, `B-D1`, `R-D5`) are retained deliberately
+    and explained where they are emitted; renaming one is a behaviour
+    change, not a cleanup.
 
 <!-- shared-block: python-version-discipline v1 -->
 Python version and typing (shared block; do not edit -- the

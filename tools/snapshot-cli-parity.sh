@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # CLI parity harness for `instar snapshot`.
 # Codifies three divergences from qemu-img and the confirmed parities
-# as assertions against both tools where applicable. The group
-# headers below label the divergences D1-D3:
-#   D1: -U (--force-share) with -c/-d/-a. qemu refuses because
-#       force-share needs a read-only image; instar now refuses too.
-#   D2: bare `snapshot FILE`. qemu defaults to list; instar now does.
-#   D3: mixed mode flags (-c x -d y). Both refuse without touching
-#       the image, but instar exits 2 with a clap usage error where
-#       qemu exits 1; kept, and documented.
+# as assertions against both tools where applicable. The group headers
+# below name the divergences:
+#   force-share-mutation: -U (--force-share) with -c/-d/-a. qemu refuses
+#       because force-share needs a read-only image; instar now does too.
+#   bare-file-list: bare `snapshot FILE`. qemu defaults to list; so does
+#       instar now.
+#   mixed-mode-flags: mixed mode flags (-c x -d y). Both refuse before
+#       touching the image; instar exits 2 (clap usage), qemu 1. Kept.
 # Exits non-zero on any failure.
 #
 # Assertion groups:
@@ -50,7 +50,7 @@ qemu-io -c "write 0 64k" "$WORK/plain.qcow2" >/dev/null 2>&1
 # ---------------------------------------------------------------------------
 # Group 1: -U with mutating modes refused, image bit-identical.
 # ---------------------------------------------------------------------------
-printf '\n=== Group 1: -U with mutating modes refused (D1) ===\n'
+printf '\n=== Group 1: -U with mutating modes refused (force-share-mutation) ===\n'
 
 for mode_flag in "-c s_new" "-d snap1" "-a snap1"; do
     mode_word="${mode_flag%% *}"
@@ -71,7 +71,7 @@ for mode_flag in "-c s_new" "-d snap1" "-a snap1"; do
             bad "-U $mode_word: instar refused but image was MUTATED"
         fi
     else
-        bad "-U $mode_word: instar did not refuse (exit 0) — D1 regression"
+        bad "-U $mode_word: instar did not refuse (exit 0) — force-share-mutation regression"
         note "    output: $(tail -1 "$WORK/g1_${mode_name}.out")"
     fi
 
@@ -114,7 +114,7 @@ fi
 # ---------------------------------------------------------------------------
 # Group 3: Bare `snapshot FILE` — three-way byte-identity (TZ=UTC).
 # ---------------------------------------------------------------------------
-printf '\n=== Group 3: bare FILE defaults to list (D2, TZ=UTC) ===\n'
+printf '\n=== Group 3: bare FILE defaults to list (bare-file-list, TZ=UTC) ===\n'
 
 TZ=UTC "$INSTAR" snapshot "$WORK/snap.qcow2" >"$WORK/g3_bare.out" 2>&1
 rc_bare=$?
@@ -229,9 +229,9 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Group 6: Mixed mode flags exits non-zero, image untouched (D3).
+# Group 6: Mixed mode flags exits non-zero, image untouched (mixed-mode-flags).
 # ---------------------------------------------------------------------------
-printf '\n=== Group 6: mixed mode flags non-zero (D3) ===\n'
+printf '\n=== Group 6: mixed mode flags non-zero (mixed-mode-flags) ===\n'
 
 cp "$WORK/snap.qcow2" "$WORK/g6.qcow2"
 before=$(sha256sum "$WORK/g6.qcow2" | awk '{print $1}')
