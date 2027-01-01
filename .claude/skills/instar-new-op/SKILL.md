@@ -13,185 +13,102 @@ Create a new instar operation binary that runs inside the sandboxed VM.
 /instar-new-op <operation-name> [description]
 ```
 
-## What This Does
-
-Creates a complete operation skeleton under `src/operations/<name>/` with:
-- `src/main.rs` - Entry point with call table setup, panic handler, and operation structure
-- `Cargo.toml` - Dependencies and release profile configuration
-- `linker.ld` - Linker script for loading at 0x20000
-- `.cargo/config.toml` - Build target configuration for `x86_64-unknown-none`
-
 ## Instructions for Claude
 
-When the user invokes this skill, create a new operation with the following structure:
+Copy the build files from an existing operation rather than writing them from
+memory. The load address and the flags in them change with the guest memory
+map, and a wrong load address builds cleanly and fails only when it runs.
 
-### 1. Create Directory Structure
+### 1. Create the directory
 
 ```
 src/operations/<name>/
-├── .cargo/
-│   └── config.toml
-├── src/
-│   └── main.rs
+├── .cargo/config.toml
+├── src/main.rs
 ├── Cargo.toml
 └── linker.ld
 ```
 
-### 2. File Templates
+From the repository root:
 
-#### `src/operations/<name>/Cargo.toml`
-
-```toml
-[package]
-name = "<name>"
-version = "0.1.0"
-edition = "2021"
-description = "<description or 'Instar <name> operation'>"
-
-[dependencies]
-shared = { path = "../../shared" }
-
-[profile.release]
-panic = "abort"
-opt-level = "z"
-lto = true
+```bash
+mkdir -p src/operations/<name>/.cargo src/operations/<name>/src
+cp src/operations/copy/linker.ld src/operations/<name>/linker.ld
+sed 's|operations/copy/|operations/<name>/|' \
+    src/operations/copy/.cargo/config.toml > src/operations/<name>/.cargo/config.toml
 ```
 
-#### `src/operations/<name>/linker.ld`
+Every operation's `linker.ld` is identical, so do not edit the copy. Its base
+must equal `OPERATION_LOAD_ADDR` in `src/shared/src/lib.rs`.
 
-```ld
-/* Linker script for instar operations */
-/* Operations are loaded at OPERATION_LOAD_ADDR (0x20000) */
+### 2. Write `Cargo.toml`
 
-ENTRY(_start)
+Start from `src/operations/copy/Cargo.toml` and change the name and
+description. If the operation has a planner crate of the same name under
+`src/crates/`, the package becomes `<name>-op` with a `[[bin]]` named `<name>`;
+`src/operations/amend/Cargo.toml` shows that shape. Keep
+`[lints] workspace = true`.
 
-SECTIONS
-{
-    . = 0x20000;
-
-    .text : {
-        *(.text._start)
-        *(.text .text.*)
-    }
-
-    .rodata : {
-        *(.rodata .rodata.*)
-    }
-
-    .data : {
-        *(.data .data.*)
-    }
-
-    .bss : {
-        *(.bss .bss.*)
-    }
-
-    /DISCARD/ : {
-        *(.eh_frame)
-        *(.note.*)
-    }
-}
-```
-
-#### `src/operations/<name>/.cargo/config.toml`
-
-```toml
-[build]
-target = "x86_64-unknown-none"
-
-[target.x86_64-unknown-none]
-rustflags = [
-    "-C", "link-arg=-Toperations/<name>/linker.ld",
-    "-C", "relocation-model=static"
-]
-
-[unstable]
-build-std = ["core"]
-build-std-features = ["compiler-builtins-mem"]
-```
-
-#### `src/operations/<name>/src/main.rs`
+### 3. Write `src/main.rs`
 
 ```rust
-//! Instar <name> operation.
-//!
-//! <description>
+//! <Name> operation: <description>.
 
 #![no_std]
 #![no_main]
 
 use core::panic::PanicInfo;
-use shared::{CallTable, CALL_TABLE_ADDR};
 
-/// Get the call table from the known address.
-fn call_table() -> &'static CallTable {
-    unsafe { &*(CALL_TABLE_ADDR as *const CallTable) }
-}
+use shared::{validate_call_table, CallTable, CALL_TABLE_ADDR};
 
-/// Debug print helper.
-fn debug(msg: &str) {
-    // Create a null-terminated buffer on the stack
-    let mut buf = [0u8; 256];
-    let len = msg.len().min(255);
-    buf[..len].copy_from_slice(&msg.as_bytes()[..len]);
-    buf[len] = 0;
-    unsafe { (call_table().debug_print)(buf.as_ptr()) };
-}
+/// Entry point called by core after devices are initialized.
+///
+/// Returns the number of bytes processed.
+#[no_mangle]
+pub unsafe extern "C" fn _start() -> u64 {
+    let call_table = get_call_table();
 
-/// Entry point called by the core.
-#[unsafe(no_mangle)]
-pub extern "C" fn _start() -> u64 {
-    // Verify call table
-    let ct = call_table();
-    if ct.magic != CallTable::MAGIC || ct.version < CallTable::VERSION {
-        return 0;
-    }
+    validate_call_table!(call_table, "<name>");
 
-    debug("<Name> operation starting");
+    (call_table.verbose_print)(b"<name>: start\n\0".as_ptr());
 
-    // TODO: Implement operation logic here
-    //
-    // Available call table functions:
-    //   ct.read_input_sector(sector, buf_ptr, buf_len) -> bool
-    //   ct.write_output_sector(sector, buf_ptr, buf_len) -> bool
-    //   ct.get_input_capacity() -> u64
-    //   ct.get_output_capacity() -> u64
-    //   ct.get_input_sector_size() -> usize
-    //   ct.get_output_sector_size() -> usize
-    //   ct.get_progress_interval() -> u32
-    //   ct.send_progress(name_ptr, current, total, percent)
-    //   ct.send_error(op_ptr, device_ptr, sector, status)
-    //   ct.send_complete(name_ptr, bytes, success)
-    //   ct.debug_print(msg_ptr)
-    //   ct.get_operation_config() -> ConfigResult
+    let result = run(call_table);
 
-    let bytes_processed: u64 = 0;
+    // Send exactly one completion on every path: the host fails the run
+    // when it is absent or false.
+    let (bytes_processed, success) = match result {
+        Some(bytes) => (bytes, true),
+        None => (0, false),
+    };
+    (call_table.send_complete)(b"<name>\0".as_ptr(), bytes_processed, success);
 
-    // Send completion
-    let op_name = b"<name>\0";
-    unsafe {
-        (ct.send_complete)(op_name.as_ptr(), bytes_processed, true);
-    }
+    (call_table.verbose_print)(b"<name>: done\n\0".as_ptr());
 
     bytes_processed
 }
 
-#[panic_handler]
-fn panic(info: &PanicInfo) -> ! {
-    // Try to report the panic
-    let ct = call_table();
-    if ct.magic == CallTable::MAGIC {
-        let msg = b"PANIC in <name> operation\0";
-        unsafe { (ct.debug_print)(msg.as_ptr()) };
+/// The operation itself. `None` means it failed and has reported why.
+///
+/// `#[inline(never)]` keeps a large runner out of `_start`, where inlining
+/// one has been miscompiled (issue #375).
+#[inline(never)]
+unsafe fn run(call_table: &CallTable) -> Option<u64> {
+    let _sector_size = (call_table.get_input_sector_size)(0);
+    // TODO: implement the operation.
+    Some(0)
+}
 
-        // If we have location info, print it
-        if let Some(location) = info.location() {
-            let mut buf = [0u8; 128];
-            let file = location.file().as_bytes();
-            let len = file.len().min(100);
-            buf[..len].copy_from_slice(&file[..len]);
-            buf[len] = 0;
-            unsafe { (ct.debug_print)(buf.as_ptr()) };
+/// Get the call table from the fixed address
+unsafe fn get_call_table() -> &'static CallTable {
+    &*(CALL_TABLE_ADDR as *const CallTable)
+}
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    unsafe {
+        let call_table = get_call_table();
+        if call_table.magic == CallTable::MAGIC {
+            (call_table.send_error)(b"panic\0".as_ptr(), b"<name>\0".as_ptr(), 0, 0xDEAD);
         }
     }
     loop {
@@ -200,63 +117,48 @@ fn panic(info: &PanicInfo) -> ! {
 }
 ```
 
-### 3. After Scaffolding
+For the entries `run` can call, and how to read and write sectors, see the
+`instar-calltable` skill.
 
-1. **Edit `src/main.rs`** to implement the operation logic
-2. **If operation needs config**, add a config struct to `src/shared/src/lib.rs`:
-   ```rust
-   #[repr(C)]
-   #[derive(Clone, Copy)]
-   pub struct <Name>Config {
-       pub magic: u32,
-       pub flags: u32,
-       // ... operation-specific fields
-   }
-   ```
-3. **Build the operation**:
-   ```bash
-   cd src/operations/<name>
-   cargo build --release
-   ```
-4. **Register in VMM** by adding the operation to the VMM's operation loading logic
+### 4. Add a config struct, if it needs one
 
-### 4. Common Patterns
+Put it in `src/shared/src/lib.rs`, beside the others, as `#[repr(C)]` with its
+own `MAGIC` and an `is_valid()`. Its first two fields must be `magic: u32` and
+`flags: u32`: the core reads the verbose bit from the flags word at that offset
+without knowing which operation is loaded.
 
-#### Reading Input Sectors
+A structured result needs its own call-table entry. The rules for adding one
+are under "The call table" in `docs/guest-architecture.md`.
 
-```rust
-let sector_size = unsafe { (ct.get_input_sector_size)() };
-let mut buf = [0u8; 4096]; // or use sector_size
-let success = unsafe { (ct.read_input_sector)(sector_num, buf.as_mut_ptr(), sector_size) };
-```
+### 5. Register it
 
-#### Writing Output Sectors
+Nothing finds a new operation automatically. These are the places to add it;
+`git grep -nE 'bitmap-op|bitmap\.bin|operations/bitmap'` shows an existing
+operation in all of them except `scripts/check-binary-sizes.sh`, which lists
+bare names:
 
-```rust
-let success = unsafe { (ct.write_output_sector)(sector_num, buf.as_ptr(), buf.len()) };
-```
+- `src/Cargo.toml`: the workspace `members` list
+- `src/build.sh`: the build, objcopy, copy and size-check steps
+- `scripts/check-binary-sizes.sh`: the operation list
+- `Makefile`, `scripts/check-rust.sh` and
+  `.github/workflows/functional-tests.yml`: the `--exclude` lists, because a
+  `no_main` guest binary cannot be built for the host
+- `src/vmm/Cargo.toml`: both the `.deb` and the `.rpm` asset lists
+- `src/vmm/src/main.rs`: the subcommand, its arguments and its `run_<name>`
 
-#### Progress Reporting
+In the VMM, a function that calls `create_vcpu` must itself call `setup_cpuid`,
+then `set_sregs`, and must enter the guest through `run_guest`. Two CI guards
+enforce this; "Things that will bite you" in `AGENTS.md` explains both.
 
-```rust
-let op_name = b"<name>\0";
-let interval = unsafe { (ct.get_progress_interval)() };
-// Report progress every `interval` percent (or use your own logic)
-unsafe { (ct.send_progress)(op_name.as_ptr(), current, total, percent) };
-```
+### 6. Build and test
 
-#### Error Reporting
-
-```rust
-let op_name = b"<name>\0";
-let device = b"input\0"; // or b"output\0"
-unsafe { (ct.send_error)(op_name.as_ptr(), device.as_ptr(), sector, status_code) };
-```
+Run `make instar`, never `cargo` directly; see the `build-and-test` skill. A new
+integration test module also needs a CI partition and a documentation bullet,
+and a new command page needs an `order.yml` entry. `AGENTS.md` covers both.
 
 ## Example Invocations
 
 ```
 /instar-new-op checksum "Calculate checksums of disk images"
-/instar-new-op convert "Convert between disk image formats"
 /instar-new-op verify "Verify disk image integrity"
 ```
