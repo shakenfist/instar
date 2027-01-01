@@ -111,6 +111,10 @@ pub(crate) fn compute_append_requirements(
 /// pre-classification (action + required block indices) the guest
 /// needs to stage exactly the right slice of refcount-block bytes
 /// before invoking [`plan_resize_qcow2`].
+///
+/// The planner's refusal of an L1 longer than the target table is
+/// deliberately not mirrored here: the query stays a classification,
+/// and the operator-visible outcome is the same either way.
 pub(crate) fn compute_grow_query(
     q: &Qcow2ResizeGrowQuery<'_>,
 ) -> Result<Qcow2GrowQueryResult, ResizeError> {

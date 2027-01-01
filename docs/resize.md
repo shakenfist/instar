@@ -635,7 +635,7 @@ Raw / vmdk / vpc / vhdx grow and shrink have no analogous
 metadata-staging step and are bounded only by filesystem
 capacity.
 
-### A qcow2 whose L1 table is larger than its virtual size needs is refused
+### An over-long qcow2 L1 table is refused by one grow flavour
 
 An `l1_size` may describe more entries than the virtual size
 requires. qemu bounds the field only by its absolute
@@ -647,15 +647,23 @@ at 512-byte clusters carries 16385 L1 entries, and re-declaring its
 grows it to 512 MiB, keeps the 16385-entry table and still reports no
 errors.
 
-instar refuses it. The grow planner sizes the rebuilt L1 region for
-the *target* table, so when the refcount tables grow and the L1 does
-not — the one flavour that copies the old table into a region sized for
-the new one — the staged table can have more entries than the rebuilt
-header declares. The planner refuses on the entry count, with a header
-mismatch, rather than copying past the region or dropping the extra
-entries. Supporting the image instead would
-mean sizing that region from whichever table is larger and refcounting
-the result, which is why it is a refusal and not a carry.
+instar refuses it in one case only. The grow planner sizes the rebuilt
+L1 region for the *target* table, so when the refcount tables grow and
+the L1 does not — the one flavour that copies the old table into a
+region sized for the new one — the staged table can have more entries
+than the rebuilt header declares. The planner refuses on the entry
+count, with a header mismatch, rather than copying past the region or
+dropping the extra entries. Refusing on the entry count rather than on
+the cluster-rounded region matters: a table that overruns the region
+byte-wise is not the only way to orphan entries, because rounding the
+region up to a cluster boundary leaves slack a longer table can sit in
+while the rebuilt header still declares fewer entries.
+
+A grow that only rewrites the header and a shrink both carry the
+oversized table through the header rebuild unchanged, so those succeed.
+Supporting the image in the refusing flavour instead would mean sizing
+that region from whichever table is larger and refcounting the result,
+which is why it is a refusal and not a carry.
 
 The operator sees "the image's metadata is internally inconsistent or
 changed between the host's pre-probe and the guest's read ... retry the
