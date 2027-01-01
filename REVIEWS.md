@@ -56,7 +56,10 @@ for how this works, including how to verify the attestations.
 | crates/guest-protocol/proto/guest.proto | mikal | 2026-12-28 | 7787dc20674b | - |
 | crates/guest-protocol/src/lib.rs | mikal | 2026-12-28 | a544fabee390 | - |
 | docs/amend.md | mikal | 2027-01-01 | 8a4c8c1731b0 | - |
+| docs/amend.md | mikal | 2027-01-01 | 8a4c8c1731b0 | - |
 | docs/bench.md | mikal | 2027-01-01 | 80eeff4e9208 | - |
+| docs/bench.md | mikal | 2027-01-01 | 80eeff4e9208 | - |
+| docs/bitmap.md | mikal | 2027-01-01 | e9f225d41616 | - |
 | docs/bitmap.md | mikal | 2027-01-01 | e9f225d41616 | - |
 | docs/commentary/architectural-decisions.md | mikal | 2027-01-01 | a43c258b2274 | - |
 | docs/commentary/index.md | mikal | 2027-01-01 | f3b28ea2451f | - |

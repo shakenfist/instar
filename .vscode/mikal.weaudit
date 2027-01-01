@@ -835,6 +835,18 @@
     {
       "path": "docs/vmdk",
       "author": "mikal"
+    },
+    {
+      "path": "docs/amend.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/bench.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/bitmap.md",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
