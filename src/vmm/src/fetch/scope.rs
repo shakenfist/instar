@@ -61,7 +61,8 @@
 use std::borrow::Cow;
 
 use super::{classify_input, InputSource};
-use crate::{parse_dd_operands, Commands};
+use crate::cli::Commands;
+use crate::parse_dd_operands;
 
 /// What an operation does with the bytes behind one of its image-bearing
 /// arguments.
@@ -537,6 +538,7 @@ pub fn check_input_file_type(command: &Commands) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::Cli;
     use clap::Parser;
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
@@ -549,7 +551,7 @@ mod tests {
     /// operands and `snapshot`'s mode flags only mean what they mean after
     /// clap has run.
     fn command(argv: &[String]) -> Commands {
-        crate::Cli::try_parse_from(argv)
+        Cli::try_parse_from(argv)
             .unwrap_or_else(|e| panic!("the test argv {argv:?} does not parse: {e}"))
             .command
     }
@@ -1154,7 +1156,7 @@ mod tests {
             let mut with_spool = plain.clone();
             with_spool.push("--spool".to_string());
             with_spool.push(spool.to_string());
-            let parsed = crate::Cli::try_parse_from(&with_spool).is_ok();
+            let parsed = Cli::try_parse_from(&with_spool).is_ok();
             assert_eq!(
                 parsed, reads_a_url[&name],
                 "{with_spool:?} parses as {parsed} but {name} reading a URL is \
@@ -1170,7 +1172,7 @@ mod tests {
     fn a_spool_directory_that_cannot_be_used_is_refused_by_the_parse() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let absent = dir.path().join("not-here");
-        let err = crate::Cli::try_parse_from([
+        let err = Cli::try_parse_from([
             "instar",
             "info",
             "--spool",
