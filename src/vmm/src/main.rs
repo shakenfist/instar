@@ -26,6 +26,7 @@ mod chain_discovery;
 mod chain_print;
 mod check_report;
 mod cli;
+mod commands;
 mod config;
 mod created_files;
 mod error;
@@ -85,6 +86,7 @@ use chain_print::{
     sum_with_descriptor,
 };
 use cli::{Cli, Commands};
+use commands::config::run_config;
 use created_files::CreatedOutputCleanup;
 use escape::{json_escape, terminal_safe, terminal_safe_path};
 use guest_vm::{
@@ -5083,17 +5085,6 @@ struct CreateArgs {
     option: Vec<String>,
 }
 
-#[derive(Args, Debug)]
-struct ConfigArgs {
-    /// Show which file each config value came from
-    #[arg(long)]
-    show_sources: bool,
-
-    /// Validate config files for syntax errors
-    #[arg(long)]
-    validate: bool,
-}
-
 /// A process exit code an operation has already decided, travelling out
 /// as an error so that it reaches `main` only once every frame has
 /// unwound and every `Drop` has run. `std::process::exit` would reach
@@ -9368,30 +9359,6 @@ fn run_commit_guest(
         return Err(serial_decoder.no_result_error("commit").into());
     }
     Ok(harvested)
-}
-
-/// Run the config operation (display or validate configuration)
-fn run_config(args: ConfigArgs) -> Result<(), Box<dyn std::error::Error>> {
-    if args.validate {
-        // Validate config files
-        let errors = config::validate_config_files();
-        if errors.is_empty() {
-            println!("All configuration files are valid.");
-            Ok(())
-        } else {
-            eprintln!("Configuration errors found:");
-            for (path, error) in &errors {
-                eprintln!("  {}: {}", path.display(), error);
-            }
-            Err("configuration validation failed".into())
-        }
-    } else {
-        // Display effective configuration
-        let tracked = config::load_config();
-        let output = config::format_config(&tracked, args.show_sources);
-        print!("{output}");
-        Ok(())
-    }
 }
 
 /// Run the info operation (format detection)
