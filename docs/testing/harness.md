@@ -824,12 +824,16 @@ out so that its tests would be skipped or run twice.
   dd`, one per `DD_CASES` entry
 - `tests/test_differencing/test_composition.py` - Reading a differencing VHD
   or VHDX chain: composition by the operations that read through the guest
-  chain walker, and refusal by those that do not
+  chain walker, and `info`, which only reports the parent
+- `tests/test_differencing/test_in_place.py` - `rebase` and `commit` over
+  backing chains that hold a differencing VHD or VHDX
 - `tests/test_differencing/test_malformed.py` - Hostile parent locators and
   malformed VHD and VHDX images
 - `tests/test_differencing/test_oracle.py` - The libvhdi oracle cross-check of
   differencing chains and of the children instar creates (see
   [differencing oracles](differencing.md))
+- `tests/test_differencing/test_refusal.py` - Differencing VHD and VHDX images
+  that are not composed: refusals, an absent parent, and the negative controls
 - `tests/test_differencing_parent_format.py` - A differencing parent that
   resolved but is the wrong format (issue #608)
 - `tests/test_failed_output_file.py` - A failed run must remove an

@@ -2378,7 +2378,7 @@ REBASE_OP='src/operations/rebase/src/main.rs'
 REBASE_CARGO='src/operations/rebase/Cargo.toml'
 BENCH_COMPOSES='test_differencing.test_composition.TestDifferencingBenchComposes'
 BENCH_END="${BENCH_COMPOSES}.test_bench_reads_to_the_end_of_the_full_virtual_size"
-REBASE_COMPOSES='test_differencing.test_composition.TestDifferencingRebaseThroughChain'
+REBASE_COMPOSES='test_differencing.test_in_place.TestDifferencingRebaseThroughChain'
 REBASE_DETACH="${REBASE_COMPOSES}.test_rebase_detach_composes_the_differencing_backing_chain"
 REBASE_REFUSAL="${REBASE_COMPOSES}.test_rebase_old_chain_refusal_is_the_typed_message"
 REBASE_TWO_CHAINS="${REBASE_COMPOSES}.test_rebase_onto_a_new_backing_keeps_the_two_chains_apart"
@@ -2491,7 +2491,7 @@ integration_case 'rebase-differencing-refusal-call-site-removed' "${VMM_MAIN}" \
 # purpose, so the mutated walk fails during host-side chain discovery,
 # before KVM is even opened, where the unmutated walk never looked for
 # it at all.
-COMMIT_ANCESTOR='test_differencing.test_composition.TestDifferencingCommitDoesNotOpenTheAncestor'
+COMMIT_ANCESTOR='test_differencing.test_in_place.TestDifferencingCommitDoesNotOpenTheAncestor'
 COMMIT_ANCESTOR_ABSENT="${COMMIT_ANCESTOR}.test_commit_succeeds_when_the_differencing_ancestors_parent_is_absent"
 
 integration_case 'commit-host-capability-reverted-to-supported' "${VMM_MAIN}" \
@@ -2528,9 +2528,9 @@ integration_case 'commit-host-capability-reverted-to-supported' "${VMM_MAIN}" \
 MAP_OP='src/operations/map/src/main.rs'
 MEASURE_OP='src/operations/measure/src/main.rs'
 CHECK_OP='src/operations/check/src/main.rs'
-MAP_REFUSES='test_differencing.test_composition.TestDifferencingMapStillRefuses.test_map_refuses_with_its_own_message'
-MEASURE_REFUSES='test_differencing.test_composition.TestDifferencingRefusal.test_measure_refuses_every_differencing_source'
-CHECK_REFUSES='test_differencing.test_composition.TestDifferencingRefusal.test_check_refuses_every_differencing_source'
+MAP_REFUSES='test_differencing.test_refusal.TestDifferencingMapStillRefuses.test_map_refuses_with_its_own_message'
+MEASURE_REFUSES='test_differencing.test_refusal.TestDifferencingRefusal.test_measure_refuses_every_differencing_source'
+CHECK_REFUSES='test_differencing.test_refusal.TestDifferencingRefusal.test_check_refuses_every_differencing_source'
 
 integration_case 'map-vhd-refusal-removed' "${MAP_OP}" \
     '            if state.disk_type == vhd::DISK_TYPE_DIFFERENCING {' \
@@ -2837,14 +2837,14 @@ VMM_VHDX_OUTPUT='src/vmm/src/vhdx_output.rs'
 ROUND_TRIP='test_create.TestCreateSmoke.test_create_vhd_and_vhdx_differencing_round_trip'
 MISMATCH='test_create.TestCreateSmoke.test_create_vhd_and_vhdx_reject_mismatched_parent_format'
 FIXED_PARENT='test_create.TestCreateSmoke.test_create_vhd_differencing_from_a_fixed_parent'
-DIFF_BACKING='test_differencing.test_composition.TestDifferencingCreateRefusesAsBacking'
+DIFF_BACKING='test_differencing.test_refusal.TestDifferencingCreateRefusesAsBacking'
 DIFF_BACKING="${DIFF_BACKING}.test_create_refuses_a_differencing_backing_file"
 
 # The same-format-child leg: a vpc child offered a differencing VHD
 # parent, and a vhdx child offered a differencing VHDX parent, which
 # DIFF_BACKING above never exercises (it always requests a qcow2
 # child).
-DIFF_BACKING_SAME_FMT='test_differencing.test_composition.TestDifferencingCreateRefusesAsBacking'
+DIFF_BACKING_SAME_FMT='test_differencing.test_refusal.TestDifferencingCreateRefusesAsBacking'
 DIFF_BACKING_SAME_FMT="${DIFF_BACKING_SAME_FMT}.test_create_refuses_a_differencing_backing_file_for_a_same_format_child"
 
 integration_case 'create-op-vhd-parent-identity' "${CREATE_OP}" \
