@@ -1699,6 +1699,7 @@ mod vmdk_split_flat_writer_tests {
     //! Comparison against qemu's own descriptors lives in the Python
     //! suite, which has the pinned cases.
     use super::*;
+    use crate::cli::{Cli, Commands};
     use std::path::PathBuf;
     use tempfile::TempDir;
 
@@ -1732,7 +1733,7 @@ mod vmdk_split_flat_writer_tests {
     /// as clap parses it, which is what the driver is handed.
     fn create_args(output: &Path, size: &str) -> CreateArgs {
         use clap::Parser;
-        let cli = crate::Cli::try_parse_from([
+        let cli = Cli::try_parse_from([
             "instar".as_ref(),
             "create".as_ref(),
             "-f".as_ref(),
@@ -1744,7 +1745,7 @@ mod vmdk_split_flat_writer_tests {
         ])
         .expect("clap parse");
         match cli.command {
-            crate::Commands::Create(args) => args,
+            Commands::Create(args) => args,
             other => panic!("expected Create, got {other:?}"),
         }
     }

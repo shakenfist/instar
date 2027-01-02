@@ -1863,6 +1863,8 @@ VMM_OUTPUT_EXTENTS_LIB='src/vmm/src/output_extents.rs'
 VMM_CHAIN_DISCOVERY_LIB='src/vmm/src/chain_discovery.rs'
 VMM_CHAIN_DEVICES_LIB='src/vmm/src/chain_devices.rs'
 VMM_IMAGE_INPUT_LIB='src/vmm/src/image_input.rs'
+VMM_REBASE_LIB='src/vmm/src/commands/rebase.rs'
+VMM_COMMIT_LIB='src/vmm/src/commands/commit.rs'
 
 rust_case 'vmm-data-device-written-unmarked' "${VMM_CHAIN_DEVICES_LIB}" \
     '            guest_mem.write_obj(
@@ -2450,7 +2452,7 @@ integration_case 'rebase-compressed-buf-aliases-chain-caches' "${REBASE_OP}" \
 # one chain and is unaffected, which is the point: the detach cases
 # above keep passing and only the two-chain test fails, so it is that
 # test, not them, that reaches the multi-segment path at all.
-integration_case 'rebase-second-chain-gets-no-segment' "${VMM_MAIN}" \
+integration_case 'rebase-second-chain-gets-no-segment' "${VMM_REBASE_LIB}" \
     '        if count > 0 {
             segments.push(shared::ChainSegment {
                 first: written as u32,
@@ -2472,7 +2474,7 @@ integration_case 'rebase-second-chain-gets-no-segment' "${VMM_MAIN}" \
 # end of the function and into the next one's doc comment, which made
 # the case BROKEN whenever that unrelated comment was edited. The
 # `("rebase", ...)` argument pair is what makes this unique.
-integration_case 'rebase-differencing-refusal-call-site-removed' "${VMM_MAIN}" \
+integration_case 'rebase-differencing-refusal-call-site-removed' "${VMM_REBASE_LIB}" \
     '    if serial_decoder.last_differencing_refusal.is_some() {
         return Err(serial_decoder
             .differencing_refusal_error("rebase", DifferencingComposition::Supported)
@@ -2494,7 +2496,7 @@ integration_case 'rebase-differencing-refusal-call-site-removed' "${VMM_MAIN}" \
 COMMIT_ANCESTOR='test_differencing.test_in_place.TestDifferencingCommitDoesNotOpenTheAncestor'
 COMMIT_ANCESTOR_ABSENT="${COMMIT_ANCESTOR}.test_commit_succeeds_when_the_differencing_ancestors_parent_is_absent"
 
-integration_case 'commit-host-capability-reverted-to-supported' "${VMM_MAIN}" \
+integration_case 'commit-host-capability-reverted-to-supported' "${VMM_COMMIT_LIB}" \
     '    let backing_chain_full = discover_backing_chain(
         &resolved_backing_path,
         backing_origin,

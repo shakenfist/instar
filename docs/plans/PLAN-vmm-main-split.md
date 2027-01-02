@@ -179,8 +179,8 @@ The target layout, all under `src/vmm/src/`:
 | `commands/<name>.rs` | One subcommand: its `*Args`, config, launch, result decoding, rendering and tests |
 
 `commands/<name>/` replaces the single file where one would pass 1,500
-lines. That is certain for `create` and `info`, and likely for `map`
-and `bench`, whose tests are about as long as their code.
+lines. That is certain for `create`, `info` and `snapshot`, and likely
+for `map` and `bench`, whose tests are about as long as their code.
 
 ### Rules for every move
 
@@ -224,8 +224,8 @@ and `bench`, whose tests are about as long as their code.
 | 1. Guards and move checker | [PLAN-vmm-main-split-phase-01-guards.md](PLAN-vmm-main-split-phase-01-guards.md) | Complete | `1b1e8353` (#1227) |
 | 2. Guest VM and serial | [PLAN-vmm-main-split-phase-02-guest-vm.md](PLAN-vmm-main-split-phase-02-guest-vm.md) | Complete | `4e8dfe28` (#1233) |
 | 3. Sizes and outputs | [PLAN-vmm-main-split-phase-03-outputs.md](PLAN-vmm-main-split-phase-03-outputs.md) | Complete | `be3486d2` (#1237) |
-| 4. Chain, info probe and inputs | [PLAN-vmm-main-split-phase-04-chain.md](PLAN-vmm-main-split-phase-04-chain.md) | In progress | |
-| 5. CLI and in-place subcommands | PLAN-vmm-main-split-phase-05-in-place.md | Not started | |
+| 4. Chain, info probe and inputs | [PLAN-vmm-main-split-phase-04-chain.md](PLAN-vmm-main-split-phase-04-chain.md) | Complete | `458aec2a` (#1241) |
+| 5. CLI and in-place subcommands | [PLAN-vmm-main-split-phase-05-in-place.md](PLAN-vmm-main-split-phase-05-in-place.md) | In progress | |
 | 6. Reading subcommands | PLAN-vmm-main-split-phase-06-reading.md | Not started | |
 | 7. Writing subcommands | PLAN-vmm-main-split-phase-07-writing.md | Not started | |
 | 8. Documentation | PLAN-vmm-main-split-phase-08-docs.md | Not started | |
@@ -301,10 +301,13 @@ which discovery reaches through the info probe, so it goes to `chain.rs`.
 
 Plan at medium effort. `cli.rs` and the `commands/` directory, then
 `config`, `resize`, `rebase`, `commit`, `amend`, `bitmap` and
-`snapshot`. `config` goes first as the smallest proof of the pattern.
-`parse_resize_size` and `ParsedResizeSize` go with `resize`, and
-`image_format_from_u32` with `commit`. `action_str`, which `resize` and
-`amend` share, needs a home outside `commands/`.
+`snapshot`. `cli.rs` goes first, so that what moves later imports the CLI
+types from their final place. Until phase 7 it imports the `*Args`
+structs that have not moved yet from the crate root. `config` follows as
+the smallest proof of the pattern. `parse_resize_size`,
+`ParsedResizeSize` and `action_str` go with `resize`, and
+`image_format_from_u32` with `commit`. `snapshot` keeps its renderer in
+`snapshot/render.rs`.
 
 ### Phase 6: Reading subcommands
 
@@ -321,7 +324,8 @@ question 2. `run_convert` and `execute_convert` carry at least ten
 mutation cases between them. The file holding `execute_convert` is likely to
 exceed 1,500 lines because of that one function; if it does, its
 baseline entry says so. `create_recorded_size` goes with `create` and
-`MAX_CLUSTER_SIZE` with `convert`. At the end `main.rs` has no entry in
+`MAX_CLUSTER_SIZE` with `convert`. At the end `cli.rs` imports nothing
+from the crate root, and `main.rs` has no entry in
 `tools/source-size-baseline`.
 
 ### Phase 8: Documentation
@@ -813,8 +817,8 @@ After a sub-agent completes, the management session verifies:
 We will know when this plan has been successfully implemented
 because the following statements will be true:
 
-* `main.rs` holds only module declarations, `main`, `run` and the
-  exit-code error, and has no entry in `tools/source-size-baseline`.
+* `main.rs` holds only module declarations, `main` and `run`, and has no
+  entry in `tools/source-size-baseline`.
 * Each module's purpose can be stated in one sentence, and
   `docs/reading-guide.md` gives an order to read them in.
 * Both vCPU guards read the whole crate and report as many vCPUs and
@@ -877,6 +881,9 @@ intend to do aligns with that plan.
       not make it readable.
     * `src/vmm/src/chain.rs` (4,064 lines) and `backing.rs` (3,314) are
       the next largest files in the crate.
+    * `fetch::scope` reads the CLI types, so `fetch`, `cli` and
+      `commands` depend on each other in a circle. Only `run` calls it,
+      so moving it out of `fetch` would end that.
     * `create_single_image_chain` is marked `#[allow(dead_code)]` as
       not currently called. Decide whether to delete it.
     * `DeviceSet`'s `len`, `is_empty` and `get`, and `DMA_POOL_BASE`, are
