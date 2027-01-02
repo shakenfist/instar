@@ -91,7 +91,10 @@ The default can also be set via `convert.sparse` in the config file.
 
 - **raw** (default) - Flat raw output
 - **qcow2** - QCOW2 v3 output with 16-bit refcounts, configurable cluster
-  size (512 bytes to 64KB, default 64KB), optional zlib compression (`-c`)
+  size (512 bytes to 64KB, default 64KB), optional zlib compression (`-c`).
+  With `-c`, clusters are packed at sector granularity; a cluster whose
+  compressed form would not be smaller is stored uncompressed, so an
+  incompressible image does not grow.
 - **vmdk** - VMDK monolithicSparse output (default), streamOptimized
   with `-c`, monolithicFlat with `--subformat monolithicFlat`, or a split
   image with `--subformat twoGbMaxExtentFlat` or

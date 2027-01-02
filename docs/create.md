@@ -1282,6 +1282,10 @@ without `-f`, so the matrix comparison naturally agrees on both sides.
   partial file.
 - Refactor convert to call into `crates/create/` for the metadata
   emission step.
+- Relax the `--sector-size=512` enforcement. `crates/create`'s
+  `MetadataPlan` entries are 512-byte aligned but not always aligned to
+  larger sector sizes, so create currently requires a 512-byte sector;
+  lifting it needs the planner to emit coalesced sector-sized writes.
 
 For the per-format metadata layouts implemented today, see
 `src/crates/create/src/lib.rs` (the `plan_qcow2` / `plan_vmdk` /
