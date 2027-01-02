@@ -661,11 +661,15 @@ while the rebuilt header still declares fewer entries.
 
 A grow that only rewrites the header and a shrink both carry the
 oversized table through the header rebuild unchanged, so those succeed.
+So does a grow whose target table is larger than the declared one: it
+copies the table into the larger region and keeps the extra entries.
 Supporting the image in the refusing flavour instead would mean sizing
 that region from whichever table is larger and refcounting the result,
 which is why it is a refusal and not a carry.
 
-The operator sees "the image's metadata is internally inconsistent or
+A table long enough to spill past the staged-block budget is refused
+earlier, with the scratch-too-small error instead. Otherwise the
+operator sees "the image's metadata is internally inconsistent or
 changed between the host's pre-probe and the guest's read ... retry the
 operation, or run `instar check` if the image may be corrupt". For this
 image neither helps: it is consistent, so a retry refuses again and

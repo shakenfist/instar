@@ -852,20 +852,16 @@ fn grow_refuses_an_l1_slice_shorter_than_the_entry_count() {
 
 #[test]
 fn grow_refuses_an_l1_table_longer_than_the_target_region() {
-    // The mirror of the short-slice case above, and the one the planner used to index past:
-    // a header may declare an `l1_size` far larger than its virtual size needs, because the
-    // parser bounds it only by qemu's absolute QCOW_MAX_L1_SIZE and qemu itself refuses only
-    // a table too *small*. `decide_action` then reaches L1AndRefcountGrow with the refcount
-    // tables growing and the L1 not, so the region is sized for the smaller target while the
-    // staged table is longer, and the copy overruns it. At 512-byte clusters each L1 entry
-    // covers 32 KiB, so 512 MiB needs 16384 entries and one more than that is the smallest
-    // table that overruns.
+    // The mirror of the short-slice case above. A header may declare an `l1_size` far larger
+    // than its virtual size needs (qemu refuses only a table too *small*), and `decide_action`
+    // then reaches L1AndRefcountGrow with the refcount tables growing and the L1 not. The
+    // planner refuses on the entry count, which catches both a table that overruns the rebuilt
+    // L1 region and a shorter one that merely sits in the region's cluster slack while the
+    // rebuilt header declares fewer entries.
     let (bytes, header) = build_starting_image(1 << 20, 512);
-    // (target size, entries the staged table claims). The second case leaves cluster slack:
-    // 16380 entries round up to the same 256-cluster region, so 16382 entries fit it
-    // byte-wise and the old copy succeeded while the rebuilt header declared fewer, silently
-    // orphaning live entries. It is what distinguishes the entry-count bound from a bound on
-    // the region.
+    // (target size, entries the staged table claims). At 512-byte clusters each entry covers
+    // 32 KiB: 512 MiB needs 16384 entries, so 16385 overruns the region; 16380 entries round up
+    // to the same 256-cluster region as 16382, so the second case fits byte-wise.
     for (target_size, oversized_entries) in [
         (512u64 << 20, 16385u32),
         ((512u64 << 20) - 4 * (32 << 10), 16382u32),

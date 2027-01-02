@@ -113,8 +113,11 @@ pub(crate) fn compute_append_requirements(
 /// before invoking [`plan_resize_qcow2`].
 ///
 /// The planner's refusal of an L1 longer than the target table is
-/// deliberately not mirrored here: the query stays a classification,
-/// and the operator-visible outcome is the same either way.
+/// deliberately not mirrored here: the query classifies rather than
+/// validates. A modest overshoot surfaces as the planner's
+/// `HeaderMismatch`; an extreme one is refused earlier, with
+/// `ScratchTooSmall`, because the old L1 region alone exceeds
+/// `QCOW2_MAX_REQUIRED_BLOCKS`.
 pub(crate) fn compute_grow_query(
     q: &Qcow2ResizeGrowQuery<'_>,
 ) -> Result<Qcow2GrowQueryResult, ResizeError> {
