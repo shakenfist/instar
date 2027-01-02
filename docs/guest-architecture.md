@@ -22,7 +22,7 @@ summarised in [How the design was reached](commentary/prototypes.md).
 ## Components
 
 Instar is built as separate binaries, which share only the layout of the
-types in `src/shared/`:
+types in `src/shared/` and the serial wire types in `crates/guest-protocol`:
 
 | Where | What it is |
 |-------|------------|
@@ -30,6 +30,7 @@ types in `src/shared/`:
 | `src/core/` | The guest's runtime: boot, virtio, the call table and the exception handlers |
 | `src/operations/` | One guest binary per sandboxed operation |
 | `src/crates/` | Format parsers and operation planners, linked into the guest operations and, where the host needs them, the VMM |
+| `crates/guest-protocol` | The typed guest-to-host messages carried over serial (the repo-root `crates/`, not `src/crates/`) |
 | `src/shared/` | The ABI between host, core and operation: call table, config and result structs, memory map |
 | `src/fetch/` | The separate sandboxed fetcher for remote inputs |
 
@@ -349,8 +350,9 @@ the IDT stops a future recurrence from being silent.
 
 The issue describes the build as `opt-level = "z"` with `lto = true`.
 Each guest manifest asked for that, but cargo ignores a `[profile]` in a
-workspace member, so no guest was ever built that way. Look for a
-reproducer under the default profile.
+workspace member, so the current guests are built with the default
+profile. Look for a reproducer there, and under the settings the issue
+names.
 
 Two explanations were tested and discarded before the IDT was written,
 and neither is worth testing again:

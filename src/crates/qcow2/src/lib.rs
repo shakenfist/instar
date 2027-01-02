@@ -248,7 +248,7 @@ pub unsafe fn compress_cluster_zlib(
 
     // CompressorOxide is ~200KB, so it lives at the provided scratch
     // address. `new` returns it by value and nothing guarantees the copy
-    // is elided, so the stack must have room for one as well.
+    // is elided, so the stack must have room for one as well, which the guest's 4 MiB stack has.
     let compressor = compressor_mem as *mut CompressorOxide;
     core::ptr::write(compressor, CompressorOxide::new(flags));
 

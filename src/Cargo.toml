@@ -6,7 +6,8 @@ exclude = ["fuzz"]
 # Cargo reads [profile] tables from this file only, and ignores one in a
 # member's manifest with no more than a warning. There is none, so the host
 # and the guest binaries all build with the default release profile. Adding
-# one changes the guest's codegen, which has been miscompiled before (#375).
+# one changes the guest's codegen, which has been miscompiled before (#375). A per-guest change belongs
+# in `[profile.release.package.<name>]` here, not in the member manifest.
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

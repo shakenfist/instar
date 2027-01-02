@@ -44,10 +44,10 @@ must equal `OPERATION_LOAD_ADDR` in `src/shared/src/lib.rs`.
 ### 2. Write `Cargo.toml`
 
 Start from `src/operations/copy/Cargo.toml` and change the name and
-description. If the operation has a planner crate of the same name under
-`src/crates/`, the package becomes `<name>-op` with a `[[bin]]` named `<name>`;
-`src/operations/amend/Cargo.toml` shows that shape. Keep
-`[lints] workspace = true`.
+description. Most operations use the package name `<name>-op` with a `[[bin]]`
+named `<name>` (see `src/operations/amend/Cargo.toml` or `map/Cargo.toml`); match
+the majority shape in `src/operations/*/Cargo.toml`, because the `--exclude`
+lists in `scripts/check-rust.sh` name the package. Keep `[lints] workspace = true`.
 
 ### 3. Write `src/main.rs`
 

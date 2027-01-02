@@ -96,11 +96,12 @@ Every string is a null-terminated `*const u8`.
 | `send_progress` | operation, current `u64`, total `u64`, percent `u32` |
 | `send_error` | operation, device, sector `u64`, status `u32` |
 | `send_complete` | operation, bytes processed `u64`, success `bool` |
-| `debug_print` | message; always printed |
-| `verbose_print` | message; printed only with `--verbose` |
+| `debug_print` | message; always written to the debug port |
+| `verbose_print` | message; a no-op in the guest unless the config's verbose bit is set |
 
 Use `shared::should_report_progress` rather than interpreting the interval
-yourself. Prefer `verbose_print` for diagnostics; see the `verbose-print` skill.
+yourself. Either way the host only shows guest output at debug log level, that
+is with `--verbose`. Prefer `verbose_print` for diagnostics; see the `verbose-print` skill.
 
 ## Configuration
 
@@ -112,7 +113,9 @@ yourself. Prefer `verbose_print` for diagnostics; see the `verbose-print` skill.
 
 Each returns a `ConfigResult { ptr: *const u8, len: usize }`. `len` is 0 when
 there is no chain or output config. Check the config's magic with `is_valid()`
-before trusting it:
+before trusting it. The config page is `OPERATION_CONFIG_MAX_SIZE` (4 KiB) and
+each config struct has a compile-time assertion that it fits, so add one when
+you write a new struct; the next page is the chain config.
 
 ```rust
 let config_result = (call_table.get_operation_config)();
