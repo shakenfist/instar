@@ -531,9 +531,385 @@ Not read:
 
 ### Values from the fetcher
 
+Read at `develop` commit `12c07cde`: the host decodes four message types
+from `instar-fetch`, with 20 header fields between them.
+
+Two functions receive from the fetcher, both in the `fetch-protocol`
+crate. `recv_reply`, called by `FetchClient::open` and
+`FetchClient::exchange`, receives through `SeqPacketSocket::recv`.
+`FetchClient::drain_exchange` receives through
+`SeqPacketSocket::recv_with_fds`. No function in the `vmm` crate
+receives from the socket itself. The buffers hold 32 bytes for an init
+reply, `READ_REPLY_LEN` (24) plus the accepted block size for a read
+reply, and 32 bytes for a drain reply. A datagram longer than its buffer
+is an error, and an empty one means the peer has closed and is an
+`UnexpectedEof` error.
+
+An error while reading or draining is stored by the client, and later
+calls on the same client return an error without sending anything. One
+`FetchClient::read_at` has a deadline of `DEFAULT_REPLY_TIMEOUT` (60 s)
+over all its exchanges. A drain has `pour_deadline`: 60 s plus one
+second for each MiB of the spool cap.
+
+A field is counted once per message it appears in. The payload that
+follows a `ReadReply` header is image content rather than a field. It
+has a row and is not in the count.
+
+| Message | Field | Used in | Use |
+|---|---|---|---|
+| `InitReply` | `magic` | `InitReply::decode` | comparison: with `MAGIC`, else `BadMagic` |
+| `InitReply` | `version` | `InitReply::decode` | comparison: with `VERSION` (2), else `VersionMismatch` |
+| `InitReply` | `status` | `Status::from_u32`; `status_error`, called by `FetchClient::open` | comparison, control flow, exit status: any value but `Ok` ends the open with the error in the status table below, and the input is not opened |
+| `InitReply` | `block_size` | `InitReply::accepted_block_size`, called by `FetchClient::open`; `FetchClient::fetch`; `ReadReply::decode` | comparison, allocation, length, loop bound: compared with `MIN_BLOCK_SIZE` (512), with multiples of `BLOCK_SIZE_GRANULARITY` (512) and with the ceiling `negotiate_block_size` derives from the host's own socket buffer, at most `DEFAULT_BLOCK_SIZE` (65536); then sizes the receive buffer, is the largest chunk one read request asks for, and is the ceiling `ReadReply.length` is compared with |
+| `InitReply` | `capacity` | `InitReply::accepted_capacity`, `FetchClient::read_at`; then the consumers listed below | size, length, comparison, loop bound: compared with `MAX_SOURCE_CAPACITY` (`i64::MAX`); in `read_at`, the part of a read past it is filled with zeros and not requested |
+| `InitReply` | `flags` | `InitReply::decode` | comparison: with zero, else `ReservedNotZero` |
+| `ReadReply` | `opcode` | `ReadReply::decode` | comparison: with `OPCODE_READ` (1), else `UnknownOpcode` |
+| `ReadReply` | `flags` | `ReadReply::decode` | comparison: with zero, else `ReservedNotZero` |
+| `ReadReply` | `length` | `ReadReply::decode`; `FetchClient::exchange` | comparison, length: with the accepted block size, then with the number of bytes that follow the header, where fewer is `PayloadTruncated` and more is `TrailingBytes`; the payload it delimits is then compared with the chunk length requested, where a difference is an error |
+| `ReadReply` | `status` | `Status::from_u32`; `status_error`, called by `FetchClient::exchange` | comparison, control flow, exit status: any value but `Ok` fails the read; `Ok` also resets the count of unanswered replacement connections through `Reconnector::progressed` |
+| `ReadReply` | `id` | `FetchClient::exchange` | comparison: with the identifier of the request in flight, where a difference is an error |
+| `ReadReply` | payload, not counted | `FetchClient::fetch`, then the caller of `FetchClient::read_at` | copied into the caller's buffer. `BackingStore::read_at` is that caller. It serves `VirtioBlockDevice::do_read`, which puts the bytes in guest memory, and the two host-side readers in the next section, `reads_as_vmdk_descriptor` and `run_measure` |
+| `ReconnectRequest` | `opcode` | `ReconnectRequest::decode`, called by `recv_reply` and `FetchClient::drain_exchange` | comparison, control flow, host action: a 24-byte datagram with `OPCODE_RECONNECT` (4) is a request for a connection; see below |
+| `ReconnectRequest` | `flags` | `ReconnectRequest::decode` | comparison: with zero |
+| `ReconnectRequest` | `attempt` | `answer_reconnect` | printed in the stderr line written when the dial fails |
+| `ReconnectRequest` | `id` | `answer_reconnect` | echoed in the `ReconnectReply` |
+| `DrainReply` | `opcode` | `DrainReply::decode` | comparison: with `OPCODE_DRAIN` (5), else `UnknownOpcode` |
+| `DrainReply` | `flags` | `DrainReply::decode` | comparison: with zero, else `ReservedNotZero` |
+| `DrainReply` | `status` | `Status::from_u32`; `status_error`, called by `FetchClient::drain_exchange` | comparison, control flow, exit status: any value but `Ok` ends the spooled open through `pour_failed` |
+| `DrainReply` | `id` | `FetchClient::drain_exchange` | comparison: with the identifier of the request in flight |
+| `DrainReply` | `written` | `FetchClient::drain_to`, then `spool::agree` | comparison: with the spool file's length as the host measured it |
+
+The arithmetic: 6 + 5 + 4 + 5 = 20 fields, and the table has 20 field
+rows and one payload row.
+
+Where `InitReply.capacity` goes after `FetchClient::open`:
+
+- `RemoteSource::attach_client` gives it to `ReadProgress::new`, which
+  prints progress as a fraction of it.
+- `BackingStore::open_remote` stores it as the store's `capacity` and
+  `current_size`.
+- For a `file://` input, `open_info_input` returns it as `device_size`.
+  `apparent_size` and `disk_size` come from `std::fs::metadata` on the
+  path.
+- For an `http://` or `https://` input read in place, `open_info_input`
+  returns it as both `device_size` and `apparent_size`, with no
+  `disk_size`.
+- For a spooled input it is compared with the spool cap in
+  `open_spooled_input` and with the measured length in `agree`, and is
+  printed by `pour_into`. It is not used as a size after that.
+
+`device_size` is the size `VirtioBlockDevice::new` rounds up to whole
+sectors and advertises, in `run_info`, `run_copy`, `run_check`,
+`run_measure`, `run_map`, `run_snapshot_list` and, through
+`image_input`, in `compare`, `convert`, `dd` and `bench`. A guest request
+is compared with the rounded figure before it is served. `run_info` also
+writes it into the guest's configuration, and `run_measure` uses it as
+the source length it sends the guest. `apparent_size` is rounded up to a
+sector by `sector_rounded_length` in `describe_standalone_image` and
+becomes the virtual size of a raw or unknown image, and so the output
+size in `execute_convert`. It is also the image's `actual_size` when the
+guest reports zero. In `print_info_result` it is the file length, which
+is printed, and compared with the guest's `actual_size`.
+
+The `Status` values. `Status::from_u32` maps the number and
+`status_error` turns it into an `io::Error` with a fixed sentence. The
+fetcher sends no text on the socket.
+
+| Value | Name | `io::ErrorKind` on the host |
+|---|---|---|
+| 0 | `Ok` | none |
+| 1 | `BadRequest` | `InvalidInput` |
+| 2 | `Unsupported` | `Unsupported` |
+| 3 | `OutOfRange` | `InvalidInput` |
+| 4 | `ShortRead` | `UnexpectedEof` |
+| 5 | `IoError` | `Other` |
+| 6 | `NotFound` | `NotFound` |
+| 7 | `Forbidden` | `PermissionDenied` |
+| 8 | `RangeUnsupported` | `Unsupported` |
+| 9 | `SourceChanged` | `Other` |
+| 10 | `Network` | `ConnectionAborted` |
+| 11 | `Timeout` | `TimedOut` |
+| 12 | `NotPinnable` | `Unsupported` |
+| 13 | `Redirected` | `Unsupported` |
+| 14 | `Overloaded` | `Other` |
+| 15 | `NoContentLength` | `Unsupported` |
+| any other | none | `InvalidData`, as `ProtocolError::UnknownStatus` |
+
+`ProtocolError` has 20 variants, and each becomes an `io::Error` of kind
+`InvalidData`. Thirteen can arise from a fetcher's datagram:
+`ShortDatagram`, `TrailingBytes`, `BadMagic`, `VersionMismatch`,
+`UnknownOpcode`, `UnknownStatus`, `ReservedNotZero`, `LengthTooLarge`,
+`PayloadTruncated`, `BlockSizeTooSmall`, `BlockSizeMisaligned`,
+`CapacityTooLarge` and `DescriptorCount`. `BlockSizeUnusable` comes from
+the host's own socket buffer size. The other six, `OffsetOverflow`,
+`UnknownScheme`, `FieldTooLong`, `FieldEmpty`,
+`FieldNotPrintableAscii` and `TargetNotAbsolute`, belong to requests the
+host builds and the fetcher decodes.
+
+What a `ReconnectRequest` does. `recv_reply` tests every datagram
+against `ReconnectRequest::decode` first and returns one that does not
+decode to its caller's own decoder. One that does goes to
+`Replacements::reconnect`, and on to `answer_reconnect`, which dials the
+address the host resolved and pinned when it opened the input
+(`PinnedEndpoint::connect`). The number of dials since the
+fetcher last answered with what was asked for is compared with
+`MAX_UNANSWERED_CONNECTIONS` (4). Each
+dial's time limit is the smallest of `CONNECT_TIMEOUT` (10 s), what is
+left of `UNANSWERED_BUDGET` (30 s), and what is left of the read's
+deadline. For a `file://` source, which has no reconnector, and during
+a drain, a `ReconnectRequest` is an error.
+
+Descriptors the host gives the fetcher:
+
+| Function | How | What |
+|---|---|---|
+| `spawn::start_fetcher` | across `exec`, at descriptor 3 (`CHILD_SOCKET_FD`) | the fetcher's end of the `SOCK_SEQPACKET` pair |
+| `spawn::start_fetcher` | across `exec`, at descriptor 4 (`CHILD_FILE_FD`), `file://` only | the input file, opened read-only by `open_regular_file`, which tests `is_file` on the open descriptor |
+| `connect::open_remote_source` | `send_with_fds`, with the `OpenRequest` | the connected TCP socket |
+| `connect::answer_reconnect` | `send_with_fds`, with an `Ok` `ReconnectReply` | a replacement TCP socket |
+| `FetchClient::drain_exchange` | `send_with_fds`, with the `DrainRequest` | the spool file, opened for reading, writing and appending |
+
+Descriptors the host receives: `FetchClient::drain_exchange` is the one
+host caller of `recv_with_fds`. It passes `MAX_PASSED_FDS` (1) and
+`expect_fd_count` compares the number received with zero. Anything
+received is held as an `OwnedFd` and closed on return. Init and read
+replies are received with no control buffer.
+
+The spool file, used when `--spool` is given:
+
+- `cap_for` sets the cap to the smaller of `SPOOL_CEILING` (16 GiB) and
+  the filesystem's free space less 8 MiB, and refuses a directory with
+  less than 16 MiB free. The cap is also the fetcher's `RLIMIT_FSIZE`.
+- `SpoolFile::create` makes `instar-spool-{pid}-{16 hex digits}.tmp` in
+  that directory with `create_new`, `O_NOFOLLOW`, `O_NOCTTY`,
+  `O_APPEND` and mode `0600`. The digits are random.
+- `pour_into` sends the descriptor, waits for the `DrainReply`, and
+  drops the `RemoteSource`, which waits for the fetcher to exit. Then
+  `SpoolFile::measure` takes the length with `fstat` on the host's own
+  descriptor.
+- `agree` compares three figures, the declared capacity, the `written`
+  count and the measured length, and returns an error unless all three
+  are equal.
+- The measured length is the length passed to
+  `BackingStore::open_spooled`, and the `device_size` and
+  `apparent_size` of the input. The content is read back by
+  `BackingStore::read_at` through the descriptor `SpoolFile::create`
+  opened. The name is not opened again.
+- `SpoolCleanup` removes the file by name through `remove_output_file`
+  when the store is dropped.
+
+Other channels:
+
+- Exit status. `RemoteSource::wait_out_the_grace` polls for the exit for
+  up to two seconds, after which `Drop` sends `SIGKILL` and waits. An
+  ordinary exit code is not consulted. A terminating signal makes
+  `reaped_fetcher_note` print a line, whose wording depends on the
+  signal, and in `pour_failed` a `SIGXFSZ` selects the size-limit
+  sentence. Neither changes instar's exit status.
+- Standard error. Inherited under `--verbose` and otherwise
+  `/dev/null`. The host does not read it. Standard input and output are
+  `/dev/null`.
+
+Not read:
+
+- The fetcher's own side, `src/fetch`, beyond a search for what it
+  receives and its use of the environment.
+- The guest's use of the capacity the device advertises.
+- The `fetch-protocol` encoders for requests the host sends, beyond
+  which descriptors go with them, and the crate's fuzz targets and
+  tests.
+- `VirtioBlockDevice` beyond its constructor, its capacity registers and
+  the comparison of a request with the capacity.
+
 ### Host-side parses of image bytes
 
+Read at `develop` commit `12c07cde`: the non-test code in `src/vmm/src`
+reads and interprets bytes of an image, or of a file an image names, at
+the first 11 rows below. The twelfth row is a read whose bytes are kept
+and not interpreted.
+
+"Argument" is a path the operator gave. "Walked" is a path that came out
+of an image and was resolved by `chain::validate_backing_path`. Opens go
+through `backing::open_input`, or `backing::open_image_file` in the
+`probe_` functions, unless the row says otherwise.
+
+| Function | What it reads, and the bound | Parser | Values used, and the use | Subcommands |
+|---|---|---|---|---|
+| `chain::peek_is_vmdk_descriptor_from` and its wrapper `peek_is_vmdk_descriptor` | One read of up to 64 bytes at offset 0 of an argument or walked file, when `fstat` says it is a regular file | none: compared with `VMDK_DESCRIPTOR_MAGIC` | the yes or no answer: comparison, control flow. Yes sends the image to the descriptor resolver, or is a refusal in `run_measure` and `run_map` | `info`, `check`, `measure`, `map`, and everything that calls `discover_backing_chain` |
+| `chain::resolve_vmdk_flat_descriptor_from` and its wrapper `resolve_vmdk_flat_descriptor` | The whole descriptor from offset 0, regular file only, up to `MAX_DESCRIPTOR_BYTES` (65536) plus one byte; a longer one is refused, as is one that is not UTF-8 | `vmdk::line_is_parent_hint`, `vmdk::parent_hint_from_line`, `vmdk::parse_descriptor_extents` | parent hint: path, control flow, loop bound (the next file the chain walk visits). Extent file name: path, through `validate_backing_path`, then opened and measured. Extent sectors, times 512 with overflow checked: size, length (the span in the guest's extent table, and part of the virtual size). Extent kind: comparison, control flow (only `FLAT` and `SPARSE` go on). Extent start sector: comparison with zero. Number of extents: comparison with `vmdk::MAX_EXTENTS`, allocation, loop bound. Access mode: parsed, not used | `info`, and everything that calls `discover_backing_chain` |
+| `chain::read_sparse_extent_header` | The first `vmdk::HEADER_FULL_SIZE` (79) bytes of each `SPARSE` extent file a descriptor names, walked, regular file only | `u32::from_le_bytes` for the magic, compared with `vmdk::VMDK4_MAGIC`; `vmdk::Vmdk4HeaderFull::parse` | capacity: size (the extent's share of the virtual size). Overhead: comparison with the extent file's padded length in `chain_devices::layout_descriptor_extents`, a refusal. Grain size: comparison with zero, then printed as the cluster size | as the row above; `info --chain` reads it again through `chain_print::chain_member_cluster_size` |
+| `chain::holds_dmg_trailer`, and `peek_is_dmg_from` and `peek_is_dmg` which call it | The last 1024 bytes, or the whole file if shorter, of an argument; the position comes from the `fstat` length | `shared::format_detection::detect_dmg_koly_offset`, `shared::format_detection::dmg_sector_count` | the yes or no answer: control flow, exit status. `run_check` returns 63; `run_measure`, `run_map` and `probe_resize_target` refuse | `check`, `measure`, `map`, `resize` |
+| `chain::peek_is_qcow2_v3`, and `chain::head_is_qcow2_v3` which it shares with `run_measure` | One read of 8 bytes at offset 0. For a path, through `std::fs::File::open`. For a URL, `run_measure` reads them with `BackingStore::read_at` | none: the magic is compared and the version taken with `u32::from_be_bytes` | version: comparison with 3, which decides whether the bitmaps figure is printed; output text only | `measure` |
+| `fetch::input::reads_as_vmdk_descriptor` | As many bytes as `VMDK_DESCRIPTOR_MAGIC` at offset 0 of a URL input, through `BackingStore::read_at` | none: compared with the magic | the yes or no answer: comparison, control flow, a refusal | `info`, `check`, `measure`, `map`, `compare`, `convert`, `dd`, `bench` |
+| `probe_rebase_target` | One read of up to 4096 bytes at offset 0 of the overlay, an argument | `shared::format_detection::detect_format_from_header` unless `-f` is given; `qcow2::QcowHeader::parse` or `vmdk::Vmdk4Header::parse` | format: comparison, control flow. Virtual size and cluster size: size, written into the rebase guest's configuration | `rebase` |
+| `probe_resize_target` | One read of up to 4096 bytes at offset 0 of the image, an argument; when the format was detected as raw, the last 512 bytes and then the DMG row above; for VHD, the last 512 bytes | `detect_format_from_header` unless `-f` is given, `shared::format_detection::detect_vhd_footer`, `qcow2::QcowHeader::parse`, `vmdk::Vmdk4Header::parse`, `vhd::VhdFooter::parse`, and the next row for VHDX | format: comparison, control flow, host action (raw is resized by the host with `set_len`, others by a guest). Virtual size: size, comparison (the base of a `+` or `-` size, the grow or shrink test, the guest's configuration). Extended-L2 bit: control flow in the guest's configuration. For raw the virtual size is the file length | `resize` |
+| `probe_vhdx_virtual_size` | 4 KiB at 0x10000 and at 0x20000; 64 KiB at 0x30000; then the metadata region, at the offset the region table gives and for the smaller of its stated length and 1 MiB. A file shorter than 0x50000 bytes is refused, and the end of the metadata read is compared with the file length | `vhdx::VhdxHeader::parse`, `vhdx::parse_region_table`, `vhdx::parse_metadata_region` | header validity: control flow (neither valid is a refusal). Metadata region offset: offset. Metadata region length: length, allocation. Virtual disk size: size, as the row above. Logical sector size: comparison with 512 and 4096, and the multiple the new size is tested against | `resize` |
+| `probe_amend_target` | One read of up to 4096 bytes at offset 0 of the image, an argument | `detect_format_from_header` unless `-f` is given; `qcow2::QcowHeader::parse` | format: comparison, control flow. Cluster size, version, refcount width, compatible and incompatible feature bits, virtual size: written into the amend guest's configuration | `amend` |
+| `probe_bitmap_target` | One read of up to 4096 bytes at offset 0 of the image, an argument; then a second read from offset 0 of one cluster, where the cluster size is clamped to between 4096 bytes and 2 MiB | `detect_format_from_header`, `qcow2::QcowHeader::parse`, `qcow2::parse_header_extensions`, `qcow2::autoclear_features` | format: comparison, control flow. Cluster size: length, allocation, and the guest's configuration. Version, refcount width, virtual size, autoclear and incompatible feature bits, bitmap count, bitmap directory offset and size: written into the bitmap guest's configuration | `bitmap` |
+| `output_finish::NoCreateFinish::measure` | Less than one output sector from the existing target of a raw or flat `--no-create`, at the end of the output, with `read_exact_at` | none: the bytes are not interpreted | the bytes are written back to the same place by `NoCreateFinish::apply`, after the device and inode numbers are compared. Listed because the host reads and keeps them | `convert`, `dd` |
+
+Callers of `discover_backing_chain`: `run_info` (with `--chain`),
+`run_check` (with `--chain` or for a descriptor), `confirm_backing_opens`
+(`check`), `run_rebase`, `run_commit`, and `resolve_image_input`, which
+serves `compare`, `convert`, `dd` and `bench`.
+
+The image's other bytes reach the guest through
+`VirtioBlockDevice::do_read` and `BackingStore::read_at`, which copy
+them and do not look at them.
+
+The completeness check searched the non-test lines of `src/vmm/src` for
+each pattern. A hit is a matching line.
+
+| Pattern | Hits | In a row above | Not a parse, and why |
+|---|---|---|---|
+| `qcow2::` | 7 | 7 | 0 |
+| `vmdk::` | 45 | 13 | 32: the layout of output files, in `vmdk_create.rs` (26) and `vmdk_convert.rs` (6) |
+| `vhd::` | 2 | 1 | 1: `vhd::chs_rounded_size`, output size arithmetic in `execute_convert` |
+| `vhdx::` | 20 | 4 | 16: output layout and limits, in `compute_output_capacity` (3), `execute_convert` (2), `measure_error_detail` (2), `fixed_vhdx_geometry` (2), `create_error_message` (2) and `vhdx_output.rs` (5) |
+| `dmg::`, `luks::`, `vdi::`, `parallels::`, `qcow1::`, `raw::` | 0 | 0 | 0 |
+| `format_detection` | 9 | 7 | 2: `use` lines that import constants |
+| `from_le_bytes`, `from_be_bytes` and `from_ne_bytes` | 6 | 2 | 4: random bytes for a name in `spool_file_name`, guest register reads in `read_mmio_data` (2), and a serial frame length in `SerialDecoder::add_byte` |
+| `read_exact` | 11 | 8 | 3: `BackingStore::read_at` (2) and `read_concatenated`, which carry bytes to a caller |
+| `read_exact_at` | 1 | 1 | 0 |
+| `read_at` | 5 | 2 | 3: the definition, its remote arm, and `VirtioBlockDevice::do_read` |
+
+A further search for `.read(`, `read_to_end`, `read_to_string` and
+`.take(` gave 57 hits. The ones that read an image are in the rows
+above. The others are open options, iterator and `Option` methods, event
+descriptors, the configuration files, passphrase files, the guest
+binaries and the trust anchor. The `vmm` crate depends on four format
+crates, `qcow2`, `vmdk`, `vhd` and `vhdx`, and on `shared`.
+
+Not read:
+
+- The parsers themselves, in the four format crates and in
+  `shared::format_detection`, apart from `vmdk::parse_descriptor_extents`
+  and `vmdk::parse_extent_line`. Which fields each function returns is
+  taken from its use in the host.
+- What the guest does with the values written into its configuration.
+- Code that reads an image through a name the patterns do not match.
+
 ### Environment
+
+Read at `develop` commit `12c07cde`: non-test code reads the process
+environment, the executable's path, the working directory, the
+temporary directory or the home directory at 13 places, 12 in
+`src/vmm/src` and one in `src/fetch/src`. The 12 agree with the
+`environment` rows `tools/ci/list-host-file-access.py` prints for the
+`vmm`.
+
+| Call | Function | What it decides |
+|---|---|---|
+| `env::var("INSTAR_BIN_DIR")` | `runtime_files::get_binary_dir` | the directory the guest binaries and `instar-fetch` are taken from |
+| `env::current_exe` | `runtime_files::get_binary_dir` | the second and last choice for the same directory |
+| `env::var_os("INSTAR_FETCH_ALLOW_LOOPBACK")` | `fetch::address::Allowance::from_environment` | whether an `http://` or `https://` input may resolve to a loopback address. `1`, `true`, `yes` and `on`, in any case, allow it and print a notice. An empty value, `0`, `false`, `no` and `off` do not. Any other value does not, and prints a notice |
+| `env::var_os("INSTAR_FETCH_TRUST_ANCHOR")` | `fetch::input::trust_anchor` | the path of one DER certificate that replaces the compiled-in roots. Opened with `File::open`, read up to `MAX_TRUST_ANCHOR_LEN` (16384) plus one byte, refused when longer or empty, sent to the fetcher in the `OpenRequest`, and announced on stderr |
+| `env::current_dir` | `config::expand_backing_allowlist` | what `$CWD` in the backing allowlist stands for |
+| `dirs::home_dir` | `config::load_config` | where the user configuration file is |
+| `dirs::home_dir` | `config::validate_config_files` | the same, for `config --validate` |
+| `env::temp_dir` | `run_resize_guest` | the directory of a stub file; see below |
+| `env::temp_dir` | `run_amend_guest` | the same |
+| `env::temp_dir` | `run_rebase_guest` | the same |
+| `env::temp_dir` | `run_measure` | the same |
+| `env::temp_dir` | `open_create_stub_input` | the same |
+| `env::args_os` | `main` of `instar-fetch` | the fetcher's own arguments, which `spawn::start_fetcher` builds |
+
+`fetch/mod.rs` also reads `INSTAR_BIN_DIR`, with `env::var_os`, in
+`test_support::fetcher_binary`. That module is `#[cfg(test)]`, and the
+value is where a test looks for the `instar-fetch` binary to start.
+
+The order in `get_binary_dir`:
+
+1. `INSTAR_BIN_DIR`, when it is set and is valid UTF-8, as written.
+2. The directory of the running executable, when it holds `core.bin`.
+3. `/usr/lib/instar`, when it holds `core.bin`.
+4. The directory of the running executable.
+
+`get_binary_path` joins a fixed file name to the result and works the
+directory out again on each call. `guest_vm::load_guest_binary` opens
+`core.bin` and the operation's own `.bin` file with `File::open`, reads
+each to its end, and the caller copies them into guest memory.
+`spawn::start_fetcher` runs `instar-fetch` from the same directory with
+`Command::new`.
+
+One other program is run. `version::detect_qemu_version` runs
+`qemu-img --version`, found through `PATH`, when `info`, `map` or
+`snapshot` is given no `--qemu-version`. The version in its output
+selects an output profile, which decides which lines and keys are
+printed. When it cannot be run or its output does not parse, the newest
+profile is used.
+
+The configuration files are `/etc/instar/config` and then
+`~/.config/instar/config`, both TOML, read by `config::load_config`. Both
+paths are absolute, and neither depends on the working directory or the
+image. A value in the second replaces the same value from the first, and
+a list is replaced whole. `load_config` merges each file it can read and
+parse. `config --validate` reads both files and prints any error.
+
+| Setting | What it decides | Read by |
+|---|---|---|
+| `security.backing-path-allowlist` | The directories a file named by an image may be in. Default `$IMAGE_DIR`, the image's own directory. `$CWD` is the working directory. Any other entry is used as written, so a relative one is relative to the working directory | `chain::validate_backing_path` and `chain::validate_backing_write_target`, for `info`, `check`, `rebase`, `commit`, `compare`, `convert`, `dd` and `bench` |
+| `security.max-chain-depth` | How many images a chain may hold. Default 16 | `chain::check_chain_depth`, in `discover_backing_chain` |
+| `convert.sparse` | Whether `convert` skips zero ranges when neither command-line flag is given. Default true | `run_convert` |
+| `global.output-format`, `global.ignore-quirks`, `global.qemu-version`, `global.output`, `global.verbose`, `convert.progress`, `copy.skip-zeros`, `copy.verify` | Nothing but what `config` prints | `config::format_config` |
+
+Files created under the temporary directory:
+
+| Function | Name | When |
+|---|---|---|
+| `run_resize_guest` | `instar-resize-stub-{pid}-{nanos}` | every `resize` done by a guest |
+| `run_amend_guest` | `instar-amend-stub-{pid}-{nanos}` | every `amend` |
+| `run_rebase_guest` | `instar-rebase-stub-{pid}-{nanos}` | a `rebase` with no backing chain to attach |
+| `run_measure` | `instar-measure-stub-{pid}-{nanos}` | `measure --size` |
+| `open_create_stub_input` | `instar-create-stub-{pid}-{nanos}` | a `create` done by a guest with no backing file |
+
+The five follow one pattern. `{pid}` is the process id and `{nanos}` the
+wall clock in nanoseconds. The file is opened with `create_new`, read
+and write, with the default mode, set to one sector with `set_len`, and
+closed. It is opened again by name, read-only, with
+`BackingStore::open`, and attached as the guest's first input device. A
+guard removes it by name with `remove_file` when it is dropped. The
+spool file is not under the temporary directory. Its directory is the
+one `--spool` names.
+
+Anything else taken from outside the command line:
+
+- Umask. It is neither read nor set. Files are created with mode `0644`
+  (`created_files.rs`, `vmdk_convert.rs`, `backing.rs`), `0600` (the
+  spool file) or the library default, each less the umask.
+- Resource limits. The host's own are neither read nor set.
+  `confine::set_hard_limit` sets four in the fetcher between `fork` and
+  `exec`: processes 0, core size 0, open files 8, and file size, which
+  is the spool cap when spooling.
+- Signals. `io_thread::arm_kick_signal` installs a handler for
+  `SIGUSR1` that does nothing. The I/O thread sends that signal to the
+  vCPU thread to end `KVM_RUN`. No other handler is installed by
+  instar's own code.
+- The terminal. `progress::redraws_on_stderr` asks whether stderr is a
+  terminal, which, with the log level, decides whether the progress line
+  is redrawn there.
+- The logger. `escape::init_logger` takes its level from `--verbose` and
+  does not use the `env_logger` constructors that read `RUST_LOG`.
+- Name resolution. `connect::resolve` uses the system resolver through
+  `to_socket_addrs`, and the address policy judges the answers.
+- The kernel. `KernelConfinement::probe` asks what confinement the
+  kernel offers, and `guest_vm::setup_cpuid` gives the guest the
+  processor features KVM reports.
+- The clock and the random number generator. The clock names the stub
+  files and dates a new snapshot. The generator names the spool file and
+  supplies key material and identifiers for LUKS output.
+
+Not read:
+
+- What the libraries read for themselves: `clap`, `env_logger` and its
+  colour support, `dirs`, the C library's resolver, and the Rust
+  runtime. `env::temp_dir` and `dirs::home_dir` are taken as the
+  directories they return.
+- `src/fetch/src` beyond the search for these calls.
+- The packaging, which decides what is installed in `/usr/lib/instar`
+  and who may write there.
+- The passphrase files and other paths given as arguments, which are on
+  the command line and so outside this section.
 
 ### History
 
@@ -571,6 +947,10 @@ in the reference.
 | Reference | Severity | Component | State |
 |-----------|----------|-----------|-------|
 | GHSA-mpjw-7844-6frw | High | `vmm`: output files of `convert`, `dd` and `create` | Draft advisory. Confirmed by reading, not yet reproduced. Phase 2 reproduces it |
+| #1262 | Low | `vmm`: configuration loading | Public issue, since the behaviour is already documented. Confirmed by reading |
 
 Other candidates the sub-agents raised are held by the management
 session until the phase that owns them has verified each.
+
+**Bugs that are not findings** are filed as ordinary issues as they
+are seen, as the master plan now says: #1261.
