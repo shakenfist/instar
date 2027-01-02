@@ -111,6 +111,15 @@ pub(crate) fn compute_append_requirements(
 /// pre-classification (action + required block indices) the guest
 /// needs to stage exactly the right slice of refcount-block bytes
 /// before invoking [`plan_resize_qcow2`].
+///
+/// The planner's refusal of an L1 longer than the target table is
+/// deliberately not mirrored here: the query classifies rather than
+/// validates. A modest overshoot surfaces as the planner's
+/// `HeaderMismatch`; an extreme one is refused earlier with
+/// `ScratchTooSmall`, either because the old L1 region spans more
+/// refcount blocks than `QCOW2_MAX_REQUIRED_BLOCKS` holds or, for a
+/// larger table still, because the guest cannot stage it inside
+/// `EXISTING_STATE_LIMIT` before this query runs.
 pub(crate) fn compute_grow_query(
     q: &Qcow2ResizeGrowQuery<'_>,
 ) -> Result<Qcow2GrowQueryResult, ResizeError> {
