@@ -53,10 +53,6 @@
       "sha": "7996c5c5c79e221d7c5bda08e9592bc73c3491c6",
       "date": "2026-12-26"
     },
-    ".devcontainer/rust-lint/Dockerfile": {
-      "sha": "40be83d3e7c6d3d77f86fd1d7459846da1c9c43a",
-      "date": "2026-12-26"
-    },
     ".github/actionlint.yaml": {
       "sha": "610b7168fc6dddaa024480362a4121c873d2cc3c",
       "date": "2026-12-28"

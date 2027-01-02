@@ -113,18 +113,6 @@
       "author": "mikal"
     },
     {
-      "path": ".devcontainer/rust-lint/Dockerfile",
-      "author": "mikal"
-    },
-    {
-      "path": ".devcontainer/rust-lint",
-      "author": "mikal"
-    },
-    {
-      "path": ".devcontainer",
-      "author": "mikal"
-    },
-    {
       "path": ".github/workflows/agent-context.yml",
       "author": "mikal"
     },
