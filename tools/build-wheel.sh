@@ -25,7 +25,7 @@ STAGE_DIR=$(mktemp -d)
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
 if ! command -v maturin >/dev/null 2>&1; then
-    echo "Error: maturin not found. Run this inside the release build image ('make wheel')." >&2
+    echo "Error: maturin not found. Run this inside the release build image ('make wheel'). If you did, the image predates the wheel build: remove it (docker image rm -f instar-release) and re-run." >&2
     exit 1
 fi
 

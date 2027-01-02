@@ -305,7 +305,7 @@ wheel: build-devcontainer
 	    exit 1; \
 	fi
 	@echo "Building the PyPI wheel..."
-	@python3 -I tools/package-readme.py --output "$(SRC_DIR)/vmm/wheel-readme.md" "$(SRC_DIR)/vmm/LICENSE"
+	@python3 -I tools/package-readme.py --output "$(SRC_DIR)/vmm/wheel-readme.md"
 	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
 	docker run --rm \
 		-u "$(shell id -u):$(shell id -g)" \
@@ -332,7 +332,7 @@ clean-instar:
 		rm -rf "$(SRC_DIR)/target" 2>/dev/null || true; \
 		find "$(SRC_DIR)" -maxdepth 1 -name "*.bin" -delete 2>/dev/null || true; \
 	fi
-	@rm -rf "$(SRC_DIR)/vmm/wheel-data" "$(SRC_DIR)/vmm/wheel-readme.md"
+	@rm -rf "$(SRC_DIR)/vmm/wheel-data" "$(SRC_DIR)/vmm/wheel-readme.md" "$(SRC_DIR)/vmm/LICENSE"
 	@echo "Clean complete."
 
 # Show how to run instar

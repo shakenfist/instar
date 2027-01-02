@@ -201,7 +201,7 @@ RUN --mount=type=cache,target=/build/.cargo/registry,sharing=locked \
 # of its own. It goes to /usr/local/bin, on PATH for whatever uid the
 # build runs as.
 COPY requirements.txt /build/wheel-requirements.txt
-RUN pip3 install --quiet --require-hashes -r /build/wheel-requirements.txt
+RUN pip3 install --quiet --no-cache-dir --require-hashes -r /build/wheel-requirements.txt
 
 # Verify installation (mirrors the dev image's final check, minus the
 # test/fuzz tools this image intentionally omits).

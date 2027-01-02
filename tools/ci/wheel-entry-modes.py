@@ -5,6 +5,9 @@ A wheel carries one executable bit per file, not a mode, so this reports that
 bit for every entry under `*.data/data/lib/instar/`. tools/build-wheel.sh
 compares the output with the modes the packaging manifest gives the same files.
 
+Runs inside the release build image, so it must stay Python 3.9-compatible and
+stdlib-only.
+
 Usage: wheel-entry-modes.py WHEEL
 """
 
