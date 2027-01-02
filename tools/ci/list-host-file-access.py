@@ -65,9 +65,9 @@ dispatcher as a free `run` in a `main.rs`, so a split that moves `run` or
 `main` to another module has to change `find_reach`.
 
 The crates the host links but DEFAULT_SOURCES does not list, `shared` and the
-format crates, are `no_std`, so a `std::fs` or `libc` file call cannot compile
-there and the compiler is the guard. A crate that loses `no_std` has to be
-added to DEFAULT_SOURCES.
+format crates, depend on neither `std` nor `libc` (`no_std` alone would not keep
+`libc` out), so neither a `std::fs` nor a `libc` file call can be written there.
+A crate that gains either dependency has to be added to DEFAULT_SOURCES.
 
 `--reach` adds two columns to each line, and `--unreached` prints, with the same
 columns, only the lines whose first added column is empty:
@@ -182,7 +182,6 @@ ACCESS = {
     'env::var_os': ENVIRONMENT,
     'env::current_dir': ENVIRONMENT,
     'env::current_exe': ENVIRONMENT,
-    'env::home_dir': ENVIRONMENT,
     'env::temp_dir': ENVIRONMENT,
     'dirs::home_dir': ENVIRONMENT,
 }
@@ -559,6 +558,9 @@ def classify(call):
         access = METHODS[method]
         if access == EITHER and PATH_RECEIVER.search(call.text):
             access = NAME
+        # from_raw_fd is an associated function, written File::from_raw_fd(..),
+        # so it is not rendered as a method call. The kind is part of a site's
+        # printed identity: do not make it uniform.
         return 'from_raw_fd' if method == 'from_raw_fd' else f'.{method}()', access
 
     keyed = KEYED_BY_ARGUMENT.match(call.text)

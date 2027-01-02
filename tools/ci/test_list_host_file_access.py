@@ -132,8 +132,10 @@ class ListHostFileAccessTest(unittest.TestCase):
     def test_the_receiver_decides_the_class_of_a_shared_method(self):
         found = self.sites(self.in_function('file.metadata()?;', 'overlay_path.metadata()?;',
                                             'Path::new(name).is_file();', 'dir.path().exists();',
-                                            'candidate.exists();', 'file.sync_all()?;'))
-        self.assertEqual([site.access for site in found], ['either', 'name', 'name', 'name', 'either', 'descriptor'])
+                                            'candidate.exists();', 'file.sync_all()?;',
+                                            'PathBuf::from(x).exists();'))
+        self.assertEqual([site.access for site in found],
+                         ['either', 'name', 'name', 'name', 'either', 'descriptor', 'name'])
 
     def test_a_method_name_shared_with_a_non_file_is_listed_only_where_the_vocabulary_says(self):
         found = self.sites(self.in_function('stats.lock()?;', 'buffer.set_len(8);', 'stream.try_clone()?;'))
@@ -160,6 +162,11 @@ class ListHostFileAccessTest(unittest.TestCase):
 
     def test_a_test_module_with_no_readable_end_is_kept(self):
         found = self.sites('#[cfg(test)]\nmod checks {\n    fn a() {}\n }\n' + OPEN)
+        self.assertEqual([site.function for site in found], ['read_it'])
+
+    def test_a_function_marked_for_tests_is_listed(self):
+        # A documented limitation: only modules and files are recognised as test code.
+        found = self.sites('#[cfg(test)]\n' + OPEN)
         self.assertEqual([site.function for site in found], ['read_it'])
 
     def test_a_module_that_is_not_for_tests(self):
