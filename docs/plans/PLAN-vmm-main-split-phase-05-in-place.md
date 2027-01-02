@@ -298,6 +298,8 @@ wrong once it has moved. No check fails on them.
 | `docs/commentary/reading-order.md`, near 21, and `docs/reading-guide.md`, near 95, 127 and 132 | Describe `main.rs` as it was |
 | `docs/security-audits.md` | Several places. Decide whether a dated audit should be changed at all |
 | `tests/test_bitmap.py`, near 1023; `tests/test_resize.py`, near 898 | Name `main.rs` |
+| `src/vmm/src/chain_devices.rs`, near 26 | Says two guards in `main.rs` use `shared::MAX_CHAIN_DEVICES`. They are now in `commands/rebase.rs` and `commands/commit.rs` |
+| `src/vmm/src/fetch/scope.rs`, near 169 and 475 | Speak of "the host-side probes in `main.rs`". The probes are now in `commands/{resize,rebase,amend,bitmap}.rs` |
 | `run_snapshot_mutating_guest` | "see src/vmm/src/main.rs rebase open path" |
 | `run_snapshot` | "instar takes no image locks". It takes one for the modes that change an image, and none to list. It was wrong before this phase |
 | `run_bitmap` | Names a test, `clap_count_indices_probe`, that does not exist. It did not before this phase either |

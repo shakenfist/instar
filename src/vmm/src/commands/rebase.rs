@@ -2,9 +2,10 @@
 //! overlay, the discovery of its old and new backing chains, and the
 //! guest launch that changes which backing file the overlay names.
 //!
-//! How a chain is walked, and how its images are attached and described
-//! to the guest, is shared with other subcommands and does not belong
-//! here.
+//! Walking a chain, and the primitives that attach and describe its
+//! images, are shared with other subcommands. Deciding that rebase's old
+//! and new chains are two segments rather than one is this module's, and
+//! is done here.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
