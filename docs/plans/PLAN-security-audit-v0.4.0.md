@@ -437,6 +437,11 @@ Runs `PUSH-AUDIT.md` over the union of the recorded landings.
 5. Critical and High are raised with the operator the same day, by
    `AskUserQuestion` or a notification, not left in a report.
 
+A bug that is not a security finding is filed as an ordinary GitHub
+issue the day it is seen, once it has been confirmed by reading, and
+the audit moves on. It is not raised with the operator first and is
+not tracked here: it should be fixed, but not by this plan.
+
 ### How a phase is verified
 
 | Check | What it shows |
