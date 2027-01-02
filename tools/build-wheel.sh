@@ -22,7 +22,9 @@ DATA_DIR="src/vmm/wheel-data"
 LIBDIR="$DATA_DIR/data/lib/instar"
 OUT_DIR="$REPO_ROOT/src/target/wheels"
 STAGE_DIR=$(mktemp -d)
-trap 'rm -rf "$STAGE_DIR"' EXIT
+# The staged payload must not outlive the run: a leftover wheel-data/ is what
+# would let a bare `maturin build` succeed and package stale binaries.
+trap 'rm -rf "$STAGE_DIR" "$DATA_DIR" src/vmm/LICENSE' EXIT
 
 if ! command -v maturin >/dev/null 2>&1; then
     echo "Error: maturin not found. Run this inside the release build image ('make wheel'). If you did, the image predates the wheel build: remove it (docker image rm -f instar-release) and re-run." >&2
@@ -107,6 +109,13 @@ if [ "${#WHEELS[@]}" -ne 1 ]; then
     exit 1
 fi
 WHEEL="${WHEELS[0]}"
+case "$(basename "$WHEEL")" in
+    instar-*-py3-none-manylinux_2_31_x86_64.whl) ;;
+    *)
+        echo "Error: wheel is named $(basename "$WHEEL"); expected instar-*-py3-none-manylinux_2_31_x86_64.whl" >&2
+        exit 1
+        ;;
+esac
 
 # Everything below reads the wheel's own copies rather than what went in,
 # so the checks are of the artefact that would be published.

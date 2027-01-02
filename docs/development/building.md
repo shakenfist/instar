@@ -66,8 +66,9 @@ outside the policy's whitelist and name no library search path.
 `tools/build-wheel.sh` checks all three against the wheel's own copies:
 maturin's own policy check (`--auditwheel check`, never `repair`, which
 would bundle bullseye's copy of a library into a wheel where the host's
-belongs) sees only the binary it compiled, so `instar-fetch` has no other
-check. The tag is 2.31 rather than andris's and ryll's 2.28 because 2.31
+belongs) covers only the binary it compiled, so `instar-fetch` gets the
+glibc-floor and search-path checks this script runs but no whitelist check
+of the libraries it links. The tag is 2.31 rather than andris's and ryll's 2.28 because 2.31
 is what this project promises, and because the image that sets it is the
 one carrying the pinned nightly the guest payloads need.
 
@@ -85,8 +86,8 @@ packaging format is in all three or in none.
 
 `src/vmm/pyproject.toml` is the manifest. Two of its choices are worth
 knowing before changing them: `data = "wheel-data"` names a directory the
-build stages and `.gitignore` excludes, so maturin run by hand fails
-rather than building a payload-free wheel; and `readme` cannot point at
+build stages (and removes on exit) and `.gitignore` excludes, so maturin
+run by hand fails rather than building a payload-free wheel; and `readme` cannot point at
 the repository's `README.md`, because maturin refuses a readme outside
 the cargo workspace root and this repository's workspace is `src/`.
 
