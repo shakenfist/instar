@@ -46,7 +46,7 @@ Out:
 - **Any verdict.** The inventory says what the code does, never
   whether that is safe. Whether a site is sound is phase 2's question,
   and whether a field is bounded is phase 3's.
-- **A CI guard over the sites.** Phase 10 builds it. See decision 3.
+- **A CI guard over the sites.** Phase 14 builds it. See decision 3.
 - **Guest-side code.** The guest is assumed compromised, so its
   parsers are in scope only through what the host does with their
   results.
@@ -151,7 +151,7 @@ amendment to the operator.
    would be more precise, and is the choice a reviewer is most likely
    to want. It is declined for three reasons. Every guard in
    `tools/ci` is Python over rustfmt's layout and runs in pre-commit
-   without a toolchain, and phase 10 turns this script into one of
+   without a toolchain, and phase 14 turns this script into one of
    them. Precision buys nothing here, because no site is excused from
    audit by what the script says reaches it. And the reader's known
    weakness, text in block comments and multi-line strings read as
@@ -165,7 +165,7 @@ amendment to the operator.
    did not. Method calls (`.set_len(`, `.metadata()`, `.is_file()`)
    have no namespace, so they are matched by name and may match a type
    that is not a file. Those are kept and marked by hand, not dropped.
-3. **A vocabulary guard now, a site guard in phase 10.** The script's
+3. **A vocabulary guard now, a site guard in phase 14.** The script's
    own unit tests run it over the real source and fail on an
    unclassified call, and `unittest discover -s tools/ci` already runs
    in CI, so a new kind of call cannot arrive unnoticed from the day
@@ -232,7 +232,7 @@ Constraints every brief carries, stated once:
 | 1d | high | fable | none | Write the "Values from the guest" section. Read `crates/guest-protocol/proto/guest.proto` and, for each of the 28 messages, find where the host decodes it and follow every field to its uses. The decode sites are in `serial.rs`, `info_probe.rs` and the subcommand functions in `main.rs`. Give one row per message: its field count, how many fields the host only prints or logs, and how many it acts on. Give one row per field the host acts on: message, field, the function that uses it, and the use, which is one of size, offset, length, loop bound, allocation, path, comparison, control flow, host action, exit status. Follow a field through struct conversions and helper calls until it is printed, dropped or used. Treat `ErrorMessage.operation` markers as fields with a control-flow use, and list each marker the host matches on. The field counts must sum to the number of fields in the `.proto`; state both numbers. This needs a model that can hold `main.rs` and the decode paths at once, and a missed field is one phase 3 never reads. |
 | 1e | high | opus | none | Write three sections. "Values from the fetcher": each field of `InitReply`, `ReadReply`, `ReconnectRequest` and `DrainReply` as parsed by `FetchClient` in `src/crates/fetch-protocol/src/client.rs`, with the function that uses it and the use, in the vocabulary of 1d; also the spool file the fetcher writes through a passed descriptor and what the host reads back from it. "Host-side parses of image bytes": every place non-test `vmm` code calls a format crate (`qcow2::`, `vmdk::`, `vhd::`, `vhdx::`, `dmg::`, `luks::`, `shared::format_detection`) or reads bytes from an image and interprets them, with the function, what is read, the bound on the read, and what each parsed value is then used for. Check completeness by grepping for each crate name and accounting for every hit. "Environment": every `env::var`, `current_exe`, `current_dir` and `home_dir` use, the resolution order of `runtime_files.rs` and of the configuration files, and what each value decides. |
 | 1f | medium | opus | none | Write the "History" section. Do this step last. Record the date, then list every issue labelled `security` with `gh issue list --label security --state all --limit 500` and read each one's title and body. Assign each one class and one component. Derive the classes from the issues and keep them few; start from: path resolved twice, path escapes the allowlist, failure reported as success, in-place writer corrupts its image, host resource exhaustion, parse laxity against the specification, output escaping, oracle about host state, other. Components are the `vmm` modules, the format crates and the operations. Give a table of class by count with the issue numbers, and a table of component by count. For `security-audit`, do not read the issues: count them by the fuzz target or divergence kind in the title. State how many issues each label held when you ran. |
-| 1g | high | management | none | Not delegated: it is a decision. Write the "Coverage" section. Assign every group of sites, every acted-on guest field, every fetcher field, every host-side parse and every environment input to exactly one of phases 2 to 9. Assign every class from 1f to the phase that would have found it. List what has no phase. Put the resulting amendments to the master plan to the operator with `AskUserQuestion`, then edit the master plan as decided. |
+| 1g | high | management | none | Not delegated: it is a decision. Write the "Coverage" section. Assign every group of sites, every acted-on guest field, every fetcher field, every host-side parse and every environment input to exactly one of phases 2 to 13. Assign every class from 1f to the phase that would have found it. List what has no phase. Put the resulting amendments to the master plan to the operator with `AskUserQuestion`, then edit the master plan as decided. |
 | 1h | medium | sonnet | none | Add the script to the list of `tools/ci` scripts in `docs/development/conventions.md`, in the form the entry for `check-run-guest.py` takes, saying that it lists and does not yet guard. Run `pre-commit run --all-files` and `python3 -m unittest discover -s tools/ci -t tools/ci`, and report every failure with its output, including ones this branch did not cause. |
 
 Steps 1a and 1b are sequential. 1c needs both. 1d and 1e need neither

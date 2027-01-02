@@ -137,6 +137,32 @@ name is a candidate for the class. One function makes the only
 `openat2` call, `openat2_no_symlinks` in `backing.rs`, and `main.rs`
 alone holds 13 of the 23 `OpenOptions::new`.
 
+### What the history shows
+
+Phase 1 read the 79 issues that carried the `security` label before
+this audit filed any, and gave each a class. The first draft of this
+plan asked what a hostile image can make the host do, and that turned
+out to be the smaller part of the project's own history:
+
+| Class | Issues | Where |
+|-------|--------|-------|
+| Wrong data read or written, with no error | 14 | mostly guest |
+| An in-place writer corrupts its image | 13 | guest |
+| Parse laxity: an image accepted that should be refused | 11 | mostly guest |
+| Arithmetic that wraps or lands outside the file | 10 | mostly guest |
+| Host exhaustion, hang or panic | 8 | mostly host |
+| A failure reported as success | 7 | mostly host |
+| A path resolved twice | 6 | host |
+| Everything else | 10 | mostly host |
+
+42 of the 79 were in code the guest runs, and 59 were in a class no
+phase of the first draft covered. The sandbox confines a guest bug, so
+none of those reaches the host. But a tool that silently writes a
+damaged image, or says an image is sound when it is not, has failed at
+its purpose whether or not the host was touched. Phases 10 to 13 were
+added for that reason. The count and the issue numbers are in
+[phase 1's inventory](PLAN-security-audit-v0.4.0-phase-01-inventory.md).
+
 ### What already exists to build on
 
 - The threat model in [security.md](../security.md#threat-model), which
@@ -166,9 +192,10 @@ alone holds 13 of the 23 `OpenOptions::new`.
 ## Mission and problem statement
 
 Audit every trust boundary of instar against its own threat model
-before 0.4.0 ships, record only findings that were verified against the
-code, and leave behind a guard for each class found, so that the class
-stays closed after the auditors have gone.
+before 0.4.0 ships, and audit whether it does to an image what it says
+it did. Record only findings that were verified against the code, and
+leave behind a guard for each class of defect, so that the class stays
+closed after the auditors have gone.
 
 The audit finds and records. Fixing is separate work: a finding is
 written down the day it is verified and never waits for its fix, and a
@@ -179,15 +206,17 @@ fix is reviewed as a fix, not as a line item of an audit.
 A finding is a way for something the threat model calls hostile -- an
 image and everything read from it, a directory its sender can write, a
 remote server, a compromised guest, a compromised fetcher -- to make
-the host do something the operator did not ask for. Severity is stated
-in the threat model's terms:
+the host do something the operator did not ask for. It is also a way
+for instar to report success having done something else: an image
+damaged, wrong bytes written or compared, or a failure that never
+reached the exit status. Severity is stated in those terms:
 
 | Severity | Meaning |
 |----------|---------|
 | Critical | Host code execution, or a guest or fetcher escape |
-| High | The host reads, writes, truncates or removes a file the operator did not name, or discloses host data |
-| Medium | Host denial of service, an oracle about host state, or a documented guarantee that does not hold |
-| Low | Defence in depth: nothing reachable today, but one change from it |
+| High | The host reads, writes, truncates or removes a file the operator did not name, or discloses host data. Or an operation exits 0 having lost or corrupted image data |
+| Medium | Host denial of service, an oracle about host state, a failure reported as success with no data lost, or a documented guarantee that does not hold |
+| Low | Defence in depth: nothing reachable today, but one change from it. An image accepted that the specification refuses, where nothing worse follows |
 
 A verdict of sound is a result too, and is recorded with what was read
 to reach it.
@@ -212,8 +241,12 @@ to reach it.
   regression test, and not before.
 - **Pin what was read.** Each phase records the `develop` SHA it
   audited and cites functions, not line numbers.
+- **Name the guard.** Each audit phase ends by saying, for each class
+  it found or was asked to look for, what would stop the class being
+  written again, in the order of preference phase 14 gives. Phase 14
+  builds from that list and does not have to work it out.
 - **Read-only.** An audit phase changes no product code. Phases 1 and
-  10 add tooling and documentation.
+  14 add tooling and documentation.
 
 ## Open questions
 
@@ -237,9 +270,26 @@ to reach it.
    scheduled against a milestone.
 5. **Which model audits?** Decided 2027-01-02: the planner's
    recommendation stands. Opus at high effort by default, and fable
-   for phases 2, 3 and 5, where a finding depends on holding several
-   files and an interleaving in mind at once. Each phase file may
-   revise it for its own steps.
+   for phases 2, 3, 5 and 11, where a finding depends on holding
+   several files and an interleaving, or a whole operation and every
+   image feature, in mind at once. Each phase file may revise it for
+   its own steps.
+6. **Does the audit cover image integrity in guest code?** Decided
+   2027-01-02, on phase 1's count: yes, by a matrix of every image
+   feature against every operation (phase 11), and not by reading
+   every guest writer line by line.
+7. **Does it cover a failure reported as success?** Decided
+   2027-01-02: yes, as a phase of its own (phase 10).
+8. **Does it cover the parsers the guest runs?** Decided 2027-01-02:
+   yes, twice. The March arithmetic and truncating-cast audits are
+   re-run over code added since (phase 12), and each parser is read
+   against its format's specification for checks that are missing
+   (phase 13).
+9. **How is a class kept from coming back?** Decided 2027-01-02: by
+   the strongest means available for the class, not by a CI check
+   alone, and for the classes the history shows as well as the ones
+   this audit finds. Phase 14 holds the order of preference, and every
+   audit phase names the guard its class needs.
 
 ## Execution
 
@@ -254,12 +304,16 @@ to reach it.
 | 7. Output built from image strings | PLAN-security-audit-v0.4.0-phase-07-output.md | Not started | |
 | 8. Encryption and secrets | PLAN-security-audit-v0.4.0-phase-08-encryption.md | Not started | |
 | 9. Build, CI and release | PLAN-security-audit-v0.4.0-phase-09-supply-chain.md | Not started | |
-| 10. Standing guards and the audit record | PLAN-security-audit-v0.4.0-phase-10-guards.md | Not started | |
-| 11. Push audit | PLAN-security-audit-v0.4.0-phase-11-push-audit.md | Not started | |
+| 10. How a run ends | PLAN-security-audit-v0.4.0-phase-10-run-endings.md | Not started | |
+| 11. Image features against operations | PLAN-security-audit-v0.4.0-phase-11-feature-matrix.md | Not started | |
+| 12. Arithmetic since March | PLAN-security-audit-v0.4.0-phase-12-arithmetic.md | Not started | |
+| 13. Parsers against their specifications | PLAN-security-audit-v0.4.0-phase-13-parsers.md | Not started | |
+| 14. Standing guards and the audit record | PLAN-security-audit-v0.4.0-phase-14-guards.md | Not started | |
+| 15. Push audit | PLAN-security-audit-v0.4.0-phase-15-push-audit.md | Not started | |
 
 Phase files are written when each phase is planned. Phase 1 goes
 first because every later phase is scoped from its inventory. Phases 2
-to 9 do not depend on each other and may run in any order once phase 1
+to 13 do not depend on each other and may run in any order once phase 1
 has landed. Phase 2 is next, since today's class lives there and fixes
 for it are in flight. Each audit phase is one pull request holding its
 phase file, with the scope read and the verdicts reached.
@@ -273,7 +327,7 @@ Plan at high effort.
   stat, canonicalize, existence test, remove, truncate, preallocate,
   lock. Each is attributed to the function that makes it, to the
   subcommands that reach it, and to the `PathOrigin` it carries, where
-  it carries one. It is a script and not a list so that phase 10 can
+  it carries one. It is a script and not a list so that phase 14 can
   turn it into a guard. The host side is the `vmm` crate, the host's
   half of `fetch-protocol`, and `guest-protocol`. The fetcher opens
   nothing by name, and the script is what shows that.
@@ -311,6 +365,15 @@ For every subcommand, and for each path it touches:
   allowlist walk and `openat2(RESOLVE_NO_SYMLINKS)`, with no call site
   that derives its origin instead of being told it?
 - For the spool file and any temporary file: who can name it, and when?
+- For each open that takes no `PathOrigin` and calls nothing that
+  does, which phase 1 lists: which rule it is under, and how a reader
+  is meant to know.
+- Is the policy the walk applies the one the operator configured?
+  Every subcommand that discovers a chain must pass the configured
+  allowlist and depth, and `info` must read a backing reference the
+  way discovery does.
+- The write lock: each site that takes it, and each writer phase 1
+  lists that does not go through one.
 
 The in-flight fixes for the three issues are read as part of this
 phase, not assumed correct.
@@ -383,7 +446,10 @@ Plan at medium effort.
 an image can drive a terminal or break a JSON document. Check the
 promise at every place output is produced: human, JSON, `--verbose`,
 debug logging, progress, error text, and the fetcher's standard error.
-Check that nothing interpolates a string past the escaping.
+Check that nothing interpolates a string past the escaping. Check also
+what a refusal tells the image's author about the host: whether an
+error names or distinguishes a path the image could not otherwise
+learn exists.
 
 ### Phase 8: Encryption and secrets
 
@@ -395,9 +461,15 @@ in the output path, the source of randomness, and where a passphrase
 travels -- `argv`, the guest's memory, logs, `--verbose`, a core dump.
 This phase checks use, not the primitives.
 
-### Phase 9: Build, CI and release
+### Phase 9: Build, CI, release and the runtime environment
 
 Plan at medium effort.
+
+- What the host takes from its environment, which phase 1 lists: the
+  directory it loads guest binaries and the fetcher from, the two
+  fetcher variables, the configuration files and what happens when one
+  cannot be applied, the temporary directory, and `qemu-img` run from
+  `PATH` to choose an output profile.
 
 - Workflows: triggers, what runs on a pull request from a fork, token
   permissions, secrets reachable from each job. 13 of the 14 workflows
@@ -408,20 +480,120 @@ Plan at medium effort.
   and what it does not.
 - Release: signing, what is built from what, the packaging manifests.
 
-### Phase 10: Standing guards and the audit record
+### Phase 10: How a run ends
+
+Plan at high effort. Seven historic issues are a failure that was
+reported as success.
+
+For each subcommand, list every way its run can end: the guest sends
+its result, sends none, sends an error, sends a marker, stops, or
+times out; a host read or write fails before, during or after the
+guest; the I/O thread exits; the fetcher fails or disagrees. For each
+ending:
+
+- Does it reach the exit status?
+- Is a result printed, or an output file left in place, that a reader
+  would take as good?
+- Where a result and a failure both arrive, which wins?
+- For a post-pass the host makes after the guest (a truncate, a sync,
+  a descriptor write): does its failure reach the exit status, and
+  does the output say so?
+
+Phase 1's table of guest messages names the seventeen run loops and
+what each does on a missing result.
+
+### Phase 11: Image features against operations
+
+Plan at high effort. Twenty-seven historic issues are an operation
+that met an image feature it did not account for.
+
+Build one matrix. The rows are the features an image can carry, taken
+from the format documentation and the parsers: for qcow2, internal
+snapshots, compressed clusters, extended L2 and subclusters, the zero
+flag in both versions, refcount widths and holes in the refcount
+table, an external data file, dirty bitmaps, encryption, a backing
+file, header extensions and feature bits; and the equivalents for
+VMDK, VHD and VHDX. The columns are the operations that read or write
+an image. Each cell is one of: handled, with the code that handles
+it; refused, with the refusal; or not accounted for. A cell not
+accounted for is a finding when the operation writes, and is recorded
+with what a read returns when it only reads.
+
+The matrix is the deliverable, and it goes into `docs/` so that a new
+feature or a new operation has a row or a column to fill in.
+
+### Phase 12: Arithmetic since March
+
+Plan at high effort. Ten historic issues are a sum, product or offset
+that wrapped or landed outside the file.
+
+Re-run the 2026-03-14 integer arithmetic review and truncating cast
+audit, by the method
+[security-audits.md](../security-audits.md#integer-arithmetic-review)
+records, over what has been added since: about 127,000 lines under
+`src/crates` and `src/operations`, 13,000 under `src/core` and
+`src/shared`, and the host arithmetic phase 1 lists. Every
+calculation on a value read from an image is classified as before.
+The planner crates for `resize`, `rebase` and `commit`, and the
+emitters in `create`, are where the fuzzers found the ten.
+
+### Phase 13: Parsers against their specifications
+
+Plan at high effort. Eleven historic issues are an image accepted
+that the specification, `qemu-img` or another instar command refuses.
+
+For each format instar reads, take the specification and list every
+constraint it places on an image: a field's range, a required
+alignment, regions that must not overlap, a checksum, a reserved
+value. For each, find the check in the parser or record that there is
+none. A specification is cited by section, and what `qemu-img` does
+is measured with the per-version builds in `instar-testdata`, never
+recalled. Where two instar commands read the same structure, they
+must make the same checks.
+
+A constraint with no check is a finding only when something follows
+from its absence. Otherwise it is recorded as a difference from the
+specification.
+
+### Phase 14: Standing guards and the audit record
 
 Plan at high effort.
 
-- For each class that produced a finding, add a check that fails when
-  the class is reintroduced: a CI guard over call sites in the pattern
-  of `check-image-lock-sites.py`, or a test. Each is mutation-checked,
-  so that it is known to fail on the defect it names.
+For every class this audit found, and every class in phase 1's count
+of the history, say what now stops it being written again. The means
+are tried in this order, and a weaker one is used only with the reason
+the stronger ones do not fit:
+
+1. **Make it impossible to write.** A type or an interface under which
+   the mistake does not compile: a handle that carries a descriptor
+   from the open to the last use, so that there is no second name to
+   resolve; a result type that cannot be printed before its failure
+   has been checked.
+2. **Confine it.** A lint that lets the raw operation be written in
+   one module only, so that everything else goes through the checked
+   path. `clippy`'s disallowed-methods list and the namespace tables
+   of `tools/ci/list-host-file-access.py` are the two places to do it.
+3. **Count it.** A CI guard over call sites in the pattern of
+   `check-image-lock-sites.py`, which fails when a site is added that
+   the record does not name.
+4. **Test it.** A regression test for the instance found.
+
+Every guard is mutation-checked, so that it is known to fail on the
+defect it names. Means 1 and 2 change product code, so each is
+proposed here and built under its own plan or issue, like a fix.
+
+Also in this phase:
+
+- A convention in `AGENTS.md` for each class that a person or an agent
+  writing code has to know about, in a line or two, with the detail in
+  `docs/`.
+- An item in `PUSH-AUDIT.md` for each class a reviewer can check for.
 - Record the audit in [security-audits.md](../security-audits.md):
   scope, technique, scale, and each finding that is fixed.
 - Correct [security.md](../security.md) wherever a phase found it
   claiming more than the code does.
 
-### Phase 11: Push audit
+### Phase 15: Push audit
 
 Runs `PUSH-AUDIT.md` over the union of the recorded landings.
 
@@ -935,8 +1107,11 @@ because the following statements will be true:
 * Every finding is fixed, declined in writing, or scheduled against a
   milestone the operator chose.
 * No detail of an unfixed finding is in the repository.
-* Each class that produced a finding has a guard or a test that was
-  shown to fail on the defect.
+* Each class this audit found, and each class in the history, has a
+  stated means of prevention, built or scheduled, and each guard that
+  was built was shown to fail on the defect.
+* The matrix of image features against operations is in `docs/`, with
+  no cell left unfilled.
 * #1085 is closed by phase 3's audit of the pre-launch probes.
 * `docs/security-audits.md` records this audit, and `docs/security.md`
   claims nothing a phase found untrue.
