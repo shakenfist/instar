@@ -1580,7 +1580,9 @@ The 4 marked both are #1246, #1001, #930, #444.
 | Shared: format detection in several operations | 1 | #1001 |
 
 The later phase that would have found each class, going only by the
-scope the master plan states for it:
+scope the master plan states for it. The phases are those of the plan as it
+stood before the amendment this section prompted (phases 10 to 13 were added
+after it); the master plan's Coverage section gives the assignment now:
 
 | Class | Phase | Why |
 |---|---|---|

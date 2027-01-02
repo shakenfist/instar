@@ -645,14 +645,14 @@ jobs:
       # run over adversarial fixtures chosen to be hostile (one that makes
       # a builder raise seeds nothing for any target, not just its own);
       # the stestr timing comparison, which decides whether the nightly
-      # opens a pull request; and the two VMM source guard mutation
-      # suites (test_check_run_guest.py and test_check_vcpu_cpuid.py,
-      # sharing vmm_source_guard.py), which are the only proof those
-      # guards can fail; and test_list_host_file_access.py, one of whose
-      # tests is the only enforcement of the host file-access vocabulary,
-      # so narrowing this step would remove a guard. They live in this discovery run rather than in
-      # steps of their own so a new suite is picked up without editing
-      # the workflow.
+      # opens a pull request; the two VMM source guard mutation suites
+      # (test_check_run_guest.py and test_check_vcpu_cpuid.py, sharing
+      # vmm_source_guard.py), which are the only proof those guards can
+      # fail; and test_list_host_file_access.py, which holds the guard
+      # that the host file-access vocabulary is classified. They live in
+      # this discovery run rather than in steps of their own so a new
+      # suite is picked up without editing the workflow, which also means
+      # narrowing this step would remove a guard.
       - name: Test the tools/ci Python helpers
         if: ${{ !cancelled() && steps.setup.conclusion == 'success' }}
         run: python3 -m unittest discover -s tools/ci -t tools/ci -v

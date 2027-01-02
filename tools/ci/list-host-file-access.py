@@ -35,7 +35,9 @@ functions. Method calls have no namespace, so METHODS matches them by name: a
 `.set_len()` on a `Vec` is listed too, and a method missing from that table is
 not noticed. The `lock` family is left out
 on purpose: the project locks with `libc::fcntl`, so those names match only
-mutexes. A future `File::lock` would go unseen.
+mutexes. `File::lock` is caught by the namespace check, but `.lock()`,
+`.try_lock()` and `.unlock()` on a file would go unseen, since METHODS matches
+by name and a mutex has the same methods.
 
 Known limits:
 
