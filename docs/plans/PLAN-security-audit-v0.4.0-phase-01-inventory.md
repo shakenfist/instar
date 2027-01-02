@@ -309,6 +309,590 @@ Written by steps 1c to 1g.
 
 ### Host file access
 
+Read at `develop` commit `12c07cde`: `tools/ci/list-host-file-access.py`
+lists 232 sites in 123 functions, 102 of class name, 72 descriptor, 46
+either and 12 environment, of which 218 are in `src/vmm/src`, 10 in
+`src/fetch/src`, 4 in `src/crates/fetch-protocol/src` and none in
+`crates/guest-protocol/src`.
+
+`develop` had moved to `4ed7a70e` by the time this was written. Nothing
+under `src/` or `crates/` differs between the two commits, and the
+script prints the same lines, with the same reach, from each. Nor does
+this branch change either directory: the inventory was run on its tree
+at `d646e017`.
+
+A class says what the call does with its operand, as the script's
+docstring defines it: name resolves a file name, descriptor acts on an
+open file, either is a method both have, and environment reads something
+from outside the command line.
+
+| Class | Kinds and number of sites | Total |
+|---|---|---|
+| name | `OpenOptions::new` 23, `Kvm::new` 17, `fs::metadata` 17, `fs::read_to_string` 8, `fs::remove_file` 7, `fs::symlink_metadata` 6, `.canonicalize()` 5, `.exists()` 4, `File::open` 4, `fs::canonicalize` 3, `Command::new` 2, `.is_file()` 1, `fs::read_link` 1, `fs::write` 1, `libc::faccessat` 1, `libc::statvfs` 1, `libc::syscall SYS_openat2` 1 | 102 |
+| descriptor | `.set_len()` 22, `.sync_all()` 15, `.read_at()` 7, `from_raw_fd` 7, `libc::fcntl` 7, `libc::close` 2, `libc::dup2` 2, `libc::posix_fallocate` 2, `.read_exact_at()` 1, `.write_all_at()` 1, `.write_at()` 1, `File::from` 1, `libc::fallocate` 1, `libc::pwrite` 1, `libc::sendmsg` 1, `libc::write` 1 | 72 |
+| either | `.metadata()` 28, `.is_file()` 13, `.exists()` 3, `.is_dir()` 1, `.is_symlink()` 1 | 46 |
+| environment | `env::temp_dir` 5, `dirs::home_dir` 2, `env::var_os` 2, `env::current_dir` 1, `env::current_exe` 1, `env::var` 1 | 12 |
+
+`.exists()` and `.is_file()` are in two classes, because the script puts
+a call whose receiver is spelled as a path in name.
+
+Reconciled with the table in the master plan's Situation section, which
+counts the `vmm` crate alone. Every row agrees, in sites and in files,
+so no difference needs explaining by a named site.
+
+| Call | Master plan | Script | Note |
+|---|---|---|---|
+| `OpenOptions::new` | 23 in 7 files | 23 in 7 files | 13 of them in `main.rs`, as the master plan says |
+| `.metadata()` on a path or a file | 27 in 8 files | 27 in 8 files | 24 on a file and the 3 of `EscapingLogger::log` on a log record; one more, in `FileSource::adopt`, is in the fetcher |
+| `set_len` | 22 in 5 files | 22 in 5 files |  |
+| `fs::metadata` | 17 in 7 files | 17 in 7 files |  |
+| `.is_file()` | 13 in 7 files | 13 in 7 files | one more, in `FileSource::adopt`, is in the fetcher |
+| `canonicalize` | 8 in 3 files | 8 in 3 files | 5 `.canonicalize()` and 3 `fs::canonicalize` |
+| `fs::remove_file` | 7 in 2 files | 7 in 2 files |  |
+| `.exists()` | 7 in 3 files | 7 in 3 files |  |
+| `fs::symlink_metadata` | 6 in 4 files | 6 in 4 files |  |
+| `File::open` | 4 in 4 files | 4 in 4 files |  |
+| `openat2` | 1 in 1 file | 1 in 1 file |  |
+
+The kinds that table lacks are `.is_dir()`, `.is_symlink()`,
+`.read_at()`, `.read_exact_at()`, `.sync_all()`, `.write_all_at()`,
+`.write_at()`, `Command::new`, `File::from`, `Kvm::new`,
+`dirs::home_dir`, `env::current_dir`, `env::current_exe`,
+`env::temp_dir`, `env::var`, `env::var_os`, `from_raw_fd`,
+`fs::read_link`, `fs::read_to_string`, `fs::write`, `libc::close`,
+`libc::dup2`, `libc::faccessat`, `libc::fallocate`, `libc::fcntl`,
+`libc::posix_fallocate`, `libc::pwrite`, `libc::sendmsg`,
+`libc::statvfs` and `libc::write`.
+
+The sites by function. The order follows the files at this commit, root
+by root, so that related functions sit together. The file is not part of
+a site's name. The last column is what `--reach` says, without the
+`run_` prefix, and is an over-approximation by name. Four sets recur:
+
+- all 17: every subcommand the dispatcher names;
+- the 16 guest ones: all but `config`, which starts no guest;
+- the 10 URL ones, which can read a URL: `bench`, `check`, `compare`,
+  `convert`, `copy`, `dd`, `info`, `map`, `measure` and `snapshot`;
+- the 8 chain ones, which discover a backing chain: `bench`, `check`,
+  `commit`, `compare`, `convert`, `dd`, `info` and `rebase`.
+
+`config` reaches 7 sites: the config file ones, and the argument check
+`run` makes before it dispatches, which every subcommand reaches. "The
+fetcher" is `instar-fetch`, a program of its own. `ambiguous` means that
+at least one of the entries is reached only through a name several
+functions share. Two functions are called `clear_nonblock`, and the
+script carries its ordinals across both.
+
+| Root | Function | Kinds and number of sites | Reached from |
+|---|---|---|---|
+| vmm | `open_input` | `OpenOptions::new` 1 | the 16 guest ones |
+| vmm | `open_writable` | `OpenOptions::new` 1 | `commit` |
+| vmm | `openat2_no_symlinks` | `libc::syscall SYS_openat2` 1, `from_raw_fd` 1 | the 16 guest ones |
+| vmm | `open_image_file` | `.metadata()` 1 | the 16 guest ones |
+| vmm | `clear_nonblock` (called by `open_image_file`) | `libc::fcntl` 2 | the 16 guest ones; ambiguous |
+| vmm | `input_length` | `.metadata()` 1 | the 16 guest ones; ambiguous |
+| vmm | `BackingStore::open` | `OpenOptions::new` 1, `.metadata()` 1, `.set_len()` 1 | the 16 guest ones; ambiguous |
+| vmm | `BackingStore::open_concatenated` | `.metadata()` 1, `.is_file()` 1 | `bench`, `check`, `commit`, `compare`, `convert`, `dd`, `rebase` |
+| vmm | `BackingStore::open_concatenated_rw` | `OpenOptions::new` 1, `.metadata()` 1, `.set_len()` 2 | the 16 guest ones; ambiguous |
+| vmm | `BackingStore::open_rw_existing` | `OpenOptions::new` 1 | `amend`, `bench`, `bitmap`, `check`, `commit`, `convert`, `dd`, `rebase`, `resize`, `snapshot` |
+| vmm | `BackingStore::open_rw_file` | `.metadata()` 1 | `amend`, `bench`, `bitmap`, `check`, `commit`, `convert`, `dd`, `rebase`, `resize`, `snapshot` |
+| vmm | `BackingStore::read_at` | `.read_at()` 1 | the 16 guest ones; ambiguous |
+| vmm | `BackingStore::finish_extents` | `.set_len()` 1 | `convert`, `create`, `dd`, `map`, `snapshot`; ambiguous |
+| vmm | `BackingStore::sync` | `.sync_all()` 2 | the 16 guest ones |
+| vmm | `BackingStore::device_capacity` | `.metadata()` 1 | `convert`, `create`, `dd`; ambiguous |
+| vmm | `BackingStore::set_len` | `.set_len()` 1 | the 16 guest ones; ambiguous |
+| vmm | `AllowlistForms::new` | `.canonicalize()` 1 | the 8 chain ones |
+| vmm | `walk_within_allowlist` | `fs::symlink_metadata` 1, `.is_symlink()` 1, `fs::read_link` 1 | the 8 chain ones |
+| vmm | `validate_reference` | `.canonicalize()` 1 | the 8 chain ones |
+| vmm | `read_sparse_extent_header` | `.metadata()` 1, `.is_file()` 1 | the 8 chain ones |
+| vmm | `resolve_vmdk_flat_descriptor_from` | `.metadata()` 1, `.is_file()` 1 | the 8 chain ones |
+| vmm | `peek_is_vmdk_descriptor_from` | `.metadata()` 1, `.is_file()` 1 | `bench`, `check`, `commit`, `compare`, `convert`, `dd`, `info`, `map`, `measure`, `rebase` |
+| vmm | `peek_is_dmg_from` | `.metadata()` 1, `.is_file()` 1 | `check`, `map`, `measure` |
+| vmm | `peek_is_qcow2_v3` | `File::open` 1 | `measure` |
+| vmm | `check_circular_reference` | `.canonicalize()` 1 | the 8 chain ones |
+| vmm | `open_chain_devices_rw` | `fs::metadata` 1 | `bench`, `commit` |
+| vmm | `discover_backing_chain` | `.canonicalize()` 1, `fs::metadata` 2 | the 8 chain ones |
+| vmm | `file_disk_size` | `fs::metadata` 1 | `check`, `compare`, `convert`, `dd`, `info` |
+| vmm | `load_config` | `dirs::home_dir` 1 | the 8 chain ones and `config` |
+| vmm | `load_config_file` | `fs::read_to_string` 1 | the 8 chain ones and `config` |
+| vmm | `expand_backing_allowlist` | `env::current_dir` 1 | the 8 chain ones |
+| vmm | `validate_config_files` | `.exists()` 2, `dirs::home_dir` 1 | `config` |
+| vmm | `validate_config_file` | `fs::read_to_string` 1 | `config` |
+| vmm | `CreatedOutputFiles::open_with` | `fs::symlink_metadata` 1, `OpenOptions::new` 1 | the 16 guest ones; ambiguous |
+| vmm | `CreatedOutputFiles::record_open` | `fs::symlink_metadata` 1 | the 16 guest ones; ambiguous |
+| vmm | `EscapingLogger::log` | `.metadata()` 3 | none: see the unreached sites below |
+| vmm | `Allowance::from_environment` | `env::var_os` 1 | the 10 URL ones |
+| vmm | `reads_as_vmdk_descriptor` | `.read_at()` 1 | `bench`, `check`, `compare`, `convert`, `dd`, `info`, `map`, `measure` |
+| vmm | `open_info_input` | `fs::metadata` 2 | the 10 URL ones |
+| vmm | `trust_anchor` | `env::var_os` 1 | the 10 URL ones |
+| vmm | `trust_anchor_at` | `File::open` 1 | the 10 URL ones |
+| vmm | `check_input_file_type` | `fs::metadata` 1 | all 17 |
+| vmm | `stage_clear_of_child_fds` | `libc::fcntl` 1, `from_raw_fd` 1 | the 10 URL ones |
+| vmm | `clear_nonblock` (called by `open_regular_file`) | `libc::fcntl` 2 | the 16 guest ones; ambiguous |
+| vmm | `open_regular_file` | `OpenOptions::new` 1, `.metadata()` 1, `.is_file()` 1 | the 10 URL ones |
+| vmm | `start_fetcher` | `Command::new` 1, `libc::dup2` 2 | the 10 URL ones |
+| vmm | `writable_directory` | `fs::metadata` 1, `.is_dir()` 1, `libc::faccessat` 1 | none: see the unreached sites below |
+| vmm | `free_space` | `libc::statvfs` 1 | the 10 URL ones |
+| vmm | `SpoolFile::create` | `OpenOptions::new` 1 | the 16 guest ones; ambiguous |
+| vmm | `SpoolFile::measure` | `.metadata()` 1 | the 10 URL ones; ambiguous |
+| vmm | `load_guest_binary` | `File::open` 1 | the 16 guest ones |
+| vmm | `lock_for_write` | `.metadata()` 1, `libc::fcntl` 1 | the 16 guest ones |
+| vmm | `truncate_if_regular` | `.metadata()` 1, `.is_file()` 1, `.set_len()` 1 | the 16 guest ones; ambiguous |
+| vmm | `execute_info_operation_on` | `Kvm::new` 1 | the 8 chain ones |
+| vmm | `IoThread::io_loop` | `libc::close` 1 | the 16 guest ones |
+| vmm | `IoThread::setup_epoll` | `libc::close` 1 | the 16 guest ones |
+| vmm | `protocol_driver` | `fs::metadata` 1 | `info` |
+| vmm | `print_info_result` | `fs::canonicalize` 1 | `info` |
+| vmm | `attach_bench_input` | `fs::metadata` 1 | `bench` |
+| vmm | `run_bench_guest` | `Kvm::new` 1 | `bench` |
+| vmm | `probe_rebase_target` | `.metadata()` 1 | `rebase` |
+| vmm | `run_rebase` | `.exists()` 2 | `rebase` |
+| vmm | `run_commit` | `.exists()` 2, `.canonicalize()` 1, `.metadata()` 1 | `commit` |
+| vmm | `probe_resize_target` | `.metadata()` 1 | `resize` |
+| vmm | `run_resize_raw` | `OpenOptions::new` 1, `.set_len()` 1, `.sync_all()` 1 | `resize` |
+| vmm | `run_resize_nonraw` | `OpenOptions::new` 1, `.set_len()` 1, `.sync_all()` 1 | `resize` |
+| vmm | `run_resize_guest` | `Kvm::new` 1, `env::temp_dir` 1, `OpenOptions::new` 1, `.set_len()` 1 | `resize` |
+| vmm | `ResizeStubInput::drop` | `fs::remove_file` 1 | none: see the unreached sites below |
+| vmm | `run_bitmap` | `OpenOptions::new` 1, `.sync_all()` 1 | `bitmap` |
+| vmm | `run_amend` | `fs::metadata` 1, `OpenOptions::new` 1, `.sync_all()` 1 | `amend` |
+| vmm | `run_amend_guest` | `Kvm::new` 1, `env::temp_dir` 1, `OpenOptions::new` 1, `.set_len()` 1 | `amend` |
+| vmm | `AmendStubInput::drop` | `fs::remove_file` 1 | none: see the unreached sites below |
+| vmm | `run_bitmap_guest` | `Kvm::new` 1, `fs::metadata` 1 | `bitmap` |
+| vmm | `run_rebase_guest` | `Kvm::new` 1, `env::temp_dir` 1, `OpenOptions::new` 1, `.set_len()` 1 | `rebase` |
+| vmm | `RebaseStubInput::drop` | `fs::remove_file` 1 | none: see the unreached sites below |
+| vmm | `run_commit_guest` | `Kvm::new` 1, `fs::metadata` 1 | `commit` |
+| vmm | `run_info` | `Kvm::new` 1, `fs::read_to_string` 1 | `info` |
+| vmm | `run_copy` | `Kvm::new` 1 | `copy` |
+| vmm | `open_check_input` | `fs::metadata` 1 | `check` |
+| vmm | `run_check` | `fs::canonicalize` 1, `Kvm::new` 1 | `check` |
+| vmm | `print_check_result` | `fs::canonicalize` 1 | `check` |
+| vmm | `compare_images` | `Kvm::new` 1, `fs::read_to_string` 2 | `compare` |
+| vmm | `run_convert` | `fs::read_to_string` 3 | `convert` |
+| vmm | `execute_convert` | `fs::metadata` 1, `.is_file()` 1, `Kvm::new` 1, `fs::write` 1, `OpenOptions::new` 3, `.set_len()` 5, `.metadata()` 1 | `convert`, `dd` |
+| vmm | `SizeModeStub::drop` | `fs::remove_file` 1 | none: see the unreached sites below |
+| vmm | `run_measure` | `.read_at()` 1, `env::temp_dir` 1, `OpenOptions::new` 1, `.set_len()` 1, `Kvm::new` 1 | `measure` |
+| vmm | `run_map` | `Kvm::new` 1 | `map` |
+| vmm | `run_snapshot_list` | `Kvm::new` 1 | `snapshot` |
+| vmm | `run_snapshot_mutating_guest` | `fs::metadata` 1, `Kvm::new` 1 | `snapshot` |
+| vmm | `CreateStubInput::drop` | `fs::remove_file` 1 | none: see the unreached sites below |
+| vmm | `open_create_stub_input` | `env::temp_dir` 1, `OpenOptions::new` 1, `.set_len()` 1 | `create` |
+| vmm | `run_create_nonraw` | `fs::metadata` 1, `.is_file()` 1, `OpenOptions::new` 1, `.metadata()` 1, `.sync_all()` 1 | `create` |
+| vmm | `run_create_guest` | `Kvm::new` 1 | `create` |
+| vmm | `create_raw_finalize` | `.set_len()` 1, `libc::posix_fallocate` 1, `.sync_all()` 1 | `create` |
+| vmm | `remove_empty_output` | `fs::symlink_metadata` 1, `.is_file()` 1, `fs::remove_file` 1 | none: see the unreached sites below |
+| vmm | `remove_output_file` | `fs::symlink_metadata` 1, `.is_file()` 1, `fs::remove_file` 1 | the 16 guest ones; ambiguous |
+| vmm | `fill_zeros` | `libc::fallocate` 1 | `create`, `resize` |
+| vmm | `fill_zeros_inner` | `libc::pwrite` 1 | `create`, `resize` |
+| vmm | `apply_preallocation` | `libc::posix_fallocate` 1 | `create`, `resize` |
+| vmm | `check_structured_no_create_target` | `.is_file()` 1 | `convert`, `dd` |
+| vmm | `NoCreateFinish::measure` | `File::open` 1, `.metadata()` 1, `.read_exact_at()` 1 | the 10 URL ones; ambiguous |
+| vmm | `NoCreateFinish::apply` | `.metadata()` 2, `.write_all_at()` 1, `.set_len()` 1 | `convert`, `dd` |
+| vmm | `open_finished_output` | `OpenOptions::new` 1, `.metadata()` 1, `.is_file()` 1 | `convert`, `create`, `dd` |
+| vmm | `flush_one_output` | `.sync_all()` 1 | `convert`, `create`, `dd` |
+| vmm | `get_binary_dir` | `env::var` 1, `env::current_exe` 1, `.exists()` 1 | the 16 guest ones |
+| vmm | `detect_qemu_version` | `Command::new` 1 | `info`, `map`, `snapshot` |
+| vmm | `VirtioBlockDevice::do_read` | `.read_at()` 1 | the 16 guest ones |
+| vmm | `VirtioBlockDevice::do_write` | `.write_at()` 1 | the 16 guest ones |
+| vmm | `SplitOutput::finish` | `OpenOptions::new` 1, `.sync_all()` 1 | `convert`, `dd`, `map`, `snapshot`; ambiguous |
+| vmm | `vmdk_split_create_plan` | `fs::symlink_metadata` 1 | `create` |
+| vmm | `write_vmdk_flat` | `.set_len()` 1, `.sync_all()` 2 | `create` |
+| vmm | `write_vmdk_split_flat` | `.set_len()` 1, `.sync_all()` 2 | `create` |
+| vmm | `run_create_vmdk_split_sparse` | `.sync_all()` 1 | `create` |
+| fetch-protocol | `SeqPacketSocket::pair` | `from_raw_fd` 2 | the 10 URL ones |
+| fetch-protocol | `SeqPacketSocket::send_with_fds` | `libc::sendmsg` 1 | the 16 guest ones; ambiguous |
+| fetch-protocol | `SeqPacketSocket::receive_with_fds` | `from_raw_fd` 1 | the 10 URL ones |
+| fetch | `CachingSource::fetch` | `.read_at()` 1 | the fetcher; ambiguous |
+| fetch | `restrict_filesystem` | `from_raw_fd` 1 | the fetcher |
+| fetch | `adopt_fd` | `libc::fcntl` 1, `from_raw_fd` 1 | the fetcher |
+| fetch | `read_source` | `.read_at()` 1 | the fetcher |
+| fetch | `append` | `libc::write` 1 | the fetcher; ambiguous |
+| fetch | `FileSource::adopt` | `File::from` 1, `.metadata()` 1, `.is_file()` 1 | the fetcher |
+| fetch | `FileSource::read_at` | `.read_at()` 1 | the fetcher; ambiguous |
+
+What each `either` site and each `.set_len()` site acts on, read from
+the code: 46 and 22 sites. Of the 68, 47 act on an open file, 9 on
+metadata from a descriptor, 6 on metadata from a path stat and 3 on a
+path, and 3 on nothing to do with a file. All 22 `.set_len()` sites act
+on an open file, so among the `either` sites alone 25 do. The five sites
+the script had already classed name are also paths: `.exists()` in
+`validate_config_files` (2), `run_rebase` and `run_commit` (1 each, the
+overlay), and `.is_file()` in `check_structured_no_create_target`.
+
+| Function | Kind | Ordinal | Acts on | Receiver |
+|---|---|---|---|---|
+| `open_image_file` | `.metadata()` | 1 | open file | `file` |
+| `input_length` | `.metadata()` | 1 | open file | `file` |
+| `BackingStore::open` | `.metadata()` | 1 | open file | `file` |
+| `BackingStore::open` | `.set_len()` | 1 | open file | `file` |
+| `BackingStore::open_concatenated` | `.metadata()` | 1 | open file | `file` |
+| `BackingStore::open_concatenated` | `.is_file()` | 1 | metadata from a descriptor | `metadata`, from `file.metadata()` |
+| `BackingStore::open_concatenated_rw` | `.metadata()` | 1 | open file | `file` |
+| `BackingStore::open_concatenated_rw` | `.set_len()` | 1 | open file | `file` |
+| `BackingStore::open_concatenated_rw` | `.set_len()` | 2 | open file | `file` |
+| `BackingStore::open_rw_file` | `.metadata()` | 1 | open file | `file` |
+| `BackingStore::finish_extents` | `.set_len()` | 1 | open file | `member.file` |
+| `BackingStore::device_capacity` | `.metadata()` | 1 | open file | `file` |
+| `BackingStore::set_len` | `.set_len()` | 1 | open file | `file`, held by the store |
+| `walk_within_allowlist` | `.is_symlink()` | 1 | metadata from a path stat | `meta.file_type()`, from `fs::symlink_metadata` |
+| `read_sparse_extent_header` | `.metadata()` | 1 | open file | `file` |
+| `read_sparse_extent_header` | `.is_file()` | 1 | metadata from a descriptor | `m`, from `file.metadata()` |
+| `resolve_vmdk_flat_descriptor_from` | `.metadata()` | 1 | open file | `file` |
+| `resolve_vmdk_flat_descriptor_from` | `.is_file()` | 1 | metadata from a descriptor | `descriptor_metadata`, from `file.metadata()` |
+| `peek_is_vmdk_descriptor_from` | `.metadata()` | 1 | open file | `file` |
+| `peek_is_vmdk_descriptor_from` | `.is_file()` | 1 | metadata from a descriptor | the result of `file.metadata()` |
+| `peek_is_dmg_from` | `.metadata()` | 1 | open file | `file` |
+| `peek_is_dmg_from` | `.is_file()` | 1 | metadata from a descriptor | `metadata`, from `file.metadata()` |
+| `EscapingLogger::log` | `.metadata()` | 1 | not a file | `record`, a log record |
+| `EscapingLogger::log` | `.metadata()` | 2 | not a file | `log::Record::builder()`, where it sets a field |
+| `EscapingLogger::log` | `.metadata()` | 3 | not a file | `record`, a log record |
+| `open_regular_file` | `.metadata()` | 1 | open file | `file` |
+| `open_regular_file` | `.is_file()` | 1 | metadata from a descriptor | the result of `file.metadata()` |
+| `writable_directory` | `.is_dir()` | 1 | metadata from a path stat | `metadata`, from `fs::metadata` |
+| `SpoolFile::measure` | `.metadata()` | 1 | open file | `self.file` |
+| `lock_for_write` | `.metadata()` | 1 | open file | `file` |
+| `truncate_if_regular` | `.metadata()` | 1 | open file | `file` |
+| `truncate_if_regular` | `.is_file()` | 1 | metadata from a descriptor | the result of `file.metadata()` |
+| `truncate_if_regular` | `.set_len()` | 1 | open file | `file` |
+| `probe_rebase_target` | `.metadata()` | 1 | open file | `file` |
+| `run_rebase` | `.exists()` | 2 | path | `resolved`, the new backing file |
+| `run_commit` | `.exists()` | 2 | path | `supplied`, the `-b` argument |
+| `run_commit` | `.metadata()` | 1 | open file | `backing_rw_file`, from `open_writable` |
+| `probe_resize_target` | `.metadata()` | 1 | open file | `file` |
+| `run_resize_raw` | `.set_len()` | 1 | open file | `file` |
+| `run_resize_nonraw` | `.set_len()` | 1 | open file | `file` |
+| `run_resize_guest` | `.set_len()` | 1 | open file | `stub_file` |
+| `run_amend_guest` | `.set_len()` | 1 | open file | `stub_file` |
+| `run_rebase_guest` | `.set_len()` | 1 | open file | `stub_file` |
+| `execute_convert` | `.is_file()` | 1 | metadata from a path stat | `meta.file_type()`, from `fs::metadata` |
+| `execute_convert` | `.set_len()` | 1 | open file | `f`, the output opened by name, for `dd` |
+| `execute_convert` | `.set_len()` | 2 | open file | `f`, the output opened by name, for `convert` |
+| `execute_convert` | `.set_len()` | 3 | open file | the output device's `BackingStore`, through `backing_mut()`; `BackingStore::set_len` acts on the file it holds |
+| `execute_convert` | `.set_len()` | 4 | open file | `f`, the flat extent opened by name |
+| `execute_convert` | `.metadata()` | 1 | open file | `f`, from `open_finished_output` |
+| `execute_convert` | `.set_len()` | 5 | open file | `f`, from `open_finished_output` |
+| `run_measure` | `.set_len()` | 1 | open file | `f`, a stub file |
+| `open_create_stub_input` | `.set_len()` | 1 | open file | `stub_file` |
+| `run_create_nonraw` | `.is_file()` | 1 | metadata from a path stat | `md`, from `fs::metadata` |
+| `run_create_nonraw` | `.metadata()` | 1 | open file | `postpass_file` |
+| `create_raw_finalize` | `.set_len()` | 1 | open file | `file` |
+| `remove_empty_output` | `.is_file()` | 1 | metadata from a path stat | `meta`, from `fs::symlink_metadata` |
+| `remove_output_file` | `.is_file()` | 1 | metadata from a path stat | `meta`, from `fs::symlink_metadata` |
+| `NoCreateFinish::measure` | `.metadata()` | 1 | open file | `f` |
+| `NoCreateFinish::apply` | `.metadata()` | 1 | open file | `f`, from the `FinishedOutput` passed in |
+| `NoCreateFinish::apply` | `.metadata()` | 2 | open file | `f`, as the first |
+| `NoCreateFinish::apply` | `.set_len()` | 1 | open file | `f`, from the `FinishedOutput` passed in |
+| `open_finished_output` | `.metadata()` | 1 | open file | `f` |
+| `open_finished_output` | `.is_file()` | 1 | metadata from a descriptor | `file_type`, from `f.metadata()` |
+| `get_binary_dir` | `.exists()` | 1 | path | `candidate.join("core.bin")` |
+| `write_vmdk_flat` | `.set_len()` | 1 | open file | `extent` |
+| `write_vmdk_split_flat` | `.set_len()` | 1 | open file | `extent` |
+| `FileSource::adopt` | `.metadata()` | 1 | open file | `file` |
+| `FileSource::adopt` | `.is_file()` | 1 | metadata from a descriptor | `metadata`, from `file.metadata()` |
+
+Which sites carry a `PathOrigin`. The sites sorted here are the 85 of
+class name other than the 17 `Kvm::new`, and the 3 `either` sites that
+act on a path: 88 in all. That is wider than opens and stats. It
+includes the calls that canonicalise, read a link, remove a file, run a
+program or measure a file system, since each resolves a name.
+
+(a) In a function that takes a `PathOrigin`: 5 sites.
+
+| Function | Sites |
+|---|---|
+| `open_input` | `OpenOptions::new` 1 |
+| `open_writable` | `OpenOptions::new` 1 |
+| `discover_backing_chain` | `.canonicalize()` 1, `fs::metadata` 2 |
+
+Twelve functions take one. The nine others hold no such site:
+`open_image_file`, `resolve_vmdk_flat_descriptor_from`,
+`peek_is_vmdk_descriptor_from` and `peek_is_dmg_from` act on the file
+`open_input` returns, and `BackingChain::new`,
+`open_chain_image_backing`, `execute_info_operation`,
+`execute_info_operation_measured` and `probe_commit_target` store it,
+branch on it or pass it on.
+
+(b) In a function that takes none, where every path it is given comes
+from one of those functions or from the allowlist walk: 4 sites.
+
+| Function | Sites | Where the path comes from |
+|---|---|---|
+| `openat2_no_symlinks` | `libc::syscall SYS_openat2` 1 | handed its path by `open_input` and `open_writable`, and by `open_without_following` for the extents `BackingStore::open_concatenated` is given, which `validate_backing_path` returned |
+| `check_circular_reference` | `.canonicalize()` 1 | `discover_backing_chain` passes the path its walk has reached, and `resolve_reported_parent` passes what `validate_backing_path` returned |
+| `file_disk_size` | `fs::metadata` 1 | the paths are those of a `BackingChain` from `discover_backing_chain`, and extents that `validate_backing_path` returned to `resolve_vmdk_flat_descriptor_from` |
+| `attach_bench_input` | `fs::metadata` 1 | the top image of the `BackingChain` that `discover_backing_chain` built |
+
+(c) Neither: 79 sites. A site is here if any caller passes it a path
+from outside (a) and (b). By source: 39 operator argument, 14 operator
+argument or built by the host, 13 built by the host, 10 configuration or
+environment, 2 read from an image, 1 operator argument or read from an
+image.
+
+| Function | Sites | Source | Where the path comes from |
+|---|---|---|---|
+| `BackingStore::open` | `OpenOptions::new` 1 | operator argument or built by the host | the writable arm only: the output of `copy`, `convert`, `dd` and `create`, or the monolithicFlat extent name `convert` derives from it. The read-only arm goes to `open_image_file` |
+| `BackingStore::open_concatenated_rw` | `OpenOptions::new` 1 | built by the host | split VMDK extent names derived from the output name |
+| `BackingStore::open_rw_existing` | `OpenOptions::new` 1 | operator argument | the image an in-place operation was given, or the `--no-create` output. For `bench -w` it is the top of a discovered chain, which is the argument canonicalised |
+| `AllowlistForms::new` | `.canonicalize()` 1 | configuration or environment | allowlist entries, where `$IMAGE_DIR` stands for the directory of the image whose reference is being resolved and `$CWD` for the working directory |
+| `walk_within_allowlist` | `fs::symlink_metadata` 1, `fs::read_link` 1 | read from an image | this is the walk itself: a name from a backing reference, an extent line or a link target, joined to the directory reached so far, after `AllowlistForms::may_probe` has compared it with the allowlist |
+| `validate_reference` | `.canonicalize()` 1 | operator argument or read from an image | the directory of the image that holds the reference: the operator's image, or one an earlier `validate_backing_path` returned. `run_commit` passes the overlay argument directly |
+| `peek_is_qcow2_v3` | `File::open` 1 | operator argument | the input of `measure` |
+| `open_chain_devices_rw` | `fs::metadata` 1 | operator argument | a writable slot's image, which the function accepts only where `BackingChain::origin_of` answers `Argument`: for `bench -w` the argument canonicalised by `discover_backing_chain`, for `commit` the overlay as typed |
+| `load_config_file` | `fs::read_to_string` 1 | configuration or environment | the fixed system path, or a fixed name under the home directory |
+| `validate_config_files` | `.exists()` 2 | configuration or environment | as `load_config_file` |
+| `validate_config_file` | `fs::read_to_string` 1 | configuration or environment | as `load_config_file` |
+| `CreatedOutputFiles::open_with` | `fs::symlink_metadata` 1, `OpenOptions::new` 1 | operator argument or built by the host | the output of `create`, or a flat or split extent name derived from it |
+| `CreatedOutputFiles::record_open` | `fs::symlink_metadata` 1 | operator argument or built by the host | the output of `create` or `convert`, or a split extent name derived from it |
+| `open_info_input` | `fs::metadata` 2 | operator argument | an input given as a path or a `file://` URL |
+| `trust_anchor_at` | `File::open` 1 | configuration or environment | the value of `INSTAR_FETCH_TRUST_ANCHOR` |
+| `check_input_file_type` | `fs::metadata` 1 | operator argument | each argument a subcommand reads. A relative backing argument is joined to the directory of the output or overlay |
+| `open_regular_file` | `OpenOptions::new` 1 | operator argument | an input given as a `file://` URL |
+| `start_fetcher` | `Command::new` 1 | configuration or environment | `instar-fetch` in the directory `get_binary_dir` chose |
+| `writable_directory` | `fs::metadata` 1, `libc::faccessat` 1 | operator argument | the `--spool` directory |
+| `free_space` | `libc::statvfs` 1 | operator argument | the `--spool` directory |
+| `SpoolFile::create` | `OpenOptions::new` 1 | built by the host | a generated name in the `--spool` directory |
+| `load_guest_binary` | `File::open` 1 | configuration or environment | a fixed file name in the directory `get_binary_dir` chose |
+| `protocol_driver` | `fs::metadata` 1 | operator argument | the input of `info`, canonicalised by `print_info_result` |
+| `print_info_result` | `fs::canonicalize` 1 | operator argument | the input of `info`; for a URL input, the text of the URL |
+| `run_rebase` | `.exists()` 2 | operator argument | the overlay, and the new backing file, joined to the overlay's directory when relative |
+| `run_commit` | `.exists()` 2, `.canonicalize()` 1 | operator argument | the overlay, and the `-b` argument, joined to the overlay's directory when relative |
+| `run_resize_raw` | `OpenOptions::new` 1 | operator argument | the image the operation was given |
+| `run_resize_nonraw` | `OpenOptions::new` 1 | operator argument | the image the operation was given |
+| `ResizeStubInput::drop` | `fs::remove_file` 1 | built by the host | a stub file name in the temporary directory |
+| `run_resize_guest` | `OpenOptions::new` 1 | built by the host | a stub file name in the temporary directory |
+| `run_bitmap` | `OpenOptions::new` 1 | operator argument | the image the operation was given |
+| `run_amend` | `fs::metadata` 1, `OpenOptions::new` 1 | operator argument | the image the operation was given |
+| `AmendStubInput::drop` | `fs::remove_file` 1 | built by the host | a stub file name in the temporary directory |
+| `run_amend_guest` | `OpenOptions::new` 1 | built by the host | a stub file name in the temporary directory |
+| `run_bitmap_guest` | `fs::metadata` 1 | operator argument | the image the operation was given |
+| `RebaseStubInput::drop` | `fs::remove_file` 1 | built by the host | a stub file name in the temporary directory |
+| `run_rebase_guest` | `OpenOptions::new` 1 | built by the host | a stub file name in the temporary directory |
+| `run_commit_guest` | `fs::metadata` 1 | operator argument | the overlay |
+| `run_info` | `fs::read_to_string` 1 | operator argument | a passphrase file |
+| `open_check_input` | `fs::metadata` 1 | operator argument | the image `check --repair` was given |
+| `run_check` | `fs::canonicalize` 1 | operator argument | the input of `check` |
+| `print_check_result` | `fs::canonicalize` 1 | operator argument | the input of `check`, already canonicalised for a DMG; for a URL input, the text of the URL |
+| `compare_images` | `fs::read_to_string` 2 | operator argument | the two passphrase files |
+| `run_convert` | `fs::read_to_string` 3 | operator argument | the three passphrase files |
+| `execute_convert` | `fs::metadata` 1, `fs::write` 1, `OpenOptions::new` 3 | operator argument or built by the host | the output, for `fs::metadata`, `fs::write` and the first two `OpenOptions::new`; the monolithicFlat extent name derived from it, for the third |
+| `SizeModeStub::drop` | `fs::remove_file` 1 | built by the host | a stub file name in the temporary directory |
+| `run_measure` | `OpenOptions::new` 1 | built by the host | a stub file name in the temporary directory |
+| `run_snapshot_mutating_guest` | `fs::metadata` 1 | operator argument | the image the operation was given |
+| `CreateStubInput::drop` | `fs::remove_file` 1 | built by the host | a stub file name in the temporary directory |
+| `open_create_stub_input` | `OpenOptions::new` 1 | built by the host | a stub file name in the temporary directory |
+| `run_create_nonraw` | `fs::metadata` 1, `OpenOptions::new` 1 | operator argument | the backing file, joined to the output's directory when relative, for `fs::metadata`; the output, for `OpenOptions::new` |
+| `remove_empty_output` | `fs::symlink_metadata` 1, `fs::remove_file` 1 | operator argument or built by the host | the output of `copy`, `convert` and `dd`, or a flat or split extent name derived from it |
+| `remove_output_file` | `fs::symlink_metadata` 1, `fs::remove_file` 1 | operator argument or built by the host | an output, a flat or split extent name derived from it, or the spool file |
+| `check_structured_no_create_target` | `.is_file()` 1 | operator argument | the `--no-create` output |
+| `NoCreateFinish::measure` | `File::open` 1 | operator argument | the `--no-create` output |
+| `open_finished_output` | `OpenOptions::new` 1 | operator argument or built by the host | an output, or the monolithicFlat extent name derived from it |
+| `get_binary_dir` | `.exists()` 1 | configuration or environment | `core.bin` beside the running executable or in `/usr/lib/instar` |
+| `detect_qemu_version` | `Command::new` 1 | configuration or environment | `qemu-img`, looked up in `PATH` |
+| `SplitOutput::finish` | `OpenOptions::new` 1 | operator argument | the output, which is the descriptor of a split VMDK |
+| `vmdk_split_create_plan` | `fs::symlink_metadata` 1 | built by the host | split VMDK extent names derived from the output name |
+
+Wrappers: functions that hold a site and are called by others, so that a
+caller reaches a file without showing a site of its own. 116 of the 123
+functions have a caller. 23 of those are `run_*` functions, whose
+callers are the dispatcher or the subcommand above them: each has one
+calling function, except `run_create_guest` with 2 and
+`run_snapshot_mutating_guest` with 3. The other 93 are below, most
+called first. The 7 with no caller are among the unreached sites below.
+
+The callers were counted with the script's own call graph over the four
+roots, test code excluded, as distinct calling functions. Where a name
+is shared with another function or with the standard library (`open`,
+`create`, `set_len`, `read_at`, `finish`, `measure`, `device_capacity`
+and `clear_nonblock`), each receiver was read and the calls that mean
+something else were dropped. The result was compared with a plain search
+for each name.
+
+| Function | Callers | Which |
+|---|---|---|
+| `load_guest_binary` | 17 | all in `vmm`; the functions that start a guest, or load its code first |
+| `BackingStore::open` | 12 | `execute_convert`, `execute_info_operation_measured`, `open_chain_image_backing`, `open_create_stub_input`, `open_fixed_vhdx_output`, `open_info_input`, `run_amend_guest`, `run_copy`, `run_create_nonraw`, `run_measure`, `run_rebase_guest`, `run_resize_guest` |
+| `load_config` | 9 | `confirm_backing_opens`, `resolve_image_input`, `run_check`, `run_commit`, `run_config`, `run_convert`, `run_info`, `run_rebase`, `vmdk_flat_preflight` |
+| `BackingStore::open_rw_existing` | 8 | `execute_convert`, `open_chain_devices_rw`, `open_check_input`, `run_amend`, `run_bitmap_guest`, `run_rebase`, `run_resize_nonraw`, `run_snapshot_mutating_guest` |
+| `open_info_input` | 7 | `describe_standalone_image`, `open_check_input`, `run_copy`, `run_info`, `run_map`, `run_measure`, `run_snapshot_list` |
+| `open_input` | 6 | `input_byte_length`, `open_image_file`, `peek_is_dmg_from`, `peek_is_vmdk_descriptor_from`, `read_sparse_extent_header`, `resolve_vmdk_flat_descriptor_from` |
+| `open_image_file` | 6 | `BackingStore::open`, `BackingStore::open_proved`, `probe_amend_target`, `probe_bitmap_target`, `probe_rebase_target`, `probe_resize_target` |
+| `discover_backing_chain` | 6 | `confirm_backing_opens`, `resolve_image_input`, `run_check`, `run_commit`, `run_info`, `run_rebase` |
+| `reads_as_vmdk_descriptor` | 5 | `describe_standalone_image`, `open_check_input`, `run_map`, `run_measure`, `vmdk_flat_preflight` |
+| `lock_for_write` | 4 | `BackingStore::open_concatenated_rw`, `BackingStore::open_rw_file`, `lock_and_truncate`, `run_resize_raw` |
+| `input_length` | 3 | `BackingStore::open`, `BackingStore::open_proved`, `input_byte_length` |
+| `BackingStore::read_at` | 3 | `VirtioBlockDevice::do_read`, `reads_as_vmdk_descriptor`, `run_measure` |
+| `file_disk_size` | 3 | `chain_member_disk_size`, `measure_extent_files`, `measure_extent_lengths` |
+| `CreatedOutputFiles::record_open` | 3 | `BackingStore::open_concatenated_rw`, `open_fixed_vhdx_output`, `run_create_nonraw` |
+| `remove_output_file` | 3 | `CreatedOutputFiles::remove_created`, `SpoolCleanup::drop`, `execute_convert` |
+| `apply_preallocation` | 3 | `run_create_nonraw`, `run_resize_nonraw`, `run_resize_raw` |
+| `SeqPacketSocket::send_with_fds` | 3 | `FetchClient::drain_exchange`, `answer_reconnect`, `open_remote_source` |
+| `openat2_no_symlinks` | 2 | `open_without_following`, `open_writable` |
+| `BackingStore::open_rw_file` | 2 | `BackingStore::open_rw_existing`, `run_commit` |
+| `BackingStore::finish_extents` | 2 | `SplitOutput::finish`, `run_create_vmdk_split_sparse` |
+| `BackingStore::sync` | 2 | `BackingStore::finish_extents`, `VirtioBlockDevice::process_request` |
+| `validate_reference` | 2 | `validate_backing_path`, `validate_backing_write_target` |
+| `read_sparse_extent_header` | 2 | `extent_cluster_size`, `resolve_vmdk_flat_descriptor_from` |
+| `resolve_vmdk_flat_descriptor_from` | 2 | `discover_backing_chain`, `resolve_vmdk_flat_descriptor` |
+| `peek_is_vmdk_descriptor_from` | 2 | `discover_backing_chain`, `peek_is_vmdk_descriptor` |
+| `check_circular_reference` | 2 | `discover_backing_chain`, `resolve_reported_parent` |
+| `open_chain_devices_rw` | 2 | `attach_bench_input`, `run_commit_guest` |
+| `CreatedOutputFiles::open_with` | 2 | `CreatedOutputFiles::open`, `CreatedOutputFiles::open_read_write` |
+| `start_fetcher` | 2 | `spawn_fetcher_binary`, `spawn_remote_fetcher_binary` |
+| `truncate_if_regular` | 2 | `BackingStore::open_concatenated_rw`, `lock_and_truncate` |
+| `execute_info_operation_on` | 2 | `describe_standalone_image`, `execute_info_operation_measured` |
+| `protocol_driver` | 2 | `print_info_result`, `print_info_result_json` |
+| `execute_convert` | 2 | `run_convert`, `run_dd` |
+| `open_create_stub_input` | 2 | `run_create_nonraw`, `run_create_vmdk_split_sparse` |
+| `fill_zeros` | 2 | `apply_preallocation`, `create_raw_finalize` |
+| `open_finished_output` | 2 | `execute_convert`, `flush_one_output` |
+| `flush_one_output` | 2 | `execute_convert`, `run_create_nonraw` |
+| `vmdk_split_create_plan` | 2 | `run_create_vmdk_split_flat`, `run_create_vmdk_split_sparse` |
+| `SeqPacketSocket::receive_with_fds` | 2 | `SeqPacketSocket::recv_allowing_overlong_with_fds`, `SeqPacketSocket::recv_with_fds` |
+| `adopt_fd` | 2 | `Unopened::prepare`, `serve` |
+| `open_writable` | 1 | `run_commit` |
+| `clear_nonblock` (called by `open_image_file`) | 1 | `open_image_file` |
+| `BackingStore::open_concatenated` | 1 | `open_chain_image_backing` |
+| `BackingStore::open_concatenated_rw` | 1 | `open_vmdk_split_extents` |
+| `BackingStore::device_capacity` | 1 | `execute_convert` |
+| `BackingStore::set_len` | 1 | `execute_convert` |
+| `AllowlistForms::new` | 1 | `resolve_backing_path` |
+| `walk_within_allowlist` | 1 | `resolve_backing_path` |
+| `peek_is_dmg_from` | 1 | `peek_is_dmg` |
+| `peek_is_qcow2_v3` | 1 | `run_measure` |
+| `load_config_file` | 1 | `load_config` |
+| `expand_backing_allowlist` | 1 | `get_backing_allowlist` |
+| `validate_config_files` | 1 | `run_config` |
+| `validate_config_file` | 1 | `validate_config_files` |
+| `Allowance::from_environment` | 1 | `open_info_input` |
+| `trust_anchor` | 1 | `open_info_input` |
+| `trust_anchor_at` | 1 | `trust_anchor` |
+| `check_input_file_type` | 1 | `run` |
+| `stage_clear_of_child_fds` | 1 | `start_fetcher` |
+| `clear_nonblock` (called by `open_regular_file`) | 1 | `open_regular_file` |
+| `open_regular_file` | 1 | `spawn_fetcher_binary` |
+| `free_space` | 1 | `cap_for` |
+| `SpoolFile::create` | 1 | `open_spooled_input` |
+| `SpoolFile::measure` | 1 | `pour_into` |
+| `IoThread::io_loop` | 1 | `IoThread::new` |
+| `IoThread::setup_epoll` | 1 | `IoThread::io_loop` |
+| `print_info_result` | 1 | `run_info` |
+| `attach_bench_input` | 1 | `run_bench_guest` |
+| `probe_rebase_target` | 1 | `run_rebase` |
+| `probe_resize_target` | 1 | `run_resize` |
+| `open_check_input` | 1 | `run_check` |
+| `print_check_result` | 1 | `run_check` |
+| `compare_images` | 1 | `run_compare` |
+| `create_raw_finalize` | 1 | `run_create_raw` |
+| `remove_empty_output` | 1 | `EmptyOutputCleanup::drop` |
+| `fill_zeros_inner` | 1 | `fill_zeros` |
+| `check_structured_no_create_target` | 1 | `execute_convert` |
+| `NoCreateFinish::measure` | 1 | `execute_convert` |
+| `NoCreateFinish::apply` | 1 | `execute_convert` |
+| `get_binary_dir` | 1 | `get_binary_path` |
+| `detect_qemu_version` | 1 | `get_profile` |
+| `VirtioBlockDevice::do_read` | 1 | `VirtioBlockDevice::process_request` |
+| `VirtioBlockDevice::do_write` | 1 | `VirtioBlockDevice::process_request` |
+| `SplitOutput::finish` | 1 | `execute_convert` |
+| `write_vmdk_flat` | 1 | `run_create_vmdk_flat` |
+| `write_vmdk_split_flat` | 1 | `run_create_vmdk_split_flat` |
+| `SeqPacketSocket::pair` | 1 | `start_fetcher` |
+| `CachingSource::fetch` | 1 | `CachingSource::block` |
+| `restrict_filesystem` | 1 | `Confinement::apply` |
+| `read_source` | 1 | `read` |
+| `append` | 1 | `pour` |
+| `FileSource::adopt` | 1 | `Unopened::prepare` |
+| `FileSource::read_at` | 1 | `read_source` |
+
+Some functions hold no site and stand between a wrapper and its callers.
+These are the ones on the way to an image, an output or a runtime file,
+picked by reading and not a complete list:
+
+| Function | Calls | Callers |
+|---|---|---|
+| `get_binary_path` | `get_binary_dir` | 19 |
+| `execute_info_operation` | `execute_info_operation_measured` | 2 |
+| `execute_info_operation_measured` | `BackingStore::open`, `BackingStore::open_proved` and `input_byte_length` | 2 |
+| `input_byte_length` | `open_input` | 4 |
+| `BackingStore::open_proved` | `open_image_file` | 4 |
+| `open_without_following` | `openat2_no_symlinks` | 2 |
+| `lock_and_truncate` | `lock_for_write` and `truncate_if_regular` | 2 |
+| `peek_is_vmdk_descriptor` | `peek_is_vmdk_descriptor_from` | 4 |
+| `peek_is_dmg` | `peek_is_dmg_from` | 3 |
+| `resolve_vmdk_flat_descriptor` | `resolve_vmdk_flat_descriptor_from` | 1 |
+| `validate_backing_path` | `validate_reference` | 4 |
+| `validate_backing_write_target` | `validate_reference` | 1 |
+| `resolve_backing_path` | `AllowlistForms::new` and `walk_within_allowlist` | 1 |
+| `CreatedOutputFiles::open` | `CreatedOutputFiles::open_with` | 3 |
+| `CreatedOutputFiles::open_read_write` | `CreatedOutputFiles::open_with` | 1 |
+| `CreatedOutputFiles::remove_created` | `remove_output_file` | 7 |
+| `open_vmdk_split_extents` | `BackingStore::open_concatenated_rw` | 2 |
+| `open_fixed_vhdx_output` | `CreatedOutputFiles::record_open` and `BackingStore::open` | 2 |
+| `open_chain_image_backing` | `BackingStore::open`, `BackingStore::open_concatenated`, `BackingStore::open_proved` and `input_byte_length` | 2 |
+| `open_chain_devices` | `open_chain_image_backing` and `BackingStore::open_proved` | 4 |
+| `resolve_image_input` | `discover_backing_chain` | 4 |
+
+The 14 sites no entry reaches, and how each runs. In every case the
+first call comes from code the compiler writes or from a dependency,
+which a graph of written calls does not show.
+
+| Function | Kind | Ordinal | How it runs |
+|---|---|---|---|
+| `EscapingLogger::log` | `.metadata()` | 1 | the `log` crate calls it for each log macro, through the logger `init_logger` installs; the receiver is the log record |
+| `EscapingLogger::log` | `.metadata()` | 2 | the `log` crate calls it for each log macro, through the logger `init_logger` installs; the receiver is a record builder |
+| `EscapingLogger::log` | `.metadata()` | 3 | the `log` crate calls it for each log macro, through the logger `init_logger` installs; the receiver is the log record |
+| `writable_directory` | `fs::metadata` | 1 | `clap` calls it while it parses `--spool`: the function is named only in the `value_parser` attribute of `SpoolArgs` |
+| `writable_directory` | `.is_dir()` | 1 | `clap` calls it while it parses `--spool`: the function is named only in the `value_parser` attribute of `SpoolArgs` |
+| `writable_directory` | `libc::faccessat` | 1 | `clap` calls it while it parses `--spool`: the function is named only in the `value_parser` attribute of `SpoolArgs` |
+| `ResizeStubInput::drop` | `fs::remove_file` | 1 | the guard is dropped as `run_resize_guest` returns |
+| `AmendStubInput::drop` | `fs::remove_file` | 1 | the guard is dropped as `run_amend_guest` returns |
+| `RebaseStubInput::drop` | `fs::remove_file` | 1 | the guard is dropped as `run_rebase_guest` returns, when it made a stub |
+| `SizeModeStub::drop` | `fs::remove_file` | 1 | the guard is dropped as `run_measure` returns, when `--size` was given |
+| `CreateStubInput::drop` | `fs::remove_file` | 1 | `open_create_stub_input` returns the guard, and it is dropped as `run_create_nonraw` or `run_create_vmdk_split_sparse` returns |
+| `remove_empty_output` | `fs::symlink_metadata` | 1 | `EmptyOutputCleanup::drop` calls it, in `copy`, `convert` and `dd`, for a run that did not get as far as `succeeded` |
+| `remove_empty_output` | `.is_file()` | 1 | `EmptyOutputCleanup::drop` calls it, in `copy`, `convert` and `dd`, for a run that did not get as far as `succeeded` |
+| `remove_empty_output` | `fs::remove_file` | 1 | `EmptyOutputCleanup::drop` calls it, in `copy`, `convert` and `dd`, for a run that did not get as far as `succeeded` |
+
+The 36 ambiguous sites come from seven shared names. An entry is real
+below when a call path to the function was found by reading, and an
+artefact when the only path goes through a call that means another
+function.
+
+| Name | Functions that share it | Ambiguous functions, and sites | Real or artefact |
+|---|---|---|---|
+| `open` | `BackingStore::open`, `CreatedOutputFiles::open`, `FetchClient::open`, `SplitOutput::open`, and the `open` of `OpenOptions`, which is not in the sources | `BackingStore::open` 3, `BackingStore::open_concatenated_rw` 4, `BackingStore::set_len` 1, `input_length` 1, `truncate_if_regular` 3, `SpoolFile::create` 1, `CreatedOutputFiles::open_with` 2, `CreatedOutputFiles::record_open` 1, `remove_output_file` 3 | Nearly every `.open()` that caused it is on an `OpenOptions`. `bitmap` is an artefact in all nine. The other 15 are real for `BackingStore::open`, `input_length` and `truncate_if_regular`, the last only as a call path, since a read-only open does not take it. `SpoolFile::create` is real for the 10 URL ones, and `BackingStore::set_len` for `convert` and `dd`. `BackingStore::open_concatenated_rw` is real for `convert`, `dd` and `create`, and `CreatedOutputFiles::record_open` for the same three; `CreatedOutputFiles::open_with` is real for `create` alone. `remove_output_file` is real for those three, and for the other eight URL ones by a path the graph does not have, `SpoolCleanup::drop`; `amend`, `bitmap`, `commit`, `rebase` and `resize` are artefacts |
+| `read_at` | `BackingStore::read_at` and `FetchClient::read_at` in the host; `CachingSource::read_at`, `FileSource::read_at` and `HttpSource::read_at` in the fetcher | `BackingStore::read_at` 1, `SeqPacketSocket::send_with_fds` 1, `CachingSource::fetch` 1, `FileSource::read_at` 1 | Real for `BackingStore::read_at`, which `VirtioBlockDevice::do_read` calls in all 16, and for both fetcher sites. For `SeqPacketSocket::send_with_fds`, which `open` also affects, the 10 URL ones are real. The other six get there through the remote arm of `BackingStore::read_at`, and none of them opens a remote store |
+| `finish` | `SplitOutput::finish`, `MapRenderer::finish`, `SnapshotRenderer::finish`, `ReadProgress::finish` | `SplitOutput::finish` 2, `BackingStore::finish_extents` 1 | `convert` and `dd` are real, and so is `create` for `BackingStore::finish_extents`. `map` and `snapshot` are artefacts of their renderers |
+| `measure` | `SpoolFile::measure`, `NoCreateFinish::measure` | `SpoolFile::measure` 1, `NoCreateFinish::measure` 3 | All 10 are real for `SpoolFile::measure`. For `NoCreateFinish::measure`, `convert` and `dd` are real and the other eight are artefacts of the spool |
+| `device_capacity` | `BackingStore::device_capacity`, `OutputExtentTable::device_capacity` | `BackingStore::device_capacity` 1 | `convert` and `dd` are real. `create` is an artefact: it asks the extent table |
+| `clear_nonblock` | two functions, one beside `open_image_file` and one beside `open_regular_file`, each called only by its neighbour | `clear_nonblock` 4 | For the first, all 16 are real. For the second, the 10 URL ones are real and `amend`, `bitmap`, `commit`, `create`, `rebase` and `resize` are artefacts |
+| `drain_to` | `CachingSource::drain_to`, `HttpSource::drain_to`, `Source::drain_to` | `append` 1 | Real: `HttpSource::drain_to` calls `pour`, which calls `append` |
+
+A method of the standard library that shares its name with a single
+function here is linked and not marked ambiguous. Two of those matter.
+Every `.set_len()` on a `File` is linked to `BackingStore::set_len`, and
+`.create(true)` on an `OpenOptions` to `SpoolFile::create`, so both list
+subcommands that do not call them: the first is called by
+`execute_convert` alone, and the second by `open_spooled_input` alone.
+
+Known answers. The output holds the three sites the issues that prompted
+this audit name, each with ordinal 1: `OpenOptions::new` in
+`run_resize_nonraw` (#1254), `fs::metadata` in `open_chain_devices_rw`
+(#1257) and `.canonicalize()` in `discover_backing_chain` (#1259).
+
+Not read:
+
+- What the script does not list: reads and writes of a stream, `.open()`
+  on a receiver built elsewhere, and files a dependency opens. Its
+  docstring gives the limits.
+- The reach column beyond the ambiguous and unreached sites. It is the
+  script's output, and only the shared names above were checked against
+  the code.
+- Most functions in full. Each site was read with the lines around it,
+  and its path was followed back through its callers to where it enters.
+  The long functions `execute_convert`, `run_measure`,
+  `run_create_nonraw` and `run_commit` were not read end to end.
+- The `Kvm::new` sites beyond the call, which takes no path, and test
+  code.
+
 ### Values from the guest
 
 Read at `develop` commit `12c07cde`: `guest.proto` defines 28 messages
