@@ -3,7 +3,8 @@
 
 What the list leaves out is what nobody reads, so most of these give the script
 a small crate holding a call it could plausibly miss, or test code it could
-plausibly list, and look at which sites come back.
+plausibly list, and look at which sites come back. Those about reach give it a
+call the graph could plausibly drop, or one it could send to the wrong function.
 """
 
 import subprocess
@@ -23,6 +24,24 @@ OPEN = (
     '    let file = std::fs::File::open(name)?;\n'
     '}\n'
 )
+
+DISPATCH = (
+    'fn main() {\n    run();\n}\n'
+    'fn run() {\n    match command {\n        One => run_one(args),\n        Two => run_two(args),\n    }\n}\n'
+)
+
+
+def function(name, *lines):
+    return f'fn {name}() {{\n' + ''.join(f'    {line}\n' for line in lines) + '}\n'
+
+
+def touches(name):
+    """A function called `name` that holds one site."""
+    return function(name, 'fs::metadata(a);')
+
+
+def method(owner, name, *lines):
+    return f'impl {owner} {{\n' + textwrap.indent(function(name, *lines), '    ') + '}\n'
 
 
 class Site(NamedTuple):
@@ -263,6 +282,247 @@ class ListHostFileAccessTest(unittest.TestCase):
         self.assertNotEqual([site[:3] for site in before], [site[:3] for site in after])
         self.assertEqual({site.identity for site in before}, {site.identity for site in after})
 
+    # What reaches a site.
+
+    def reach(self, crate, *args):
+        """Return {function: (entries, flag)} for `crate`, in which each holds one site."""
+        result = self.run_on({'main.rs': crate} if isinstance(crate, str) else crate, *(args or ['--reach']))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [line.split('\t') for line in result.stdout.splitlines()]
+        self.assertEqual({len(row) for row in rows} - {10}, set())
+        self.assertEqual(len({row[3] for row in rows}), len(rows))
+        return {row[3]: (row[8], row[9]) for row in rows}
+
+    def reach_of_call(self, *lines, others=''):
+        """Return what `reach` does when `run_one` holds `lines` and `run_two` nothing."""
+        return self.reach(DISPATCH + function('run_one', *lines) + function('run_two') + others)
+
+    def test_a_site_two_calls_below_an_entry(self):
+        self.assertEqual(
+            self.reach_of_call('middle();', others=function('middle', 'bottom();') + touches('bottom')),
+            {'bottom': ('run_one', '')})
+
+    def test_a_site_in_an_entry(self):
+        self.assertEqual(self.reach_of_call('fs::metadata(a);'), {'run_one': ('run_one', '')})
+
+    def test_a_site_below_two_entries(self):
+        # Called in the other order, so that the names come out sorted.
+        crate = DISPATCH + function('run_two', 'shared();') + function('run_one', 'shared();') + touches('shared')
+        self.assertEqual(self.reach(crate), {'shared': ('run_one,run_two', '')})
+
+    def test_a_site_in_another_file(self):
+        crate = {'main.rs': DISPATCH + function('run_two'), 'ops/one.rs': function('run_one', 'deep::er::bottom();'),
+                 'deep/er.rs': touches('bottom')}
+        self.assertEqual(self.reach(crate), {'bottom': ('run_one', '')})
+
+    def test_an_ambiguous_method_is_linked_to_every_definition(self):
+        others = method('A', 'open', 'fs::metadata(a);') + method('B', 'open', 'fs::metadata(a);') + touches('open')
+        self.assertEqual(self.reach_of_call('thing.open();', others=others),
+                         {'A::open': ('run_one', 'ambiguous'), 'B::open': ('run_one', 'ambiguous'), 'open': ('', '')})
+
+    def test_ambiguity_carries_down(self):
+        others = method('A', 'open', 'bottom();') + method('B', 'open') + touches('bottom')
+        self.assertEqual(self.reach_of_call('thing.open();', others=others), {'bottom': ('run_one', 'ambiguous')})
+
+    def test_a_certain_path_beside_an_ambiguous_one(self):
+        others = method('A', 'open', 'bottom();') + method('B', 'open') + touches('bottom')
+        for lines in (('thing.open();', 'A::open();'), ('A::open();', 'thing.open();'), ('thing.open();', 'bottom();')):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.reach_of_call(*lines, others=others), {'bottom': ('run_one', '')})
+
+    def test_ambiguity_for_one_entry_of_two(self):
+        crate = (DISPATCH + function('run_one', 'bottom();') + function('run_two', 'thing.open();')
+                 + method('A', 'open', 'bottom();') + method('B', 'open') + touches('bottom'))
+        self.assertEqual(self.reach(crate), {'bottom': ('run_one,run_two', 'ambiguous')})
+
+    def test_a_plain_call_to_a_name_defined_twice(self):
+        # The same name in two files, whose sites would otherwise look alike.
+        crate = {'main.rs': DISPATCH + function('run_one', 'twin();') + function('run_two'),
+                 'a.rs': function('twin', 'left();') + touches('left'),
+                 'b.rs': function('twin', 'right();') + touches('right') + method('T', 'twin', 'fs::metadata(a);')}
+        self.assertEqual(self.reach(crate),
+                         {'left': ('run_one', 'ambiguous'), 'right': ('run_one', 'ambiguous'), 'T::twin': ('', '')})
+
+    def test_a_call_qualified_by_its_type(self):
+        others = (method('A', 'open', 'fs::metadata(a);') + method('B', 'open', 'fs::metadata(a);') + touches('open'))
+        expected = {'A::open': ('run_one', ''), 'B::open': ('', ''), 'open': ('', '')}
+        for call in ('A::open(x);', 'store::A::open(x);', 'A::<Vec<u8>>::open::<u8>(x);', 'x.map(A::open);'):
+            with self.subTest(call=call):
+                self.assertEqual(self.reach_of_call(call, others=others), expected)
+
+    def test_a_call_qualified_by_a_type_the_sources_do_not_define(self):
+        others = method('A', 'open', 'fs::metadata(a);')
+        self.assertEqual(self.reach_of_call('Library::open(x);', others=others), {'A::open': ('', '')})
+
+    def test_a_call_qualified_by_self(self):
+        others = (method('A', 'start', 'Self::open(x);', 'x.map_err(Self::refuse);')
+                  + method('A', 'open', 'fs::metadata(a);') + method('A', 'refuse', 'fs::metadata(a);')
+                  + method('B', 'open', 'fs::metadata(a);'))
+        self.assertEqual(self.reach_of_call('A::start();', others=others),
+                         {'A::open': ('run_one', ''), 'A::refuse': ('run_one', ''), 'B::open': ('', '')})
+
+    def test_a_call_qualified_by_a_trait(self):
+        others = ('pub trait Opens {\n    fn open(&self);\n}\n' + method('Opens for A', 'open', 'fs::metadata(a);')
+                  + method('Opens for B', 'open', 'fs::metadata(a);'))
+        for call in ('Opens::open(x);', '<A as Opens>::open(x);'):
+            with self.subTest(call=call):
+                self.assertEqual(self.reach_of_call(call, others=others),
+                                 {'A::open': ('run_one', 'ambiguous'), 'B::open': ('run_one', 'ambiguous')})
+
+    def test_a_call_qualified_by_a_module(self):
+        def crate(call):
+            return {'main.rs': DISPATCH + function('run_one', call) + function('run_two'),
+                    'a.rs': function('write', 'left();') + touches('left'),
+                    'b/mod.rs': function('write', 'right();') + touches('right')}
+        for call, left, right in (('b::write(x);', '', 'run_one'), ('crate::a::write(x);', 'run_one', ''),
+                                  ('x.map(a::write);', 'run_one', ''), ('std::ptr::write(x);', '', '')):
+            with self.subTest(call=call):
+                self.assertEqual(self.reach(crate(call)), {'left': (left, ''), 'right': (right, '')})
+        # An alias says nothing about the file, so every function of the name is kept.
+        self.assertEqual(self.reach(crate('alias::write(x);')),
+                         {'left': ('run_one', 'ambiguous'), 'right': ('run_one', 'ambiguous')})
+
+    def test_a_chain_broken_over_lines(self):
+        self.assertEqual(self.reach_of_call('thing', '    .first()', '    .open()?;',
+                                            others=method('A', 'open', 'fs::metadata(a);')),
+                         {'A::open': ('run_one', '')})
+
+    def test_a_call_with_type_arguments(self):
+        others = method('A', 'open', 'fs::metadata(a);') + touches('bottom')
+        self.assertEqual(self.reach_of_call('bottom::<Vec<u8>>(x);', 'thing.open::<u8>();', others=others),
+                         {'A::open': ('run_one', ''), 'bottom': ('run_one', '')})
+
+    def test_a_range_is_not_a_method_call(self):
+        others = method('A', 'bottom', 'fs::metadata(a);') + touches('bottom')
+        self.assertEqual(self.reach_of_call('for x in 0..bottom() {}', others=others),
+                         {'A::bottom': ('', ''), 'bottom': ('run_one', '')})
+
+    def test_a_plain_function_passed_as_an_argument(self):
+        for lines in (('names.map(bottom);',), ('each(names, bottom)?;',), ('each(', '    bottom,', ');')):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.reach_of_call(*lines, others=touches('bottom')), {'bottom': ('run_one', '')})
+
+    def test_a_variable_named_like_a_function(self):
+        for lines in (('let bottom = 1;', 'use_it(bottom);'), ('let (a, bottom) = x;', 'use_it(bottom);'),
+                      ('for bottom in x {', '    use_it(bottom);', '}'), ('x.map(|bottom| use_it(bottom));',),
+                      ('match x {', '    Ok(bottom) => use_it(bottom),', '}'), ('|bottom: u8| use_it(bottom);',),
+                      ('let x = bottom;',), ('x.bottom;',), ('bottom!(x);',), ('use_it(x.bottom);',)):
+            with self.subTest(lines=lines):
+                self.assertEqual(self.reach_of_call(*lines, others=touches('bottom')), {'bottom': ('', '')})
+
+    def test_a_field_or_a_macro_named_like_a_function(self):
+        others = method('A', 'size', 'fs::metadata(a);') + touches('bottom')
+        self.assertEqual(self.reach_of_call('let x = a.size;', 'crate::bottom!(x);', others=others),
+                         {'A::size': ('', ''), 'bottom': ('', '')})
+
+    def test_a_call_in_a_closure_or_a_nested_function(self):
+        self.assertEqual(self.reach_of_call('x.map(|y| {', '    bottom(y)', '});', others=touches('bottom')),
+                         {'bottom': ('run_one', '')})
+        # Defining a function is not calling it, and one inside a method is called by its plain name.
+        nested = ('impl A {\n    fn start() {\n        fn used() {\n            fs::metadata(a);\n        }\n'
+                  '        fn spare() {\n            fs::metadata(a);\n        }\n        used();\n    }\n}\n')
+        self.assertEqual(self.reach_of_call('A::start();', others=nested),
+                         {'A::used': ('run_one', ''), 'A::spare': ('', '')})
+
+    def test_recursion_ends(self):
+        others = (function('ping', 'ping();', 'pong();') + function('pong', 'ping();', 'bottom();') + touches('bottom'))
+        self.assertEqual(self.reach_of_call('ping();', others=others), {'bottom': ('run_one', '')})
+
+    def test_a_call_before_the_dispatch_belongs_to_every_entry(self):
+        first = '    fs::metadata(a);\n    check();\n    thing.open();\n'
+        crate = (DISPATCH.replace('    match command', first + '    match command')
+                 + function('run_one') + function('run_two') + function('check', 'bottom();') + touches('bottom')
+                 + method('A', 'open', 'fs::metadata(a);') + method('B', 'open', 'fs::metadata(a);'))
+        self.assertEqual(self.reach(crate), {
+            'run': ('run_one,run_two', ''), 'bottom': ('run_one,run_two', ''),
+            'A::open': ('run_one,run_two', 'ambiguous'), 'B::open': ('run_one,run_two', 'ambiguous')})
+
+    def test_what_main_does_outside_the_dispatcher_is_startup(self):
+        crate = (DISPATCH.replace('    run();', '    fs::metadata(a);\n    settings();\n    run();')
+                 + touches('run_one') + function('run_two') + function('settings', 'bottom();') + touches('bottom'))
+        self.assertEqual(self.reach(crate),
+                         {'main': ('startup', ''), 'bottom': ('startup', ''), 'run_one': ('run_one', '')})
+
+    def test_an_entry_called_by_another_is_not_all_entries(self):
+        crate = (DISPATCH + function('run_one', 'run_two();', 'run_helper();')
+                 + touches('run_two') + touches('run_helper'))
+        self.assertEqual(self.reach(crate), {'run_two': ('run_one,run_two', ''), 'run_helper': ('run_one', '')})
+
+    def test_an_entry_defined_twice_is_ambiguous(self):
+        crate = {'main.rs': DISPATCH + function('run_two'), 'a.rs': function('run_one', 'left();') + touches('left'),
+                 'b.rs': function('run_one')}
+        self.assertEqual(self.reach(crate), {'left': ('run_one', 'ambiguous')})
+
+    def test_unreached_sites(self):
+        crate = (DISPATCH + touches('run_one') + function('run_two') + touches('spare')
+                 + method('Drop for Guard', 'drop', 'fs::remove_file(a);'))
+        self.assertEqual(self.reach(crate)['spare'], ('', ''))
+        self.assertEqual(self.reach(crate, '--unreached'), {'spare': ('', ''), 'Guard::drop': ('', '')})
+
+    def test_a_site_outside_every_function_is_unreached(self):
+        crate = {'main.rs': DISPATCH + function('run_one') + function('run_two')
+                 + 'static HOME: Lazy<Home> = Lazy::new(|| std::env::var_os("HOME"));\n'}
+        result = self.run_on(crate, '--unreached')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.count('env::var_os'), 2)
+        self.assertTrue(result.stdout.endswith('\t\t\n'))
+
+    def test_test_code_reaches_nothing(self):
+        others = '#[cfg(test)]\nmod checks {\n    fn run_one() {\n        spare();\n    }\n}\n' + touches('spare')
+        self.assertEqual(self.reach_of_call(others=others), {'spare': ('', '')})
+
+    def run_on_roots(self, roots, *args):
+        """Run over several sources. `roots` maps the name of each to its crate."""
+        with tempfile.TemporaryDirectory() as work:
+            for root, crate in roots.items():
+                for name, text in crate.items():
+                    path = Path(work, root, name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text, encoding='utf-8')
+            result = self.run_script('--source', *(f'{work}/{root}' for root in roots), *args)
+            return result.returncode, result.stdout.replace(f'{work}/', ''), result.stderr
+
+    def test_a_program_of_its_own_is_linked_to_no_other_root(self):
+        status, output, said = self.run_on_roots({
+            'host': {'main.rs': DISPATCH + function('run_one', 'serve();', 'library();') + function('run_two')
+                     + touches('of_host')},
+            'shared': {'lib.rs': touches('library') + touches('codec')},
+            'fetcher': {'main.rs': function('main', 'serve();', 'of_host();', 'codec();') + touches('serve')},
+        }, '--reach')
+        self.assertEqual(status, 0, said)
+        rows = [line.split('\t') for line in output.splitlines()]
+        self.assertEqual([(row[0], row[3], *row[8:]) for row in rows],
+                         [('host', 'of_host', '', ''), ('shared', 'library', 'run_one', ''),
+                          ('shared', 'codec', '', ''), ('fetcher', 'serve', 'fetcher:main', '')])
+
+    def test_reach_without_entries(self):
+        nothing = function('run', 'other();') + function('other')
+        for crate, said in ((OPEN, '0 sources have a main.rs with a function called run'),
+                            (nothing, 'calls no run_* function'),
+                            (DISPATCH + function('run_one'), 'run calls run_two, which no source defines')):
+            with self.subTest(said=said):
+                for option in ('--reach', '--unreached'):
+                    result = self.run_on({'main.rs': crate + touches('body')}, option)
+                    self.assertEqual((result.returncode, result.stdout), (2, ''))
+                    self.assertIn(said, result.stderr)
+        host = {'main.rs': DISPATCH + touches('run_one') + function('run_two')}
+        status, output, said = self.run_on_roots({'a': host, 'b': host}, '--reach')
+        self.assertEqual((status, output), (2, ''))
+        self.assertIn('2 sources have a main.rs', said)
+
+    def test_an_unclassified_call_still_fails_with_reach(self):
+        crate = DISPATCH + function('run_one', 'libc::unlink(a);') + function('run_two')
+        self.assertEqual(self.run_on({'main.rs': crate}, '--reach').returncode, 1)
+
+    def test_the_summary_counts_sites_by_entry(self):
+        crate = {'main.rs': DISPATCH + function('run_one', 'shared();', 'thing.open();')
+                 + function('run_two', 'shared();') + touches('shared') + touches('spare')
+                 + method('A', 'open', 'fs::metadata(a);') + method('B', 'open')}
+        lines = self.run_on(crate, '--summary', '--reach').stdout.splitlines()
+        self.assertEqual(lines[-6:], ['entry\trun_one\t2', 'entry\trun_two\t1', 'entry\tstartup\t0',
+                                      'ambiguous\t1', 'unreached\t1', 'total\t3'])
+        self.assertNotIn('entry', self.run_on(crate, '--summary').stdout)
+
     # The command line.
 
     def test_the_summary_counts_by_kind_and_by_file(self):
@@ -300,6 +560,19 @@ class ListHostFileAccessTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         roots = {line.split('\t')[0] for line in result.stdout.splitlines()}
         self.assertLessEqual({'src/vmm/src', 'src/fetch/src'}, roots)
+
+    def test_reach_over_the_real_source(self):
+        plain, reach, unreached = (self.run_script(*args) for args in ((), ('--reach',), ('--unreached',)))
+        self.assertEqual((reach.returncode, unreached.returncode), (0, 0), reach.stderr)
+        rows = [line.split('\t') for line in reach.stdout.splitlines()]
+        self.assertEqual(''.join('\t'.join(row[:8]) + '\n' for row in rows), plain.stdout)
+        self.assertEqual([line.split('\t') for line in unreached.stdout.splitlines()],
+                         [row for row in rows if not row[8]])
+        fetcher = [row for row in rows if row[0] == 'src/fetch/src']
+        self.assertEqual({row[8] for row in fetcher} - {''}, {'src/fetch/src:main'})
+        # Each subcommand touches a file, so one that reaches nothing has come loose from the graph.
+        entries = self.run_script('--reach', '--summary').stdout.splitlines()
+        self.assertEqual([line for line in entries if line.startswith('entry\trun_') and line.endswith('\t0')], [])
 
     def test_an_unclassified_call_added_to_the_real_source(self):
         crate = {path.relative_to(VMM_SOURCE).as_posix(): path.read_text(encoding='utf-8')

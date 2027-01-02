@@ -53,15 +53,61 @@ Test code is left out: a file named `*tests.rs`, a module declared or written
 inline under `#[cfg(test)]`, and everything below one. A function or an `impl`
 that is itself marked `#[cfg(test)]` is not recognised and is listed.
 
+`--reach` adds two columns to each line, and `--unreached` prints, with the same
+columns, only the lines whose first added column is empty:
+
+    entries      the entries whose calls lead to the function, comma-separated
+    ambiguous    `ambiguous` when one of those entries gets there only by way of
+                 a call that could mean more than one function, else empty
+
+Reach is an over-approximation by name. It exists to sort sites for a reader. It
+must never be used to conclude that a site cannot run, or to leave one out of a
+review: a function is linked to whatever shares the name of something it calls,
+and a call the compiler writes is not linked at all.
+
+The entries are read from the source:
+
+  - Each `run_*` function that `run` in main.rs calls. Whatever else `run` calls,
+    and `run` itself, belongs to all of them.
+  - `startup`: `main`, and what it calls other than `run`.
+  - `<source root>:main` for any other root with a `main`, which is a program of
+    its own. The fetcher is one: the host starts it and never calls it, so no
+    link is made between its root and another, in either direction. What the
+    fetcher runs of a library it shares with the host is therefore not shown as
+    reached from the fetcher.
+
+What a call is linked to:
+
+  - `name()`, to every function of that name outside an `impl` or `trait`.
+  - `.name()` and `<T as Trait>::name()`, to every method of that name. A method
+    of a dependency or of the standard library that shares a name with a single
+    one here is linked to it, and is not marked ambiguous.
+  - `Type::name()` and `Self::name()`, to that type's function alone. One the
+    sources do not define, such as a derived `default`, is linked to nothing. A
+    trait defined here is linked to every method of the name when it has no body
+    for it.
+  - `module::name()`, to the functions in files of that module, or to every
+    function of the name when no file has it.
+  - A function passed without being called: the last two forms anywhere, and a
+    plain name only as a whole argument, as in `.map(name)`, when nothing in the
+    function around it looks like a variable of that name.
+
+Not linked: `drop`, operators, formatting and conversions the compiler calls; a
+method that only a dependency calls, such as a logger's; a plain function name
+stored in a variable or a field; a function named in an attribute; a call in a
+macro definition or in a static's initialiser.
+
 Exits 0 when every call is classified and inside a function, 1 when one is not,
-and 2 when a source cannot be read or holds nothing to read.
+and 2 when a source cannot be read or holds nothing to read, or when reach is
+asked for and no entries are found. A site that nothing reaches is not an error.
 """
 
 import argparse
+import bisect
 import posixpath
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -244,6 +290,18 @@ PATH_ATTRIBUTE = re.compile(r'^\s*#\[path\s*=\s*"([^"]+)"\]$')
 MODULE = re.compile(r'^(\s*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*(;|\{)')
 IMPL = re.compile(r'^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:unsafe\s+)?(impl|trait)\b(.*)$')
 
+DISPATCHER = 'run'
+ENTRY_PREFIX = 'run_'
+STARTUP = 'startup'
+# A use of a name that could be a function's, with what says how to look it up: a
+# `.` or `<..>::` before it, or a path. A range's `..` is not the `.` of a method.
+NAME_USE = re.compile(
+    r'(?P<before>\bfn\s+|(?<!\.)\.\s*|(?<=>)::|(?<![\w:]))'
+    r'(?P<path>(?:\w+(?:::<(?:[^<>;{}]|<(?:[^<>;{}]|<[^<>;{}]*>)*>)*>)?::)*)'
+    r'(?P<name>[a-z_]\w*)\b(?P<call>\(|::<)?')
+# Modules whose functions are not the project's, whatever they are called.
+FOREIGN_MODULES = NAMESPACE_MODULES | {'std', 'core', 'alloc'}
+
 
 class Source(NamedTuple):
     """One file with its test code, its imports and its comments taken out.
@@ -275,6 +333,21 @@ class Problem(NamedTuple):
     path: str
     line: int
     complaint: str
+
+
+class Node(NamedTuple):
+    """A function of the call graph. `name` is qualified as in a Site."""
+    root: str
+    path: str
+    function: vmm_source.Function
+    name: str
+
+
+class Link(NamedTuple):
+    """A use of `name` in `caller`, and the functions it could mean."""
+    caller: Node
+    name: str
+    targets: list
 
 
 def strip_comments(lines):
@@ -509,13 +582,184 @@ def find_sites(sources):
     return sites, problems
 
 
+class Definitions:
+    """The functions of a set of sources that can call each other, by name."""
+
+    def __init__(self, sources):
+        self.free = defaultdict(list)
+        self.methods = defaultdict(list)
+        self.qualified = defaultdict(list)
+        self.traits = {implemented_type(match.group(3)) for source in sources for match in map(IMPL.match, source.lines)
+                       if match and match.group(2) == 'trait'}
+        for source in sources:
+            for function in source.functions:
+                node = Node(source.root, source.path, function, source.names[function])
+                owner = node.name.rpartition('::')[0]
+                around = vmm_source.innermost([other for other in source.functions if other != function],
+                                              function.first)
+                # One written inside a method is named after the type, and called without it.
+                if not owner or (around and source.names[around].rpartition('::')[0] == owner):
+                    self.free[function.name].append(node)
+                else:
+                    self.methods[function.name].append(node)
+                    self.qualified[node.name].append(node)
+
+    def __contains__(self, name):
+        return name in self.free or name in self.methods
+
+    def lookup(self, caller, before, path, name):
+        """Return the functions that `name`, written after `before` and `path`, could mean."""
+        if before:
+            return self.methods.get(name, [])
+        if not path:
+            return self.free.get(name, [])
+        owner = path[-1]
+        if owner == 'Self':
+            owner = caller.name.rpartition('::')[0]
+        if owner[:1].isupper():
+            return self.qualified.get(f'{owner}::{name}') or (
+                self.methods.get(name, []) if owner in self.traits else [])
+        if FOREIGN_MODULES.intersection(path):
+            return []
+        named = self.free.get(name, [])
+        return [node for node in named if owner in PurePosixPath(node.path).with_suffix('').parts] or named
+
+
+def looks_like_variable(name, body):
+    """Whether `body` seems to bind `name`: a parameter, `let`, `for`, match arm or closure argument."""
+    return re.search(
+        rf'\b{name}\s*:(?!:)|\b(?:let|for)\b[^=;{{]*\b{name}\b|\b{name}\b[\s\w,)]*=>'
+        rf'|\|[^|;{{}}?.=]*\b{name}\b[^|;{{}}?.=]*\|', body) is not None
+
+
+def find_links(source, definitions):
+    """Yield a Link for each use, in a function of `source`, of a name that `definitions` has.
+
+    A call named like an entry is yielded even if nothing defines it.
+    """
+    text = '\n'.join(source.lines)
+    starts = [0]
+    for line in source.lines:
+        starts.append(starts[-1] + len(line) + 1)
+    callers = [None] * len(source.lines)
+    for function in source.functions:
+        last = len(callers) - 1 if function.last is None else function.last
+        callers[function.first:last + 1] = [function] * (last + 1 - function.first)
+
+    for match in NAME_USE.finditer(text):
+        name, before, called = match.group('name'), match.group('before').strip(), match.group('call')
+        if before == 'fn' or not (name in definitions or (called and name.startswith(ENTRY_PREFIX))):
+            continue
+        function = callers[bisect.bisect_right(starts, match.start('name')) - 1]
+        if function is None:
+            continue
+        path = re.findall(r'(\w+)(?:::<.*?>)?::(?!<)', match.group('path'))
+        if not called:
+            after = text[match.end():match.end() + 200].lstrip()
+            if before == '.' or after.startswith(('!', '::')):
+                continue
+            if not before and not path:
+                is_argument = (text[max(0, match.start() - 200):match.start()].rstrip().endswith(('(', ','))
+                               and after.startswith((',', ')')))
+                end = len(text) if function.last is None else starts[function.last + 1]
+                if (not is_argument or name not in definitions.free
+                        or looks_like_variable(name, text[starts[function.first]:end])):
+                    continue
+        caller = Node(source.root, source.path, function, source.names[function])
+        yield Link(caller, name, definitions.lookup(caller, before, path, name))
+
+
+def free_functions(source, name):
+    return [Node(source.root, source.path, function, name) for function in source.functions
+            if source.names[function] == name]
+
+
+def walk(links, starts):
+    """Return the functions reached from `starts`, each with whether it is reached without ambiguity.
+
+    `links` and `starts` map a function to True when the call to it has one meaning.
+    """
+    reached = {}
+    for certain in (True, False):
+        pending = [node for node, sure in starts.items() if sure or not certain]
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            reached.setdefault(node, certain)
+            pending.extend(target for target, sure in links.get(node, {}).items() if sure or not certain)
+    return reached
+
+
+def no_entries(message):
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def find_reach(sources):
+    """Return, for each entry, the functions it reaches as `walk` does."""
+    mains = [source for source in sources if source.path == 'main.rs']
+    hosts = [source for source in mains if free_functions(source, DISPATCHER)]
+    if len(hosts) != 1:
+        no_entries(f'{len(hosts)} sources have a main.rs with a function called {DISPATCHER}, and entries are read '
+                   f'from exactly one')
+    [host] = hosts
+    programs = {source.root for source in mains if source is not host and free_functions(source, 'main')}
+
+    links, dispatched = defaultdict(dict), defaultdict(dict)
+    dispatchers = free_functions(host, DISPATCHER)
+    for members in ([source for source in sources if source.root not in programs],
+                    *([source for source in sources if source.root == program] for program in sorted(programs))):
+        definitions = Definitions(members)
+        for source in members:
+            for link in find_links(source, definitions):
+                from_dispatcher = link.caller in dispatchers and link.name.startswith(ENTRY_PREFIX)
+                if from_dispatcher and not link.targets:
+                    no_entries(f'{DISPATCHER} calls {link.name}, which no source defines')
+                found = dispatched[link.name] if from_dispatcher else links[link.caller]
+                for target in link.targets:
+                    found[target] = found.get(target, False) or len(link.targets) == 1
+    if not dispatched:
+        no_entries(f'{DISPATCHER} in {host.root}/main.rs calls no {ENTRY_PREFIX}* function, so there are no entries')
+
+    before = {node: True for node in dispatchers}
+    reach = {name: walk(links, {**before, **targets}) for name, targets in dispatched.items()}
+    outside = {caller: {target: sure for target, sure in targets.items() if target not in dispatchers}
+               for caller, targets in links.items()}
+    reach[STARTUP] = walk(outside, {node: True for node in free_functions(host, 'main')})
+    for source in mains:
+        if source.root in programs:
+            reach[f'{source.root}:main'] = walk(links, {node: True for node in free_functions(source, 'main')})
+    return reach
+
+
+def add_reach(sites, sources, reach):
+    """Return (site, sorted entries, whether ambiguous) for each site."""
+    by_file = {(source.root, source.path): source for source in sources}
+    result = []
+    for site in sites:
+        functions = by_file[site.root, site.path].functions
+        node = Node(site.root, site.path, vmm_source.innermost(functions, site.line - 1), site.function)
+        entries = sorted(name for name, reached in reach.items() if node in reached)
+        result.append((site, entries, not all(reach[name][node] for name in entries)))
+    return result
+
+
 def print_summary(sites):
     kinds = Counter((site.kind, site.access) for site in sites)
     for (kind, access), count in sorted(kinds.items()):
         print(f'kind\t{kind}\t{access}\t{count}')
     for (root, path), count in sorted(Counter((site.root, site.path) for site in sites).items()):
         print(f'file\t{root}/{path}\t{count}')
-    print(f'total\t{len(sites)}')
+
+
+def print_reach_summary(rows, reach):
+    for name in sorted(reach):
+        print(f'entry\t{name}\t{sum(name in entries for _, entries, _ in rows)}')
+    print(f'ambiguous\t{sum(ambiguous for _, _, ambiguous in rows)}')
+    print(f'unreached\t{sum(not entries for _, entries, _ in rows)}')
 
 
 def main():
@@ -524,18 +768,31 @@ def main():
                         help='the directories or files to read '
                              f'(default, relative to the repository: {", ".join(DEFAULT_SOURCES)})')
     parser.add_argument('--summary', action='store_true', help='print counts by kind and by file instead of the sites')
+    parser.add_argument('--reach', action='store_true',
+                        help='add the entries whose calls lead to each site, by name; with --summary, count them')
+    parser.add_argument('--unreached', action='store_true',
+                        help='list only the sites no entry reaches; implies --reach')
     args = parser.parse_args()
 
     roots = ([(path, path) for path in args.source] if args.source
              else [(REPO_ROOT / path, path) for path in DEFAULT_SOURCES])
     sources = [source for root, label in roots for source in read_tree(root, label)]
     sites, problems = find_sites(sources)
+    with_reach = args.reach or args.unreached
+    reach = find_reach(sources) if with_reach else {}
+    rows = add_reach(sites, sources, reach)
+    if args.unreached:
+        rows = [row for row in rows if not row[1]]
 
     if args.summary:
-        print_summary(sites)
+        print_summary([site for site, _, _ in rows])
+        if with_reach:
+            print_reach_summary(rows, reach)
+        print(f'total\t{len(rows)}')
     else:
-        for site in sites:
-            print('\t'.join(str(column) for column in site))
+        for site, entries, ambiguous in rows:
+            added = (','.join(entries), 'ambiguous' if ambiguous else '') if with_reach else ()
+            print('\t'.join(str(column) for column in (*site, *added)))
     for problem in problems:
         print(f'{problem.root}/{problem.path}:{problem.line}: {problem.complaint}', file=sys.stderr)
     return 1 if problems else 0
