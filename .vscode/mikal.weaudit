@@ -845,10 +845,6 @@
       "author": "mikal"
     },
     {
-      "path": "docs/check.md",
-      "author": "mikal"
-    },
-    {
       "path": "docs/commit.md",
       "author": "mikal"
     },
@@ -934,10 +930,6 @@
     },
     {
       "path": "docs/chain-discovery.md",
-      "author": "mikal"
-    },
-    {
-      "path": "docs/check.md",
       "author": "mikal"
     },
     {
