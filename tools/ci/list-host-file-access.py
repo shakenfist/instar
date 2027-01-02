@@ -10,8 +10,11 @@ A site is identified by its function, its kind and its ordinal among the calls
 of that kind in the function, never by file and line, so moving a function to
 another module does not change which sites exist. The function is qualified as
 `Type::name` inside an `impl` or `trait` block. Ordinals count from 1, and
-carry on across functions of one source root that share a qualified name, so no
-two sites of a root have the same identity.
+carry on across functions of one source root that share a qualified name, in
+the order of their files' paths, so no two sites of a root have the same
+identity. A site of a shared name (`clear_nonblock` is defined in two files) is
+therefore stable only while that file order is: renaming or moving either file
+can renumber the other's sites.
 
 The class is what the call does with its operand:
 
@@ -52,6 +55,10 @@ Known limits:
 Test code is left out: a file named `*tests.rs`, a module declared or written
 inline under `#[cfg(test)]`, and everything below one. A function or an `impl`
 that is itself marked `#[cfg(test)]` is not recognised and is listed.
+
+`--reach` is the one part that depends on where code lives: it finds the
+dispatcher as a free `run` in a `main.rs`, so a split that moves `run` or
+`main` to another module has to change `find_reach`.
 
 `--reach` adds two columns to each line, and `--unreached` prints, with the same
 columns, only the lines whose first added column is empty:
@@ -239,6 +246,11 @@ METHODS = {
     'sync_all': DESCRIPTOR,
     'sync_data': DESCRIPTOR,
     'try_clone': DESCRIPTOR,
+    'lock': DESCRIPTOR,
+    'lock_shared': DESCRIPTOR,
+    'try_lock': DESCRIPTOR,
+    'try_lock_shared': DESCRIPTOR,
+    'unlock': DESCRIPTOR,
 
     'from_raw_fd': DESCRIPTOR,
     'into_raw_fd': DESCRIPTOR,

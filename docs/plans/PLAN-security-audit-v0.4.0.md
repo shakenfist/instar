@@ -592,6 +592,11 @@ Also in this phase:
   scope, technique, scale, and each finding that is fixed.
 - Correct [security.md](../security.md) wherever a phase found it
   claiming more than the code does.
+- Correct the list of host-side image reads in `ARCHITECTURE.md`
+  ("Instar's Approach") and the paragraph of `README.md` that mirrors
+  it, so that they name the reads phase 1 found (for example
+  `chain::peek_is_qcow2_v3`, `chain::holds_dmg_trailer` and
+  `output_finish::NoCreateFinish::measure`).
 
 ### Phase 15: Push audit
 

@@ -578,9 +578,8 @@ class ListHostFileAccessTest(unittest.TestCase):
         crate = {path.relative_to(VMM_SOURCE).as_posix(): path.read_text(encoding='utf-8')
                  for path in VMM_SOURCE.rglob('*.rs')}
         self.assertEqual(self.run_on(crate).returncode, 0)
-        line = '    let fd = file.as_raw_fd();\n'
-        name = next(name for name, text in sorted(crate.items()) if line in text)
-        crate[name] = crate[name].replace(line, line + '    unsafe { libc::ftruncate(fd, 0) };\n', 1)
+        name = sorted(crate)[0]
+        crate[name] += '\nfn probe() {\n    unsafe { libc::ftruncate(0, 0) };\n}\n'
         self.assertIn('unclassified call libc::ftruncate', self.complaint(crate))
 
 
