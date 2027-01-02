@@ -913,6 +913,159 @@ Not read:
 
 ### History
 
+Counted 2027-01-02 21:19 AEDT: the `security` label held 80 issues and
+`security-audit` held 373, with 18 carrying both. Another session was
+adding `security` to historic issues the same day, so these counts are a
+snapshot.
+
+Of the 80 `security` issues, 12 were open: #1262, #1259, #1257, #1254,
+#1246, #1243, #1181, #1115, #948, #865, #613, #566. One, #1262, was
+filed by this audit. It is classified below, marked "own", and left out
+of the counts, which therefore sum to 79. #1254, #1257 and #1259 are the
+three that prompted the audit, and they are counted.
+
+Each issue has one class and one component, taken from what the issue
+says. The fix or a closing comment was read for #354, #360, #437, #438,
+#440, #483, #485 and #492, whose bodies are crash reports. Where two
+classes fit, the cause decides: a discarded failure is "failure reported
+as success" even when wrong data followed, a missing check on a
+malformed field is "parse laxity", and a well-formed or malformed entry
+decoded to the wrong place is "wrong data". "Host" means the code ran
+with the user's authority and "guest" that it ran in the sandbox. A
+format crate is counted as guest, though the host also calls some of
+them, as the section on host-side parses lists.
+
+Classing an issue does not confirm it. Some say themselves that the
+effect was not observed or not reachable when they were filed: #1176,
+#1164, #1096, #1011, #932, #660, #625, #613 and #447.
+
+| Class | What it means | Count | Host | Guest | Both | Issues |
+|---|---|---|---|---|---|---|
+| Path resolved twice | the host resolves one name more than once, and what it decided on the first resolution is applied to the second | 6 | 6 | 0 | 0 | #1259, #1257, #1254, #1174, #1014, #660 |
+| Path policy not applied | a path read from an image is classified, or the backing allowlist and chain depth are applied, otherwise than the documentation or configuration says | 3 + 1 own | 3 | 0 | 0 | #1262, #1086, #1046, #899 |
+| Failure reported as success | something failed, or could not be read or recognised, and the result is presented as good | 7 | 4 | 1 | 2 | #1246, #1176, #1164, #982, #930, #926, #816 |
+| In-place writer corrupts its image | an operation that changes an existing image loses or damages data or metadata in it | 13 | 0 | 13 | 0 | #1044, #1043, #1011, #795, #794, #431, #430, #428, #427, #423, #421, #420, #365 |
+| Wrong data read or written | a read, convert, compare or describe path decodes or maps the image wrongly and returns other bytes or sizes, with no error | 14 | 4 | 8 | 2 | #1158, #1116, #1001, #800, #792, #654, #653, #650, #640, #633, #613, #601, #444, #432 |
+| Host resource exhaustion, hang or panic | the run stops responding or ends in a panic, or memory or time is spent without a bound | 8 | 7 | 1 | 0 | #1243, #1181, #1173, #1171, #1163, #932, #449, #446 |
+| Parse laxity | an image is accepted that the specification, the reference implementation or another instar command refuses, because a check is missing | 11 | 2 | 9 | 0 | #1115, #910, #812, #805, #803, #662, #634, #625, #608, #583, #576 |
+| Unbounded arithmetic | a sum, product or offset taken from an input wraps, panics or lands outside the file | 10 | 1 | 9 | 0 | #1096, #865, #492, #485, #483, #440, #438, #437, #360, #354 |
+| Output escaping | a string from an image reaches a terminal or a JSON document with control characters in it | 2 | 2 | 0 | 0 | #612, #609 |
+| Oracle about host state | an image can learn something about the host from how it is refused | 1 | 1 | 0 | 0 | #611 |
+| Concurrent access | two processes can change one image at once | 1 | 1 | 0 | 0 | #1006 |
+| Other | a host parse made more often than needed (#948), a constant image identity (#566), a guest register stored without validation (#447) | 3 | 2 | 1 | 0 | #948, #566, #447 |
+| Total | | 79 + 1 own | 33 | 42 | 4 | |
+
+The 4 marked both are #1246, #1001, #930, #444.
+
+| Component | Count | Issues |
+|---|---|---|
+| `vmm`: chain discovery and backing references | 7 | #1259, #1046, #982, #899, #611, #608, #444 |
+| `vmm`: VMDK descriptor and extent header readers | 6 | #1174, #1171, #1158, #1116, #1115, #948 |
+| `vmm`: backing files, opens and locking | 3 | #1173, #1006, #660 |
+| `vmm`: chain device attachment | 3 | #1257, #633, #601 |
+| `vmm`: virtio device and I/O thread | 3 | #1163, #932, #447 |
+| `vmm`: printing and escaping | 2 | #612, #609 |
+| `vmm`: length rounding | 1 | #1096 |
+| `vmm`: configuration loading | 0 + 1 own | #1262 |
+| `vmm`: limits set on the fetcher | 1 | #1181 |
+| `vmm`: host code of `resize` | 2 | #1254, #446 |
+| `vmm`: host code of `rebase` | 2 | #1243, #1086 |
+| `vmm`: host code of `check` | 1 | #1176 |
+| `vmm`: host code of `copy` | 1 | #930 |
+| `vmm`: host code of `create` | 1 | #1014 |
+| `vmm`: host code of `info` | 1 | #1164 |
+| `vmm`: host code of `map` | 1 | #816 |
+| `qcow2` crate, including the chain reader | 12 | #812, #805, #803, #792, #654, #653, #650, #613, #440, #438, #437, #432 |
+| `vhd` and `vhdx` crates | 6 | #910, #662, #634, #625, #583, #576 |
+| `dmg` crate | 1 | #865 |
+| `luks` crate | 1 | #449 |
+| `create` crate | 1 | #566 |
+| `resize` guest operation and planner crate | 7 | #1044, #1043, #1011, #794, #365, #360, #354 |
+| `rebase` guest operation and planner crate | 6 | #492, #485, #483, #431, #430, #421 |
+| `commit` guest operation and planner crate | 5 | #795, #428, #427, #423, #420 |
+| `check` guest operation | 1 | #1246 |
+| `compare` guest operation | 1 | #800 |
+| `convert` guest operation | 1 | #926 |
+| `info` guest operation | 1 | #640 |
+| Shared: format detection in several operations | 1 | #1001 |
+
+The later phase that would have found each class, going only by the
+scope the master plan states for it:
+
+| Class | Phase | Why |
+|---|---|---|
+| Path resolved twice | 2 | The first question of phase 2 |
+| Path policy not applied | 2 | In part. Phase 2 asks whether every open of a path from an image goes through the allowlist walk. It does not ask which configuration the walk is given (#1086, #1262), or whether `info` and discovery read a reference alike (#899) |
+| Failure reported as success | none | No phase asks whether a failure reaches the exit status. Phase 3 would reach #816 only, as a value from the guest |
+| In-place writer corrupts its image | none | Every phase asks what happens to the host. None asks whether a guest writer keeps the image it was given intact |
+| Wrong data read or written | none | No phase compares what is read with what the image holds. Phase 4 reads chain devices, and so would reach #633 and #601 |
+| Host resource exhaustion, hang or panic | 6 | Memory, time and long chains are named there. #446 is also in phase 3 and #449 in phase 8 |
+| Parse laxity | none | The format crates are read only where the host runs them (phase 3), and not against a specification |
+| Unbounded arithmetic | none | Phase 3 bounds values the guest reports. Nine of these ten are in crates the guest runs, and #1096 is host arithmetic on a length that is not from the guest |
+| Output escaping | 7 | The subject of phase 7 |
+| Oracle about host state | 2 | In part. Phase 2 reads every `exists()` a decision rests on, which is what #611 was. No phase asks what an error message discloses |
+| Concurrent access | none | The write lock is an existing property in the master plan, and no phase is asked to read it again |
+| Other | none | No single scope. Phase 3 names the parser in #948 and phase 4 the device in #447. Nothing covers #566 |
+
+The classes with no phase hold 59 of the 79 issues. Of those, five are
+individually within a phase's scope: #816, #948, #633, #601 and #447.
+
+The `security-audit` issues were counted from their titles alone.
+
+| Kind | Target or divergence | Open | Closed | Total |
+|---|---|---|---|---|
+| Coverage fuzz crash | `fuzz_measure_calc` | 0 | 17 | 17 |
+| Coverage fuzz crash | `fuzz_create_emitters` | 0 | 16 | 16 |
+| Coverage fuzz crash | `fuzz_measure_scan` | 0 | 12 | 12 |
+| Coverage fuzz crash | `fuzz_rebase_planners` | 0 | 5 | 5 |
+| Coverage fuzz crash | `fuzz_resize_planners` | 0 | 4 | 4 |
+| Coverage fuzz crash | `fuzz_chs_rounded_size` | 0 | 3 | 3 |
+| Coverage fuzz crash | `fuzz_dmg_chunk` | 1 | 0 | 1 |
+| Coverage fuzz crash | all | 1 | 57 | 58 |
+| Differential fuzz divergence | `exit_code_divergence` | 2 | 241 | 243 |
+| Differential fuzz divergence | `libyal_check_divergence` | 0 | 31 | 31 |
+| Differential fuzz divergence | `info_output_divergence` | 0 | 18 | 18 |
+| Differential fuzz divergence | `resize_create_seed_divergence` | 0 | 3 | 3 |
+| Differential fuzz divergence | `convert_content_divergence` | 0 | 2 | 2 |
+| Differential fuzz divergence | `dd_content_divergence` | 0 | 1 | 1 |
+| Differential fuzz divergence | `measure_numeric_divergence` | 0 | 1 | 1 |
+| Differential fuzz divergence | `snapshot_byte_divergence` | 0 | 1 | 1 |
+| Differential fuzz divergence | `snapshot_list_divergence` | 0 | 1 | 1 |
+| Differential fuzz divergence | all | 2 | 299 | 301 |
+| Other | listed below | 2 | 12 | 14 |
+| Total | | 5 | 368 | 373 |
+
+The 14 whose titles are not in the form the fuzzers use (#483 names a
+fuzz target but is not in that form):
+
+| Issue | State | Also `security` | Title |
+|---|---|---|---|
+| #1134 | closed | no | No fuzz target reaches plan_vmdk_sparse_extent |
+| #1085 | open | no | Audit the in-place operations' host-side header probes |
+| #899 | closed | yes | info and chain discovery disagree about a Windows-style qcow2/VMDK backing reference |
+| #662 | closed | yes | VHD/VHDX locator parse laxity: unchecked LocatorType, missing VHD block guards |
+| #661 | open | no | VHD read path never consults the parent locator table |
+| #660 | closed | yes | TOCTOU between backing-path validation and backing-file open |
+| #653 | closed | yes | Extended-L2 Standard(0) serves the image header as guest payload |
+| #650 | closed | yes | Wide-I/O subcluster read returns success without filling the buffer |
+| #583 | closed | yes | VHD footer checksum is never verified, so any conectix block is accepted as a footer |
+| #483 | closed | yes | fuzz_rebase_planners: rebase plan writes outside total_file_size |
+| #449 | closed | yes | Hardening: clamp LUKS2 Argon2 kdf_time/kdf_cpus to bound guest-side CPU cost |
+| #448 | closed | no | Hardening: add in-guest sector_size <= MAX_SECTOR_SIZE re-check in info/check/copy (parity with map/measure) |
+| #447 | closed | yes | Hardening: clamp guest-supplied virtio queue.num to QUEUE_SIZE_MAX and require power-of-two |
+| #446 | closed | yes | Host-side DoS: unbounded allocation from attacker-controlled VHDX metadata.length in `instar resize` |
+
+Not read:
+
+- The bodies of the `security-audit` issues that do not also carry
+  `security`.
+- The comments and fixes of the `security` issues, beyond those named
+  above and the comments on #365, #865, #948, #1046, #1163, #1164 and
+  #1176.
+- Whether any open issue still describes the code, or any closed one was
+  fully fixed. The state is the one GitHub gave.
+- Issues that carry neither label.
+
 ### Coverage
 
 ## Execution notes
@@ -925,7 +1078,9 @@ before 1b started. The operator also allowed this session to push the
 branch and open its pull request once the definition of done passes.
 
 **Order.** 1d ran beside 1a, as the plan allows, since it reads no
-output of the script. 1b followed 1a.
+output of the script. 1b followed 1a. 1f ran before 1c, where the plan
+said last: the plan's reason was that another session was still
+adding the `security` label, and by then the count had stopped moving.
 
 **Changed in review of 1a.** Passing open files to the fetcher with
 `sendmsg` is listed as a site. The sub-agent had recorded it as not
