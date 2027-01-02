@@ -112,6 +112,15 @@ rejected.
 Bitmap names (both the target `BITMAP` and each `--merge` source) must
 be **1 … 1023 bytes** (`BME_MAX_NAME_SIZE = 1023`).
 
+## Crash safety
+
+Each action is applied under the qcow2 **autoclear dance**: the guest
+clears the header's `bitmaps` autoclear bit while the dirty-bitmaps
+extension is momentarily inconsistent, then restores it once the write
+settles. A crash in that window leaves the image safe — a qcow2 reader
+that sees the cleared bit discards the in-progress bitmap rather than
+trusting a half-written table — instead of corrupt.
+
 ## Refusals and errors
 
 Host-side validation runs before any VM launch; the remaining checks

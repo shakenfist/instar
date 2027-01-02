@@ -12,7 +12,13 @@ The image may be an `http://` or `https://` URL; see [remote-input.md](remote-in
 
 The host renderer streams each extent to stdout as the in-guest
 parser walks the source's allocation metadata — host memory stays
-O(1) regardless of how fragmented the source is.
+O(1) regardless of how fragmented the source is. Streaming is a
+requirement, not an optimisation: `qemu-img map`'s output is unbounded,
+and a maximally fragmented 1 TiB qcow2 at the default 64 KiB cluster can
+emit on the order of 17 million extents, which neither the guest's
+small binary nor the host could hold at once. Piping into a reader that
+closes early (`instar map … | head`) is a clean `BrokenPipe`: emission
+short-circuits and the command exits `0`.
 
 ## Synopsis
 

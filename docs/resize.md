@@ -610,6 +610,17 @@ revision attached the output at slot 0, which broke the
 guest's `init stage=probe device=output address=0x10001000`
 walk. Caught and fixed during development.
 
+resize was the first operation to read from the device it writes to,
+and it did so by adding one call-table pointer (`read_output_sector`)
+rather than either of the two alternatives. Attaching the file twice —
+read-only input device 0 plus read-write output — spends a device slot
+on an fd whose read-only label is a lie (it observes writes through the
+page cache) and leaves input device 0 mutable by accident; giving input
+device 0 a read-write mode changes device setup for every operation to
+serve one of them. A single pointer says exactly what is true — you read
+from what you write to because they are the same file — and `rebase`,
+`commit`, `snapshot` and `amend` all reuse it.
+
 ### qcow2 grow has no image-size ceiling; qcow2 shrink does
 
 qcow2 *grow* is bounded only by what the filesystem can hold —
