@@ -19,9 +19,11 @@ def main(wheel):
             parts = info.filename.split('/')
             if '.data' not in parts[0] or parts[1:4] != ['data', 'lib', 'instar']:
                 continue
+            if info.is_dir() or not parts[-1]:
+                continue
             mode = info.external_attr >> 16
             executable = bool(mode and stat.S_ISREG(mode) and mode & 0o111)
-            print(parts[-1], 'executable' if executable else 'data')
+            print('/'.join(parts[4:]), 'executable' if executable else 'data')
 
 
 if __name__ == '__main__':

@@ -4,7 +4,7 @@
 #
 # Usage: tools/test-wheel-install.sh <wheel> <python-image>
 # Example:
-#   tools/test-wheel-install.sh src/target/wheels/instar-*.whl python:3-slim
+#   tools/test-wheel-install.sh src/target/wheels/instar-*.whl python:3.13-slim
 #
 # Requires docker, /dev/kvm reachable from it, and qemu-utils on the host.
 #

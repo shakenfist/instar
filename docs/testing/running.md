@@ -292,7 +292,7 @@ regression cannot fail by construction. Keep both targets at the floor
 if the matrix distro list changes; trixie is still covered by the
 Debian 13 matrix entry.
 
-It builds and installs the PyPI wheel too, on `python:3-slim`. That one is
+It builds and installs the PyPI wheel too, on `python:3.13-slim`. That one is
 not floor coverage -- the wheel's `manylinux_2_31` tag is the same floor,
 and no newer-glibc image can test it -- but layout coverage, and this is
 the only job that has it. Nothing in the queue installs the wheel, and the

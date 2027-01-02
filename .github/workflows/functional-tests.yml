@@ -1177,11 +1177,11 @@ jobs:
       - name: Build the PyPI wheel
         run: make wheel
 
-      - name: Run install smoke test on python:3-slim
+      - name: Run install smoke test on python:3.13-slim
         run: |
           tools/test-wheel-install.sh \
             src/target/wheels/instar-*.whl \
-            python:3-slim
+            python:3.13-slim
 
   # Build the .deb and .rpm ONCE for the whole matrix below.
   #

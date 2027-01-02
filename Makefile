@@ -305,7 +305,7 @@ wheel: build-devcontainer
 	    exit 1; \
 	fi
 	@echo "Building the PyPI wheel..."
-	@python3 -I tools/package-readme.py --output "$(SRC_DIR)/vmm/wheel-readme.md"
+	@python3 -I tools/package-readme.py --output "$(SRC_DIR)/vmm/wheel-readme.md" "$(SRC_DIR)/vmm/LICENSE"
 	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
 	docker run --rm \
 		-u "$(shell id -u):$(shell id -g)" \

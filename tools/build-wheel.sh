@@ -89,6 +89,9 @@ echo "Staged $(find "$LIBDIR" -type f | wc -l) file(s) in $LIBDIR"
 # something to paper over by bundling bullseye's copy of it into a wheel
 # where the host's own belongs.
 echo "Building the wheel..."
+# Recorded before maturin runs: it invokes cargo in the same target directory
+# and would overwrite the binary a later comparison reads.
+BUILT_SHA=$(sha256sum < "$RELEASE_DIR/instar")
 cd src/vmm
 maturin build --release \
     --compatibility manylinux_2_31 \
@@ -130,7 +133,7 @@ fi
 # The wheel's instar must be the binary make instar built, as the README
 # claims for every package: a maturin that rebuilt rather than reused it
 # would pass the checks below on a different binary.
-if [ "$(sha256sum < "$WHEEL_BIN")" != "$(sha256sum < "$RELEASE_DIR/instar")" ]; then
+if [ "$(sha256sum < "$WHEEL_BIN")" != "$BUILT_SHA" ]; then
     echo "Error: the wheel's instar differs from $RELEASE_DIR/instar: maturin rebuilt the binary" >&2
     echo "       rather than reusing the one 'make instar' built." >&2
     exit 1
@@ -153,7 +156,7 @@ fi
 # VMM spawns and the payloads are data it reads into a guest, so a payload
 # marked executable is wrong in the direction that matters.
 WHEEL_MODES=$(python3 -I tools/ci/wheel-entry-modes.py "$WHEEL" | sort)
-EXPECTED_MODES=$(while read -r path mode; do
+EXPECTED_RAW=$(while read -r path mode; do
     case "$path" in
         /usr/lib/instar/*) ;;
         *) continue ;;
@@ -167,7 +170,8 @@ EXPECTED_MODES=$(while read -r path mode; do
             exit 1
             ;;
     esac
-done <<< "$ASSETS" | sort)
+done <<< "$ASSETS")
+EXPECTED_MODES=$(printf '%s\n' "$EXPECTED_RAW" | sort)
 if [ "$WHEEL_MODES" != "$EXPECTED_MODES" ]; then
     echo "Error: the wheel's libdir entries are not marked as the manifest has them:" >&2
     diff <(echo "$EXPECTED_MODES") <(echo "$WHEEL_MODES") >&2 || true
@@ -185,7 +189,8 @@ for binary in "$WHEEL_BIN" "$WHEEL_LIBDIR/instar-fetch"; do
     # dlopen and the loader search a binary's RPATH before the host's own
     # directories, so a path baked in here would outrank the system's
     # libraries wherever the wheel is installed.
-    SEARCH_PATHS=$(readelf -d "$binary" | grep -E '\((RPATH|RUNPATH)\)' || true)
+    DYNAMIC=$(readelf -d "$binary")
+    SEARCH_PATHS=$(grep -E '\((RPATH|RUNPATH)\)' <<< "$DYNAMIC" || true)
     if [ -n "$SEARCH_PATHS" ]; then
         echo "Error: $(basename "$binary") names a library search path, which it must not:" >&2
         echo "$SEARCH_PATHS" >&2
