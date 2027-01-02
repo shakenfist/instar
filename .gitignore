@@ -10,6 +10,7 @@
 # into <prefix>/lib/instar, and the tag-pinned README PyPI renders. Both
 # are copies of build output, and their absence is what makes a bare
 # 'maturin build' fail rather than publish a wheel with no payloads.
+/src/vmm/LICENSE
 /src/vmm/wheel-data/
 /src/vmm/wheel-readme.md
 

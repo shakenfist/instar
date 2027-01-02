@@ -29,12 +29,17 @@ const SENTINEL: &str = "core.bin";
 /// The executable's own directory comes first so that a developer build, where
 /// `make instar` writes the binaries alongside the VMM in
 /// `src/target/release/`, is never shadowed by an installed copy.
-fn candidate_dirs(exe_dir: &Path) -> Vec<PathBuf> {
+///
+/// Trust: the executable's directory and its sibling `lib/instar` are trusted
+/// as far as the executable is, because guest binaries are loaded from, and
+/// `instar-fetch` is spawned out of, whichever is found. Do not install instar
+/// where a less-privileged user can write either.
+fn candidate_dirs(exe_dir: &Path, system_libdir: &Path) -> Vec<PathBuf> {
     let mut candidates = vec![exe_dir.to_path_buf()];
     if let Some(prefix) = exe_dir.parent() {
         candidates.push(prefix.join(PREFIX_LIBDIR));
     }
-    candidates.push(PathBuf::from(SYSTEM_LIBDIR));
+    candidates.push(system_libdir.to_path_buf());
     candidates
 }
 
@@ -69,7 +74,13 @@ fn get_binary_dir() -> PathBuf {
         .expect("Failed to get executable directory")
         .to_path_buf();
 
-    first_populated(&candidate_dirs(&exe_dir)).unwrap_or(exe_dir)
+    resolve(&exe_dir, Path::new(SYSTEM_LIBDIR))
+}
+
+/// The first populated candidate for `exe_dir`, or `exe_dir` itself when none is.
+fn resolve(exe_dir: &Path, system_libdir: &Path) -> PathBuf {
+    first_populated(&candidate_dirs(exe_dir, system_libdir))
+        .unwrap_or_else(|| exe_dir.to_path_buf())
 }
 
 /// Get the path to one of those runtime files by name.
@@ -80,6 +91,10 @@ pub(crate) fn get_binary_path(name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A system libdir that cannot exist, so the host's own install never
+    /// answers for a test.
+    const NO_SYSTEM: &str = "/nonexistent/instar-test-system-libdir";
 
     /// Lay out a prefix install: the executable in `<root>/bin` and, when
     /// `populate_libdir`, the runtime files in `<root>/lib/instar`.
@@ -100,7 +115,10 @@ mod tests {
         let bin = prefix_install(tmp.path(), true);
         std::fs::write(bin.join(SENTINEL), b"core").expect("write sentinel");
 
-        assert_eq!(first_populated(&candidate_dirs(&bin)), Some(bin));
+        assert_eq!(
+            first_populated(&candidate_dirs(&bin, Path::new(NO_SYSTEM))),
+            Some(bin)
+        );
     }
 
     /// The wheel's layout: only `instar` is on PATH, and everything it loads
@@ -111,7 +129,7 @@ mod tests {
         let bin = prefix_install(tmp.path(), true);
 
         assert_eq!(
-            first_populated(&candidate_dirs(&bin)),
+            first_populated(&candidate_dirs(&bin, Path::new(NO_SYSTEM))),
             Some(tmp.path().join(PREFIX_LIBDIR))
         );
     }
@@ -124,8 +142,33 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let bin = prefix_install(tmp.path(), false);
 
-        let libdir = tmp.path().join(PREFIX_LIBDIR);
-        assert_ne!(first_populated(&candidate_dirs(&bin)), Some(libdir));
+        assert_eq!(
+            first_populated(&candidate_dirs(&bin, Path::new(NO_SYSTEM))),
+            None
+        );
+    }
+
+    /// With no candidate populated the executable directory is the answer, so
+    /// the load error names the path a developer expects.
+    #[test]
+    fn falls_back_to_the_executable_directory() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bin = prefix_install(tmp.path(), false);
+
+        assert_eq!(resolve(&bin, Path::new(NO_SYSTEM)), bin);
+    }
+
+    /// The system libdir is the last resort, and is used when it holds the
+    /// sentinel and nothing nearer does.
+    #[test]
+    fn uses_the_system_libdir_last() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bin = prefix_install(tmp.path(), false);
+        let system = tmp.path().join("system");
+        std::fs::create_dir_all(&system).expect("create system");
+        std::fs::write(system.join(SENTINEL), b"core").expect("write sentinel");
+
+        assert_eq!(resolve(&bin, &system), system);
     }
 
     /// The system libdir is tried last, so a package install cannot shadow a
@@ -135,7 +178,7 @@ mod tests {
         let exe_dir = Path::new("/opt/venv/bin");
 
         assert_eq!(
-            candidate_dirs(exe_dir),
+            candidate_dirs(exe_dir, Path::new(SYSTEM_LIBDIR)),
             vec![
                 PathBuf::from("/opt/venv/bin"),
                 PathBuf::from("/opt/venv/lib/instar"),
@@ -149,7 +192,7 @@ mod tests {
     #[test]
     fn tolerates_an_executable_directory_with_no_parent() {
         assert_eq!(
-            candidate_dirs(Path::new("/")),
+            candidate_dirs(Path::new("/"), Path::new(SYSTEM_LIBDIR)),
             vec![PathBuf::from("/"), PathBuf::from(SYSTEM_LIBDIR)]
         );
     }

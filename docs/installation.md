@@ -47,7 +47,7 @@ starts it as a separate, confined process to serve an input given as a
 ## PyPI (pipx or pip)
 
 ```bash
-pipx install instar        # or: pip install --user instar
+pipx install instar
 instar --help
 ```
 
@@ -59,7 +59,8 @@ Linux only, tagged `manylinux_2_31`, which is the glibc floor above.
 Where a package installs to `/usr/bin` and `/usr/lib/instar`, the wheel
 installs to the prefix it is installed under -- so `<prefix>/bin/instar`
 and `<prefix>/lib/instar/`, which for pipx is its virtual environment for
-instar, and for `pip install --user` is `~/.local`. Only `instar` goes on
+instar (and for a plain `pip install` into a virtual environment, that
+environment). Only `instar` goes on
 PATH; instar finds the rest beside its own directory. `/dev/kvm` is still
 needed, and a user-level install does not grant it: see
 [System requirements](#system-requirements).

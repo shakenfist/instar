@@ -33,7 +33,7 @@
   },
   "functional-tests.yml:package-smoke": {
     "exposure": "RUNS_PR_CODE",
-    "reason": "Runs tools/ci/install-docker.sh from the checkout through its local install-docker composite action (which pulls shakenfist/actions/apt-install@main), builds instar and its .deb and .rpm with make instar and make package, and runs the branch's tools/test-package-install.sh to install them in ubuntu:22.04 and rockylinux:9 containers, the second with the dnf wrapper from shakenfist/actions/dnf-wrapper@main. Unguarded; a fork's run waits for approval."
+    "reason": "Runs tools/ci/install-docker.sh from the checkout through its local install-docker composite action (which pulls shakenfist/actions/apt-install@main), builds instar, its .deb and .rpm and its wheel with make instar, make package and make wheel, and runs the branch's tools/test-package-install.sh to install the packages in ubuntu:22.04 and rockylinux:9 containers, the second with the dnf wrapper from shakenfist/actions/dnf-wrapper@main, and the branch's tools/test-wheel-install.sh to install the wheel in a python:3-slim container. Unguarded; a fork's run waits for approval."
   },
   "functional-tests.yml:integration-core": {
     "exposure": "RUNS_PR_CODE",

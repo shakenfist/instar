@@ -48,8 +48,8 @@ for it in `src/.devcontainer/build/requirements.txt`. Building it from
 source would add a Rust compile of its own to an image CI rebuilds from
 scratch on every pull request, and the wheel is published bytes, so
 installing the bytes PyPI publishes is both cheaper and closer to what is
-being checked. Nothing in the wheel build runs Python: maturin's `build`
-is a native binary and resolves no interpreter for `bindings = "bin"`.
+being checked. maturin's `build` is a native binary and resolves no interpreter for
+`bindings = "bin"`; only the wheel's own checks run Python.
 
 ### The PyPI wheel
 
@@ -70,6 +70,11 @@ belongs) sees only the binary it compiled, so `instar-fetch` has no other
 check. The tag is 2.31 rather than andris's and ryll's 2.28 because 2.31
 is what this project promises, and because the image that sets it is the
 one carrying the pinned nightly the guest payloads need.
+
+The script also checks that the wheel carries the Apache-2.0 licence under
+`*.dist-info/` (it stages `LICENSE` beside `pyproject.toml`), and that the
+wheel's `instar` is byte-identical to the one `make instar` built, so the
+"same compiled binaries" claim is checked rather than inferred.
 
 The wheel puts `instar` on PATH and everything it loads or spawns in
 `<prefix>/lib/instar`, the same split the packages make between

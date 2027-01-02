@@ -57,6 +57,10 @@ fi
 # holds.
 rm -rf "$DATA_DIR"
 mkdir -p "$LIBDIR"
+# Apache-2.0 section 4(a): the licence accompanies every distributed copy, as
+# it does in the .deb and .rpm. maturin ships licence files found beside
+# pyproject.toml.
+cp LICENSE src/vmm/LICENSE
 while read -r path mode; do
     name=$(basename "$path")
     case "$path" in
@@ -104,12 +108,7 @@ WHEEL="${WHEELS[0]}"
 # Everything below reads the wheel's own copies rather than what went in,
 # so the checks are of the artefact that would be published.
 UNPACKED="$STAGE_DIR/unpacked"
-python3 -I -c '
-import sys, zipfile
-wheel, dest = sys.argv[1:]
-with zipfile.ZipFile(wheel) as zf:
-    zf.extractall(dest)
-' "$WHEEL" "$UNPACKED"
+unzip -q "$WHEEL" -d "$UNPACKED"
 
 WHEEL_BIN=$(find "$UNPACKED" -path '*.data/scripts/instar' -type f)
 if [ -z "$WHEEL_BIN" ]; then
@@ -119,6 +118,21 @@ fi
 WHEEL_LIBDIR=$(find "$UNPACKED" -path '*.data/data/lib/instar' -type d)
 if [ -z "$WHEEL_LIBDIR" ]; then
     echo "Error: $WHEEL holds no lib/instar directory; did the wheel data stage?" >&2
+    exit 1
+fi
+
+if ! ls "$UNPACKED"/*.dist-info/licenses/LICENSE >/dev/null 2>&1 &&
+   ! ls "$UNPACKED"/*.dist-info/LICENSE >/dev/null 2>&1; then
+    echo "Error: $WHEEL carries no licence file under *.dist-info/" >&2
+    exit 1
+fi
+
+# The wheel's instar must be the binary make instar built, as the README
+# claims for every package: a maturin that rebuilt rather than reused it
+# would pass the checks below on a different binary.
+if [ "$(sha256sum < "$WHEEL_BIN")" != "$(sha256sum < "$RELEASE_DIR/instar")" ]; then
+    echo "Error: the wheel's instar differs from $RELEASE_DIR/instar: maturin rebuilt the binary" >&2
+    echo "       rather than reusing the one 'make instar' built." >&2
     exit 1
 fi
 
@@ -138,17 +152,7 @@ fi
 # this checks the bit, against the same roster. The fetcher is a process the
 # VMM spawns and the payloads are data it reads into a guest, so a payload
 # marked executable is wrong in the direction that matters.
-WHEEL_MODES=$(python3 -I -c '
-import stat, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as zf:
-    for info in zf.infolist():
-        parts = info.filename.split("/")
-        if ".data" not in parts[0] or parts[1:4] != ["data", "lib", "instar"]:
-            continue
-        mode = info.external_attr >> 16
-        executable = bool(mode and stat.S_ISREG(mode) and mode & 0o111)
-        print(parts[-1], "executable" if executable else "data")
-' "$WHEEL" | sort)
+WHEEL_MODES=$(python3 -I tools/ci/wheel-entry-modes.py "$WHEEL" | sort)
 EXPECTED_MODES=$(while read -r path mode; do
     case "$path" in
         /usr/lib/instar/*) ;;
@@ -156,7 +160,12 @@ EXPECTED_MODES=$(while read -r path mode; do
     esac
     case "$mode" in
         755) echo "$(basename "$path") executable" ;;
-        *) echo "$(basename "$path") data" ;;
+        644) echo "$(basename "$path") data" ;;
+        *)
+            echo "Error: $(basename "$path") is packaged $mode, which this script does not know" >&2
+            echo "       how to express in a wheel (755 is executable, 644 is data)." >&2
+            exit 1
+            ;;
     esac
 done <<< "$ASSETS" | sort)
 if [ "$WHEEL_MODES" != "$EXPECTED_MODES" ]; then

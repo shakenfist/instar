@@ -1083,12 +1083,12 @@ jobs:
   # packaging regressions (asset paths, runtime deps, mode bits, every
   # branch of the guest-binary resolver) on every PR.
   #
-  # One .deb and one .rpm are exercised here, each installed on the
-  # oldest glibc of its family, and the wheel on a stock Python image. That is deliberately not distro
-  # coverage -- it is floor coverage, the one packaging signal a pull
-  # request cannot otherwise have. Per-distro behaviour across all
-  # seven entries stays in the merge queue matrix, which remains the
-  # acceptance gate; see docs/testing/running.md for the
+  # One .deb, one .rpm and the wheel are exercised here: the packages each
+  # on the oldest glibc of their family, the wheel on a stock Python image.
+  # That is deliberately not distro coverage -- it is floor coverage, the
+  # one packaging signal a pull request cannot otherwise have. Per-distro
+  # behaviour across all seven entries stays in the merge queue matrix,
+  # which remains the acceptance gate; see docs/testing/running.md for the
   # full design.
   package-smoke:
     needs: [check_paths, build-and-test]

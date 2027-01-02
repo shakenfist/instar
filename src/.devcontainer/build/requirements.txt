@@ -5,11 +5,12 @@
 # Pinned with every hash PyPI publishes for the version, across every
 # platform, so the pin holds whatever the image is built on. Renovate's
 # pip_requirements manager updates a version and its hashes together;
-# renovate.json disables only the docker datasource for this directory, so
-# these stay managed while the debian:bullseye base stays frozen.
+# renovate.json scopes its docker-datasource rule to the Dockerfile's path,
+# so this file stays managed while the debian:bullseye base stays frozen.
 #
-# The build needs maturin 1.7.1 or newer, the first release with
-# --auditwheel.
+# The build needs maturin 1.17.3 or newer: it needs --auditwheel (1.7.1) and
+# the PEP 639 `license` string in pyproject.toml, and 1.17.3 is the version
+# that has been built with.
 maturin==1.17.3 \
     --hash=sha256:0c3eb43b2bdabbb9b2038730b7c0a6ceb1f476c396a9321aa96efa5e41067669 \
     --hash=sha256:1f851ee515e5693d437eabda3708b2e735ad483072eafbbeb6827511d6639721 \

@@ -13,7 +13,7 @@
 #   it and release.yml's check-version job enforces tag == version.
 
 [build-system]
-requires = ["maturin>=1.7.1,<2"]
+requires = ["maturin>=1.17.3,<2"]
 build-backend = "maturin"
 
 [project]

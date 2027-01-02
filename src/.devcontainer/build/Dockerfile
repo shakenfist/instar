@@ -101,8 +101,9 @@ RUN rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources && \
 # - git: cargo fetching git dependencies, if any
 # - python3, python3-pip: only to install maturin, below, which packs
 #   the built binaries into the PyPI wheel. maturin's `build` is a native
-#   binary and resolves no interpreter for `bindings = "bin"`, so nothing
-#   in the wheel build runs Python.
+#   binary and resolves no interpreter for `bindings = "bin"`; only
+#   tools/build-wheel.sh's own checks run Python.
+# - unzip: tools/build-wheel.sh unpacks the built wheel to check it.
 # - rpm: NOT for building the package -- cargo-generate-rpm does that.
 #   It is here purely so /usr/lib/rpm/find-requires exists. With
 #   `auto-req = "auto"` (src/vmm/Cargo.toml) cargo-generate-rpm uses
@@ -125,6 +126,7 @@ RUN apt-get update && apt-get install -y \
     python3 \
     python3-pip \
     rpm \
+    unzip \
     && rm -rf /var/lib/apt/lists/*
 
 # Create a shared build directory that any user can use
