@@ -15,3 +15,4 @@
 - PLAN-654-subcluster-classification.md: One subcluster classification for qcow2
 - PLAN-vmm-main-split.md: Splitting the VMM's main.rs
 - PLAN-test-module-split.md: Splitting the largest test modules
+- PLAN-security-audit-v0.4.0.md: Security audit for the 0.4.0 release
