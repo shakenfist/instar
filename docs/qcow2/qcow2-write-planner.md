@@ -102,6 +102,10 @@ maps each `TargetDevice` to its call-table entry points (`Input0` →
 `read/write_output_sector`, with **no** fsync primitive). Host unit tests
 substitute a Vec-backed mock for both.
 
+The staging slices come out of the guest's scratch region and must never
+be a `static`. A `static` lands in `.bss`, which counts against the
+operation's 768 KiB window.
+
 ### Windowed emission and `BufFull` resume
 
 A full-image program is never materialised — commit's envelope can reach

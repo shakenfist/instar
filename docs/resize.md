@@ -610,6 +610,15 @@ revision attached the output at slot 0, which broke the
 guest's `init stage=probe device=output address=0x10001000`
 walk. Caught and fixed during development.
 
+Reading back the device being written needed its own call-table entry,
+`read_output_sector`, which resize introduced and `rebase`, `commit` and
+`amend` also use. Two alternatives were rejected.
+Attaching the file twice, read-only as input device 0 and read-write as
+the output, spends a device slot on an fd whose read-only label is
+untrue, since it sees the writes through the page cache. Giving input
+device 0 a read-write mode would change device setup for every operation
+to serve one of them.
+
 ### qcow2 grow has no image-size ceiling; qcow2 shrink does
 
 qcow2 *grow* is bounded only by what the filesystem can hold —

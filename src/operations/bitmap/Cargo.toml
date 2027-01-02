@@ -16,10 +16,5 @@ bitmap = { path = "../../crates/bitmap" }
 qcow2 = { path = "../../crates/qcow2" }
 snapshot = { path = "../../crates/snapshot" }
 
-[profile.release]
-panic = "abort"
-opt-level = "z"
-lto = true
-
 [lints]
 workspace = true

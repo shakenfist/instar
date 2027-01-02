@@ -36,7 +36,9 @@ For QCOW2 images, check validates:
   subclusters and accepts it
 - Overlap detection (two L2 entries referencing same host cluster)
 - Refcount validation for all widths (1/2/4/8/16/32/64-bit refcounts)
-- Leak detection (clusters with refcount > 0 but no L2 reference),
+- Leak detection (clusters with refcount > 0 but no L2 reference; the guest
+  module is `inactive_refs.rs`, and `CheckConfig` carries `input_byte_length`
+  as `map`'s does),
   including correct handling of compressed cluster host ranges. A
   cluster that only an internal snapshot or a persistent dirty bitmap
   references is not a leak: the snapshot table, each snapshot's L1 and

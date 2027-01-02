@@ -33,10 +33,5 @@ qcow2 = { path = "../../crates/qcow2", features = [
 qcow2-write = { path = "../../crates/qcow2-write" }
 qcow2-write-exec = { path = "../../crates/qcow2-write-exec" }
 
-[profile.release]
-panic = "abort"
-opt-level = "z"
-lto = true
-
 [lints]
 workspace = true

@@ -1382,8 +1382,8 @@ pub unsafe extern "C" fn _start() -> u64 {
     // applies the write-envelope gates (pre-bracket), stages the refcount
     // table + refblocks, then opens its OWN timing bracket around the
     // per-cluster allocating loop and closes it with the result. Split
-    // out both to keep `_start` small enough to codegen correctly under
-    // opt-level=z + lto (the sibling ops' inline(never) discipline) and
+    // out both to keep `_start` small enough to codegen correctly (the
+    // sibling ops' inline(never) discipline, issue #375) and
     // because its gate set differs from raw's. Raw and the read path fall
     // through to the shared bracket below.
     if params.is_write && matches!(cfg, ImageFormat::Qcow2) {

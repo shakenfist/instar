@@ -14,6 +14,13 @@ The host renderer streams each extent to stdout as the in-guest
 parser walks the source's allocation metadata — host memory stays
 O(1) regardless of how fragmented the source is.
 
+Streaming is a requirement rather than an optimisation, because the size
+of the map has no useful bound: a maximally fragmented 1 TiB qcow2 at the
+default 64 KiB cluster size has on the order of 17 million extents, more
+than the guest can hold. The cost is traffic between guest
+and host, at roughly 50 bytes per encoded extent, which that worst case
+turns into hundreds of megabytes. Bounded memory was judged worth it.
+
 ## Synopsis
 
 ```

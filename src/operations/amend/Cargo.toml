@@ -15,10 +15,5 @@ shared = { path = "../../shared" }
 amend = { path = "../../crates/amend" }
 qcow2 = { path = "../../crates/qcow2", features = ["create"] }
 
-[profile.release]
-panic = "abort"
-opt-level = "z"
-lto = true
-
 [lints]
 workspace = true

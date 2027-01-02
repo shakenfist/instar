@@ -19,10 +19,5 @@ vmdk = { path = "../../crates/vmdk" }
 vhd = { path = "../../crates/vhd" }
 vhdx = { path = "../../crates/vhdx" }
 
-[profile.release]
-panic = "abort"
-opt-level = "z"
-lto = true
-
 [lints]
 workspace = true

@@ -1738,8 +1738,8 @@ fn parse_cloop_header(buffer: &[u8], result: &mut InfoResult) {
 /// multiple) is still fully covered.
 ///
 /// Runs `#[inline(never)]` with its own large tail buffer so `_start`'s
-/// stack frame stays small (guest codegen is sensitive to oversized
-/// inlined frames under opt-level=z + LTO).
+/// stack frame stays small (inlining large bodies into `_start` has
+/// been miscompiled, issue #375).
 #[inline(never)]
 unsafe fn probe_dmg_trailer(
     call_table: &CallTable,

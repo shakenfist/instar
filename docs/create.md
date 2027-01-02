@@ -783,6 +783,13 @@ format runs `create.bin` in the sandbox, and
 [`resize`](resize.md#raw-resize-runs-entirely-host-side) takes the same
 shortcut for the same reason.
 
+### `--sector-size` must be 512
+
+Any other value is refused. The metadata layouts in `crates/create` are
+aligned to 512 bytes and not always to more, so a larger sector could
+hold parts of two metadata regions. Lifting this needs the planner to
+emit whole sectors of the larger size.
+
 ### VMDK descriptors omit qemu's DDB lines
 
 A VMDK descriptor written by `qemu-img create` ends with a Disk Data Base:

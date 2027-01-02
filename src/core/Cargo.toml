@@ -10,10 +10,5 @@ publish = false
 guest-protocol = { path = "../../crates/guest-protocol" }
 shared = { path = "../shared" }
 
-[profile.release]
-panic = "abort"
-opt-level = "z"
-lto = true
-
 [lints]
 workspace = true
