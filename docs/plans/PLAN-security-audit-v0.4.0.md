@@ -85,8 +85,11 @@ audit, an integer-arithmetic review and a truncating-cast audit
 (2026-03-14), a VMM boundary audit (2026-03-17), CVE reproduction, an
 adversarial corpus, and differential and coverage-guided fuzzing. All
 of them ask what a hostile image can do to the parser or, through the
-guest, to the VMM. None asks what the host does to the filesystem on
-its own account, and a fuzzer does not find a race.
+guest, to the VMM. None read the host's own opens. Two standing
+properties were recorded later, the backing-path allowlist and the
+write lock, but each describes one mechanism and neither is an audit
+of what the host does to the filesystem. A fuzzer does not find a
+race.
 
 ### What has changed since the last audit
 
@@ -94,34 +97,45 @@ The March audits read a much smaller program. Measured at `12c07cde`:
 
 | Measure | Value |
 |---------|-------|
-| Commits since the VMM boundary audit | 2,941 |
-| Lines added under `src/` since then | about 206,000, in 244 files |
-| The `vmm` crate today | 58,796 lines in 49 files |
+| Commits since the VMM boundary audit merged (`3f53e288`) | 2,933 |
+| Lines added under `src/` since then | about 219,000, in 303 files |
+| Of those, under `src/vmm` and `src/fetch` | about 66,000, in 65 files |
+| The `vmm` crate today | 58,796 lines in 49 files, 20,424 of them tests |
 | `unsafe` occurrences, `vmm` / `fetch` / `shared` | 113 / 36 / 249 |
 
 What landed in that time, none of it read by an audit: the
 `instar-fetch` process and remote input, chain devices and the in-place
 writers (`resize`, `rebase`, `commit`, `amend`, `snapshot`, `bitmap`,
 `check --repair`, `bench -w`), multi-extent VMDK output, VHD and VHDX
-differencing, LUKS output encryption, advisory locking, and the
+differencing, LUKS output encryption, advisory locking, `convert` and
+`dd` writing into an existing file under `--no-create`, and the
 pre-launch header probes that run guest format crates on the host
 (#1085, open).
 
-A raw grep of the `vmm` crate, tests included, gives the size of the
+Calls in the `vmm` crate that resolve a name or act on what it
+resolved to, outside test code and comments, give the size of the
 surface today's class lives on:
 
 | Call | Sites | Files |
 |------|-------|-------|
-| `fs::metadata` | 52 | 18 |
-| `OpenOptions` | 42 | 8 |
-| `set_len` | 39 | 9 |
-| `canonicalize` | 37 | 4 |
-| `exists()` | 62 | 10 |
-| `openat2` | 12 | 2 |
+| `OpenOptions::new` | 23 | 7 |
+| `.metadata()` on a path or a file | 27 | 8 |
+| `set_len` | 22 | 5 |
+| `fs::metadata` | 17 | 7 |
+| `.is_file()` | 13 | 7 |
+| `canonicalize` | 8 | 3 |
+| `fs::remove_file` | 7 | 2 |
+| `.exists()` | 7 | 3 |
+| `fs::symlink_metadata` | 6 | 4 |
+| `File::open` | 4 | 4 |
+| `openat2` | 1 | 1 |
 
-Every `fs::metadata`, `canonicalize` and `exists()` beside an open of
-the same name is a candidate for the class. Two files hold every
-`openat2`.
+These were counted by the phase 1 survey and are the figures that
+phase's script has to reproduce or explain. Every `fs::metadata`,
+`canonicalize`, `is_file` and `exists()` beside an open of the same
+name is a candidate for the class. One function makes the only
+`openat2` call, `openat2_no_symlinks` in `backing.rs`, and `main.rs`
+alone holds 13 of the 23 `OpenOptions::new`.
 
 ### What already exists to build on
 
@@ -131,12 +145,14 @@ the same name is a candidate for the class. Two files hold every
   issues break: a decision rests on the descriptor just opened, never
   on a `stat` of the path.
 - `PathOrigin`, which makes a call site say whether a path was typed or
-  read out of an image.
+  read out of an image. It binds only the functions that take it.
+  Opens that bypass them exist, and finding them is phase 1's job.
 - `tools/ci/check-image-lock-sites.py`, the model for a guard that
   keeps a security property true of a set of call sites as the set
   changes.
 - Another session is labelling historic issues `security` where the
-  label applies. Its result is an input to phase 1.
+  label applies. Its result is an input to phase 1, with the older
+  `security-audit` label the fuzzers file under.
 
 ### Constraints
 
@@ -229,7 +245,7 @@ to reach it.
 
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
-| 1. Inventory and attack-surface map | PLAN-security-audit-v0.4.0-phase-01-inventory.md | Not started | |
+| 1. Inventory and attack-surface map | [PLAN-security-audit-v0.4.0-phase-01-inventory.md](PLAN-security-audit-v0.4.0-phase-01-inventory.md) | Not started | |
 | 2. Host path and descriptor discipline | PLAN-security-audit-v0.4.0-phase-02-paths.md | Not started | |
 | 3. Values the host takes from the guest | PLAN-security-audit-v0.4.0-phase-03-guest-values.md | Not started | |
 | 4. VMM device boundary since March | PLAN-security-audit-v0.4.0-phase-04-vmm-boundary.md | Not started | |
@@ -252,18 +268,25 @@ phase file, with the scope read and the verdicts reached.
 
 Plan at high effort.
 
-- Write a script under `tools/` that lists every call in the `vmm` and
-  `fetch` crates that resolves a path or acts on a descriptor: open,
-  create, stat, canonicalize, existence test, rename, remove, truncate,
-  temporary file. Each is attributed to the subcommand that reaches it
-  and to the `PathOrigin` it carries, where it carries one. It is a
-  script and not a list so that phase 10 can turn it into a guard.
+- Write a script under `tools/` that lists every call on the host
+  side that resolves a path or acts on a descriptor: open, create,
+  stat, canonicalize, existence test, remove, truncate, preallocate,
+  lock. Each is attributed to the function that makes it, to the
+  subcommands that reach it, and to the `PathOrigin` it carries, where
+  it carries one. It is a script and not a list so that phase 10 can
+  turn it into a guard. The host side is the `vmm` crate, the host's
+  half of `fetch-protocol`, and `guest-protocol`. The fetcher opens
+  nothing by name, and the script is what shows that.
 - List every value that crosses into the host from somewhere hostile:
-  each serial message the guest sends, each field of a guest result the
-  host acts on, each message of the fetch protocol, each host-side
-  parse of image bytes.
-- Take the other session's `security` labels and count them by class
-  and by component. A component with a history is read harder.
+  each field of each message the guest sends, each field of each
+  reply the fetcher sends, each host-side parse of image bytes.
+- List what the host takes from its environment: the directory it
+  loads guest binaries and the fetcher from, its configuration files,
+  and the environment variables it reads.
+- Take the `security` and `security-audit` labels and count them by
+  class and by component. A component with a history is read harder.
+- Say which class of historic issue, and which part of the inventory,
+  no later phase covers, and put the amendment to the operator.
 - Output: the phase file holds the map, and says which slice each
   later phase reads.
 
