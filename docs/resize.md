@@ -647,7 +647,8 @@ at 512-byte clusters carries 16385 L1 entries, and re-declaring its
 grows it to 512 MiB, keeps the 16385-entry table and still reports no
 errors.
 
-instar refuses it in one case only. The grow planner sizes the rebuilt
+instar refuses it in one grow flavour, and only when the declared
+table is longer than the target one. The grow planner sizes the rebuilt
 L1 region for the *target* table, so when the refcount tables grow and
 the L1 does not — the one flavour that copies the old table into a
 region sized for the new one — the staged table can have more entries
