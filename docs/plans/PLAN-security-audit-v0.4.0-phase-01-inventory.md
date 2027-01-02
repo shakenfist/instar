@@ -1,6 +1,6 @@
 # Security audit for 0.4.0 phase 1: inventory and attack-surface map
 
-## Status: Not started
+## Status: In progress
 
 ## Prompt
 
@@ -265,32 +265,32 @@ runs alone, so that two agents never edit the file at once.
 
 ## Definition of done
 
-- [ ] `python3 tools/ci/list-host-file-access.py` exits 0 on the tip of
+- [x] `python3 tools/ci/list-host-file-access.py` exits 0 on the tip of
       `origin/develop`: no unclassified call, and no site outside a
       function.
-- [ ] `python3 -m unittest discover -s tools/ci -t tools/ci` passes,
+- [x] `python3 -m unittest discover -s tools/ci -t tools/ci` passes,
       and the new tests include one that fails when an unclassified
       `libc` call is added to the source.
-- [ ] At `12c07cde` the script lists the sites in
+- [x] At `12c07cde` the script lists the sites in
       `run_resize_nonraw`, `open_chain_devices_rw` and
       `discover_backing_chain` that #1254, #1257 and #1259 describe.
-- [ ] Every row of the master plan's Situation table is either
+- [x] Every row of the master plan's Situation table is either
       reproduced by the script or has its difference explained by
       named sites.
-- [ ] `--unreached` lists nothing that the record does not explain.
-- [ ] Every `.metadata()`, `.is_file()` and `.set_len(` site is marked
+- [x] `--unreached` lists nothing that the record does not explain.
+- [x] Every `.metadata()`, `.is_file()` and `.set_len(` site is marked
       as acting on a path or on an open file.
-- [ ] The guest table's field counts sum to the number of fields in
+- [x] The guest table's field counts sum to the number of fields in
       `guest.proto`, and both numbers are written down.
-- [ ] Every non-test use of a format crate in `vmm` appears in the
+- [x] Every non-test use of a format crate in `vmm` appears in the
       host-side parse list.
-- [ ] Every part of the inventory, and every class in the history, is
+- [x] Every part of the inventory, and every class in the history, is
       assigned to exactly one later phase or listed as uncovered.
-- [ ] The operator has decided each proposed amendment, and the master
+- [x] The operator has decided each proposed amendment, and the master
       plan says what was decided.
-- [ ] No sentence in this file says whether a site or a field is safe.
-- [ ] `git diff --stat origin/develop -- src crates` is empty.
-- [ ] `pre-commit run --all-files` passes, or each failure is shown to
+- [x] No sentence in this file says whether a site or a field is safe.
+- [x] `git diff --stat origin/develop -- src crates` is empty.
+- [x] `pre-commit run --all-files` passes, or each failure is shown to
       exist on `origin/develop` too.
 
 ## Back brief
@@ -1811,5 +1811,17 @@ parse and environment tables of step 1e were recounted.
 
 **Pre-commit.** Two hooks fail on this host with or without the
 branch: the workflow shell lint, because `shellcheck` is not on the
-path, and `shellcheck` itself, on warnings in four scripts under
-`tools/ci` that this branch does not touch. The other 29 pass.
+path, and `shellcheck` itself, on warnings in 17 shell scripts under
+`tools/`, none of which this branch touches. The other 29 pass.
+
+**Definition of done**, checked 2027-01-02 on the branch rebased onto
+`develop` at `4ed7a70e`. The script exits 0 and lists 232 sites. The
+782 tests under `tools/ci` pass, and one of them adds an unclassified
+`libc` call to a copy of the real source and expects the script to
+fail. The three known sites are in the output. `--unreached` lists 14
+sites and the record explains each. The guest fields sum to 167. The
+format-crate uses in the `vmm` were recounted with the script's own
+removal of test code and agree with the parse section line for line.
+No verdict word was found in the inventory by a search, which is
+weaker than reading every sentence. The branch changes nothing under
+`src/` or `crates/`.

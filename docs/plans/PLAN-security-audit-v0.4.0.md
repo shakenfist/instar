@@ -1,6 +1,6 @@
 # Security audit for the 0.4.0 release
 
-## Status: Not started
+## Status: In progress
 
 ## Prompt
 
@@ -295,7 +295,7 @@ to reach it.
 
 | Phase | Plan | Status | Merged |
 |-------|------|--------|--------|
-| 1. Inventory and attack-surface map | [PLAN-security-audit-v0.4.0-phase-01-inventory.md](PLAN-security-audit-v0.4.0-phase-01-inventory.md) | Not started | |
+| 1. Inventory and attack-surface map | [PLAN-security-audit-v0.4.0-phase-01-inventory.md](PLAN-security-audit-v0.4.0-phase-01-inventory.md) | In progress | |
 | 2. Host path and descriptor discipline | PLAN-security-audit-v0.4.0-phase-02-paths.md | Not started | |
 | 3. Values the host takes from the guest | PLAN-security-audit-v0.4.0-phase-03-guest-values.md | Not started | |
 | 4. VMM device boundary since March | PLAN-security-audit-v0.4.0-phase-04-vmm-boundary.md | Not started | |
