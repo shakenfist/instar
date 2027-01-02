@@ -648,7 +648,9 @@ jobs:
       # opens a pull request; and the two VMM source guard mutation
       # suites (test_check_run_guest.py and test_check_vcpu_cpuid.py,
       # sharing vmm_source_guard.py), which are the only proof those
-      # guards can fail. They live in this discovery run rather than in
+      # guards can fail; and test_list_host_file_access.py, one of whose
+      # tests is the only enforcement of the host file-access vocabulary,
+      # so narrowing this step would remove a guard. They live in this discovery run rather than in
       # steps of their own so a new suite is picked up without editing
       # the workflow.
       - name: Test the tools/ci Python helpers

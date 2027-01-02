@@ -33,7 +33,9 @@ one. A call in neither is reported as unclassified. So is a `use` that would
 let such a call be written without its namespace, and a block declaring foreign
 functions. Method calls have no namespace, so METHODS matches them by name: a
 `.set_len()` on a `Vec` is listed too, and a method missing from that table is
-not noticed.
+not noticed. The `lock` family is left out
+on purpose: the project locks with `libc::fcntl`, so those names match only
+mutexes. A future `File::lock` would go unseen.
 
 Known limits:
 
@@ -52,13 +54,18 @@ Known limits:
   - A `//` inside a string cuts the line short, unless it is part of a URL, and
     a call after it on that line is missed.
 
-Test code is left out: a file named `*tests.rs`, a module declared or written
+Test code is left out: a file named `tests.rs` or `*_tests.rs`, a module declared or written
 inline under `#[cfg(test)]`, and everything below one. A function or an `impl`
 that is itself marked `#[cfg(test)]` is not recognised and is listed.
 
 `--reach` is the one part that depends on where code lives: it finds the
 dispatcher as a free `run` in a `main.rs`, so a split that moves `run` or
 `main` to another module has to change `find_reach`.
+
+The crates the host links but DEFAULT_SOURCES does not list, `shared` and the
+format crates, are `no_std`, so a `std::fs` or `libc` file call cannot compile
+there and the compiler is the guard. A crate that loses `no_std` has to be
+added to DEFAULT_SOURCES.
 
 `--reach` adds two columns to each line, and `--unreached` prints, with the same
 columns, only the lines whose first added column is empty:
@@ -246,11 +253,6 @@ METHODS = {
     'sync_all': DESCRIPTOR,
     'sync_data': DESCRIPTOR,
     'try_clone': DESCRIPTOR,
-    'lock': DESCRIPTOR,
-    'lock_shared': DESCRIPTOR,
-    'try_lock': DESCRIPTOR,
-    'try_lock_shared': DESCRIPTOR,
-    'unlock': DESCRIPTOR,
 
     'from_raw_fd': DESCRIPTOR,
     'into_raw_fd': DESCRIPTOR,
@@ -405,7 +407,8 @@ def test_files(files):
     test code without saying so itself. A module declared inside another is left
     alone, because its file is not where this looks.
     """
-    excluded = {path for path in files if path.endswith('tests.rs')}
+    excluded = {path for path in files
+                if PurePosixPath(path).stem == 'tests' or PurePosixPath(path).stem.endswith('_tests')}
     for path, lines in files.items():
         here = PurePosixPath(path)
         owner = here.parent if here.name in ('main.rs', 'lib.rs', 'mod.rs') else here.with_suffix('')
@@ -790,6 +793,8 @@ def main():
              else [(REPO_ROOT / path, path) for path in DEFAULT_SOURCES])
     sources = [source for root, label in roots for source in read_tree(root, label)]
     sites, problems = find_sites(sources)
+    for problem in problems:
+        print(f'{problem.root}/{problem.path}:{problem.line}: {problem.complaint}', file=sys.stderr)
     with_reach = args.reach or args.unreached
     reach = find_reach(sources) if with_reach else {}
     rows = add_reach(sites, sources, reach)
@@ -805,8 +810,6 @@ def main():
         for site, entries, ambiguous in rows:
             added = (','.join(entries), 'ambiguous' if ambiguous else '') if with_reach else ()
             print('\t'.join(str(column) for column in (*site, *added)))
-    for problem in problems:
-        print(f'{problem.root}/{problem.path}:{problem.line}: {problem.complaint}', file=sys.stderr)
     return 1 if problems else 0
 
 

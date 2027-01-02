@@ -1312,6 +1312,12 @@ reads and interprets bytes of an image, or of a file an image names, at
 the first 11 rows below. The twelfth row is a read whose bytes are kept
 and not interpreted.
 
+ARCHITECTURE.md and README.md list fewer host-side reads than these rows
+(`chain::peek_is_qcow2_v3`, `chain::holds_dmg_trailer`,
+`output_finish::NoCreateFinish::measure` and
+`fetch::input::reads_as_vmdk_descriptor` are missing). That is known and
+is corrected in phase 14, not here.
+
 "Argument" is a path the operator gave. "Walked" is a path that came out
 of an image and was resolved by `chain::validate_backing_path`. Opens go
 through `backing::open_input`, or `backing::open_image_file` in the

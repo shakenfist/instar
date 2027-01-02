@@ -830,10 +830,11 @@ directly follows.
 
 !!! note "In this project"
 
-    instar does not track per-file human review: there is no
-    `REVIEWS.md`, no `prune-reviews` workflow and no
-    `docs/code-review-tracking.md`, so the third rule has nothing to
-    act on here until that tracking arrives. The first two rules
+    instar tracks per-file human review: `REVIEWS.md` and the
+    `prune-reviews` workflow are present, so the third rule applies as
+    written, with its conventions under "Review tracking" in
+    `docs/development/conventions.md` (this repository has no
+    `docs/code-review-tracking.md`). The first two rules
     apply as written to the `Phase | Plan | Status | Merged` table
     each master plan carries: the next phase's first commit sets the
     finished phase's `Status` and `Merged` cells and its row in

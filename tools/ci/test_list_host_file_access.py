@@ -135,6 +135,16 @@ class ListHostFileAccessTest(unittest.TestCase):
                                             'candidate.exists();', 'file.sync_all()?;'))
         self.assertEqual([site.access for site in found], ['either', 'name', 'name', 'name', 'either', 'descriptor'])
 
+    def test_a_method_name_shared_with_a_non_file_is_listed_only_where_the_vocabulary_says(self):
+        found = self.sites(self.in_function('stats.lock()?;', 'buffer.set_len(8);', 'stream.try_clone()?;'))
+        self.assertEqual([(site.kind, site.access) for site in found],
+                         [('.set_len()', 'descriptor'), ('.try_clone()', 'descriptor')])
+
+    def test_the_real_source_total_matches_the_recorded_inventory(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), '--summary'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('total\t232', result.stdout.splitlines())
+
     def test_constants_and_types_in_libc_are_not_calls(self):
         self.assertEqual(self.sites(self.in_function('let flags: libc::c_int = libc::O_RDONLY | libc::O_CLOEXEC;')), [])
 
