@@ -23,8 +23,9 @@ The build runs in Docker, and there are **two** devcontainer images:
   (`src/.devcontainer/build/Dockerfile`) carrying only the toolchain
   that produces the release artifacts: the C linker,
   `protobuf-compiler`, the pinned Rust nightly with `rust-src` +
-  `llvm-tools`, `cargo-binutils`, `cargo-deb`, `cargo-generate-rpm`.
-  Used by `make instar`, `make deb`, `make rpm`. It is built on
+  `llvm-tools`, `cargo-binutils`, `cargo-deb`, `cargo-generate-rpm`, and
+  `maturin` for the PyPI wheel.
+  Used by `make instar`, `make deb`, `make rpm`, `make wheel`. It is built on
   bullseye deliberately: glibc is forward-compatible, so building the
   host binary against glibc 2.31 lets one artifact run on every distro
   down to Rocky/RHEL 9 and Ubuntu 22.04 (see
@@ -40,6 +41,55 @@ The build runs in Docker, and there are **two** devcontainer images:
 glibc floor empirically, `tools/verify-glibc-floor.sh <deb> <rpm>`
 installs the packages on every target distribution and runs
 `info`/`create`/`map` under KVM.
+
+maturin is the one tool in the release image installed with `pip` rather
+than `cargo install`, pinned by version and by every hash PyPI publishes
+for it in `src/.devcontainer/build/requirements.txt`. Building it from
+source would add a Rust compile of its own to an image CI rebuilds from
+scratch on every pull request, and the wheel is published bytes, so
+installing the bytes PyPI publishes is both cheaper and closer to what is
+being checked. maturin's `build` is a native binary and resolves no interpreter for
+`bindings = "bin"`; only the wheel's own checks run Python.
+
+### The PyPI wheel
+
+`make wheel` runs `tools/build-wheel.sh` in the release image, against the
+artifacts `make instar` left in `src/target/release/`, exactly as
+`make deb` and `make rpm` do. It compiles nothing: maturin re-runs the
+same `cargo build --release` in `src/vmm` that `build.sh` ran, finds it
+fresh, and packages the binary.
+
+The `manylinux_2_31` tag is earned, not asserted. The binaries come out of
+this image, whose glibc 2.31 is the floor
+[installation.md](../installation.md) promises, and they link nothing
+outside the policy's whitelist and name no library search path.
+`tools/build-wheel.sh` checks all three against the wheel's own copies:
+maturin's own policy check (`--auditwheel check`, never `repair`, which
+would bundle bullseye's copy of a library into a wheel where the host's
+belongs) covers only the binary it compiled, so `instar-fetch` gets the
+glibc-floor and search-path checks this script runs but no whitelist check
+of the libraries it links. The tag is 2.31 rather than andris's and ryll's 2.28 because 2.31
+is what this project promises, and because the image that sets it is the
+one carrying the pinned nightly the guest payloads need.
+
+The script also checks that the wheel carries the Apache-2.0 licence under
+`*.dist-info/` (it stages `LICENSE` beside `pyproject.toml`), and that the
+wheel's `instar` is byte-identical to the one `make instar` built, so the
+"same compiled binaries" claim is checked rather than inferred.
+
+The wheel puts `instar` on PATH and everything it loads or spawns in
+`<prefix>/lib/instar`, the same split the packages make between
+`/usr/bin` and `/usr/lib/instar`. The roster and the modes come from the
+`.deb` manifest through `tools/ci/package-manifest-assets.sh`, which
+`tools/test-package-install.sh` reads too, so a file added to one
+packaging format is in all three or in none.
+
+`src/vmm/pyproject.toml` is the manifest. Two of its choices are worth
+knowing before changing them: `data = "wheel-data"` names a directory the
+build stages (and removes on exit) and `.gitignore` excludes, so maturin
+run by hand fails rather than building a payload-free wheel; and `readme` cannot point at
+the repository's `README.md`, because maturin refuses a readme outside
+the cargo workspace root and this repository's workspace is `src/`.
 
 ### Do not bump the release image's base
 
@@ -380,7 +430,9 @@ The Rust nightly is not the only thing a from-scratch image build
 resolves at build time. Both Dockerfiles `cargo install` their tooling
 from crates.io — `cargo-binutils`, `cargo-deb` and `cargo-generate-rpm`
 in both images, plus `cargo-fuzz` and `cargo-audit` in the dev image —
-and those installs are pinned two ways:
+and those installs are pinned two ways. (maturin is pinned too, but it is
+a `pip install` rather than a `cargo install`, so none of what follows
+applies to it; see [The PyPI wheel](#the-pypi-wheel).)
 
 * **An `ARG <TOOL>_VERSION` per crate**, so the tool version itself does
   not float. Each ARG carries a `# renovate: datasource=crate

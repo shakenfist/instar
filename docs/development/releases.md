@@ -33,10 +33,18 @@ fails if `CHANGELOG.md` reappears. The notes it kept for 0.3.0 and
 earlier are still at `git show v0.3.0:CHANGELOG.md`.
 
 Release artifacts (pre-compiled Linux binaries, plus `.deb` and `.rpm`
-packages) are published to
+packages and a PyPI wheel) are published to
 [GitHub Releases](https://github.com/shakenfist/instar/releases)
-via the release workflow (`.github/workflows/release.yml`). Tags
+via the release workflow (`.github/workflows/release.yml`), and the wheel
+also to [PyPI](https://pypi.org/project/instar/). Tags
 are signed with Sigstore.
+
+| Published where | Artifact |
+|---|---|
+| The GitHub release | `instar-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` |
+| The GitHub release | `instar_X.Y.Z-1_amd64.deb` |
+| The GitHub release | `instar-X.Y.Z-1.x86_64.rpm` |
+| The GitHub release and PyPI | `instar-X.Y.Z-py3-none-manylinux_2_31_x86_64.whl` |
 
 A release is two steps, because the commit that is tagged must have
 been through the merge queue: the release workflow refuses to build a
@@ -75,8 +83,12 @@ and a version bump pushed straight to `develop` has no such run.
    such link pinned to the release's tag on GitHub.
    `make deb` and `make rpm` run it to write
    `src/target/release/README`, which the package metadata in
-   `src/vmm/Cargo.toml` installs, and the release workflow's
-   `Package tarball` step runs it to write the tarball's `README.md`.
+   `src/vmm/Cargo.toml` installs, the release workflow's
+   `Package tarball` step runs it to write the tarball's `README.md`, and
+   `make wheel` runs it to write `src/vmm/wheel-readme.md`, which is what
+   PyPI renders on the project page. The wheel's copy keeps the `.md`
+   suffix because that is how maturin decides to declare it as Markdown
+   rather than plain text.
 2. **Merge.** Get the pull request reviewed and land it through the
    merge queue like any other change, then wait for the queue's
    `functional-tests.yml` run on the merged commit to finish.
@@ -87,10 +99,14 @@ and a version bump pushed straight to `develop` has no such run.
    that merged after it and so is not in the release, and asks before
    it pushes the annotated tag `vx.y.z`. It then watches the workflow
    run.
-4. **Approve.** The workflow runs `ci-gate`, `check-version` and
+4. **Approve, twice.** The workflow runs `ci-gate`, `check-version` and
    `build`, then waits at `sign-tag` for a reviewer to approve the
    `release` environment. After approval it re-signs the tag with
-   gitsign and creates the GitHub release.
+   gitsign and creates the GitHub release. `publish-pypi` then waits for
+   a second approval of the same environment, and uploads the wheel after
+   it. Nothing is on PyPI until that point, and the GitHub release is
+   already public when it happens, so a release that stops here has
+   published its artifacts and simply not its wheel.
 5. **Write the release notes.** The workflow fills the release body
    with GitHub's generated list of merged pull requests, which says
    what merged but not what a user will notice. Write a summary above
@@ -163,8 +179,17 @@ from any of its workflows. [gitsign](https://github.com/sigstore/gitsign)
 has install instructions.
 
 Running `release.yml` by hand with `workflow_dispatch` is a dry run:
-it runs `check-version` and `build`, and skips `ci-gate`, `sign-tag`
-and `github-release`.
+it runs `check-version` and `build`, and skips `ci-gate`, `sign-tag`,
+`github-release` and `publish-pypi`. That builds the wheel and checks its
+contents without publishing anything, which is how to try a change to the
+wheel build -- to `src/vmm/pyproject.toml`, `tools/build-wheel.sh` or the
+release image's maturin pin -- against a real tag-shaped run.
+
+The dry run does not install the wheel: that needs `/dev/kvm` and
+`qemu-utils`, which the release build runner has neither of. The install
+is covered on every pull request instead, by `package-smoke`'s
+`tools/test-wheel-install.sh` step, and `ci-gate` means a tag can only be
+built from a commit whose run of that job succeeded.
 
 The release scripts come from shakenfist/development's
 [Rust release template](https://github.com/shakenfist/development/tree/main/templates/release-automation-rust).
@@ -177,6 +202,45 @@ first. The version the tag must name is `src/vmm/Cargo.toml`'s;
 the same version. Bump with it, never with `tools/release-version.sh
 set`, which changes only `src/vmm/Cargo.toml` and would leave the
 other crates behind.
+
+### The PyPI trusted publisher
+
+The wheel is published through a PyPI *trusted publisher*: PyPI accepts
+the upload because it came from this workflow, proven by GitHub's OIDC
+token, and no PyPI token is stored anywhere.
+
+Before the first release there is no `instar` project on PyPI, so the
+publisher is added as a *pending* publisher. On
+[pypi.org](https://pypi.org), go to **Your account -> Publishing -> Add a
+new pending publisher** and fill in:
+
+| Field | Value |
+|---|---|
+| PyPI project name | `instar` |
+| Owner | `shakenfist` |
+| Repository name | `instar` |
+| Workflow name | `release.yml` |
+| Environment name | `release` |
+
+PyPI matches all five exactly. Renaming the workflow file or the
+environment breaks publishing until pypi.org is changed to match, and the
+failure is an authentication error on the upload rather than anything
+earlier.
+
+The `release` environment is the same one `sign-tag` uses, so
+`publish-pypi` waits for an approval of its own. That second approval is
+not an extra gate chosen here: PyPI's trusted publisher matches on the
+environment, so the job has to name it, and a named environment with
+reviewers always waits.
+
+`publish-pypi` uses no stored credential, so a failure there is almost
+always one of three things: the publisher on pypi.org does not match the
+five values above; the version is already on PyPI, which never accepts the
+same version twice even after a release is deleted, so the fix is a new
+version rather than a re-upload; or the upload reached PyPI and the job
+then failed, in which case `skip-existing` makes a re-run send only what
+PyPI does not have. Nothing else in the release needs redoing: the tag is
+signed and the GitHub release exists by the time this job starts.
 
 ### Distribution channels instar does not use
 

@@ -104,54 +104,20 @@ done
 # executable the VMM spawns rather than a guest payload, so 755 where
 # the .bin files are 644. Rather than name it here -- a second list to
 # forget the next time a non-operation binary ships -- read the roster
-# and its modes out of the manifest that ships the package under test.
+# and its modes out of the manifest that ships the package under test,
+# through the same helper tools/build-wheel.sh stages the wheel from.
 # Each half then catches what the other cannot: the loop above catches
 # an operation missing from the manifest, and the manifest catches a
 # file the loop could never have enumerated.
-MANIFEST="$REPO_ROOT/src/vmm/Cargo.toml"
 case "$PKG_FILE" in
-    *.deb)
-        # ["target/release/<name>", "<dir>/", "<mode>"]
-        SECTION=$(sed -n '/^\[package.metadata.deb\]/,/^\[/p' "$MANIFEST" \
-            | sed -n '/^assets = \[/,/^\]/p')
-        EXPECTED_FILES=$(echo "$SECTION" \
-            | sed -nE 's#^ *\["target/release/([^"]+)", *"(usr/bin|usr/lib/instar)/", *"0*([0-7][0-7][0-7])"\],?$#/\2/\1 \3#p')
-        ;;
-    *.rpm)
-        # { source = "target/release/<name>", dest = "/<dir>/<name>", mode = "0<mode>" }
-        SECTION=$(sed -n '/^\[package.metadata.generate-rpm\]/,/^\[/p' "$MANIFEST" \
-            | sed -n '/^assets = \[/,/^\]/p')
-        EXPECTED_FILES=$(echo "$SECTION" \
-            | sed -nE 's#^ *\{ *source = "target/release/[^"]+", *dest = "(/usr/bin/[^"/]+|/usr/lib/instar/[^"/]+)", *mode = "0*([0-7][0-7][0-7])" *\},?$#\1 \2#p')
-        ;;
+    *.deb) MANIFEST_FORMAT=deb ;;
+    *.rpm) MANIFEST_FORMAT=rpm ;;
     *)
-        echo "Error: no manifest parser for $PKG_FILE" >&2
+        echo "Error: no manifest format for $PKG_FILE" >&2
         exit 1
         ;;
 esac
-# An asset spelled in a form the parser above does not match (a renaming
-# dest, a four-digit mode) would otherwise drop out of the roster
-# unchecked, so every line naming an installed path must have parsed.
-ASSET_LINES=$(echo "$SECTION" | grep -vE '^[[:space:]]*#' | grep -cE 'usr/(bin|lib/instar)' || true)
-PARSED_LINES=$(echo "$EXPECTED_FILES" | grep -c . || true)
-if [ "$ASSET_LINES" != "$PARSED_LINES" ]; then
-    echo "Error: $MANIFEST names $ASSET_LINES installed path(s) for $PKG_FILE but only $PARSED_LINES parsed; candidates:" >&2
-    echo "$SECTION" | grep -vE '^[[:space:]]*#' | grep -E 'usr/(bin|lib/instar)' >&2
-    exit 1
-fi
-if [ -z "$EXPECTED_FILES" ]; then
-    echo "Error: no /usr/bin or /usr/lib/instar assets for $PKG_FILE in $MANIFEST" >&2
-    exit 1
-fi
-if ! echo "$EXPECTED_FILES" | grep -qxE '/usr/bin/instar [0-7]{3}'; then
-    echo "Error: $MANIFEST does not install /usr/bin/instar for $PKG_FILE" >&2
-    exit 1
-fi
-
-if ! echo "$EXPECTED_FILES" | grep -qxE '/usr/lib/instar/instar-fetch [0-7]{3}'; then
-    echo "Error: $MANIFEST does not install /usr/lib/instar/instar-fetch for $PKG_FILE" >&2
-    exit 1
-fi
+EXPECTED_FILES=$("$REPO_ROOT/tools/ci/package-manifest-assets.sh" "$MANIFEST_FORMAT")
 
 # Every operation binary must be one of them. A .bin that reached
 # src/operations/ and not the manifest would otherwise be reported as a

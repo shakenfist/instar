@@ -1078,17 +1078,17 @@ jobs:
               echo "All config tests passed!"
             '
 
-  # Smoke-test the .deb package: install in a clean Debian container,
-  # verify the file layout, and exercise an actual KVM operation. This
-  # catches packaging regressions (asset paths, runtime deps, mode
-  # bits, the /usr/lib/instar/ resolver fallback) on every PR.
+  # Smoke-test each package: install in a clean container, verify the
+  # file layout, and exercise an actual KVM operation. This catches
+  # packaging regressions (asset paths, runtime deps, mode bits, every
+  # branch of the guest-binary resolver) on every PR.
   #
-  # One .deb and one .rpm are exercised here, each installed on the
-  # oldest glibc of its family. That is deliberately not distro
-  # coverage -- it is floor coverage, the one packaging signal a pull
-  # request cannot otherwise have. Per-distro behaviour across all
-  # seven entries stays in the merge queue matrix, which remains the
-  # acceptance gate; see docs/testing/running.md for the
+  # One .deb, one .rpm and the wheel are exercised here: the packages each
+  # on the oldest glibc of their family, the wheel on a stock Python image.
+  # That is deliberately not distro coverage -- it is floor coverage, the
+  # one packaging signal a pull request cannot otherwise have. Per-distro
+  # behaviour across all seven entries stays in the merge queue matrix,
+  # which remains the acceptance gate; see docs/testing/running.md for the
   # full design.
   package-smoke:
     needs: [check_paths, build-and-test]
@@ -1096,7 +1096,7 @@ jobs:
       github.event_name != 'merge_group'
       && needs.check_paths.outputs.code_changed != 'false'
     runs-on: [self-hosted, debian-13, xl]
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     env:
       DOCKER_BUILDKIT: 1
@@ -1161,6 +1161,27 @@ jobs:
           tools/test-package-install.sh \
             src/target/generate-rpm/instar-*.rpm \
             rockylinux:9
+
+      # The third packaging format. It rides along here rather than in a
+      # job of its own because everything it needs is already on this
+      # runner: the artifacts `make instar` built, docker, qemu-utils and
+      # /dev/kvm. The wheel build itself compiles nothing.
+      #
+      # What only this can catch is the layout the wheel installs into.
+      # The .deb and .rpm both put the payloads at /usr/lib/instar, which
+      # is its own candidate in the resolver; the wheel puts them in the
+      # prefix it is installed under, which no other test exercises. A
+      # release is the wrong place to find that out, and a wheel that
+      # installs and then cannot load a guest binary looks like a broken
+      # instar rather than a packaging fault.
+      - name: Build the PyPI wheel
+        run: make wheel
+
+      - name: Run install smoke test on python:3.13-slim
+        run: |
+          tools/test-wheel-install.sh \
+            src/target/wheels/instar-*.whl \
+            python:3.13-slim
 
   # Build the .deb and .rpm ONCE for the whole matrix below.
   #

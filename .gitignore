@@ -6,6 +6,14 @@
 # Cargo cache for docker builds
 .cargo-cache/
 
+# Staged by 'make wheel' for maturin: the payloads the PyPI wheel carries
+# into <prefix>/lib/instar, and the tag-pinned README PyPI renders. Both
+# are copies of build output, and their absence is what makes a bare
+# 'maturin build' fail rather than publish a wheel with no payloads.
+/src/vmm/LICENSE
+/src/vmm/wheel-data/
+/src/vmm/wheel-readme.md
+
 # IDE. .vscode/* rather than .vscode/, because git cannot re-include
 # a file whose parent directory is excluded, and the review tracking
 # state lives there and is committed (see REVIEWS.md and

@@ -43,6 +43,12 @@ curl -sLO "https://github.com/shakenfist/instar/releases/download/v${VERSION}/in
 sudo apt install "./instar_${VERSION}-1_amd64.deb"
 ```
 
+Or, from PyPI, where the wheel carries the same compiled binaries:
+
+```bash
+pipx install instar
+```
+
 RPM and tarball artifacts are also published; you need Linux 5.6 or newer with KVM
 access (`/dev/kvm`) and glibc 2.31 or newer. The kernel is the binding one of the
 two, so Ubuntu 20.04 LTS, whose glibc is 2.31 but whose stock kernel is 5.4, is

@@ -586,15 +586,15 @@ they are one lifetime.
 
 **Spawning.** The host resolves `instar-fetch` from the directory it loads its
 guest binaries from (`INSTAR_BIN_DIR`, then the executable's own directory,
-then `/usr/lib/instar/`). For a file input it opens the input read-only and
-refuses anything that is not a regular file itself, in terms of the path the
-user gave, so a bad input is reported as a sentence and never as a dead
-socket. For a remote input it parses the URL, resolves the host name, screens
-every address the name resolves to, pins one and connects to it — all before
-the child exists, and all in terms the user can act on. It then
-creates the socketpair and spawns the child, **before it opens the
-`/dev/kvm` of the VM that child will serve**. A child cannot inherit a
-descriptor its parent has not opened yet, so the order is a guarantee that
+then `<prefix>/lib/instar` beside it, then `/usr/lib/instar/`). For a file
+input it opens the input read-only and refuses anything that is not a regular
+file itself, in terms of the path the user gave, so a bad input is reported as
+a sentence and never as a dead socket. For a remote input it parses the URL,
+resolves the host name, screens every address the name resolves to, pins one
+and connects to it — all before the child exists, and all in terms the user
+can act on. It then creates the socketpair and spawns the child, **before it
+opens the `/dev/kvm` of the VM that child will serve**. A child cannot inherit
+a descriptor its parent has not opened yet, so the order is a guarantee that
 holds whatever flags anyone else's `open` uses. It is the second protection
 and not the only one: kvm-ioctls opens `/dev/kvm` with `O_CLOEXEC`, but that
 is a default in a dependency, and the ordering is the part instar keeps

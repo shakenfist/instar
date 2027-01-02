@@ -1,8 +1,9 @@
 # Installation
 
 Pre-built x86_64 Linux artifacts are published on every release at
-[GitHub Releases](https://github.com/shakenfist/instar/releases). Pick
-the format that matches your distro.
+[GitHub Releases](https://github.com/shakenfist/instar/releases), and as
+a wheel on [PyPI](https://pypi.org/project/instar/). Pick the format that
+matches your distro.
 
 The published packages require **glibc 2.31 or newer** and **Linux 5.6 or
 newer**. The kernel is the binding requirement: opening a path named by an
@@ -42,6 +43,27 @@ They also install a host-side executable, `instar-fetch`, at
 `/usr/lib/instar/instar-fetch` (mode 755). It is not a guest binary: instar
 starts it as a separate, confined process to serve an input given as a
 `file://`, `http://` or `https://` URL (see [info.md](info.md)).
+
+## PyPI (pipx or pip)
+
+```bash
+pipx install instar
+instar --help
+```
+
+The wheel is not a Python library: it carries the same compiled binaries
+the packages do, so nothing is downloaded or compiled when it is
+installed, and nothing in instar runs Python. It is published for x86_64
+Linux only, tagged `manylinux_2_31`, which is the glibc floor above.
+
+Where a package installs to `/usr/bin` and `/usr/lib/instar`, the wheel
+installs to the prefix it is installed under -- so `<prefix>/bin/instar`
+and `<prefix>/lib/instar/`, which for pipx is its virtual environment for
+instar (and for a plain `pip install` into a virtual environment, that
+environment). Only `instar` goes on
+PATH; instar finds the rest beside its own directory. `/dev/kvm` is still
+needed, and a user-level install does not grant it: see
+[System requirements](#system-requirements).
 
 ## Tarball (any Linux)
 

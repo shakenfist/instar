@@ -11,7 +11,7 @@
 .PHONY: help clean-devcontainers lint lint-fix build-lint-container \
         install-hooks guest-protocol \
         instar instar-devcontainer build-devcontainer clean-instar run-instar check-binary-sizes \
-        metadata audit deb rpm package \
+        metadata audit deb rpm package wheel \
         test-venv test test-rust test-rust-one test-integration test-ci test-malicious test-report clean-tests \
         fuzz-build fuzz-run fuzz-coverage snapshot-harnesses \
         test-container test-container-core test-container-convert-qcow2 test-container-convert-vhd \
@@ -39,6 +39,7 @@ help:
 	@echo "  deb                  Build a Debian (.deb) package (requires 'make instar' first)"
 	@echo "  rpm                  Build an RPM (.rpm) package (requires 'make instar' first)"
 	@echo "  package              Build both .deb and .rpm packages"
+	@echo "  wheel                Build the PyPI wheel (requires 'make instar' first)"
 	@echo ""
 	@echo "Shared:"
 	@echo "  guest-protocol       Build the shared guest-protocol crate"
@@ -286,6 +287,37 @@ rpm: build-devcontainer
 # Build both Linux package formats.
 package: deb rpm
 
+# Build the PyPI wheel from the artifacts produced by `make instar`.
+# tools/build-wheel.sh does the work inside the release build image, which
+# is where the artifacts were built and so where their glibc floor was
+# fixed; it compiles nothing, because maturin finds the binary build.sh
+# already built. Output:
+# src/target/wheels/instar-*-py3-none-manylinux_2_31_x86_64.whl
+#
+# The README is written here rather than in the container for the same
+# reason `make deb` writes it here: the script is held to this
+# repository's Python, not to bullseye's 3.9.
+wheel: build-devcontainer
+	@if [ ! -f "$(SRC_DIR)/target/release/instar" ] || \
+	    [ ! -f "$(SRC_DIR)/target/release/instar-fetch" ] || \
+	    [ ! -f "$(SRC_DIR)/target/release/core.bin" ]; then \
+	    echo "Error: build artifacts missing. Run 'make instar' first."; \
+	    exit 1; \
+	fi
+	@echo "Building the PyPI wheel..."
+	@python3 -I tools/package-readme.py --output "$(SRC_DIR)/vmm/wheel-readme.md"
+	@mkdir -p "$(CURDIR)/$(CARGO_CACHE_DIR)/registry" "$(CURDIR)/$(CARGO_CACHE_DIR)/git"
+	docker run --rm \
+		-u "$(shell id -u):$(shell id -g)" \
+		-e HOME=/build \
+		-e CARGO_HOME=/build/.cargo \
+		-v "$(CURDIR):/workspace" \
+		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/registry:/build/.cargo/registry" \
+		-v "$(CURDIR)/$(CARGO_CACHE_DIR)/git:/build/.cargo/git" \
+		-w "/workspace" \
+		"$(INSTAR_BUILD_IMAGE)" \
+		tools/build-wheel.sh
+
 # Clean the main instar build
 clean-instar:
 	@echo "Cleaning instar build..."
@@ -300,6 +332,7 @@ clean-instar:
 		rm -rf "$(SRC_DIR)/target" 2>/dev/null || true; \
 		find "$(SRC_DIR)" -maxdepth 1 -name "*.bin" -delete 2>/dev/null || true; \
 	fi
+	@rm -rf "$(SRC_DIR)/vmm/wheel-data" "$(SRC_DIR)/vmm/wheel-readme.md" "$(SRC_DIR)/vmm/LICENSE"
 	@echo "Clean complete."
 
 # Show how to run instar
