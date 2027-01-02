@@ -803,6 +803,98 @@
     {
       "path": "docs/bitmap.md",
       "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2/qcow2-compression.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/qcow2",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/order.yml",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/vmdk-compression.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/vmdk-extents.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/vmdk-format.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk/vmdk-grain-tables.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/vmdk",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/amend.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/bench.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/bitmap.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/chain-config.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/chain-discovery.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/check.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/commit.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/compare.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/configuration.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/convert.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/create.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/dd.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/development.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/format-coverage.md",
+      "author": "mikal"
+    },
+    {
+      "path": "docs/format-internals.md",
+      "author": "mikal"
     }
   ],
   "partiallyAuditedFiles": [],
