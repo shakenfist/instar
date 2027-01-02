@@ -1,9 +1,9 @@
 """Integration tests for a differencing parent that is the wrong format.
 
-A sibling of `test_differencing.py`, split out of it along the seam
+A sibling of `test_differencing/`, split out of it along the seam
 between a parent that is absent and a parent that resolved but cannot
-be used. `test_differencing.py`'s `TestDifferencingParentAbsent` pins
-the first; this module pins the second (issue #608), and shares the
+be used. `TestDifferencingParentAbsent` in `test_differencing/test_refusal.py`
+pins the first; this module pins the second (issue #608), and shares the
 fixture table and base class in `helpers/differencing.py` rather than
 restating them. The substitute parents it writes, and what each is
 called, are the table in docs/chain-discovery.md.
