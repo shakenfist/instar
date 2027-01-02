@@ -488,8 +488,8 @@ reported as success.
 For each subcommand, list every way its run can end: the guest sends
 its result, sends none, sends an error, sends a marker, stops, or
 times out; a host read or write fails before, during or after the
-guest; the I/O thread exits; the fetcher fails or disagrees. For each
-ending:
+guest; the I/O thread exits; the fetcher fails or disagrees; the host
+is stopped by a signal. For each ending:
 
 - Does it reach the exit status?
 - Is a result printed, or an output file left in place, that a reader

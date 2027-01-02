@@ -1652,6 +1652,95 @@ Not read:
 
 ### Coverage
 
+Every part of the inventory has one phase that owns its verdict. A
+second phase may read the same code for its own question, and the
+table says where; the owner is the one that records whether it is
+sound. The phase numbers are the master plan's after it was amended on
+2027-01-02, which the execution notes describe.
+
+The 232 host file access sites:
+
+| Sites | Which | Phase |
+|---|---|---|
+| 174 | The sites in `src/vmm/src` not listed below. They include the six in `fetch/spool.rs`, the stat of an input argument in `open_info_input` and `check_input_file_type`, and the read in `reads_as_vmdk_descriptor` | 2 |
+| 17 | `Kvm::new` | 4 |
+| 25 | The 10 in `src/fetch/src` and the 4 in `src/crates/fetch-protocol/src`; in the host, the 10 in `fetch/spawn.rs` that start the fetcher and the open in `trust_anchor_at` | 5 |
+| 13 | The 12 of class environment, and `Command::new` in `detect_qemu_version` | 9 |
+| 3 | `.metadata()` in `EscapingLogger::log`, which acts on a log record | none needed |
+
+Also read by another phase: phase 6 reads `free_space` and the spool
+sites for how much the host can be made to store, phase 10 reads every
+site that runs after the guest has finished for what happens when it
+fails, and phase 8 reads the sites that open a key or passphrase file.
+
+The 167 fields the guest sends:
+
+| Fields | Which | Phase |
+|---|---|---|
+| 105 | Printed, logged or never read | 7 |
+| 41 | Those that say how the run ended: the 18 members of the `GuestMessage` payload the host acts on; `operation` and `device` of `ErrorMessage`; `operation` and `success` of `CompleteMessage`; the `error` field of the ten result messages that have one; `flags`, `total_errors`, `chain_errors`, `corruptions`, `refcount_errors` and `leaks` of `CheckResultMessage`; `identical` and `flags` of `CompareResultMessage`; `extents_emitted` of `MapResultMessage` | 10 |
+| 21 | Those whose value goes on into a host file operation, a size, a path, a later guest's configuration or the shape of the output: the seven of `InfoResultMessage`; `compat` of `Qcow2Info`; `cipher` and `inner_format` of `LuksInfo`; `format`, `clusters_checked`, `clusters_allocated` and the three `repaired_` fields of `CheckResultMessage`; `resolved_virtual_size` of `CreateResultMessage`; `file_size_after` and `file_size_before` of `ResizeResultMessage`; `action` of `AmendResultMessage`; `state` of `MapExtentMessage` | 3 |
+
+Also read by another phase: phase 6 reads how many `MapExtentMessage`
+and `SnapshotEntryMessage` frames a guest can send and what the host
+keeps of them, and phase 2 reads where `backing_file` and
+`external_data_file` go once they are paths.
+
+The rest of the inventory:
+
+| Part | Phase |
+|---|---|
+| The 20 fields the fetcher sends, and the two functions that receive them | 5 |
+| The 12 host-side parses of image bytes, and the format-crate calls the host makes | 3. It closes #1085. Phase 12 reads their arithmetic and phase 13 whether they check what the guest's parser checks |
+| The 12 environment reads in `src/vmm/src` | 9 |
+| The environment read in `src/fetch/src` | 5 |
+
+The classes in the history:
+
+| Class | Phase |
+|---|---|
+| Path resolved twice | 2 |
+| Path policy not applied | 2 |
+| Concurrent access | 2 |
+| Other: #948 | 3 |
+| Other: #447 | 4 |
+| Host resource exhaustion, hang or panic | 6 |
+| Output escaping | 7 |
+| Oracle about host state | 7. Phase 2 reads each `.exists()` a decision rests on |
+| Other: #566 | 8, with the source of randomness |
+| Failure reported as success | 10 |
+| In-place writer corrupts its image | 11 |
+| Wrong data read or written | 11 |
+| Unbounded arithmetic | 12 |
+| Parse laxity | 13 |
+
+Phases 11, 12 and 13 own no row of the host file access, guest field
+or fetcher tables. Their subject is the code the guest runs, which
+this inventory does not list: it lists what the host does. Each of
+those three phases builds its own list first, from the format
+documentation and the crates. Phase 9's workflows, dependencies and
+release scripts are likewise not listed here.
+
+Not covered by any phase:
+
+- Guest code that is neither the handling of an image feature, nor a
+  calculation on a value from an image, nor a check a specification
+  asks for: the core's device driver, its call table and its
+  allocator, beyond their arithmetic. The operator decided against
+  reading guest code line by line.
+- The code of dependencies. Phase 9 reads which are used, how they are
+  pinned and what is known against them.
+- Test code, the fuzz harnesses under `src/fuzz`, and the benchmark
+  tooling.
+- KVM and the kernel.
+- What the listing script cannot see, which its docstring names: a
+  file a dependency opens, a read or write of a stream, and `.open()`
+  on a receiver built in another function. Phase 2 finds these by
+  reading the functions the wrapper table names, and does not take
+  the list as complete.
+- Issues that carry neither label, and the bodies of the
+  `security-audit` issues that do not also carry `security`.
+
 ## Execution notes
 
 Started 2027-01-02, AEDT.
@@ -1688,8 +1777,39 @@ in the reference.
 | GHSA-mpjw-7844-6frw | High | `vmm`: output files of `convert`, `dd` and `create` | Draft advisory. Confirmed by reading, not yet reproduced. Phase 2 reproduces it |
 | #1262 | Low | `vmm`: configuration loading | Public issue, since the behaviour is already documented. Confirmed by reading |
 
-Other candidates the sub-agents raised are held by the management
-session until the phase that owns them has verified each.
+Other candidates the sub-agents raised are not verified. They are
+kept with the draft advisory, in private, as a list for the phase that
+owns each site, and are findings only once that phase has re-derived
+them.
 
 **Bugs that are not findings** are filed as ordinary issues as they
-are seen, as the master plan now says: #1261.
+are seen, as the master plan now says: #1261 and #1263.
+
+**The master plan was amended.** The history section showed that 59
+of the 79 historic `security` issues were in a class no phase
+covered. The operator decided to add four phases (how a run ends,
+image features against operations, arithmetic since March, parsers
+against their specifications), to strengthen the standing-guards
+phase, and to have every audit phase name the guard its class needs.
+The guards and push-audit phases became 14 and 15. The management
+session also widened phases 2, 7 and 9 by a few questions each, and
+the severity scale to include lost or corrupted image data. The
+master plan records the decisions as open questions 6 to 9.
+
+**Where `develop` was.** The inventory was read at `12c07cde`. By the
+time the host file access section was written `develop` was at
+`4ed7a70e`, with nothing under `src/` or `crates/` changed, and the
+script printed the same lines from both.
+
+**Checks made here.** Step 1a's site list was compared with a search
+of the source for every name in the file-access namespaces. Step 1b's
+reach was traced by hand for three sites. Step 1c's list was sampled
+with ten sites drawn at random from a separate search, and five of
+its rows were read against the code. Seven rows of step 1d's table
+and ten of step 1f's classifications were re-derived. The fetcher,
+parse and environment tables of step 1e were recounted.
+
+**Pre-commit.** Two hooks fail on this host with or without the
+branch: the workflow shell lint, because `shellcheck` is not on the
+path, and `shellcheck` itself, on warnings in four scripts under
+`tools/ci` that this branch does not touch. The other 29 pass.
